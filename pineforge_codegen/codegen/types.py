@@ -4133,10 +4133,13 @@ class TypeInferer:
                         node, f"matrix.{method}(...) is not implemented in PineForge runtime.")
                 if len(arguments) != 1:
                     raise IndexError(f"matrix.{method}")
+                array = arguments[0]
+                if self._uses_nullable_array_ids():
+                    array = f"_pf_array_id({array})"
                 if method == "mult":
                     return matrix_times_array(
-                        receiver, arguments[0], self._element_cpp_type(result.element))
-                arguments = [matrix_column(arguments[0])]
+                        receiver, array, self._element_cpp_type(result.element))
+                arguments = [matrix_column(array)]
             elif len(arguments) == 1 and (
                     is_number_type(other_spec)
                     or (other_spec is None and self._infer_type(right) in ("double", "int", "int64_t"))):
@@ -4181,13 +4184,14 @@ class TypeInferer:
                            element_spec: TypeSpec | None) -> str:
         """An array that a matrix takes as a row or a column, in the matrix's
         element type: it may hold its whole numbers in 32 bits."""
+        if self._uses_nullable_array_ids():
+            line = f"_pf_array_id({line})"
         if (element_spec != TypeSpec.primitive("int64")
                 or line_spec == TypeSpec.array(element_spec)
                 or self._element_is_double(element_spec)):
             return line
         note_list(self, node, "std::vector<int64_t>", 0, "line")
-        return int64_array(
-            f"_pf_array_id({line})" if self._uses_nullable_array_ids() else line)
+        return int64_array(line)
 
     def _matrix_as_floats(self, value: str, node) -> str:
         """``value``, with a matrix of whole numbers copied into the matrix of

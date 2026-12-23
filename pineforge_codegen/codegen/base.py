@@ -1464,6 +1464,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._security_later_lengths: dict[tuple[int, int, tuple], dict[int, Identifier]] = {}
         # Reassigned globals a timeframe reads (``_security_tf_replay_prologue``).
         self._security_tf_mutable_reads: set[str] = set()
+        # Where the script writes an argument that the run does not act on.
+        self._security_unused_arguments: set[tuple] = set()
         # Payloads reached on every run (``_every_run_makes_request``).
         self._security_every_run: set[int] | None = None
         # Those of them a script function reads, from its members.
@@ -1602,6 +1604,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "currency_node": None if item.get("dead") else item.get("currency_node"),
                 "ignore_invalid_node": item.get("ignore_invalid_node"),
                 "count_expr": self._security_count_expr(item),
+                "ignore_timeframe_expr": self._security_ignore_timeframe_expr(item),
                 "series_tf_invalid": item.get("series_tf_invalid"),
                 "runtime_context": bool(item.get("runtime_context")),
                 "series_selected_timeframe": item.get("series_selected_timeframe", False),
@@ -6297,6 +6300,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 # configure_security_evaluators() clears it when the site is
                 # registered: its reads stop the run while it is set.
                 lines.append(f"    bool _pf_sec_missing_{sec_id} = true;")
+            if (self._ignores_larger_timeframe(sec_id) is not None
+                    and not item.get("runtime_context")):
+                # configure_security_evaluators() sets it where the timeframe is larger
+                # than the chart's: the site is not registered then, its array na.
+                lines.append(f"    bool _pf_sec_larger_{sec_id} = false;")
             for name in self._security_candle_members(sec_id):
                 lines.append(f"    double {name} = na<double>();")
 

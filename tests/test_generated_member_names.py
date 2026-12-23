@@ -201,6 +201,7 @@ _NUMBERED_NAMES = {
     "_sec12__ta_ema_1_v3_hist": "security.py:_security_ta_hist_series_cpp",
     "_pf_sec_missing_12": "base.py:foreign request missing-data flags",
     "_pf_sec_missed_12": "base.py:foreign request missing-data flags",
+    "_pf_sec_larger_12": "base.py:flags of array requests with too large a timeframe",
     "_pf_rec_missing_12": "base.py:recorded request missing-data flags",
     "_eval_security_12": "security.py:_emit_security_evaluator",
     "_RuntimeSec12": "security.py:_emit_runtime_security_templates",

@@ -249,6 +249,9 @@ class SecurityCallInfo:
     currency: Any = None
     # How many of the last requested bars the request reads (the node, or None for all).
     calc_bars_count: Any = None
+    # ``ignore_invalid_timeframe`` of a lower-timeframe request (the node, or None where a
+    # timeframe larger than the caller's stops the run).
+    ignore_invalid_timeframe: Any = None
     # The expression as the script wrote it, where lines of the script work it
     # out (``requested_lines``): ``expression`` then names what they give.
     own_lines: Any = None

@@ -364,8 +364,14 @@ and a name that the function does not have (CE10120) report PF-E1088, where no
 code above names the mistake. So `strategy.entry` and `strategy.order` have no
 `qty_type`, and a request has no `adjustment`, `backadjustment` or
 `settlement_as_close`: these belong to `ticker.new()`. A request takes all of
-its other arguments. The warning PF-W1088 names one that a run does not act
-on: in `request.security_lower_tf`, `ignore_invalid_timeframe`. With
+its other arguments. With `ignore_invalid_timeframe = true` the array of a
+`request.security_lower_tf` is `na`, and the run goes on, where its timeframe is
+larger than the chart's or, in another request's expression, than that
+request's. Of two timeframes the one with the larger unit is the larger, and with
+one unit the one with the larger count. The warning PF-W1088 names an argument
+that a run does not act on: this one where the request gives several arrays, or
+where only the run knows its value. Too large a timeframe stops the run then, as
+without the argument. With
 `calc_bars_count` a request reads only the last bars of its series. In a
 `request.security` of the chart's own symbol and timeframe the number counts
 for the whole script: it runs on that many of the chart's last bars, as on

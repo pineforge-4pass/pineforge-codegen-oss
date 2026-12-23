@@ -1141,10 +1141,15 @@ class CallHandlers:
         # double-allocate TA call sites for expressions like ``ta.ema``).
         cached_anns = getattr(node, "annotations", None) or {}
         cached_anns["lower_tf_element_pine_type"] = expr_pine_type
+        ignore_timeframe = request_argument(node, "ignore_invalid_timeframe")
+        if isinstance(ignore_timeframe, BoolLiteral) and not ignore_timeframe.value:
+            ignore_timeframe = None
         if tuple_types:
             cached_anns["lower_tf_tuple_element_types"] = tuple_types
             self._tuple_shapes[id(node)] = TupleShape(
                 len(tuple_types), (), tuple(map(self._lower_tf_list_spec, tuple_types)))
+        elif ignore_timeframe is not None:
+            cached_anns["lower_tf_can_be_na"] = True
         node.annotations = cached_anns
 
         element_types = tuple_types or (expr_pine_type,)
@@ -1188,6 +1193,7 @@ class CallHandlers:
             ignore_invalid=ignore,
             calc_bars_count=(context or {}).get(
                 "calc_bars_count", request_argument(node, "calc_bars_count")),
+            ignore_invalid_timeframe=ignore_timeframe,
             dead=bool(notes.get(DEAD_ANNOTATION)),
             loc=node.loc,
             string_history_reads=string_history_reads,

@@ -702,7 +702,7 @@ _CPP_TEMPORARY_PATTERN = re.compile(
     r"|_pf_substring_arg\d+|_pf_case_arg\d+|_pf_held_arg\d+"
     r"|_pf_w_+"
     r"|_req_sec_(?:lower_tf_)?\d+(?:_\d+)?|_precalc_\w+|(?:_pf_closed)?_sec\d+_\w+"
-    r"|_pf_(?:sec|rec)_missing_\d+|_pf_sec_(?:missed|currency|rate)_\d+|_eval_security_\d+"
+    r"|_pf_(?:sec|rec)_missing_\d+|_pf_sec_(?:missed|larger|currency|rate)_\d+|_eval_security_\d+"
     r"|_RuntimeSec\d+|_runtime_(?:feed|request)_\d+"
     r"|_PFRequested(?:State|Kept)_\d+|_pf_requested_(?:now|kept|at|result|lines|collect)_\d+_"
     r"|_ta_\w+_\d+(?:(?:_cs|__ni|_u)\d+)*"

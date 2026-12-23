@@ -1344,7 +1344,30 @@ class SecurityEmitter:
         its value until the next one, with what the chart changed in it. One of
         a finer timeframe has new arrays on every bar."""
         value = self._runtime_security_result(item, "")
-        return self._own_arrays(value) if item.get("is_lower_tf_array") else value
+        if not item.get("is_lower_tf_array"):
+            return value
+        own, sec_id = self._own_arrays(value), item["sec_id"]
+        if self._ignores_larger_timeframe(sec_id) is None:
+            return own
+        array = f"decltype({value})"
+        array_id = f"_PFArrayHistoryValue<{array}>"
+        # From a const array it takes a copy: the request empties its own on the next bar.
+        return (f"(_pf_sec_larger_{sec_id} ? {array_id}{{}} : "
+                f"{array_id}(static_cast<const {array}&>({own})))")
+
+    def _ignores_larger_timeframe(self, sec_id: int) -> str | None:
+        """C++ of the request's ``ignore_invalid_timeframe``: its array can be na.
+        None where too large a timeframe stops the run."""
+        if self._security_calls[sec_id].get("ignore_timeframe_node") is None:
+            return None
+        return self._security_eval_info[sec_id]["ignore_timeframe_expr"]
+
+    def _larger_timeframe_cpp(self, sec_id: int, timeframe: str) -> str:
+        """Whether that array is na: the host compares with the bar that asks."""
+        ignore = self._ignores_larger_timeframe(sec_id)
+        # In full: a script may use the member's name.
+        larger = f"!pineforge::source::PineStrategyHost::lower_timeframe_fits({timeframe})"
+        return larger if ignore == "true" else f"{ignore} && {larger}"
 
     def _request_as_read(self, node: FuncCall, item: dict, value: str) -> str:
         """``value``, what the request ``node`` gives, with the number types
@@ -1353,7 +1376,11 @@ class SecurityEmitter:
             return self._request_parts_in_doubles(item, value)
         if (id(node) in self._array_widths.converted_requests
                 and not self._element_is_double(TypeSpec.primitive("int64"))):
-            return int64_array(value)
+            if self._ignores_larger_timeframe(item["sec_id"]) is None:
+                return int64_array(value)
+            return ("[](const auto& _pf_id) -> _PFArrayHistoryValue<std::vector<int64_t>> { "
+                    f"if (is_na(_pf_id)) return {{}}; return {int64_array('_pf_id.get()')}; "
+                    f"}}({value})")
         return value
 
     def _request_part_given(self, sec_id: int, index: int, value: str) -> str:
@@ -1407,13 +1434,22 @@ class SecurityEmitter:
         if converted:
             parameters += ", const std::string& _pf_wanted"
             arguments += ' + ":" + std::to_string(_pf_wanted.size()) + ":" + _pf_wanted'
+        result_type = "decltype(" + self._runtime_security_result(
+            item, f"std::declval<_RuntimeSec{sec_id}&>().") + ")"
+        ignores = self._ignores_larger_timeframe(sec_id) is not None
+        if ignores:
+            result_type = f"_PFArrayHistoryValue<{result_type}>"
         lines.extend((
             "        });",
             "    }",
-            "    " + "decltype(" + self._runtime_security_result(
-                item, f"std::declval<_RuntimeSec{sec_id}&>().") + ")"
-            + f" _runtime_request_{sec_id}({parameters}) {{",
+            f"    {result_type} _runtime_request_{sec_id}({parameters}) {{",
         ))
+        if ignores:
+            # No bars are asked for, so none of a symbol can be missing.
+            flag = (f"_pf_sec_missing_{self._security_flags_of(item)['sec_id']} = false; "
+                    if item.get("foreign") else "")
+            lines.append(f"        if ({self._larger_timeframe_cpp(sec_id, 'authored_tf')}) "
+                         f"{{ {flag}return {{}}; }}")
         instance_resets = self._emit_ta_runtime_reset(lines, indent=2).get(sec_id, ())
         lower = "true" if item.get("is_lower_tf_array") else "false"
         ha = ("true" if item.get("heikinashi") and not program_forms_candles(item)
@@ -1451,9 +1487,22 @@ class SecurityEmitter:
             "        });",
             "        service.advance(handle, runtime_security_frontier());",
             f"        auto& state = dynamic_cast<_RuntimeSec{sec_id}&>(service.published(handle));",
-            f"        return {self._runtime_security_result(item, 'state.')};",
+            f"        return {self._runtime_request_given(item, 'state.')};",
             "    }",
         ))
+
+    def _runtime_request_given(self, item: dict, prefix: str) -> str:
+        """What ``_runtime_request_N`` returns. An array that can be na takes a copy
+        from a const one: the request empties its own on the next bar."""
+        result = self._runtime_security_result(item, prefix)
+        return (result if self._ignores_larger_timeframe(item["sec_id"]) is None
+                else f"std::as_const({result})")
+
+    def _security_flags_of(self, item: dict) -> dict:
+        """The request whose flags a read of ``item`` tests: the one on the
+        plain candles."""
+        return next((other for other in self._security_calls
+                     if other.get("heikinashi_stream") == item["sec_id"]), item)
 
     def _runtime_security_symbol(self, item: dict) -> list[str]:
         """The symbol ``_pf_text`` names; an empty text names the chart's own.
@@ -1461,9 +1510,7 @@ class SecurityEmitter:
         and a read of it stops the run (``_request_data_missing``). So does an
         invalid symbol, which is na under ``ignore_invalid_symbol``. Another
         symbol's Heikin-Ashi candles have no rows."""
-        # A read tests the flags of the request on the plain candles.
-        plain = next((other for other in self._security_calls
-                      if other.get("heikinashi_stream") == item["sec_id"]), item)
+        plain = self._security_flags_of(item)
         flag = plain["sec_id"]
         feed = self._security_foreign(flag)
         named = "_pf_symbol_feed_named(_pf_text, tf)"
@@ -1479,7 +1526,7 @@ class SecurityEmitter:
                          f"{self._candles_stop(plain, _OTHER_SYMBOL_CANDLES)};")
         lines.extend((
             f"        if (_pf_invalid || _pf_sec_missing_{flag})",
-            f"            return {self._runtime_security_result(item, 'this->')};",
+            f"            return {self._runtime_request_given(item, 'this->')};",
         ))
         if feed:
             lines.append(
@@ -1863,6 +1910,32 @@ class SecurityEmitter:
                 "expr": "calc_bars_count",
             }))
         return self._security_tf_runtime_expr(value)
+
+    def _security_ignore_timeframe_expr(self, item) -> str | None:
+        """The request's ``ignore_invalid_timeframe`` as registration computes it,
+        None where its array cannot be na. Several arrays never are, and a value that
+        only the run knows is not followed: too large a timeframe stops the run then,
+        and a warning says so."""
+        node = item.get("ignore_timeframe_node")
+        if node is None:
+            return None
+        if item.get("dead"):
+            return "false"
+        if not item["returns_tuple"]:
+            index = self._security_tf_inventory().index
+            value = index.immutable_source(node)
+            if isinstance(value, BoolLiteral):
+                return "true" if value.value else "false"
+            if value is not None and index.registers_timeframe(value):
+                return f"static_cast<bool>({self._security_tf_runtime_expr(value)})"
+        place = request_place(node.loc)
+        if place not in self._security_unused_arguments:
+            from ..support_checker import unused_request_argument
+
+            self._security_unused_arguments.add(place)
+            self._codegen_warning(node, *unused_request_argument(
+                "security_lower_tf", "ignore_invalid_timeframe"))
+        return None if item["returns_tuple"] else "false"
 
     def _security_tf_unresolved(self, tf_node, what: str) -> None:
         """Refuse a request.security timeframe registration cannot compute."""
@@ -3264,6 +3337,7 @@ class SecurityEmitter:
                 "own_lines": getattr(item, "own_lines", None),
                 "request": request_key(item),
                 "count_node": getattr(item, "calc_bars_count", None),
+                "ignore_timeframe_node": getattr(item, "ignore_invalid_timeframe", None),
             }
         return {
             "sec_id": item[0],

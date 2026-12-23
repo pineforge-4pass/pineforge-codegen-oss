@@ -1808,6 +1808,20 @@ class TopLevelEmitter:
                     # (the engine param defaults to false).
                     ha_arg = ", true" if info.get("heikinashi") else ""
                     sec_id = info["sec_id"]
+                    if (info.get("is_lower_tf_array") and info["tf_node"] is None
+                            and info["symbol_node"] is None
+                            and self._security_calls[sec_id].get("dead")):
+                        # The no-data result has typed arrays but no context to register.
+                        continue
+                    larger = None
+                    if self._ignores_larger_timeframe(sec_id) not in (None, "false"):
+                        larger = f"_pf_sec_larger_{sec_id}"
+                        lines.append(
+                            f"        {larger} = {self._larger_timeframe_cpp(sec_id, tf_expr)};")
+                        if info.get("foreign"):
+                            # No bars are asked for then, so none can be missing.
+                            lines.append(f"        _pf_sec_missing_{sec_id} = false;")
+                        lines.append(f"        if (!{larger}) {{")
                     # The runtime registration function is named in tables.py
                     # to keep a single source of truth and to avoid embedding
                     # the bare identifier in an f-string here (the editor's
@@ -1817,10 +1831,6 @@ class TopLevelEmitter:
                         self._emit_foreign_security_registration(
                             info, tf_expr, la, go, lines)
                     elif info.get("is_lower_tf_array"):
-                        if (info["tf_node"] is None and info["symbol_node"] is None
-                                and self._security_calls[sec_id].get("dead")):
-                            # The no-data result has typed arrays but no context to register.
-                            continue
                         lines.append(
                             f"        {RUNTIME_REGISTER_SECURITY_LOWER_TF_EVAL_FN}"
                             f"({sec_id}, {tf_expr}, input_tf_);"
@@ -1840,6 +1850,8 @@ class TopLevelEmitter:
                         if mark in self._qualified_engine_calls:
                             mark = f"pineforge::source::PineStrategyHost::{mark}"
                         lines.append(f"        {mark}({sec_id});")
+                    if larger is not None:
+                        lines.append("        }")
             lines.append("    }")
             from .capabilities import requested_periods_member
             lines.extend(requested_periods_member(self))

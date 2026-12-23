@@ -72,8 +72,7 @@ from .external_requests import _nodes as _walk_nodes
 from .security_contexts import (
     bind_ticker_new, chart_ticker_new, keeps_chart_id, ScriptIndex,
     _request_args, _request_currency, _request_name, _request_payload, is_chart_symbol,
-    request_argument, request_parameters, resolve_barmerge_value, selection_values,
-    ticker_symbol_arg,
+    resolve_barmerge_value, selection_values, ticker_symbol_arg,
 )
 from .session_reads import exit_alert_texts
 from .builtin_constants import constant_value
@@ -321,11 +320,19 @@ SECURITY_PARAM_ORDER: tuple[str, ...] = tuple(
 SECURITY_ALLOWED_PARAMS: frozenset[str] = frozenset(SECURITY_PARAM_ORDER)
 SECURITY_MAX_POSITIONAL: int = len(SECURITY_PARAM_ORDER)
 
-# The arguments of a request that the run does not act on: said, not dropped
-# without a word.
-REQUEST_UNUSED_PARAMS: dict[str, tuple[str, ...]] = {
-    "security_lower_tf": ("ignore_invalid_timeframe",),
-}
+
+def unused_request_argument(name: str, parameter: str) -> tuple[str, str]:
+    """The warning for an argument of ``request.<name>`` that the run does not
+    act on: said, not dropped without a word."""
+    record = (sigs.SECURITY_LOWER_TF if name == "security_lower_tf"
+              else sigs.REQUEST_VALUE_FUNCTIONS[name])
+    return render_diagnostic("PF-W1088", {
+        "name": f"request.{name}",
+        "message": f"does not act on this '{parameter}' in PineForge",
+        "spelled": f"request.{name}({', '.join(record.param_names)})",
+    })
+
+
 # The namespaces whose calls bind to their records in ``signatures`` before
 # anything reads an argument. ``ta`` has a walk of its own, and the calls of an
 # array, a map or a matrix are bound together with their receiver.
@@ -1580,7 +1587,6 @@ class SupportChecker:
         if full == "request.security_lower_tf":
             self._check_request_symbol(node)
             self._lower_currency(node)
-            self._warn_unused_request_arguments(node, name)
             self._visit_children(node)
             return
         if ns == "request" and name in sigs.REQUEST_FUNCTIONS:
@@ -1961,7 +1967,8 @@ class SupportChecker:
         if request_place(node.loc) in self._given_up:
             # Only the run knows the currency, and the expression cannot run on
             # bars opened then.
-            self._warn_unused_request_argument(node, "currency")
+            self._warn(_request_currency(node),
+                       *unused_request_argument(node.callee.member, "currency"))
             lowering = "unpinned" if reaches_trade else "inert"
         elif reaches_trade:
             lowering = CURRENCY_LOWERING
@@ -2184,20 +2191,6 @@ class SupportChecker:
                 request.args[2] if len(request.args) > 2 else request.kwargs.get("expression")
                 for requests in index.requests.values() for request in requests])
         return index.owner.get(id(node)) in self._payload_funcs
-
-    def _warn_unused_request_arguments(self, node: FuncCall, name: str) -> None:
-        """Name each argument of a request that the run does not act on."""
-        for parameter in REQUEST_UNUSED_PARAMS[name]:
-            if request_argument(node, parameter) is not None:
-                self._warn_unused_request_argument(node, parameter)
-
-    def _warn_unused_request_argument(self, node: FuncCall, parameter: str) -> None:
-        name = node.callee.member
-        self._warn(request_argument(node, parameter), *render_diagnostic("PF-W1088", {
-            "name": f"request.{name}",
-            "message": f"does not act on this '{parameter}' in PineForge",
-            "spelled": f"request.{name}({', '.join(request_parameters(node))})",
-        }))
 
     # -- ta.* call arguments --
 

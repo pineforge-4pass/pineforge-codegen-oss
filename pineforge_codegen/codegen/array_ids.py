@@ -28,6 +28,11 @@ class ArrayIDs:
                     or self.expressions)
 
 
+def _request_can_be_na(node) -> bool:
+    """A request for an array gives na where its timeframe is too large, if it asks for that."""
+    return bool((getattr(node, "annotations", None) or {}).get("lower_tf_can_be_na"))
+
+
 def plan_array_ids(gen):
     """Follow values across selections, calls and writes, never through elements.
 
@@ -39,7 +44,7 @@ def plan_array_ids(gen):
     result = ArrayIDs()
     nodes = [part for part, _ in iter_ast_nodes(gen.ctx.ast)]
     result.references = any((history_annotation(node) or {}).get("use") == "reference"
-                            for node in nodes)
+                            or _request_can_be_na(node) for node in nodes)
     if not (result.references or gen._udt_field_type_specs or any(
             isinstance(node, NaLiteral)
             or isinstance(node, Identifier) and node.name == "na"
@@ -145,6 +150,8 @@ def plan_array_ids(gen):
             remember(target, annotation["spec"])
             return
         if isinstance(value, FuncCall):
+            if _request_can_be_na(value):
+                needed.add(target)
             calls = gen._wide_callable_args(value)
             if calls:
                 for info, _ in calls:
