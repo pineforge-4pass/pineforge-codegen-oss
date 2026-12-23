@@ -26,7 +26,7 @@ from ..array_binding import ARRAY_SCALAR_CTORS
 from ..collection_history import ARRAY_CHANGING_METHODS, MAP_CHANGING_METHODS, MATRIX_CHANGING_METHODS
 from ..intrinsic_binding import bound_parameters, validate_intrinsic_keywords
 from ..namespace_calls import _REQUEST_FUNCTIONS, _TICKER_FUNCTIONS
-from ..signatures import ARRAY_OPTIONAL_PARAMS, CHECKED_ARRAY_METHOD_KWARGS, IntrinsicFunc
+from ..signatures import ARRAY_OPTIONAL_PARAMS, CHECKED_ARRAY_METHOD_KWARGS, MATRIX_REMOVALS, IntrinsicFunc
 from ..symbols import PineType
 from ..color_constants import COLOR_CONSTANT_VALUES
 from .helpers import (
@@ -1770,10 +1770,7 @@ MATRIX_OPTIONAL_PARAMS: dict[str, dict[str, int | None]] = {
 # fallback wrapper must emit the mutation as a statement and then return the
 # default value; ``return matrix.set(...)`` is invalid C++.
 #
-# ``remove_row`` / ``remove_col`` are intentionally absent: their lowering in
-# ``MATRIX_METHODS`` already wraps the runtime mutation in a lambda that returns
-# a numeric sentinel.  Matrix-returning transforms belong exclusively in
-# ``MATRIX_RETURNING_METHODS`` below.
+# The removals return arrays in Pine, even though the runtime methods are void.
 MATRIX_VOID_METHODS: frozenset[str] = frozenset({
     "set", "fill", "add_row", "add_col", "swap_rows", "swap_columns",
     "reshape", "reverse", "sort",
@@ -1825,6 +1822,29 @@ def matrix_get_or_na(receiver: str, arguments: list[str]) -> str:
     )
 
 
+def _matrix_remove(method: str, receiver: str, args: list[str]) -> str:
+    """The mutation alone, when no one reads the removed cells."""
+    return f"{receiver}.{method}({_matrix_int_arg(args[0])})"
+
+
+def matrix_removed_line(receiver: str, method: str, args: list[str], *, journaled: bool) -> str:
+    """Read the line before the mutation. Leave invalid indices to the
+    original mutator so the error still names the operation the user wrote."""
+    axis = MATRIX_REMOVALS[method]
+    count = "rows" if axis == "row" else "columns"
+    source = "_pf_matrix_target.owner" if journaled else "_pf_matrix_target"
+    saved = ", &_pf_removed" if journaled else ""
+    return (
+        "([&](auto&& _pf_matrix_target) { "
+        f"const int _pf_matrix_index = {_matrix_int_arg(args[0])}; "
+        f"decltype({source}.{axis}(0)) _pf_removed; "
+        f"if (!{source}.is_na() && _pf_matrix_index >= 0 && _pf_matrix_index < {source}.{count}()) "
+        f"_pf_removed = {source}.{axis}(_pf_matrix_index); "
+        f"_pf_matrix_target.{method}(_pf_matrix_index{saved}); "
+        f"return _pf_removed; }}({receiver}))"
+    )
+
+
 MATRIX_METHODS = {
     "get":       lambda m, args: f"{m}.get({_matrix_int_arg(args[0])}, {_matrix_int_arg(args[1])})",
     "set":       lambda m, args: f"{m}.set({_matrix_int_arg(args[0])}, {_matrix_int_arg(args[1])}, {args[2]})",
@@ -1835,10 +1855,7 @@ MATRIX_METHODS = {
     "columns":   lambda m, args: f"(int){m}.columns()",
     "add_row":   _matrix_add_row,
     "add_col":   _matrix_add_col,
-    # ``remove_row`` is void in C++; Pine may assign the result, so we wrap
-    # it in a lambda that returns a sentinel double after the side effect.
-    "remove_row": lambda m, args: f"[&](){{ {m}.remove_row({_matrix_int_arg(args[0])}); return 0.0; }}()",
-    "remove_col":lambda m, args: f"[&](){{ {m}.remove_col({_matrix_int_arg(args[0])}); return 0.0; }}()",
+    **{name: partial(_matrix_remove, name) for name in MATRIX_REMOVALS},
     "swap_rows": lambda m, args: f"{m}.swap_rows({_matrix_int_arg(args[0])}, {_matrix_int_arg(args[1])})",
     "swap_columns": lambda m, args: f"{m}.swap_columns({_matrix_int_arg(args[0])}, {_matrix_int_arg(args[1])})",
     "copy":      lambda m, args: f"{m}.copy()",

@@ -587,12 +587,14 @@ MATRIX_ROWS = [
     # Inserting a column at 1 splits each row; at 0 it prefixes each row.
     ("add_col", "int index, int value", "m.add_col(index, array.from(value, value + 1))\nm.columns()",
      "1, 9", 3, 2, 3, [1, 9, 2, 3, 10, 4], "0, 7", 3, 2, 3, [7, 1, 2, 8, 3, 4]),
-    # Removing row 1 keeps [1,2]; removing row 0 keeps [3,4]; the existing return sentinel is zero.
+    # Pine v6 reference: matrix.remove_row() returns an array. In the seed
+    # [[1,2],[3,4]], row 1 is [3,4] and row 0 is [1,2].
     ("remove_row", "int index", "m.remove_row(index)",
-     "1", 0, 1, 2, [1, 2], "0", 0, 1, 2, [3, 4]),
-    # Removing column 0 keeps [2,4]; removing column 1 keeps [1,3].
+     "1", _vector([3, 4]), 1, 2, [1, 2], "0", _vector([1, 2]), 1, 2, [3, 4]),
+    # Pine v6 reference: matrix.remove_col() returns the removed column,
+    # [1,3] or [2,4] in the same seed, from top to bottom.
     ("remove_col", "int index", "m.remove_col(index)",
-     "0", 0, 2, 1, [2, 4], "1", 0, 2, 1, [1, 3]),
+     "0", _vector([1, 3]), 2, 1, [2, 4], "1", _vector([2, 4]), 2, 1, [1, 3]),
     # Swapping rows exchanges the two pairs; swapping a row with itself does nothing.
     ("swap_rows", "int first, int second", "m.swap_rows(first, second)\nm.get(0, 0)",
      "0, 1", 3, 2, 2, [3, 4, 1, 2], "0, 0", 1, 2, 2, [1, 2, 3, 4]),
@@ -658,7 +660,7 @@ int main() {{
     }};
     baseline();
     strategy.snapshot_script_state();
-    assert(strategy.mutate({call}) == {result});
+    assert((strategy.mutate({call}) == {result}));
     assert(strategy.m.rows() == {rows} && strategy.m.columns() == {cols});
     assert(held.rows() == {rows} && held.columns() == {cols});
     assert((cells(strategy.m) == {_vector(cells)}));
@@ -668,7 +670,7 @@ int main() {{
     assert(strategy._pf_graph_journal.empty());
     strategy.restore_script_state();
     baseline();
-    assert(strategy.mutate({again}) == {result2});
+    assert((strategy.mutate({again}) == {result2}));
     assert(strategy.m.rows() == {rows2} && strategy.m.columns() == {cols2});
     assert((cells(strategy.m) == {_vector(cells2)}));
     strategy.restore_script_state();

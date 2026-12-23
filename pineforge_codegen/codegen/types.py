@@ -128,6 +128,7 @@ from .tables import (
     ARRAY_JOURNAL_FULL_METHODS,
     journal_array_method,
     matrix_get_or_na,
+    matrix_removed_line,
     matrix_of,
     matrix_times_array,
 )
@@ -4002,7 +4003,13 @@ class TypeInferer:
         receiver_node = (_matrix_functional_receiver(method, node)
                          if functional else node.callee.object)
         receiver = self._checked_matrix_history_receiver(receiver, receiver_node)
-        receiver = graph_journal.receiver(self, receiver, "matrix", method, node)
+        target = graph_journal.receiver(self, receiver, "matrix", method, node)
+        if method in sigs.MATRIX_REMOVALS and getattr(self, "_discarded_expr", None) is not node:
+            spec = self._type_spec_from_expr(node)
+            if spec is not None:
+                note_list(self, node, self._type_spec_to_cpp(spec), None)
+            return matrix_removed_line(target, method, arguments, journaled=target != receiver)
+        receiver = target
         if method in ("add_row", "add_col") and len(arguments) == 2 and arguments[0] is None:
             # Only ``array_id`` is written (``m.add_row(array_id = a)``): the
             # call is the array-only form, which appends it.

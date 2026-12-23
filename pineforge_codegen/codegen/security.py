@@ -171,14 +171,15 @@ _SECURITY_CPP_SCOPES = re.compile(
 _SECURITY_HELPER_STMTS = (VarDecl, Assignment, IfStmt, TupleAssign, ExprStmt)
 # The bare expression statements a helper body admits: a block's value.
 _SECURITY_BLOCK_VALUES = (Identifier, NumberLiteral, StringLiteral, BoolLiteral, NaLiteral)
-# Collection methods whose value is the element they take out.
-_SECURITY_TAKING_METHODS = frozenset({"pop", "shift", "remove"})
+# Collection methods whose value is the element or line they take out.
+_SECURITY_ARRAY_TAKES = frozenset({"pop", "shift", "remove"})
+_SECURITY_TAKING_METHODS = _SECURITY_ARRAY_TAKES | frozenset(sigs.MATRIX_REMOVALS)
 # For each kind of collection the built-ins that give a value: they make one,
 # read one or take an element out. ``map.put`` gives back what its key held.
 _SECURITY_COLLECTION_VALUES = {
-    "array": (ARRAY_JOURNAL_READ_METHODS | ARRAY_NEW_CTORS | _SECURITY_TAKING_METHODS
+    "array": (ARRAY_JOURNAL_READ_METHODS | ARRAY_NEW_CTORS | _SECURITY_ARRAY_TAKES
               | {"new", "from"}),
-    "matrix": (MATRIX_METHODS.keys() - COLLECTION_MUTATING_METHODS) | {"new"},
+    "matrix": (MATRIX_METHODS.keys() - COLLECTION_MUTATING_METHODS) | {"new", *sigs.MATRIX_REMOVALS},
     "map": (MAP_METHODS.keys() - COLLECTION_MUTATING_METHODS) | {"new", "put", "remove"},
 }
 
@@ -7721,8 +7722,8 @@ class SecurityEmitter:
             runtime_stack_local = plan["binding_stack"] + (active_bindings,)
             self._security_names = runtime_stack_local
 
-            def activate_decl() -> None:
-                spec = (self._array_ids.bindings.get((id(stmt), stmt.name))
+            def activate_decl(stored=None) -> None:
+                spec = (stored or self._array_ids.bindings.get((id(stmt), stmt.name))
                         or self._callable_collection_bindings.get(id(stmt)))
                 if spec is None:
                     inferred = self._type_spec_from_expr(stmt.value)
@@ -7852,6 +7853,10 @@ class SecurityEmitter:
                         else self._security_requested_calls
                         and self._security_collection_call(stmt.value) is not None)
                 spec = self._callable_collection_bindings.get(id(stmt)) if made else None
+                if spec is not None and spec.kind == "array":
+                    # The declaration's own storage knows the width of a row
+                    # of whole numbers, even while inlining another function.
+                    spec = self._array_widths.widen(spec, self._array_widths.nodes.get(id(stmt), ()))
                 if (spec is not None
                         and self._widen_array_spec_for_name(stmt.name, spec) != spec):
                     # A read by name would take that array's wide integers.
@@ -7876,7 +7881,7 @@ class SecurityEmitter:
                     active_bindings[stmt.name] = local_name
                     self._security_local_cpp_types[local_name] = cpp_type
                     lines.append(f"{pad}{cpp_type} {local_name} = {expr_cpp};")
-                    activate_decl()
+                    activate_decl(spec)
                     return
 
                 # A local further out with this name is another variable: the
@@ -8186,9 +8191,10 @@ class SecurityEmitter:
                     values[id(operand)] = (
                         self._index_int_store(value) if double
                         else self._security_stored_value(operand, value, slot, runtime_stack_local))
-                write_cpp = self._build_security_expr(
-                    sec_id, stmt.expr, None, ta_results, resolving, security_mutable_names,
-                    runtime_stack_local, lines, argument_values=values)
+                with self._discard_result(stmt.expr):
+                    write_cpp = self._build_security_expr(
+                        sec_id, stmt.expr, None, ta_results, resolving, security_mutable_names,
+                        runtime_stack_local, lines, argument_values=values)
                 if spec.kind == "matrix" and stmt.expr.callee.member == "concat":
                     # The engine returns the joined matrix.
                     write_cpp = f"{active_bindings[made.name]} = {write_cpp}"

@@ -1583,14 +1583,17 @@ var m = matrix.new<float>(2, 2, 0.0)
     assert "#if __has_include(<Eigen/Dense>)" not in cpp
 
 
-def test_matrix_functional_remove_col_uses_wrapper_for_void_runtime_method():
+def test_matrix_functional_remove_col_returns_the_column():
     cpp = _generate("""
 //@version=6
 strategy("T")
 var m = matrix.new<float>(2, 2, 0.0)
 x = matrix.remove_col(m, 0)
 """)
-    assert "m.remove_col((int)(0)); return 0.0;" in cpp
+    # Pine v6 reference: matrix.remove_col(), like matrix.remove_row(),
+    # returns an array of the elements it removes.
+    assert "std::vector<double> x;" in cpp
+    assert cpp.index(".col(") < cpp.index(".remove_col(")
 
 
 def test_matrix_functional_add_row_supports_kwargs():

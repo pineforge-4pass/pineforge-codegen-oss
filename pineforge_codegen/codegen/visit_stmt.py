@@ -480,7 +480,8 @@ class StmtVisitor:
                         return
             if self._is_skip_expr(node.expr):
                 return
-            cpp = self._visit_expr(node.expr)
+            with self._discard_result(node.expr):
+                cpp = self._visit_expr(node.expr)
             if cpp.startswith("/* "):
                 return
             # Never emit a bare invalid C++ token (e.g. type names leaked as statements).
@@ -488,6 +489,16 @@ class StmtVisitor:
             if stripped == "color" or stripped.startswith("(int64_t)pine_color::"):
                 return
             lines.append(f"{pad}{cpp};")
+
+    @contextmanager
+    def _discard_result(self, expr):
+        """Only the outer call of a statement can leave out its result."""
+        previous = getattr(self, "_discarded_expr", None)
+        self._discarded_expr = expr
+        try:
+            yield
+        finally:
+            self._discarded_expr = previous
 
     def _nullable_collection_target_cpp_type(
         self,

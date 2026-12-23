@@ -719,6 +719,7 @@ MATRIX_FUNCTIONS["sort"] = _func("matrix.sort", FuncSig(params=[
 # The results of the methods without a record above. ``matrix_overloads`` has
 # those of the arithmetic, which take the second operand to tell.
 _INT, _FLOAT = TypeSpec.primitive("int"), TypeSpec.primitive("float")
+MATRIX_REMOVALS = {"remove_row": "row", "remove_col": "col"}
 COLLECTION_RESULTS: dict[str, dict[str, TypeSpec]] = {
     "array": {
         **dict.fromkeys(("get", "first", "last", "pop", "shift", "remove"), ELEMENT),
@@ -735,7 +736,7 @@ COLLECTION_RESULTS: dict[str, dict[str, TypeSpec]] = {
     "map": {},
     "matrix": {
         "get": ELEMENT,
-        **dict.fromkeys(("row", "col"), TypeSpec.array(ELEMENT)),
+        **dict.fromkeys((*MATRIX_REMOVALS.values(), *MATRIX_REMOVALS), TypeSpec.array(ELEMENT)),
         **dict.fromkeys(("copy", "submatrix", "transpose", "concat"), SAME),
         **dict.fromkeys(("inv", "pinv", "eigenvectors"), TypeSpec.matrix(_FLOAT)),
         "eigenvalues": TypeSpec.array(_FLOAT),
