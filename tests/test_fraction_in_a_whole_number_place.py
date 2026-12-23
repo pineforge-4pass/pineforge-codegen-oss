@@ -73,6 +73,12 @@ PLACES = {
         half = n / 2
         observed = twice(half)
     """, 5),
+    # Recorded: 7 / 2 + 1, the same through math.abs(), and 5 / 2 + 1
+    "a_quotient_given_to_a_parameter": ("""
+        add(int k) => k + 1
+        first = n + 2
+        observed = add(first / 2) + add(math.abs(first / 2)) + add(5 / 2)
+    """, 12.5),
     # 5 / 2, held by a variable and handed to another one
     "a_copy_of_half_a_field": ("""
         type Plan
