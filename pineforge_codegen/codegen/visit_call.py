@@ -3416,6 +3416,8 @@ class CallVisitor:
         # A missing drawing uses its default handle; a table uses numeric na.
         if cast_kind := na_reference_cast_kind(node):
             return self._na_value_for_type(self._type_spec_to_cpp(TypeSpec.udt(cast_kind)))
+        if na_reference_cast_kind(node, ("table",)):
+            return "na<double>()"  # A table has no handle: it is a number.
 
         # Type cast functions: int(x), float(x), bool(x), string(x)
         if func_name == "int" and namespace is None and node.args:

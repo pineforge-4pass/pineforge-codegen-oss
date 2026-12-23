@@ -2878,11 +2878,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     lines.append(
                         f"    {drawing_cpp} {cloned_safe} = {drawing_cpp}{{}};"
                     )
-                elif udt_spec is not None or member_udt_type is not None:
+                elif udt_spec is not None or member_udt_type not in (None, "table"):
                     # Drawing handle / UDT var clone must match the original's
                     # type (Line/Label/Box/<UDT>), not the coarse PineType
                     # default (double) — otherwise the clone can't hold the
                     # handle and drawing access on it reads a garbage / na id.
+                    # A table is a number, in the original too.
                     udt_t = (
                         udt_spec.name
                         if udt_spec is not None

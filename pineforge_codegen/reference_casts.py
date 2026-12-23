@@ -11,7 +11,7 @@ _REFERENCE_CAST_SIGNATURE = FuncSig(
 )
 
 
-def na_reference_cast_kind(node) -> str | None:
+def na_reference_cast_kind(node, kinds=_REFERENCE_CAST_KINDS) -> str | None:
     """Return the reference kind for a valid ``kind(na)`` / ``kind(x=na)``.
 
     Bind the same one-slot signature in analysis, default initialization and
@@ -19,7 +19,7 @@ def na_reference_cast_kind(node) -> str | None:
     """
     if (not isinstance(node, FuncCall)
             or not isinstance(node.callee, Identifier)
-            or node.callee.name not in _REFERENCE_CAST_KINDS):
+            or node.callee.name not in kinds):
         return None
     names = [param.name for param in _REFERENCE_CAST_SIGNATURE.params]
     if (len(node.args) > len(names)

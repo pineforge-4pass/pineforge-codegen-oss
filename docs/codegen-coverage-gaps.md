@@ -80,7 +80,6 @@ is missing `id1`, while `array.covariance(id1 = a)` is missing `id2`.
 | A record named `xloc`, `yloc` or `extend` in a drawing call | The coordinate and extension helpers select literal modes from the spelling. A TradingView example must establish which declarations are legal and the mode chosen from the record's field. |
 | A declared function named `barssince` | The checker and emitter refuse the bare call. The declaration of `ta.barssince` does not establish whether a script can declare and call its own `barssince`. A corpus example or capture of that call is needed. |
 | Visual calls used in an expression (`visit_call.py:2684,2694`) | Table calls need signatures and storable handles. Plot references need identity even without rendering. |
-| A table field in a user-defined record | When no table identity is observed, the backing record still omits the field. Reading it evaluates the receiver's effects and gives zero. |
 | Malformed color literal | The color literal helper returns zero when it cannot decode the digits. A TradingView compile result, and the value if accepted, are needed. |
 | One-argument `color.new(c)` in an imported v5 library (`visit_call.py:4829`) | The older overload needs a confirmed transparency rule. |
 | A `ta` function or `math.sum` without a call site of its own | The emitter can copy a call, for example for a length or a timeframe. The copy keeps no state: the fallback emits `na`, or zero for `math.sum`, with a comment. |

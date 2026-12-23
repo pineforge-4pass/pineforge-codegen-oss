@@ -60,6 +60,9 @@ KNOWN_CONSTANTS = {
         "visit_call.py", "_visit_float_arg", "node is None"),
     "default initializer of an unread helper-local gradient": (
         "visit_call.py", "_visit_color_call", "not effects"),
+    "table(na)": (
+        "visit_call.py", "_visit_func_call",
+        "na_reference_cast_kind(node, ('table',))"),
 }
 
 # Pine values the emitter cannot yet represent.

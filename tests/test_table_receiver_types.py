@@ -257,6 +257,15 @@ def test_an_array_named_like_a_namespace_draws_nothing():
                  "var board = Board.new(rows = 2)\nboard.grid := panel\n"
                  'board.grid.cell(0, 0, "x")\nobserved = board.rows\n', id="field"),
     pytest.param('other = panel\nother.cell(0, 0, "x")\nobserved = 2\n', id="alias"),
+    pytest.param('table other = table(na)\nother := panel\nother.cell(0, 0, "x")\n'
+                 "observed = 2\n", id="cast of na"),
+    # Each place of the call keeps a table of its own.
+    pytest.param("var panels = array.new<table>(2, table.new(position.top_left, 1, 1))\n"
+                 "show(array<table> held, int place) =>\n"
+                 "    var table kept = held.get(place)\n"
+                 '    kept.cell(0, 0, "x")\n'
+                 "show(panels, 0)\nshow(panels, 1)\nobserved = 2\n",
+                 id="variable of a function"),
 ])
 def test_a_table_is_known_by_its_type_not_by_its_declaration(use):
     panel = "var table panel = table.new(position.top_right, 1, 1)\n"
