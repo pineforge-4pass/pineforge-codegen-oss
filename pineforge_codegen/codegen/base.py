@@ -4489,20 +4489,25 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
 
         def register_past(node: Subscript, owner: str | None) -> None:
             """The past of ``node.object``, once for each copy of its function.
-            A call in it can give a float in one copy and a whole number in
+            A call in it can give another kind of value in one copy than in
             the first."""
             planned = history_cpp_type(node.object, owner)
+            kinds = ("int", "int64_t", "double", "bool", "std::string")
             for context in self._inline_history_contexts_for_owner(owner):
                 cpp_type = planned
-                if planned in ("int", "int64_t"):
+                if planned in kinds:
                     saved = self._current_instance_name, self._active_call_site_idx
                     self._current_instance_name = context
                     self._active_call_site_idx = owner_cs_for_context(owner, context)
                     try:
-                        if self._infer_type(node.object) == "double":
-                            cpp_type = "double"
+                        own = self._infer_type(node.object)
                     finally:
                         self._current_instance_name, self._active_call_site_idx = saved
+                    # A wide number has room for a narrow one. A value of no
+                    # known kind changes nothing.
+                    room = kinds[kinds.index(own):3] if own in kinds else kinds
+                    if planned not in room:
+                        cpp_type = own
                 register_one("hist_call", (id(node),), cpp_type, context)
 
         def plain_udf_info(call: FuncCall):

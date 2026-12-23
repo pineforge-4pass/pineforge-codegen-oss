@@ -418,3 +418,29 @@ a = {asked.format("of(bar_index + 1)")}
 b = {asked.format("of(0.25)")}
 seen = str.tostring(a) + " " + str.tostring(b)
 """) == ["2", "0"]
+
+
+TEXT = '"b" + str.tostring(bar_index)'
+
+
+# On the bar before the last one the close is 98, below the open, and the index is 2.
+@pytest.mark.parametrize("answer, read, first, second, shown", [
+    pytest.param("x", "inner(x)[1]", "close < open", "close / 4", ["true", "24.5"],
+                 id="bool-and-decimal"),
+    pytest.param("x", "inner(x)[1]", "close < open", "bar_index", ["true", "2"],
+                 id="bool-and-whole-number"),
+    pytest.param("x", "inner(x)[1]", "bar_index", TEXT, ["2", "b2"], id="whole-number-and-text"),
+    pytest.param("x", "inner(x)[1]", TEXT, "close / 4", ["b2", "24.5"], id="text-and-decimal"),
+    pytest.param("x > 3 ? x : na", "inner(x)[1]", "bar_index", "close / 4", ["NaN", "24.5"],
+                 id="nothing-and-decimal"),
+    pytest.param("x", "inner(x)[1] == inner(x)", "color.red", "close / 4", ["true", "true"],
+                 id="color-and-decimal"),
+])
+def test_the_past_of_an_answer_is_of_the_kind_that_its_own_copy_gives(
+        answer, read, first, second, shown):
+    assert _run(f"""inner(x) => {answer}
+of(x) => str.tostring({read})
+a = of({first})
+b = of({second})
+seen = a + " " + b
+""") == shown
