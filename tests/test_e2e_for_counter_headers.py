@@ -57,10 +57,6 @@ DIVISION_TAPE_TWINS = {
     "fractional_array_index": ("for i = n / 2 to", "for i = n * 0.5 to"),
     "counter_string": ("for i = n / 2 to", "for i = n * 0.5 to"),
 }
-# Shared parameter inference still truncates this float counter. Run it as
-# a documented discrepancy, retaining TradingView's measured 5 in the quantities file.
-HELPER_VALUE_GAP = "float_counter_helper_value"
-MATCHING_MEASURED = tuple(name for name in MEASURED if name != HELPER_VALUE_GAP)
 # These measured rows distinguish accumulated rounding near 0.3 from an
 # end shortfall at a larger scale. Both use TradingView's recorded quantities.
 END_DIFFERENCE_PROBES = (
@@ -322,7 +318,7 @@ def test_fractional_counter_tape_translates_with_a_double_counter(name):
 
 
 @pytest.mark.parametrize("name", tuple(
-    name for name in MATCHING_MEASURED
+    name for name in MEASURED
     if name not in END_DIFFERENCE_PROBES
 ))
 def test_tradingview_entry_quantities(runs, name):
@@ -338,17 +334,10 @@ def test_tradingview_end_differences(runs, name):
     )
 
 
-@pytest.mark.parametrize("name", MATCHING_MEASURED)
+@pytest.mark.parametrize("name", MEASURED)
 def test_counter_spelling_does_not_change_values(runs, name):
     _assert_quantities(ok(runs, f"{name}_renamed"), "default",
                        TV["entry_quantities"][name], probe=name)
-
-
-@pytest.mark.parametrize("suffix", ["", "_renamed"])
-def test_documented_untyped_helper_fraction_gap(runs, suffix):
-    # This asserts the remaining discrepancy, not TradingView parity.
-    assert TV["entry_quantities"][HELPER_VALUE_GAP] == 5
-    _assert_quantities(ok(runs, f"{HELPER_VALUE_GAP}{suffix}"), "default", 2)
 
 
 @pytest.mark.parametrize("name", FLOAT_CONTINUATION_PROBES)

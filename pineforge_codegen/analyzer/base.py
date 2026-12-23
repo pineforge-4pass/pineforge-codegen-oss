@@ -7805,8 +7805,18 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         self._symbols.enter_scope("for")
         loc = node.loc or SourceLocation(file=self._filename, line=1, col=1, end_col=1)
 
-        # Preserve legacy symbol storage for collection and callable inference.
-        # The dedicated counter family must not widen those shared paths.
+        sources = getattr(self, "_loop_type_sources", None)
+        if sources is None:
+            sources = self._loop_type_sources = LoopTypeSources(self._ast)
+        start_type = pine_type_query(sources, self._identifier_decl_bindings)(node.start)
+
+        def set_type(counter_type: PineType) -> None:
+            """Give the counter the type of its start, as TradingView does: one
+            that starts at half an int is an int, too, and holds the half."""
+            if start_type == TypeSpec.primitive("int"):
+                counter_type = PineType.INT
+            sym.pine_type, sym.type_spec = counter_type, TypeSpec.primitive(counter_type.value)
+
         sym = Symbol(
             name=node.var,
             pine_type=PineType.INT,
@@ -7824,6 +7834,9 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         setattr(sym, "_pf_decl_node_id", id(node))
         setattr(sym, "_pf_decl_binding_name", node.var)
         setattr(sym, "_pf_decl_node", node)
+        # The end and the step can read the counter before its loop is known.
+        set_type(sources.bound_loops[id(node.start)].counter_type or (
+            PineType.FLOAT if start_type == TypeSpec.primitive("float") else PineType.INT))
 
         old_global = self._global_scope
         self._global_scope = False
@@ -7832,9 +7845,6 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             self._visit(node.end)
             if node.step:
                 self._visit(node.step)
-            sources = getattr(self, "_loop_type_sources", None)
-            if sources is None:
-                sources = self._loop_type_sources = LoopTypeSources(self._ast)
             # Both header slots now have their source-scope bindings recorded.
             notes = node.annotations or {}
             self._for_counter_types[id(node.start)] = for_counter_type(
@@ -7845,6 +7855,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                     "for_step_location", (node.step.loc if node.step else None) or loc,
                 ),
             )
+            set_type(self._for_counter_types[id(node.start)])
             body_type = PineType.VOID
             for stmt in node.body:
                 body_type = self._visit(stmt)

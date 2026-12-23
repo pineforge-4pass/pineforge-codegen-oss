@@ -249,12 +249,12 @@ while `0.0 to 2999.9999999999 by 1000.0` counts three. These rows reject
 end comparisons that lose the accumulated last iteration or round the end
 up before comparing it. Additional recorded counts exercise the measured
 end difference in both directions and at the measured counter magnitudes.
-Known gaps: a float counter passed to an untyped helper truncates here while
-TradingView passes the fractional value (`twice(x)` accumulates 2 here versus 5
-on TradingView).
-`array.from(x)` can also truncate a float counter through inferred `array<int>`
-storage. An untyped parameter can leave the start unknown; a positively float
-step then selects a float counter without changing shared parameter inference.
+The counter has the type of its start wherever it is handed on: to a function
+without types, `twice(x)`, which gives 5 as on TradingView, into an `array.from(x)`,
+and in the header itself (`tests/test_float_counter_handed_on.py`). One that starts
+at half an int is an int that holds the half.
+Known gap: an untyped parameter can leave the start unknown; a positively float
+step then selects a float counter without changing the parameter's own type.
 For `f(x)` containing `for v = x to 1.0 by 0.25`, TradingView refuses `f(0)`
 with CE10106 and accepts `f(0.0)`. PineForge accepts and runs both with a float
 counter because this inference cannot distinguish their call-argument types;
