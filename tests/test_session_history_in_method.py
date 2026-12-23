@@ -425,11 +425,45 @@ def test_scripts_without_emitted_method_session_history_keep_exact_cpp(body, tmp
         assert now["cpp"].count("_sec0_expr_hist_0.push(") == 1
     else:
         projected = without_udt_namespace(actual, body)
-        # expectation corrected in the row with the plain function: ``int y`` ->
-        # ``bool y``, because a function that gives a session flag gives a bool.
-        expected = before["cpp"].replace("    int y = 0;\n", "    bool y = false;\n")
+        expected = _todays_flag_function(before["cpp"]) if "opened()" in body else before["cpp"]
         assert without_nonfinite_float_forms(projected) == expected
     compile_cpp(now["cpp"], label="unchanged method emission")
+
+
+def _todays_flag_function(cpp: str) -> str:
+    """The reference's C++ of the script with ``opened``, as it is written today.
+
+    expectation corrected: ``int`` -> ``bool``, because a function that gives a
+    session flag gives a bool; and a push in the call -> one at the head of the
+    bar, because a bar that skips the call has its place in the past, too."""
+    def once(old: str, new: str) -> None:
+        nonlocal cpp
+        assert cpp.count(old) == 1, f"NOT COMPARED: {cpp.count(old)} earlier fragments: {old}"
+        cpp = cpp.replace(old, new)
+
+    as_int = ("[&](){ auto _pf_v = (%s); if constexpr (std::is_floating_point_v<decltype(_pf_v)>) "
+              "return (_pf_v >= -2147483648.0 && _pf_v < 2147483648.0) ? (int)_pf_v : na<int>(); "
+              "else return is_na(_pf_v) ? na<int>() : (int)_pf_v; }()")
+    as_bool = ("[&](){ auto _pf_bool_v = (%s); using _pf_bool_t = std::decay_t<decltype(_pf_bool_v)>; "
+               "if constexpr (std::is_same_v<_pf_bool_t, bool>) { return _pf_bool_v; } "
+               "else if constexpr (std::is_floating_point_v<_pf_bool_t> || std::is_integral_v<_pf_bool_t>) "
+               "{ return is_na(_pf_bool_v) ? false : (_pf_bool_v != 0); } "
+               "else { return static_cast<bool>(_pf_bool_v); } }()")
+    once("    int y = 0;\n", "    bool y = false;\n")
+    once("this->y = 0;\n", "this->y = false;\n")
+    once("&& " + as_bool % "opened_cs0()", "&& opened_cs0()")
+    pushes = ""
+    for call, site in (("_session_call_1", "opened_cs0"), ("_session_call_2", "opened_cs1")):
+        once(f"    int {site}() {{\n", f"    bool {site}() {{\n")
+        once(f"        if (history_advances_new_bar()) {call}.push(session_isfirstbar_);\n"
+             f"        else {call}.update(session_isfirstbar_);\n",
+             f"        {call}.update(session_isfirstbar_);\n")
+        once(as_int % f"{call}[1]", as_bool % f"{call}[1]")
+        pushes += f"        if (history_advances_new_bar()) {call}.push({call}.current());\n"
+    first_bar = ("        if (history_advances_new_bar() && bar_index_ == 0) _session_call_2.clear();\n",
+                 "        counter = ")
+    once("".join(first_bar), pushes.join(first_bar))
+    return cpp
 
 
 def _without_security_evaluators(cpp: str) -> str:
