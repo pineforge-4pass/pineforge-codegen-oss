@@ -17,7 +17,7 @@ you delete or weaken the special case, the test will tell you.
    one-arg form defaults to `syminfo_.timezone` (engine
    `SymInfo::timezone`, "UTC" by default). No inline
    `setenv("TZ")+localtime_r` lambda is emitted: per-call tzset churn
-   caused a macOS notifyd IPC storm (KI-35).
+   caused a macOS notifyd IPC storm.
    Chart display TZ is a separate engine slot (`chart_timezone_`,
    `strategy_set_chart_timezone`) intentionally NOT consulted by these
    builtins; harnesses validating metrics against TV exports for

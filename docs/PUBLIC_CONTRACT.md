@@ -70,7 +70,7 @@ The order-shapes receipt's `host_reads` therefore includes the setter only for
 non-readers. Older generated libraries can lack the export; its absence does
 not establish that the script is a non-reader.
 
-## Value lowering (unreleased)
+## Value lowering
 
 Translation also preserves these value contracts:
 
