@@ -352,6 +352,8 @@ plot(x)
     assert _hours(src, "security_containing_udf_offset_beside_a_global") == [7, 7, 7, 7, 7]
 
 
+# expectation corrected: get_input_int(...) -> (int)(get_input_int(...)), because
+# the request now uses the caller's input directly, with the usual history index cast.
 def test_containing_udf_parameter_resolves_unique_input_callsite():
     src = """//@version=6
 strategy("containing helper input offset")
@@ -363,7 +365,8 @@ plot(x)
 """
     cpp = transpile(src)
     body = _eval_body(cpp)
-    assert 'int _hidx = get_input_int("Offset", 2);' in body
+    assert 'int _hidx = (int)(get_input_int("Offset", 2));' in body
+    assert body.count('get_input_int("Offset", 2)') == 1
     assert "_sec0__ta_ema_1_hist[_hidx - 1]" in body
     assert "_sec0__ta_ema_1_hist.push(_secval_0);" in body
     compile_cpp(cpp, label="security_containing_udf_input_history_offset")
@@ -385,6 +388,8 @@ plot(x + y)
     compile_cpp(cpp, label="security_uniform_udf_input_history_offset")
 
 
+# expectation corrected: get_input_int(...) -> (int)(get_input_int(...)), because
+# a named argument now gives the request the same input as a positional one.
 def test_containing_udf_parameter_resolves_keyword_input_callsite():
     src = """//@version=6
 strategy("keyword containing helper input offset")
@@ -395,7 +400,9 @@ x = requested(idx=k)
 plot(x)
 """
     cpp = transpile(src)
-    assert 'int _hidx = get_input_int("Offset", 2);' in _eval_body(cpp)
+    body = _eval_body(cpp)
+    assert 'int _hidx = (int)(get_input_int("Offset", 2));' in body
+    assert body.count('get_input_int("Offset", 2)') == 1
     compile_cpp(cpp, label="security_keyword_udf_input_history_offset")
 
 
@@ -616,14 +623,65 @@ plot(x)
 
 
 def test_negative_literal_ta_offset_is_rejected_loudly():
-    # D: fail closed before ``idx_lit - 1`` emits an undeclared negative read.
+    # The TA history diagnostic names the read that would look ahead.
     src = """//@version=6
 strategy("negative TA offset")
 x = request.security(syminfo.tickerid, "60", ta.ema(close, 5)[-1])
 plot(x)
 """
-    with pytest.raises(CompileError, match="must be non-negative"):
+    with pytest.raises(CompileError, match=r"request\.security\(\) TA history index must be non-negative"):
         transpile(src)
+
+
+@pytest.mark.parametrize("declaration, read", [
+    ("lag = -1", "close[lag]"),
+    ("total = high + low", "total[true ? -1 : 1]"),
+    ("past() =>\n    total = high + low\n    total[-1]", "past()"),
+    ("past(float value, int lag) => value[lag]", "past(close * 2.0, -1)"),
+], ids=["bar-field", "variable", "local", "parameter"])
+def test_known_negative_requested_offset_is_rejected(declaration, read):
+    # Each read asks for the next bar, even when a name stands for the offset.
+    src = f"""//@version=6
+strategy("Requested history")
+{declaration}
+x = request.security(syminfo.tickerid, "60", {read})
+plot(x)
+"""
+    with pytest.raises(
+        CompileError, match=r"request\.security\(\) bar-field history index must be non-negative",
+    ):
+        transpile(src)
+
+
+@pytest.mark.parametrize("choose_first", ["false", "true"])
+def test_requested_offset_checks_only_the_selected_arm(choose_first):
+    src = f"""//@version=6
+strategy("Choosing an offset")
+requested(int lag) => request.security(syminfo.tickerid, "60", ta.ema(close, 5)[lag])
+x = requested({choose_first} ? 1 : -1)
+plot(x)
+"""
+    # One bar back reads the last completed value; the other arm looks ahead.
+    if choose_first == "true":
+        assert "_sec0__ta_ema_1_hist[0]" in _eval_body(transpile(src))
+    else:
+        with pytest.raises(
+            CompileError, match=r"request\.security\(\) TA history index must be non-negative",
+        ):
+            transpile(src)
+
+
+def test_requested_offset_chosen_on_the_bar_keeps_the_range_check():
+    src = """//@version=6
+strategy("Offset chosen on the bar")
+x = request.security(syminfo.tickerid, "60", close[barstate.isrealtime ? -1 : 1])
+plot(x)
+"""
+    body = _eval_body(transpile(src))
+    # Only a live read chooses -1. Check the chosen value before indexing the past.
+    choice = body.index("stream_is_realtime()")
+    guard = body.index('pine_runtime_error(std::string("History reference at line 3:', choice)
+    assert guard < body.index("_sec0_hist_close[_hidx - 1]")
 
 
 def _hour_ends(source):

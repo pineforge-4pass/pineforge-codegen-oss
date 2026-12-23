@@ -90,7 +90,7 @@ from ..external_requests import (
 )
 from ..external_requests import _nodes as walk_request_nodes
 from ..binding_memo import BindingMemo
-from ..limits import iter_ast_nodes, syntax_children
+from ..limits import iter_ast_nodes, limit_error, syntax_children
 from ..loop_types import FLOAT_REASSIGNMENT, counted_loop
 from ..operator_chains import is_long_chain
 from ..parser import short_circuits
@@ -3869,16 +3869,28 @@ class SecurityEmitter:
             )
         return None
 
-    def _security_index_bounds(self, index, bindings) -> tuple[int | None, int | None]:
+    def _security_index_bounds(self, read: Subscript, bindings) -> tuple[int | None, int | None]:
         """The fixed offset, if any, and how far back to keep values.
 
         An offset chosen on the bar can still have a known upper bound.
         Leave an unbounded read to the usual limit for its series.
         """
+        index = read.index
         if self._security_index_reads_helper_local(index, bindings):
             return None, None
         offset = self._resolve_security_index_literal(index, bindings)
         if offset is not None:
+            if offset < 0:
+                # A different way of evaluating the request cannot make a
+                # future bar available. Check the chosen offset, not either
+                # arm used only to size the history below.
+                source, _ = self._security_index_expression(read.object, bindings)
+                message = (
+                    "request.security() TA history index must be non-negative"
+                    if self._get_ta_site(source) is not None else
+                    "request.security() bar-field history index must be non-negative"
+                )
+                raise limit_error(message, read.loc or index.loc, Phase.CODEGEN)
             return offset, offset
         value, stack = self._security_index_expression(index, bindings)
         if not isinstance(value, Ternary):
@@ -5180,6 +5192,9 @@ class SecurityEmitter:
         keeps that past already: the past of a field of the bar, of a variable
         or of the caller's local, or a sampled argument of its own
         (``_security_derived_argument_history``)."""
+        # A local series needs no argument store, but its offset must still
+        # be valid in the scope where the helper reads it.
+        offset, depth = self._security_index_bounds(read, bindings)
         owner = (self._security_parameter_call(read, bindings)
                  if self._security_arg_history_discovering else None)
         if owner is None:
@@ -5198,11 +5213,8 @@ class SecurityEmitter:
                 return self._security_series_binding_target(bound) is not None
             return self._security_direct_history(bound) is not None
 
-        offset, depth = self._security_index_bounds(read.index, bindings)
-        if (offset is not None and (offset < 0 or offset == 0 and has_series())
-                or not skippable and has_series()):
-            # [0] alone needs no persistent history; literal negatives stay
-            # with the existing composer's diagnostics.
+        if (offset == 0 or not skippable) and has_series():
+            # [0] alone needs no persistent history.
             return False
         # The older argument store can only address fixed offsets. A varying
         # one needs the call's ring even when every bar runs the call.
@@ -6091,7 +6103,7 @@ class SecurityEmitter:
                             # call computes its sites where it opens
                             # (``_security_open_call_ta``). Keep the field
                             # composition available for reads outside it.
-                        offset, depth = self._security_index_bounds(n.index, bindings)
+                        offset, depth = self._security_index_bounds(n, bindings)
                         if offset is None:
                             # The offset runs in this helper, not its caller.
                             walk(n.index, bindings)
@@ -6116,7 +6128,7 @@ class SecurityEmitter:
                         walk(n.index, bindings)
                     return
                 field = self._security_bar_history_field(n.object)
-                idx, depth = self._security_index_bounds(n.index, bindings)
+                idx, depth = self._security_index_bounds(n, bindings)
                 self._ask_bars(depth, (self._security_arg_history_sec, field or n.object.name),
                                limit=history_limit(field))
                 if field is not None:
@@ -6632,7 +6644,7 @@ class SecurityEmitter:
                 resolved = resolve_ta_site(n.object, bindings)
                 if resolved is not None:
                     site, site_stack = resolved
-                    idx_lit, depth = self._security_index_bounds(n.index, bindings)
+                    idx_lit, depth = self._security_index_bounds(n, bindings)
                     if idx_lit is None or idx_lit >= 1:
                         site_idx = self._ta_index_by_site_id.get(id(site))
                         if site_idx is not None:
@@ -7042,7 +7054,7 @@ class SecurityEmitter:
             # The same subscript on the chart can have a different binding.
             # Keep the request's bound on its own series.
             size_key = id(node)
-            offset, depth = self._security_index_bounds(node.index, ())
+            offset, depth = self._security_index_bounds(node, ())
             if offset is None and depth is not None:
                 size_key = (sec_id, "expression", id(node))
                 self._ask_bars(depth, size_key)
