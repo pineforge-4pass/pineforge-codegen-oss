@@ -73,7 +73,9 @@ def _source(body):
         observed = measure(n / 2)
     """, id="declared_parameter"),
     pytest.param("""
-        method measure(float price, int seed) => seed
+        method measure(float price, int seed) =>
+            unused = price
+            seed
         observed = close.measure(n / 2)
     """, id="declared_parameter_of_a_method"),
     pytest.param("""
