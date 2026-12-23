@@ -385,6 +385,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         self._callable_bound_return_specs_by_node: dict[int, TypeSpec] = {}
         self._callable_edge_specs: dict = {}
         self._callable_return_specs_by_profile: dict = {}
+        self._callable_member_specs_by_profile: dict = {}
         self._func_callsite_param_specs: dict = {}
         self._func_callsite_return_specs: dict = {}
         self._func_param_type_specs: dict[str, list] = {}
@@ -6566,10 +6567,39 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             return self._called_tuple_shape(value)
         return self._tuple_shapes.get(id(value))
 
-    def _called_tuple_shape(self, call: FuncCall) -> TupleShape | None:
-        """The members of what a call gives, if it gives several values."""
+    def _called_tuple_shape(self, call: FuncCall, profile=None) -> TupleShape | None:
+        """The members of what a call gives, if it gives several values.
+
+        The arguments can make a member a text or a collection, which the
+        function itself does not know: those that ``profile`` names, else
+        those of the call's last visit.
+        """
         if isinstance(call.callee, Identifier):
-            return self._tuple_shapes.get(call.callee.name)
+            name = call.callee.name
+            shape = self._tuple_shapes.get(name)
+            if profile is None:
+                profile = name, self._callable_bound_param_specs_by_node.get(id(call))
+            if shape is None or profile[1] is None:
+                return shape
+            given = self._callable_member_specs_by_profile.get(profile)
+            if given is None:
+                # Whoever asks from inside this reading has no answer yet.
+                self._callable_member_specs_by_profile[profile] = ()
+                definition = self._func_defs[name]
+                given = self._callable_member_specs_by_profile[profile] = tuple(
+                    spec if spec is not None and (
+                        spec.kind in ("array", "map", "matrix") or spec.name == "string"
+                    ) else None
+                    for spec in self._callable_value_return_spec(
+                        definition, dict(zip(definition.params, profile[1])), members=True))
+            if len(given) != shape.size:
+                return shape
+            return shape._replace(
+                types=tuple(
+                    PineType.STRING if spec is not None and spec.name == "string" else kind
+                    for kind, spec in zip(shape.types, given)),
+                specs=tuple(
+                    spec or own for own, spec in zip(shape.specs or given, given)))
         for method_key, _definition in self._bound_method_defs.get(id(call), ()):
             return self._tuple_shapes.get(method_key)
         return self._tuple_shapes.get(id(call))

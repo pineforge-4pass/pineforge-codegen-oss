@@ -8311,8 +8311,11 @@ class TypeInferer:
                         and (cpp_type != "int64_t"
                              or annotated_type not in ("int", "double"))):
                     cpp_type = annotated_type
+        # A tuple holds the value itself, as the result of a function does:
+        # a reference would outlive a list that is made for the call.
         return self._index_int_type(
-            self._widen_int_slot(cpp_type, expr, owner_info), self._index_int_place(expr))
+            self._widen_int_slot(cpp_type.removesuffix("&"), expr, owner_info),
+            self._index_int_place(expr))
 
     def _infer_tuple_types(self, func_node: FuncDef, count: int) -> list[str]:
         """Infer the C++ type of each element returned by a tuple-returning function.

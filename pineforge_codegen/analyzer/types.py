@@ -825,12 +825,13 @@ class TypeHelper:
             self._current_top_level_stmt = previous_owner
             self._symbols.current_scope = previous_scope
 
-    def _callable_value_return_spec(self, func_def, parameter_specs):
+    def _callable_value_return_spec(self, func_def, parameter_specs, *, members=False):
         """Read a callable's value with its lexical locals and concrete inputs.
 
         This query never revisits the analyzer or allocates stateful call sites.
         Each branch gets its own environment, so an expired local cannot borrow
         the type of a same-named global or another branch's declaration.
+        ``members`` asks for the types in the tuple that the body ends in.
         """
         previous_owner = self._current_top_level_stmt
         previous_scope = self._symbols.current_scope
@@ -839,9 +840,14 @@ class TypeHelper:
         )
         self._current_top_level_stmt = func_def
         try:
-            return OperatorTypeQuery(self, dict(parameter_specs)).body_value_spec(
-                func_def.body
-            )
+            query = OperatorTypeQuery(self, dict(parameter_specs))
+            result = query.body_value_spec(func_def.body)
+            if members:
+                last = func_def.body[-1]
+                last = last.expr if isinstance(last, ExprStmt) else last
+                result = (tuple(map(query._value_spec, last.elements))
+                          if isinstance(last, TupleLiteral) else query._member_specs(last))
+            return result
         finally:
             self._current_top_level_stmt = previous_owner
             self._symbols.current_scope = previous_scope
@@ -1177,10 +1183,23 @@ class OperatorTypeQuery(TypeHelper):
     def _member_specs(self, value):
         """The types of the values that a tuple's names are given."""
         shape = (
-            self._analyzer._called_tuple_shape(value)
+            self._analyzer._called_tuple_shape(value, self._call_profile(value))
             if isinstance(value, FuncCall) else None
         )
         return shape.specs if shape is not None else ()
+
+    def _call_profile(self, call):
+        """A function of the script and the types that a call hands to it."""
+        if (not isinstance(call.callee, Identifier)
+                or call.callee.name not in self._analyzer._func_defs):
+            return None
+        name = call.callee.name
+        args = self._analyzer._bind_callable_args(
+            call, list(self._analyzer._func_defs[name].params)
+        )
+        return name, tuple(
+            self._value_spec(arg) if arg is not None else None for arg in args
+        )
 
     def _choice_spec(self, bodies):
         result = None
@@ -1321,20 +1340,9 @@ class OperatorTypeQuery(TypeHelper):
     def _type_spec_from_expr_uncached(self, value, **kwargs):
         if isinstance(value, Identifier):
             return self._operand_type(value)
-        if (isinstance(value, FuncCall)
-                and isinstance(value.callee, Identifier)
-                and value.callee.name in self._analyzer._func_defs):
-            name = value.callee.name
-            definition = self._analyzer._func_defs[name]
-            args = self._analyzer._bind_callable_args(
-                value, list(definition.params)
-            )
-            profile = tuple(
-                self._value_spec(arg) if arg is not None else None
-                for arg in args
-            )
+        if isinstance(value, FuncCall):
             exact = self._analyzer._callable_return_specs_by_profile.get(
-                (name, profile)
+                self._call_profile(value)
             )
             if exact is not None:
                 return exact
