@@ -160,7 +160,9 @@ def test_arrays_of_a_tuple_stop_the_run_with_a_warning():
      [open, close], ignore_invalid_timeframe = true)
 v = array.size(a) + array.size(b)
 """ + TAPE)
-    assert [d.code for d in result["diagnostics"]].count("PF-W1088") == 1
+    warning, = (d for d in result["diagnostics"] if d.code == "PF-W1557")
+    assert warning.args == {
+        "name": "request.security_lower_tf", "parameter": "ignore_invalid_timeframe"}
     assert "must be finer than script timeframe" in run_emitted_tu(
         result["cpp"], DRIVER, opt="-O0", label="tuple of arrays of a larger timeframe")
 

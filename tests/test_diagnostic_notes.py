@@ -115,6 +115,27 @@ CATALOG_ENTRY_ADDITIONS = {
             "Calling it would cause an error."
         ),
     },
+    # The call is right on TradingView, and only this use of the argument has no effect here.
+    "PF-W1557": {
+        "severity": "warning",
+        "area": "support",
+        "message": "{name} does not act on this ''{parameter}'' in PineForge.",
+        "hint": (
+            "Give the argument a value that is known before the first bar. With "
+            "ignore_invalid_timeframe, also request each array by itself: a tuple of arrays "
+            "cannot be na."
+        ),
+        "explanation": (
+            "PineForge takes the call, but the run cannot follow this argument. Without "
+            "ignore_invalid_timeframe a timeframe that is too large stops the run. Without "
+            "currency the request has no data: its value is na where it is only drawn, and the "
+            "run stops where a trade reads it."
+        ),
+        "args": {"name": {"kind": "identifier"}, "parameter": {"kind": "identifier"}},
+        "user_message": (
+            "PineForge takes this call to {name}, but does not act on its ''{parameter}''."
+        ),
+    },
     # Pine v6 type casting and TradingView CE10173 for a typed variable.
     "PF-E2107": {
         "severity": "error",

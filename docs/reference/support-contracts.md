@@ -380,7 +380,7 @@ its other arguments. With `ignore_invalid_timeframe = true` the array of a
 `request.security_lower_tf` is `na`, and the run goes on, where its timeframe is
 larger than the chart's or, in another request's expression, than that
 request's. Of two timeframes the one with the larger unit is the larger, and with
-one unit the one with the larger count. The warning PF-W1088 names an argument
+one unit the one with the larger count. The warning PF-W1557 names an argument
 that a run does not act on: this one where the request gives several arrays, or
 where only the run knows its value. Too large a timeframe stops the run then, as
 without the argument. With
@@ -622,7 +622,7 @@ run has no rate for a bar, the bar has no price: the run stops where a value
 that can reach a trade is read, also on a later bar, whose value can rest on the
 one without a price, and a value that is only drawn is `na`. A request of the
 chart's own symbol in such a currency has no data where its expression cannot
-run on bars opened during the run, and PF-W1088 names its `currency`
+run on bars opened during the run, and PF-W1557 names its `currency`
 (`tests/test_request_currency.py`).
 
 The taxonomy:

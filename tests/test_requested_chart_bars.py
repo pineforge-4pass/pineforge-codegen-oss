@@ -112,7 +112,7 @@ def test_the_run_compares_the_timeframe_that_the_request_registers(frame):
 def test_no_request_says_that_its_number_has_no_effect(lines):
     # Where the number doesn't hold for the script, it holds for the request's own bars.
     diagnostics = transpile_full(_script(lines))["diagnostics"]
-    assert not any(d.code == "PF-W1088" for d in diagnostics)
+    assert not any(d.code == "PF-W1557" for d in diagnostics)
 
 
 _DRIVER = r"""

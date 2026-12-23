@@ -190,6 +190,7 @@ def test_an_expression_that_needs_the_chart_leaves_the_request_without_data():
         'other = request.security(syminfo.tickerid, "D", close)\n'
         'price = request.security(syminfo.tickerid, "60", nz(count() + other), '
         'currency = close > open ? "EUR" : "USD")') + _ORDER + "\n")
-    assert [d.code for d in result["diagnostics"]].count("PF-W1088") == 1
+    warning, = (d for d in result["diagnostics"] if d.code == "PF-W1557")
+    assert warning.args == {"name": "request.security", "parameter": "currency"}
     assert '_PF_OTHER_SYMBOL_STOP("request.security",' in result["cpp"]
     assert "_runtime_request_" not in result["cpp"]

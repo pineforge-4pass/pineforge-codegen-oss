@@ -324,13 +324,7 @@ SECURITY_MAX_POSITIONAL: int = len(SECURITY_PARAM_ORDER)
 def unused_request_argument(name: str, parameter: str) -> tuple[str, str]:
     """The warning for an argument of ``request.<name>`` that the run does not
     act on: said, not dropped without a word."""
-    record = (sigs.SECURITY_LOWER_TF if name == "security_lower_tf"
-              else sigs.REQUEST_VALUE_FUNCTIONS[name])
-    return render_diagnostic("PF-W1088", {
-        "name": f"request.{name}",
-        "message": f"does not act on this '{parameter}' in PineForge",
-        "spelled": f"request.{name}({', '.join(record.param_names)})",
-    })
+    return render_diagnostic("PF-W1557", {"name": f"request.{name}", "parameter": parameter})
 
 
 # The namespaces whose calls bind to their records in ``signatures`` before
