@@ -6136,7 +6136,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             phase=Phase.ANALYZER,
             location=loc,
             message=import_refusal(node),
-            hint=import_refusal_hint(),
+            hint=import_refusal_hint(node),
         )
         raise CompileError([diag])
 

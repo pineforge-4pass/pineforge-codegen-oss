@@ -471,18 +471,25 @@ def import_spelling(node: ImportStmt) -> str:
     return f"{node.path} as {node.alias}" if node.alias else node.path
 
 
-def import_refusal(node: ImportStmt) -> str:
-    """The refusal of an import PineForge did not inline, with the reason the
-    library inliner recorded when library sources were configured but none
-    applies to the script (``pine_libraries``)."""
-    message = f"Import is not supported: '{import_spelling(node)}'"
+def _import_diagnostic(node: ImportStmt) -> tuple[str, str | None]:
+    """A reason from the library resolver takes precedence over publisher advice."""
+    path = import_spelling(node)
     reason = (node.annotations or {}).get("unresolved_reason")
-    return f"{message}: {reason}" if reason else message
+    if reason:
+        return render_diagnostic("PF-E2041", {"import_path": path, "reason": reason})
+    if node.user == "TradingView":
+        return render_diagnostic("PF-E2108", {
+            "library_name": node.name, "import_path": path, "prefix": node.alias or node.name,
+        })
+    return render_diagnostic("PF-E2040", {"import_path": path})
 
 
-def import_refusal_hint() -> str:
-    return ("Libraries are supported only when the library source is supplied: "
-            "remove the import, or paste the library code into the script.")
+def import_refusal(node: ImportStmt) -> str:
+    return _import_diagnostic(node)[0]
+
+
+def import_refusal_hint(node: ImportStmt) -> str | None:
+    return _import_diagnostic(node)[1]
 
 
 def import_is_builtin_namespace_no_op(program: Program, node: ImportStmt) -> bool:
@@ -1415,7 +1422,7 @@ class SupportChecker:
 
     def _visit_ImportStmt(self, node: ImportStmt) -> None:
         if not import_is_builtin_namespace_no_op(self._ast, node):
-            self._err(node, import_refusal(node), hint=import_refusal_hint())
+            self._err(node, import_refusal(node), hint=import_refusal_hint(node))
 
     def _visit_VarDecl(self, node: VarDecl) -> None:
         self._check_tuple_literal_value(node.value)

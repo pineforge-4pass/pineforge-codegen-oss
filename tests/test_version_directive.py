@@ -67,13 +67,26 @@ LEXER_REFUSES = {"u17-formfeed-before-slashes": r"Unexpected character: '\\x0c'"
 
 
 # TradingView's Pine Script User Manual, "To Pine Script version 6",
-# Introduction: the editor converts v5 directly and earlier versions in steps.
+# Introduction: the editor converts v5 directly and v3 and v4 in steps.
 _MENU = (
     "Open the script in TradingView's Pine Editor. "
     'In the "Manage script" menu (three dots), '
 )
 _DIRECT = _MENU + 'choose "Convert code to v6".'
 _STEPS = _MENU + 'convert to v5 one version at a time, then choose "Convert code to v6".'
+# TradingView's migration guide overview says automatic conversion starts at v3:
+# https://www.tradingview.com/pine-script-docs/migration-guides/overview/
+_MANUAL = (
+    "TradingView's editor converts scripts from version 3 on, so bring this script "
+    "to version 3 by hand first. Then open it in TradingView's Pine Editor. "
+    'In the "Manage script" menu (three dots), convert to v5 one version at a time, '
+    'then choose "Convert code to v6".'
+)
+# Without a directive it can also be a v6 script that lost its first line.
+_MISSING = (
+    "If this script is written for version 6, add //@version=6 as its first line. "
+    "If it is older: " + _MANUAL
+)
 _ORDER = 'strategy("Order")\nx = close > open\nstrategy.entry("L", strategy.long, when = x)\n'
 
 
@@ -83,9 +96,10 @@ _ORDER = 'strategy("Order")\nx = close > open\nstrategy.entry("L", strategy.long
                  "PF-E2102", _DIRECT, id="v5-bool-nz"),
     pytest.param(4, 'study("Line")\nplot(close)\n', "PF-E2103", _STEPS, id="v4-study"),
     pytest.param(3, _ORDER, "PF-E2103", _STEPS, id="v3-when"),
-    pytest.param(2, 'strategy("Sum")\nx = (1 + )\n', "PF-E2103", _STEPS, id="v2-parse"),
-    pytest.param(1, 'strategy("Name")\nx = @\n', "PF-E2103", _STEPS, id="v1-lex"),
-    pytest.param(None, _ORDER, "PF-E2104", _STEPS, id="missing-when"),
+    # v1 and v2 now have their own advice; a missing directive still means v1.
+    pytest.param(2, 'strategy("Sum")\nx = (1 + )\n', "PF-E2109", _MANUAL, id="v2-parse"),
+    pytest.param(1, 'strategy("Name")\nx = @\n', "PF-E2109", _MANUAL, id="v1-lex"),
+    pytest.param(None, _ORDER, "PF-E2104", _MISSING, id="missing-when"),
 ])
 def test_version_precedes_body_diagnostics(version, body, code, hint):
     directive = "" if version is None else f"//@version={version}\n"

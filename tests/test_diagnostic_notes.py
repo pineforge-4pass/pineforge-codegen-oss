@@ -318,6 +318,8 @@ CATALOG_ADDITIONS = {"PF-E0038", "PF-E0039", "PF-E0040", "PF-E0041", "PF-E0042",
                      # TradingView's "To Pine Script version 6", Introduction:
                      # v5, earlier versions and scripts without a directive.
                      "PF-E2102", "PF-E2103", "PF-E2104",
+                     "PF-E2108",  # A TradingView library with no resolver reason.
+                     "PF-E2109",  # The Pine Editor can only convert scripts from v3 on.
                      "PF-E3102", "PF-E3103", "PF-E3104", "PF-E3105", "PF-E3110",
                      "PF-E3111",
                      "PF-E3112",  # A declared parameter whose argument the request cannot evaluate.

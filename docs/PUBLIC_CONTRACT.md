@@ -742,10 +742,13 @@ name, except one whose alias is `ta`, `math` or `str` and that names only that
 namespace's built-ins, which is a no-op.
 Library imports are supported only when the library source is supplied;
 otherwise compilation fails with the diagnostic above.
-Unresolved imports carry a hint about supplying or inlining the library source:
-`PF-E2040` without a resolver reason, `PF-E2041` with one. The message text and
-named arguments are unchanged. `PF-E2018` and `PF-E2019` remain catalog entries
-for the forms without a hint.
+An unresolved import carries a hint. With a resolver reason the code is
+`PF-E2041`. Without one it is `PF-E2108` for a library that TradingView itself
+publishes: the message names it, and the hint says how to take its functions
+and types into the script. Every other import gets `PF-E2040`, whose hint asks
+for the library source or for its code in the script. `PF-E2040` and
+`PF-E2041` keep the message and the arguments of `PF-E2018` and `PF-E2019`,
+which remain catalog entries for the forms without a hint.
 
 `transpile_full()` runs the same translation once and returns these keys on
 success:

@@ -69,10 +69,20 @@ def _unsupported(directive: int | None) -> tuple[str, str]:
             "Migrate the script to //@version=6 using TradingView's editor.",
         )
 
-    menu = (
-        "Open the script in TradingView's Pine Editor. "
-        'In the "Manage script" menu (three dots), '
-    )
+    if directive is None or directive < 3:
+        menu = (
+            "TradingView's editor converts scripts from version 3 on, so bring this "
+            "script to version 3 by hand first. Then open it in TradingView's Pine Editor. "
+        )
+    else:
+        menu = "Open the script in TradingView's Pine Editor. "
+    if directive is None:
+        # A version 6 script can have lost its first line on the way here.
+        menu = (
+            "If this script is written for version 6, add //@version=6 as its first line. "
+            "If it is older: " + menu
+        )
+    menu += 'In the "Manage script" menu (three dots), '
     if directive != 5:
         menu += "convert to v5 one version at a time, then "
     return message, menu + 'choose "Convert code to v6".'
