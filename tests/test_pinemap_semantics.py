@@ -681,12 +681,13 @@ pairs.put("b", 2)
         assert "auto __pf_map_iter_0 = pairs;" not in cpp
     else:
         assert "for (auto __pf_map_key_0 :" not in cpp
-    from tests._numeric_expected import integer_arithmetic
-    # The scalar return retains the parameter's identity through its na guard.
-    # Nothing bounds the total, so the function gives a double. Recorded on
-    # TradingView: a whole number has 53 bits, and a sum has no end.
-    expected = integer_arithmetic("total", "+", parameter)
-    assert f"return {expected};" in cpp
+    # The last line reads the parameter, not a name of the loop. Nothing bounds
+    # the total, so the function gives a double. Recorded on TradingView: a whole
+    # number has 53 bits, and a sum has no end.
+    # expectation corrected: a sum that asks for missing numbers -> the plain sum,
+    # because the total is a double now and stays missing by itself, and the only
+    # call hands in 10.
+    assert f"return (total + {parameter});" in cpp
     compile_env.compile_cpp(
         cpp,
         label=(
@@ -1020,8 +1021,10 @@ first = identity(ints)
 second = identity(strings)
 '''
     cpp = transpile(source)
+    # expectation corrected: int -> int64_t, because a map holds its whole numbers
+    # in 64 bits now. Recorded on TradingView: 5000000000 in a map is exact.
     assert signatures(cpp, "identity") == [
-        ("PineMap<std::string, int>", "PineMap<std::string, int> value"),
+        ("PineMap<std::string, int64_t>", "PineMap<std::string, int64_t> value"),
         ("PineMap<std::string, std::string>", "PineMap<std::string, std::string> value"),
     ]
     compile_env.compile_cpp(cpp, label="pinemap-untyped-two-kinds")

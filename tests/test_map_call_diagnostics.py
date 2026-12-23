@@ -92,16 +92,6 @@ def test_valid_existing_positional_and_typed_keyword_forms_do_not_drift():
     )
 
 
-def _integer_map_get_return_hunk(receiver: int, argument: int) -> tuple[str, str]:
-    value = (
-        f"[&](auto&& __pf_map_receiver_{receiver})->decltype(auto){{ "
-        f"return [&](auto&& __pf_map_param_arg_{argument})->decltype(auto){{ "
-        f"return __pf_map_receiver_{receiver}.get(__pf_map_param_arg_{argument}); "
-        '}((std::string("key"))); }((map))'
-    )
-    return f"return {value};", f"return {integer_to_double(value)};"
-
-
 @pytest.mark.parametrize(
     ("source", "expected_hash", "hunks", "wide"),
     [
@@ -136,8 +126,15 @@ probe() =>
 observed = probe()
 ''',
             "457ea8d34bd8f3d44876b8852340f2387ee43ff1715f7199f5cdb18dd0a08438",
-            (_integer_map_get_return_hunk(1, 2),),
-            (),
+            # expectation corrected: double -> a whole number of 64 bits for what the
+            # helper gives, because it has the type that a map holds now, a map of its
+            # own too. Recorded on TradingView: 5000000000 in a map is exact.
+            (
+                ("    double observed = 0.0;\n", "    int observed = 0;\n"),
+                ("        this->observed = 0.0;\n", "        this->observed = 0;\n"),
+                ("    double probe() {", "    int probe() {"),
+            ),
+            ("observed", "probe"),
         ),
         (
             '''//@version=6
@@ -159,12 +156,8 @@ def test_lexical_identifier_named_map_remains_a_receiver(
     wide: tuple,
 ):
     cpp = prior_held_widths(transpile(source), *wide)
-    # The helper that reads a map of another scope keeps its existing double
-    # signature: a missing integer getter needs conversion at that return; the
-    # global getter stays integer. The helper that takes the map as a parameter
-    # is int (its hunks above require that signature).
-    if hunks and "    int probe(" not in cpp:
-        assert "    double probe(" in cpp
+    # A helper gives the whole number that it reads from the map, and the variable
+    # that takes it is one: the hunks above require both.
     for previous, expected in hunks:
         cpp = require_numeric_hunk(cpp, previous, expected)
     assert sha256(with_country_derivation(legacy_cpp(cpp)).encode()).hexdigest() == expected_hash
