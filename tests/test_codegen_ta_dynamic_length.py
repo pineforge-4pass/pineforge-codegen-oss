@@ -1108,6 +1108,13 @@ plot(a + b)
     assert '"crypto"))) ? (9) : (14)' in _set_up(cpp)
     assert _member_type(cpp, "_ta_highest_1_cs1") == "pineforge::source::SeriesHighest"
     assert "pineforge::source::ta_number(len)" in _compute_line(cpp, "_ta_highest_1_cs1")
+    # The index in that length is the requested bar's: the call stands in the lines of the
+    # second request, and while these run pine_bar_index() answers for the requested bar.
+    lines = cpp.split("std::tuple<double> _pf_requested_lines_1_() {", 1)[1].split("\n    }", 1)[0]
+    called, = re.findall(r"\b(g__\w+)\(\)", lines)
+    body = cpp.split(f"double {called}() {{", 1)[1].split("\n    }", 1)[0]
+    assert "(pine_bar_index())" in body
+    assert "return _pf_requested_bar_ ? _pf_requested_bar_->_pf_index\n" in cpp
     compile_cpp(cpp, label="an_evaluator_for_each_call")
 
 
