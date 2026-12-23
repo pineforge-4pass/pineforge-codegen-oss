@@ -422,6 +422,25 @@ r = strategy.opentrades
         "q": pytest.approx([14, 6, 18, 8, 20]), "r": pytest.approx([0] * 5)}
 
 
+@pytest.mark.parametrize("trace", ["a.get(0)", "more()"], ids=["reads-the-list", "changes-it"])
+def test_the_chart_alone_records_a_trace(trace):
+    # The request runs the lines above it that lead to the list. A trace is none of
+    # them, also where it changes that list: it stands once, in the chart's calculation.
+    cpp = transpile(HEAD + f"""
+var a = array.new_float(1, 0.0)
+a.set(0, close)
+more() =>
+    a.push(close)
+    a.size()
+before = na(a[1]) ? -1.0 : (a[1]).get(0)
+p = request.security(syminfo.tickerid, "60", array.get(a[1], 0))
+plot(p + before)
+// @pf-trace kept={trace}
+""")
+    assert "_pf_requested_lines_0_();" in cpp
+    assert cpp.count("if (trace_enabled_)") == 1
+
+
 def test_a_list_that_a_requested_function_takes_from_stays_whole_on_the_chart():
     # Each hour takes the next value from the list of the requested bars. The chart's
     # list keeps its five, with 5 as the last one.

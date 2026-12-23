@@ -66,6 +66,9 @@ _INPUTS_ONCE = "        if (!_inputs_initialized_) {"
 _VALUES_ONCE = "        if (!_var_initialized) {"
 _INDICATORS_ONCE = "        if (!_ta_initialized_) {"
 _ONCE = (_INPUTS_ONCE, _VALUES_ONCE, _INDICATORS_ONCE)
+# The line that opens the trace, which a run records beside the script: once for
+# each calculation of the chart, and never for a request.
+_TRACE = "        if (trace_enabled_) {"
 
 # Where a name of the program begins: ``b`` in ``a.b`` and ``a->b`` is a member
 # of something else, in ``this->b`` it is the program's own.
@@ -279,7 +282,7 @@ class RequestedRunEmitter:
             names = stmt.names if isinstance(stmt, TupleAssign) else [stmt.name]
             self._requested_line_of.update(dict.fromkeys(names, piece))
         closing = lines[last:]
-        pieces += _steps(closing)
+        pieces += [piece for piece in _steps(closing) if piece.lines[0] != _TRACE]
         for place, piece in enumerate(pieces):
             piece.settle(place)
         self._chart_pieces = pieces
