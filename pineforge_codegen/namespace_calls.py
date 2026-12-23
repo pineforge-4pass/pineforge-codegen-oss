@@ -156,11 +156,14 @@ class NamespaceCalls:
         given = len(call.args) + len(call.kwargs)
         return given >= needed and (given > 0 or name not in self._methods)
 
-    def uses_namespace(self, call: FuncCall) -> bool:
+    def uses_namespace(self, call: FuncCall, written: str | None = None) -> bool:
         """Whether ``X.f(...)`` calls a function that the built-in namespace X has.
 
         That is so for ``box.new(...)`` beside a type named ``box``, but not for
         ``order.new(...)`` of a type named ``order``: the namespace has no ``new``.
+        ``written`` is the script's own spelling of X, if a type named so has a
+        private name by now.
         """
         return (self.names_function(call)
-                and _needed_arguments(call.callee.object.name, call.callee.member) is not None)
+                and _needed_arguments(written or call.callee.object.name,
+                                      call.callee.member) is not None)

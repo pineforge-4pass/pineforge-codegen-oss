@@ -22,6 +22,7 @@ from ..limits import TimeBudget, iter_ast_nodes, syntax_children
 from ..namespace_calls import NamespaceCalls, needs_own_name
 from ..security_contexts import GLOBAL_ANNOTATION
 from ..written_types import WrittenTypes
+from .callable_history_names import AUTHORED_LOCAL_NAMES
 from .diagnostics import DiagnosticsHelper
 from .tables import BUILTIN_VARS
 
@@ -267,20 +268,23 @@ class ValueBindings(DiagnosticsHelper):
         """The namespaces with a function that is called or a constant or variable
         that is read, anywhere in the script. A library's own uses don't count."""
         used = set()
+        # A type named like a namespace has a private name by now.
+        written = (self.program.annotations or {}).get(AUTHORED_LOCAL_NAMES, {})
         for node, scope, position, role in self.uses:
-            if (role != "qualifier" or node.name not in values
+            name = written.get(node.name, node.name)
+            if (role != "qualifier" or name not in values
                     or scope.enclosing("global") is not self.global_scope):
                 continue
             call = self._qualified_calls.get(id(node))
             if call is not None:
-                found = calls.uses_namespace(call)
+                found = calls.uses_namespace(call, name)
             else:
                 # ``size.small`` of a parameter ``size`` is a field of its value.
                 binding = scope.resolve(node.name, position)
                 found = ((binding is None or binding.kind != "parameter")
-                         and is_namespace_value(node.name, self._qualified_members[id(node)]))
+                         and is_namespace_value(name, self._qualified_members[id(node)]))
             if found:
-                used.add(node.name)
+                used.add(name)
         # The walk leaves out the settings of strategy().
         for statement in self.program.body:
             if not isinstance(statement, StrategyDecl):
