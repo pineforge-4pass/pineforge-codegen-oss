@@ -97,8 +97,6 @@ FALLBACKS = [
     (HEADER + SEED + "a.get(0) := 9\n" + HISTORY, OLD_MEMBER),
     # A live bare alias escapes the owner proof.
     (HEADER + SEED + "alias = a\nalias.push(7)\n" + HISTORY, OLD_MEMBER),
-    # A literal-zero history argument follows the existing live-vector shortcut.
-    (HEADER + SEED + "observe(array<int> xs) => xs.size()\nr = observe(a[0])\n" + HISTORY, OLD_MEMBER),
     # A transitive requested read places the owner outside the chart-only domain.
     (HEADER + SEED + 'readSize() => a.size()\nr = request.security(syminfo.tickerid, "60", readSize())\n'
      + HISTORY, OLD_MEMBER),
@@ -137,6 +135,15 @@ def test_eligible_twin_changes_while_unproved_owners_keep_all_bytes(source, old_
     assert old_fragment in cpp
     assert "class _PFCachedCollectionHistory" not in cpp
     assert cpp == _eager_cpp(source, monkeypatch)
+
+
+def test_an_owner_whose_present_array_a_function_reads_stays_shared():
+    cpp = transpile(HEADER + SEED + "observe(array<int> xs) => xs.size()\nr = observe(a[0])\n" + HISTORY)
+    # expectation corrected: a copy on every bar -> shared, because the function is given
+    # an array of its own, which can be missing, and no longer the live one. A function
+    # that changes what it is given this way is refused.
+    _shared(cpp)
+    assert "_PFArrayHistoryValue<std::vector<int>>(a)" in cpp
 
 
 def test_one_uncovered_mutator_disables_the_entire_owner(monkeypatch):
@@ -208,14 +215,15 @@ alias = a
     def check_registration(self):
         arrays = self._array_vars.copy()
         types = self._collection_types.copy()
-        # History excludes a from the journal, and no earlier emitter has registered wrappers.
-        assert getattr(self, "_array_history_value_specs", None) is None
+        # History excludes a from the journal, and no array of the script can be missing,
+        # so none is held in a wrapper.
+        assert self._array_ids.members == {}
         prepare(self)
         # The live alias excludes a from sharing, so planning must register no new bindings.
         assert self._history_sharing.members == {}
         assert self._array_vars == arrays
         assert self._collection_types == types
-        assert getattr(self, "_array_history_value_specs", None) is None
+        assert self._array_ids.members == {}
         checked.append(True)
 
     monkeypatch.setattr(CodeGen, "_prepare_history_sharing", check_registration)
