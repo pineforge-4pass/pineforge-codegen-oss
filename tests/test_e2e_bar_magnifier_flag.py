@@ -22,7 +22,7 @@ and misses its tape; the twin passes on both builds with the same C++.
 from __future__ import annotations
 
 from tests._checked_ta_cpp import without_nonfinite_float_forms, without_ordered_na_predicate
-from tests._legacy_cpp import legacy_cpp, legacy_tickerid_cpp
+from tests._legacy_cpp import legacy_cpp, legacy_tickerid_cpp, without_exit_percent
 import concurrent.futures
 import csv
 import ctypes
@@ -190,7 +190,7 @@ def test_a_script_that_does_not_declare_it_is_unchanged(outcomes):
     base = _outcome(outcomes, "w9mag-fx-eth-15-off", "base")
     assert without_nonfinite_float_forms(
         without_ordered_na_predicate(legacy_cpp(legacy_tickerid_cpp(lane.cpp)))
-    ) == legacy_cpp(base.cpp)
+    ) == legacy_cpp(without_exit_percent(base.cpp))
     assert "strategy_declares_bar_magnifier" not in lane.cpp
     assert lane.engine == base.engine == _tape("w9mag-fx-eth-15-off")
 

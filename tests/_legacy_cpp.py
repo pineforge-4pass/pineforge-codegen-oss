@@ -375,6 +375,21 @@ def without_bar_count_question(cpp: str) -> str:
     return _BAR_COUNT_QUESTION.sub(r"(\1 + \2)", cpp)
 
 
+# An exit's arguments up to its percent, which earlier builds wrote as 100.0.
+_EXIT_PERCENT = re.compile(r"(\bstrategy_exit\((?:[^,;\n]*, ){7})100\.0(?=, )")
+
+
+def without_exit_percent(cpp: str) -> str:
+    """An earlier C++ text with one exit, which names no percent, as it is written today.
+
+    expectation corrected: 100.0 -> na for that percent, because the engine
+    closes the whole position for both.
+    """
+    cpp, exits = _EXIT_PERCENT.subn(r"\g<1>na<double>()", cpp)
+    assert exits == 1, f"NOT COMPARED: expected one exit without a percent, got {exits}"
+    return cpp
+
+
 def legacy_close_sites(cpp: str, source: str) -> str:
     """Restore packed locations for the standalone closes in frozen C++ tests."""
     # These fixtures emit each written close once, in source order.

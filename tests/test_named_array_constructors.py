@@ -10,7 +10,7 @@ import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
 from tests._compile import run_emitted_tu
-from tests._legacy_cpp import legacy_close_sites, legacy_tickerid_cpp
+from tests._legacy_cpp import legacy_close_sites, legacy_tickerid_cpp, without_exit_percent
 from tests._number_format_cpp import NumberFormatCase, with_number_formatter
 from tests._numeric_expected import prior_array_index_checks
 from tests._slice_identity import assert_slice_cpp
@@ -400,8 +400,6 @@ _CONVERSION_BODY = (
     "strategy.cancel(\"L\")\nstrategy.cancel_all()\nx = strategy.convert_to_account(close)\n"
 )
 _CONVERSION_HELPER = "strategy_convert_identity_or_warn"
-# An exit's arguments up to its percent, which the reference wrote as 100.0.
-_EXIT_PERCENT = re.compile(r"(\bstrategy_exit\((?:[^,;\n]*, ){7})100\.0(?=, )")
 _OLD_TO_ACCOUNT = re.compile(r"^([ \t]*)x = \(current_bar_\.close\);$", re.M)
 _NEW_TO_ACCOUNT = (
     "x = strategy_convert_identity_or_warn((current_bar_.close), "
@@ -486,11 +484,7 @@ def _assert_matches_reference(body, previous, current):
     # derived from the rule; the old value had no TradingView reading
     current = dict(current, cpp=legacy_close_sites(cpp, HEADER + body))
     if "strategy.exit(" in body:
-        # expectation corrected: 100.0 -> na for the percent of an exit that names none,
-        # because the engine closes the whole position for both.
-        cpp, exits = _EXIT_PERCENT.subn(r"\g<1>na<double>()", previous["cpp"])
-        assert exits == 1, f"NOT COMPARED: expected one exit without a percent, got {exits}"
-        previous = dict(previous, cpp=cpp)
+        previous = dict(previous, cpp=without_exit_percent(previous["cpp"]))
     if body != _CONVERSION_BODY:
         assert current == previous
         return
