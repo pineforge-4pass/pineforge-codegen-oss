@@ -280,6 +280,7 @@ supported as exact pairs; on the 0.x line they are independent. See the
 - Fixed: `m = matrix.new<float>(2)` keeps its two rows. A declaration with a row count alone made an empty matrix.
 - Fixed: `matrix.remove_row()` and `matrix.remove_col()` give the removed cells back as an array of the matrix's type. They gave 0.
 - Fixed: `na` can be put into a map, an array or a matrix of texts, colors, drawings or objects, and `array.includes()` and `array.indexof()` work on objects and points. The C++ did not compile.
+- Fixed: `request.security` can return a choice between a text and `na`, such as `close > open ? "UP" : na`, and the text of a function whose `switch` has no default. 1.16.0 took such a choice, and its C++ did not compile (#802).
 - Fixed: Settings of `strategy()` can be chosen by comparing constants, and a missing or wrongly typed setting is refused at its argument. Some of them silently took the default.
 - Fixed: A request takes a symbol or a timeframe that a function builds in steps from fixed values and inputs before the first bar.
 - Fixed: `table.all` gives the tables that stand, one for each place of the chart. A script that read it did not compile.
