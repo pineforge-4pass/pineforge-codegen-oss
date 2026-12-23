@@ -132,6 +132,7 @@ from .tables import (
     ARRAY_JOURNAL_DELTA_METHODS,
     ARRAY_JOURNAL_FULL_METHODS,
     journal_array_method,
+    matrix_column,
     matrix_get_or_na,
     matrix_removed_line,
     matrix_of,
@@ -4121,30 +4122,35 @@ class TypeInferer:
         if method in MATRIX_NUMERIC_ONLY:
             receiver = self._matrix_as_floats(receiver, receiver_node)
         if method in ("sum", "diff", "mult", "kron") and argument_nodes:
-            arguments = [self._matrix_as_floats(arguments[0], argument_nodes[0]), *arguments[1:]]
-            other_spec = self._type_spec_from_expr(argument_nodes[0])
-            if (method == "mult" and other_spec is not None
-                    and other_spec.kind == "array"):
-                name = method
-                products = self._type_spec_from_expr(node)
-                if products is None or not is_number_type(other_spec.element):
+            right = argument_nodes[0]
+            other_spec = self._type_spec_from_expr(right)
+            if method == "kron" or (other_spec is not None and other_spec.kind == "matrix"):
+                arguments = [self._matrix_as_floats(arguments[0], right), *arguments[1:]]
+            elif other_spec is not None and other_spec.kind == "array":
+                result = self._type_spec_from_expr(node)
+                if result is None or not is_number_type(other_spec.element):
                     self._codegen_error(
-                        node, f"matrix.{name}(...) is not implemented in PineForge runtime.")
+                        node, f"matrix.{method}(...) is not implemented in PineForge runtime.")
                 if len(arguments) != 1:
-                    raise IndexError("matrix.mult")
-                return matrix_times_array(
-                    receiver, arguments[0], self._element_cpp_type(products.element))
-            numeric_scalar = (is_number_type(other_spec)
-                              or (other_spec is None and self._infer_type(argument_nodes[0])
-                                  in ("double", "int", "int64_t")))
-            if method in ("diff", "mult") and len(arguments) == 1 and numeric_scalar:
-                operation = "-=" if method == "diff" else "*="
-                return self._matrix_as_result(
-                    "([](const auto& _pf_matrix_left, const auto _pf_matrix_right) { "
-                    "auto _pf_matrix_result = _pf_matrix_left.copy(); "
-                    f"_pf_matrix_result.data().array() {operation} _pf_matrix_right; "
-                    "return _pf_matrix_result; "
-                    f"}}({receiver}, {arguments[0]}))", node)
+                    raise IndexError(f"matrix.{method}")
+                if method == "mult":
+                    return matrix_times_array(
+                        receiver, arguments[0], self._element_cpp_type(result.element))
+                arguments = [matrix_column(arguments[0])]
+            elif len(arguments) == 1 and (
+                    is_number_type(other_spec)
+                    or (other_spec is None and self._infer_type(right) in ("double", "int", "int64_t"))):
+                # The engine works in doubles. Check for na before the integer
+                # loses its original width, just as for each cell of a matrix.
+                arguments = [self._coerce_double_slot(arguments[0], right)]
+                if method in ("diff", "mult"):
+                    operation = "-=" if method == "diff" else "*="
+                    return self._matrix_as_result(
+                        "([](const auto& _pf_matrix_left, const auto _pf_matrix_right) { "
+                        "auto _pf_matrix_result = _pf_matrix_left.copy(); "
+                        f"_pf_matrix_result.data().array() {operation} _pf_matrix_right; "
+                        "return _pf_matrix_result; "
+                        f"}}({receiver}, {arguments[0]}))", node)
         if method == "get" and any(
                 self._emitted_value_is_double(place) or self._integer_na_operand(place)
                 for place in argument_nodes):

@@ -1663,22 +1663,30 @@ def matrix_of(cpp_type: str, element: str, matrix: str) -> str:
     )
 
 
-def matrix_times_array(matrix: str, array: str, element: str) -> str:
-    """``matrix.mult(m, a)``: the array stands for a matrix of one column, and
-    the one column of the product comes back as an array."""
-    value = ("_pf_value" if element == "double"
-             else na_preserving_int_cast("_pf_value", element))
+def matrix_column(array: str) -> str:
+    """Read a numeric array as one column, keeping missing elements missing."""
     return (
-        "([](const auto& _pf_matrix, const auto& _pf_array) { "
+        "([](const auto& _pf_array) { "
         "auto _pf_column = PineMatrix::new_((int)_pf_array.size(), 1); "
         "int _pf_row = 0; "
         "for (const auto& _pf_value : _pf_array) "
         "_pf_column.set(_pf_row++, 0, is_na(_pf_value) ? na<double>() : (double)_pf_value); "
+        "return _pf_column; "
+        f"}}({array}))"
+    )
+
+
+def matrix_times_array(matrix: str, array: str, element: str) -> str:
+    """The one column of the product comes back as an array."""
+    value = ("_pf_value" if element == "double"
+             else na_preserving_int_cast("_pf_value", element))
+    return (
+        "([](const auto& _pf_matrix, const auto& _pf_column) { "
         f"std::vector<{element}> _pf_products; "
         "for (const double _pf_value : _pf_matrix.mult(_pf_column).col(0)) "
         f"_pf_products.push_back({value}); "
         "return _pf_products; "
-        f"}}({matrix}, {array}))"
+        f"}}({matrix}, {matrix_column(array)}))"
     )
 
 

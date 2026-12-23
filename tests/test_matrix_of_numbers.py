@@ -101,6 +101,23 @@ def test_the_product_is_an_array_like_any_other(element, body, expected):
     assert _observed(body, element) == expected
 
 
+@pytest.mark.parametrize("method", ["mult", "diff", "sum"])
+@pytest.mark.parametrize("call", [
+    "matrix.{method}(leftMatrix, int(na))",
+    "leftMatrix.{method}(id2 = items.get(0))",
+    "matrix.{method}(id2 = items, id1 = leftMatrix)",
+], ids=["scalar", "element", "array"])
+def test_matrix_arithmetic_preserves_integer_na_on_the_right(method, call):
+    cpp = transpile(HEADER + (
+        "leftMatrix = matrix.new<float>(1, 1, 2.0)\n"
+        "items = array.new<int>(1)\n"
+        f"result = {call.format(method=method)}\n"))
+    # An unfilled int element is missing, just like int(na). The engine's
+    # is_na must see the original integer before conversion to double.
+    guard = r"is_na\((\w+)\) \? na<double>\(\) : \(double\)\1\b"
+    assert any(re.search(guard, line) for line in cpp.splitlines() if "leftMatrix" in line)
+
+
 def test_sums_and_products_of_ints_are_ints():
     # m = [[4, 1], [1, 3]]: 4 * 4 + 1 * 1 = 17 in the square and in m * m,
     # 4 + 4, 4 - 1, 4 * 2, and 4 * 4 in the Kronecker product.
