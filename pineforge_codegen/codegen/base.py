@@ -3048,6 +3048,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         for stmt, _in_loop in self._walk_global_scope_with_loopflag(
             getattr(self.ctx.ast, "body", []), False
         ):
+            if isinstance(stmt, TupleAssign):
+                for name in stmt.names:
+                    declared_spec = self._declared_types().get((id(stmt), name))
+                    if declared_spec is not None and declared_spec.kind == "matrix":
+                        self._matrix_specs.setdefault(name, declared_spec)
+                continue
             if not isinstance(stmt, VarDecl):
                 continue
             from_selection = False
