@@ -629,6 +629,47 @@ def test_a_choice_with_a_sum_keeps_a_missing_number(body, expected):
     assert _answers(body, ("seen",)) == expected
 
 
+# m and x are missing on bar 0, the one that closes at 10, and 50 after it. m has
+# 32 bits in the C++ and x has 64, because the script reads its past.
+BOTH_MISSING_ON_BAR_0 = f"{MISSING_ON_BAR_0}int x = close == 10 ? na : 50\nbefore = x[1]\n"
+FROM_BAR_1 = [(111,), (1100000,), (1100000,)]
+
+
+@pytest.mark.parametrize("body, expected", [
+    pytest.param(f"float y = close == 10 ? m : nz(m)\nseen = {_signs('y')}\n", FROM_BAR_1,
+                 id="32-bits"),
+    pytest.param(f"float y = close == 10 ? x : nz(m)\nseen = {_signs('y')}\n", FROM_BAR_1,
+                 id="64-bits"),
+    pytest.param(f"float y = close == 10 ? m : nz(x)\nseen = {_signs('y')}\n", FROM_BAR_1,
+                 id="32-bits-beside-64"),
+    pytest.param(f"float y = close == 10 ? x : nz(x)\nseen = {_signs('y')}\n", FROM_BAR_1,
+                 id="64-bits-beside-64"),
+    pytest.param(f"float y = close == 10 ? m : nz(x, 5)\nseen = {_signs('y')}\n", FROM_BAR_1,
+                 id="with-a-replacement"),
+    # x is missing on bar 0 and so is its replacement.
+    pytest.param(f"float y = close == 10 ? nz(x, m) : nz(m)\nseen = {_signs('y')}\n", FROM_BAR_1,
+                 id="with-a-missing-replacement"),
+    pytest.param(f"int y = close == 10 ? x : nz(x)\nseen = {_signs('y')}\n", FROM_BAR_1,
+                 id="kept-as-an-integer"),
+    # 50 + 1 - 1 = 50.
+    pytest.param(f"float y = close == 10 ? m : nz(x) + 1\nseen = {_signs('(y - 1)')}\n", FROM_BAR_1,
+                 id="sum"),
+    # Bar 1 closes at 12 and bar 2 at 11.
+    pytest.param(f"float y = close == 10 ? m : close == 12 ? nz(x) : 50\nseen = {_signs('y')}\n",
+                 FROM_BAR_1, id="chain"),
+    pytest.param(f"pick(int v) => close == 10 ? v : nz(v)\ny = pick(m)\nseen = {_signs('y')}\n",
+                 FROM_BAR_1, id="function"),
+    pytest.param("y = request.security(syminfo.tickerid, timeframe.period, close == 10 ? m : nz(x))\n"
+                 f"seen = {_signs('y')}\n", FROM_BAR_1, id="request"),
+    # Nothing is missing here. Bars 0 and 1 close above their open and give 0,
+    # bar 2 does not: 0 + 1 = 1.
+    pytest.param("var int n = 0\nn := close > open ? 0 : nz(n[1]) + 1\nseen = n\n",
+                 [(0,), (0,), (1,)], id="present"),
+])
+def test_a_choice_beside_nz_keeps_a_missing_number(body, expected):
+    assert _answers(BOTH_MISSING_ON_BAR_0 + body, ("seen",)) == expected
+
+
 # These can be infinite and are not: their values must not move.
 @pytest.mark.parametrize("body, members, expected", [
     # 2 * floor(100 / 10) = 20, 2 * 8 = 16 and 2 * 9 = 18. The price keeps its

@@ -1842,15 +1842,15 @@ class TypeInferer:
                     return False
         return True
 
-    def _integer_na_operand(self, node) -> bool:
+    def _integer_na_operand(self, node, *, _memo=None) -> bool:
         """An emitted integer expression whose physical value can be missing."""
         return (node is not None
                 # Pine bools can occupy legacy numeric storage. That storage
                 # does not give them an integer missing-value sentinel.
                 and self._text_type(node) in ("int", "int64_t", "double")
-                and not self._emitted_value_is_double(node)
+                and not self._emitted_value_is_double(node, _memo=_memo)
                 and not self._integer_slot_value_is_present(node)
-                and self._int_operand_may_be_na(node))
+                and self._int_operand_may_be_na(node, _memo=_memo))
 
     def _arithmetic_checks_integer_na(self, node: BinOp) -> bool:
         """A guard selected by either operand checks both original values."""
@@ -6107,8 +6107,11 @@ class TypeInferer:
             if (self._arithmetic_has_wide_int_operand(node)
                     or self._int_product_is_double(node)):
                 return True
-            return emitted_operator_is_double(
-                node, partial(self._emitted_value_is_double, _memo=_memo), self._infer_type)
+            return (emitted_operator_is_double(
+                        node, partial(self._emitted_value_is_double, _memo=_memo),
+                        self._infer_type)
+                    or isinstance(node, Ternary)
+                    and self._nz_beside_missing(node, _memo=_memo))
         if isinstance(node, Identifier):
             name = self._storage_name(node)
             tuple_type = (
@@ -7316,17 +7319,11 @@ class TypeInferer:
         emission here: a selection with an ``int(na)`` arm is inferred ``double``
         (a nullable selection keeps a floating na) while its conditional is
         emitted as an integer."""
-        arms = []
-        pending = [node]
-        while pending:
-            current = pending.pop()
-            if isinstance(current, Ternary):
-                pending.extend((current.true_val, current.false_val))
-            else:
-                arms.append(current)
+        if self._nz_beside_missing(node):
+            return "double"
         owner = self._func_info_map.get(getattr(self, "_active_func_name", "") or "")
         wide = False
-        for arm in arms:
+        for arm in self._chosen_values(node):
             inferred = self._infer_type(arm)
             if (inferred not in ("int", "int64_t", "double")
                     or self._emitted_value_is_double(arm)):
@@ -7342,6 +7339,63 @@ class TypeInferer:
         if inferred == "double" and isinstance(arm, (BinOp, UnaryOp, Ternary)):
             return self._integral_selection_cpp_type(arm)
         return inferred
+
+    @staticmethod
+    def _chosen_values(node) -> list:
+        """The values a ``?:`` can choose, through each ``?:`` in its arms."""
+        values = []
+        pending = [node]
+        while pending:
+            value = pending.pop()
+            if isinstance(value, Ternary):
+                pending.extend((value.true_val, value.false_val))
+            else:
+                values.append(value)
+        return values
+
+    def _comes_from_nz(self, node) -> bool:
+        """Whether ``node`` is an ``nz(...)`` or is worked out from one."""
+        pending = [node]
+        while pending:
+            value = pending.pop()
+            if isinstance(value, BinOp):
+                pending.extend((value.left, value.right))
+            elif isinstance(value, UnaryOp):
+                pending.append(value.operand)
+            elif isinstance(value, Ternary):
+                pending.extend((value.true_val, value.false_val))
+            elif (isinstance(value, FuncCall)
+                  and self._resolve_callee(value.callee) == ("nz", None)):
+                return True
+        return False
+
+    def _nz_beside_missing(self, node, missing_operand=None, *, _memo=None) -> bool:
+        """Whether a ``?:`` can choose what comes from an ``nz`` and, in another
+        arm, a whole number that can be missing (``missing_operand(value)``).
+
+        The default of ``nz(x)`` is a double and ``nz(x, y)`` has the wider type
+        of both. C++ would give the other arm that type, and the mark of its
+        missing number would become an ordinary one. Such a ``?:`` is worked
+        out as a double, where a missing number is na. The type of a place does
+        not go by that (``_ordinary_int_reads``), and a color is no number.
+        """
+        values = self._chosen_values(node)
+        from_nz = [value for value in values if self._comes_from_nz(value)]
+        # A value can lead back here through the name this selection sets.
+        active = self.__dict__.setdefault("_nz_selection_queries", set())
+        if (not from_nz or id(node) in active or not self._index_int_doubles
+                or self._is_color_value(node)):
+            return False
+        if missing_operand is None:
+            missing_operand = partial(self._integer_na_operand, _memo=_memo)
+        active.add(id(node))
+        try:
+            return any(self._int_operand_may_be_na(value, _memo=_memo)
+                       and missing_operand(value)
+                       for value in values
+                       if any(other is not value for other in from_nz))
+        finally:
+            active.remove(id(node))
 
     def _coerce_double_slot(self, cpp_val: str, node) -> str:
         """Route a value into a ``double`` while preserving integer ``na``.

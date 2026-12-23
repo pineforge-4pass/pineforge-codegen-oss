@@ -428,7 +428,11 @@ class ExprVisitor:
         )
         array_history_type = self._array_history_value_expr_cpp_type(node)
         note_list(self, node, array_history_type, 0)
-        widen = set() if integer_target else self._ternary_wide_arm_ids(links)
+        widen = set()
+        if ternary_cpp_type is None and self._nz_beside_missing(node):
+            ternary_cpp_type = "double"
+        elif not integer_target:
+            widen = self._ternary_wide_arm_ids(links)
         if len(links) < self._FLAT_TERNARY_CHAIN:
             c = self._coerce_bool_expr(
                 self._visit_expr(node.condition), node.condition

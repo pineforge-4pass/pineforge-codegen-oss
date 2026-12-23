@@ -14170,7 +14170,8 @@ class SecurityEmitter:
                 cond = self._coerce_bool_expr(cond, expr_node.condition)
                 return f"(({cond}) ? ({tv}) : ({fv}))"
             if (self._security_emits_double(expr_node.true_val, helper_binding_stack)
-                    or self._security_emits_double(expr_node.false_val, helper_binding_stack)):
+                    or self._security_emits_double(expr_node.false_val, helper_binding_stack)
+                    or self._security_nz_beside_missing(expr_node, helper_binding_stack)):
                 tv = self._security_float_cpp(tv, expr_node.true_val, helper_binding_stack)
                 fv = self._security_float_cpp(fv, expr_node.false_val, helper_binding_stack)
             else:
@@ -15594,8 +15595,14 @@ class SecurityEmitter:
             return self._security_emits_double(node.operand, helper_binding_stack, depth + 1)
         if isinstance(node, Ternary):
             return (self._security_emits_double(node.true_val, helper_binding_stack, depth + 1)
-                    or self._security_emits_double(node.false_val, helper_binding_stack, depth + 1))
+                    or self._security_emits_double(node.false_val, helper_binding_stack, depth + 1)
+                    or self._security_nz_beside_missing(node, helper_binding_stack))
         return self._security_in(helper_binding_stack, self._emitted_value_is_double, node)
+
+    def _security_nz_beside_missing(self, node, helper_binding_stack) -> bool:
+        """``_nz_beside_missing`` for a ``?:`` of a requested value."""
+        return self._nz_beside_missing(
+            node, lambda value: self._security_integer_na_operand(value, helper_binding_stack))
 
     def _security_fallback_owns(
         self,
