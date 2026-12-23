@@ -1,6 +1,6 @@
 """A request without data can give several values at once.
 
-No run has bars for ``str.lower(syminfo.ticker)``. Taking the values of such a
+No run has bars for ``"PF:GONE" + syminfo.ticker``. Taking the values of such a
 request into names is no read: the run stops, with the request named, where one
 of them is read. Until then each name has the type of its value, at the top of
 the script and in a block of it.
@@ -15,7 +15,7 @@ from tests._compile import run_emitted_tu
 from tests._series_sma_oracle import column, per_bar_driver, per_bar_rows
 
 HEADER = '//@version=6\nstrategy("Values of a request without data")\n'
-SYMBOL = "str.lower(syminfo.ticker)"
+SYMBOL = '"PF:GONE" + syminfo.ticker'
 STOP = "no data is pinned for this request, and its value was read"
 CLOSES = (1.0, 2.0, 4.0, 8.0)
 
