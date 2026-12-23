@@ -27,20 +27,17 @@ ids of another type of chart (``ticker.renko``) are lowered the same way.
 The slice is conservative. Trade sinks are the order calls (``strategy.*``
 that places, closes or cancels, ``strategy.risk.*``) and ``runtime.error``. A
 value the request taints, and every statement under a condition it taints,
-may reach operators, built-ins that return ``na`` for an ``na`` argument
-(``math.*``, ``color.*``, ``ta.*``, ``nz``, ``str.tostring``, ...), user
-functions (followed through their parameters and results), bindings (a
-``var`` too: bindings are flow-insensitive, so a value that feeds a later
-bar's state is followed), and the display and alert sinks (``alert``,
-``plot*``, ``table.*``, ``log.*``). Anything else -- an order, a collection
-or drawing, a method, ``break``, a field write, a built-in this module does
-not list -- keeps the refusal: the lowered ``na`` could change it where
-TradingView's value would not.
+may reach operators, built-in results, user functions, drawings and alerts.
+A write to a named collection carries the value to its readers. Like a
+``var`` binding this includes reads on later bars. An index or length can
+stop the run even when the result is only drawn. Those uses, writes we
+cannot follow, and changes to loop control keep the refusal.
 """
 
 from __future__ import annotations
 
 import json
+from functools import cached_property
 
 from .analyzer.tables import TA_TUPLE_ELEMENT_COUNTS
 from .analyzer.types import OperatorTypeQuery
@@ -143,23 +140,6 @@ ABSENT_REQUEST_FUNCS = frozenset({"economic", "quandl", "seed"})
 # The calls that take a ticker id their lowering never reads (``unread_id``).
 _ID_READERS = frozenset({
     ("request", "security"), ("request", "security_lower_tf"), ("ticker", "inherit"),
-})
-
-_ORDER_CALLS = frozenset({
-    "entry", "order", "exit", "close", "close_all", "cancel", "cancel_all",
-})
-_DISPLAY_CALLS = frozenset({
-    "alert", "alertcondition", "plot", "plotshape", "plotchar", "plotarrow",
-    "plotcandle", "plotbar", "bgcolor", "barcolor", "fill", "hline",
-})
-_DISPLAY_NAMESPACES = frozenset({"table", "log"})
-# Built-ins that return na (or a value) for an na argument, never stop the
-# script, and change nothing but their own result.
-_NA_SAFE_CALLS = frozenset({"na", "nz", "fixnan", "int", "float", "bool", "string"})
-_NA_SAFE_NAMESPACES = frozenset({"math", "color", "ta"})
-_NA_SAFE_STR = frozenset({
-    "tostring", "format", "length", "upper", "lower", "contains", "startswith",
-    "endswith", "trim", "replace", "replace_all",
 })
 
 
@@ -519,6 +499,15 @@ class TradeSlice:
         that may."""
         return _Taint(self, request).run()
 
+    @cached_property
+    def written_types(self) -> WrittenTypes:
+        """Resolve methods when support checking runs before value binding."""
+        declarations = {binding: key for key, binding in self.index.decl_binding.items()}
+        for name, definition in self.index.funcs.items():
+            for param in definition.params:
+                declarations["param", name, param] = (id(definition), param)
+        return WrittenTypes(self.program, lambda read: declarations.get(self.index.refs.get(id(read))))
+
     def lowered_symbols(self) -> frozenset[int]:
         """The nodes of each symbol whose request the support checker lowered
         without data: that request stops the run itself. Any other request
@@ -540,6 +529,7 @@ class _Taint:
         self.idx = slice_.index
         self.request = request
         self.tainted: set[tuple] = set()
+        self.written: set[tuple] = set()  # collection writes already followed to their owners
         self.returns: set[str] = set()      # user functions / methods returning taint
         self.guarded: set[str] = set()      # functions called under tainted control
         # A ticker id only names what a request reads.
@@ -589,21 +579,24 @@ class _Taint:
     def _payload_is_pure(self) -> None:
         """A dropped request runs nothing: its arguments, the payload's too,
         may only compute."""
+        from .codegen.tables import CallEffect
+
         seen: set[str] = set()
         stack = [list(self.request.args) + list(self.request.kwargs.values())]
         while stack:
             for node in _nodes(stack.pop()):
                 if not isinstance(node, FuncCall):
                     continue
-                ns, name, _ = _resolved_call(node, self.idx.refs)
+                ns, name, receiver = _resolved_call(node, self.idx.refs)
                 if ns is None and name in self.idx.funcs:
                     if name not in seen:
                         seen.add(name)
                         stack.append(self.idx.funcs[name].body)
                     continue
-                if self._is_order(ns, name):
+                _, _, effect = self._effect(node, ns, name, receiver)
+                if effect is CallEffect.STOP:
                     raise _Unsafe(f"its expression calls {ns}.{name}")
-                if not (self._is_display(node, ns, name) or self._is_pure(ns, name)):
+                if effect not in (CallEffect.RESULT, CallEffect.DISPLAY):
                     raise _Unsafe(f"its expression calls {_label(*_call_name(node))}")
 
     # -- statements -------------------------------------------------------------
@@ -692,8 +685,9 @@ class _Taint:
         lazy operands' own conditions."""
         if expr is None or expr is self.request:
             return
-        if isinstance(expr, (list, tuple)):
-            for item in expr:
+        if isinstance(expr, (list, tuple, dict)):
+            items = expr.values() if isinstance(expr, dict) else expr
+            for item in items:
                 self._expr(item, guarded)
             return
         if isinstance(expr, (IfStmt, SwitchStmt)):
@@ -722,13 +716,14 @@ class _Taint:
                 self._expr(value, guarded)
 
     def _call(self, call: FuncCall, guarded: bool) -> None:
+        from .codegen.tables import CallEffect, effect_arguments
+
         ns, name, receiver = _resolved_call(call, self.idx.refs)
         args = list(call.args) + list(call.kwargs.values())
         if receiver is not None:
             # A method call's receiver is an argument (``arr.push(x)``).
             args.append(receiver)
             self._expr(receiver, guarded)
-        tainted_args = [a for a in args if self._reads_taint(a)]
         if ns is None and name in self.idx.funcs:
             fdef = self.idx.funcs[name]
             for param in fdef.params:
@@ -739,61 +734,97 @@ class _Taint:
                 self.guarded.add(name)
                 self.changed = True
             return
-        if not (guarded or tainted_args):
+        tainted = {id(arg) for arg in args if self._reads_taint(arg)}
+        if not (guarded or tainted):
             return
         if self.is_id and ns in ("ticker", "request"):
             return  # what the call makes of the id is followed
-        if self._is_order(ns, name):
-            raise _Unsafe(f"it reaches {_label(ns, name)}")
-        if self._is_display(call, ns, name):
+        ns, name, effect = self._effect(call, ns, name, receiver)
+        if effect is CallEffect.DISPLAY:
             return
-        if tainted_args and self._is_na_safe(ns, name):
-            return
-        if not tainted_args and self._is_pure(ns, name):
-            return
+        if effect in (CallEffect.RESULT, CallEffect.WRITE):
+            target, places = effect_arguments(ns, name, call, receiver)
+            if not any(id(value) in tainted for value in places):
+                if effect is CallEffect.WRITE:
+                    self._write_collection(target, call)
+                return
         raise _Unsafe(f"it reaches {_label(*_call_name(call))}")
 
-    # -- call families ------------------------------------------------------------
+    def _write_collection(self, target, call) -> None:
+        """A write through an alias or parameter also changes the original."""
+        from .codegen.tables import effect_arguments, shares_collection
 
-    @staticmethod
-    def _is_order(ns, name) -> bool:
-        return ((ns == "strategy" and name in _ORDER_CALLS) or ns == "strategy.risk"
-                or (ns, name) == ("runtime", "error"))
+        pending = [target]
+        while pending:
+            value = pending.pop()
+            binding = self.idx.refs.get(id(value)) if isinstance(value, Identifier) else None
+            if binding is None:
+                raise _Unsafe(f"it reaches {_label(*_call_name(call))}")
+            if binding in self.written:
+                continue
+            self.written.add(binding)
+            self._add(binding)
+            if binding[0] == "param":
+                _, function, param = binding
+                pending.extend(self.idx.param_arg(function, site, param)
+                               for site in self.idx.calls.get(function, ()))
+            decl = self.idx.decls.get(binding)
+            sources = [decl.value] if decl else []
+            sources.extend(write.value for write in self.idx.writes.get(binding, ()))
+            for source in sources:
+                if isinstance(source, FuncCall):
+                    ns, name, receiver = _resolved_call(source, self.idx.refs)
+                    if ns is None and name in self.idx.funcs:
+                        raise _Unsafe(f"it reaches {_label(*_call_name(call))}")
+                    ns, name, effect = self._effect(source, ns, name, receiver)
+                    if effect is None:
+                        raise _Unsafe(f"it reaches {_label(*_call_name(call))}")
+                    if shares_collection(ns, name):
+                        owner, _ = effect_arguments(ns, name, source, receiver)
+                        pending.append(owner)
+                elif source is not None and not isinstance(source, NaLiteral):
+                    pending.append(source)  # An alias, or a value with no name to follow.
 
-    def _is_display(self, call: FuncCall, ns, name) -> bool:
-        if ns is None and name in _DISPLAY_CALLS:
-            return True
-        if ns in _DISPLAY_NAMESPACES:
-            return True
-        # A method on a table: ``board.cell(...)``.
-        receiver = call.callee.object if isinstance(call.callee, MemberAccess) else None
-        if isinstance(receiver, Identifier):
+    def _effect(self, call, ns, name, receiver):
+        """Look up a method by its receiver's type, never its variable name."""
+        from .codegen.tables import BUILTIN_EFFECTS
+
+        if receiver is not None:
+            ns, name = self._receiver_kind(receiver), call.callee.member
+            if ns is None or any((compact_type(method.type_name) or "").partition("<")[0] == ns
+                                 for method in self.s.methods.get(name, ())):
+                return None, None, None  # Not known to be a built-in.
+        full = f"{ns}.{name}" if ns else name
+        return ns, name, BUILTIN_EFFECTS.get(full)
+
+    def _receiver_kind(self, receiver):
+        hint = ValueBindings.receiver_type(receiver) or self.s.written_types.type_of(receiver)
+        if hint:
+            return hint.partition("<")[0]
+        # A constructor can tell us the collection even when we don't yet
+        # know its element type, as in array.from(price).
+        seen = set()
+        while isinstance(receiver, Identifier):
             binding = self.idx.refs.get(id(receiver))
-            decl = self.idx.decls.get(binding) if binding is not None else None
-            if decl is not None and (str(decl.type_hint or "").strip() == "table" or (
-                    isinstance(decl.value, FuncCall)
-                    and _call_name(decl.value) == ("table", "new"))):
-                return True
-        return False
-
-    @staticmethod
-    def _is_na_safe(ns, name) -> bool:
-        return ((ns is None and name in _NA_SAFE_CALLS) or ns in _NA_SAFE_NAMESPACES
-                or (ns == "str" and name in _NA_SAFE_STR))
+            decl = self.idx.decls.get(binding)
+            if decl is None or binding in seen:
+                return None
+            seen.add(binding)
+            receiver = decl.value
+        if isinstance(receiver, FuncCall):
+            ns, name, _ = _resolved_call(receiver, self.idx.refs)
+            intrinsic = get_intrinsic(ns, name)
+            if intrinsic and intrinsic.primary.result:
+                return intrinsic.primary.result.kind
+            return ns
+        return None
 
     @staticmethod
     def _is_pure(ns, name) -> bool:
         """A built-in that changes nothing but its own result."""
-        if _Taint._is_na_safe(ns, name):
-            return True
-        if ns in ("str", "timeframe", "syminfo", "ticker", "input", "chart.point"):
-            return True
-        if ns == "request" and name in ("security", "security_lower_tf"):
-            return True
-        return ns is None and name in (
-            "time", "time_close", "timestamp", "hour", "minute", "second",
-            "dayofmonth", "dayofweek", "month", "year", "weekofyear",
-        )
+        from .codegen.tables import BUILTIN_EFFECTS, CallEffect
+
+        return BUILTIN_EFFECTS.get(f"{ns}.{name}" if ns else name) is CallEffect.RESULT
 
 
 def _label(ns, name) -> str:

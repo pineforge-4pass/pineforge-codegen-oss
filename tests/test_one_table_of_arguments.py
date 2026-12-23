@@ -53,6 +53,27 @@ def _recorded_forms() -> dict[str, list]:
     return forms
 
 
+def test_every_builtin_has_an_effect():
+    from pineforge_codegen.codegen.tables import BUILTIN_EFFECTS, CallEffect
+
+    # Each form names a built-in in Pine's reference, including the casts.
+    for name, _ in _recorded_lines():
+        assert isinstance(BUILTIN_EFFECTS.get(name), CallEffect), name
+
+
+def test_only_orders_risk_rules_and_runtime_error_can_stop_a_missing_read():
+    from pineforge_codegen.codegen.tables import BUILTIN_EFFECTS, CallEffect
+
+    # Pine's order commands, all its risk rules and its explicit error command.
+    # Trade accessors, currency conversions and sizing calculations return values.
+    assert {name for name, effect in BUILTIN_EFFECTS.items() if effect is CallEffect.STOP} == {
+        "strategy.entry", "strategy.order", "strategy.exit", "strategy.close",
+        "strategy.close_all", "strategy.cancel", "strategy.cancel_all",
+        "runtime.error",
+        *(name for name, _ in _recorded_lines() if name.startswith("strategy.risk.")),
+    }
+
+
 def _table_records() -> dict[str, sigs.IntrinsicFunc]:
     registries = (*sigs.FUNCTION_REGISTRIES, sigs.TRADE_ACCESSOR_FUNCTIONS)
     records = [record for registry in registries for record in registry.values()]

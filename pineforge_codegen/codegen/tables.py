@@ -18,10 +18,14 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from enum import Enum
 from functools import partial
 
-from ..intrinsic_binding import validate_intrinsic_keywords
+from .. import signatures as sigs
 from ..array_binding import ARRAY_SCALAR_CTORS
+from ..collection_history import ARRAY_CHANGING_METHODS, MAP_CHANGING_METHODS, MATRIX_CHANGING_METHODS
+from ..intrinsic_binding import bound_parameters, validate_intrinsic_keywords
+from ..namespace_calls import _REQUEST_FUNCTIONS, _TICKER_FUNCTIONS
 from ..signatures import ARRAY_OPTIONAL_PARAMS, CHECKED_ARRAY_METHOD_KWARGS, IntrinsicFunc
 from ..symbols import PineType
 from ..color_constants import COLOR_CONSTANT_VALUES
@@ -1866,6 +1870,107 @@ MATRIX_METHODS = {
     "is_binary": lambda m, args: f"{m}.is_binary()",
     "is_zero":   lambda m, args: f"{m}.is_zero()",
 }
+
+
+class CallEffect(Enum):
+    """What a Pine built-in can change besides the value it returns."""
+
+    RESULT = "only its result"
+    DISPLAY = "what the user sees"
+    WRITE = "the collection passed first"
+    STOP = "orders, risk rules or the run"
+
+
+# Include the receiver in the parameter order for both spellings of a method.
+_COLLECTION_PARAMETERS = {
+    "array": {
+        **sigs.ARRAY_METHOD_PARAMETERS,
+        **dict.fromkeys(("new", *ARRAY_NEW_CTORS), sigs.ARRAY_NEW_PARAMETERS),
+        "from": (),  # Any number of elements, no size argument.
+    },
+    "map": {name: function.param_names for name, function in sigs.MAP_FUNCTIONS.items()},
+    "matrix": {
+        **{name: (MATRIX_RECEIVER_KEYWORD.get(name, "id"), *MATRIX_METHOD_KWARGS.get(name, ()))
+           for name in MATRIX_METHODS},
+        "new": sigs.MATRIX_NEW.param_names,
+    },
+}
+
+
+def _builtin_effects() -> dict[str, CallEffect]:
+    effects = {}
+    for registry in sigs.FUNCTION_REGISTRIES:
+        for function in registry.values():
+            # Strategy queries return values. The order and risk commands
+            # and runtime.error are the commands with no result.
+            command = (function.name.startswith(("strategy.", "runtime."))
+                       and function.primary.return_type is PineType.VOID)
+            effects[function.name] = CallEffect.STOP if command else CallEffect.RESULT
+
+    # Colors and points are values, even though they share the argument
+    # table for drawings. Casting to a handle doesn't draw anything either.
+    for name in sigs.DISPLAY_FUNCTIONS:
+        effects[name] = (CallEffect.RESULT if name.startswith(("color.", "chart.point."))
+                         else CallEffect.DISPLAY)
+    for name in (*DRAWING_NS, "color", "table", sigs.STRATEGY_DECLARATION.name):
+        effects[name] = CallEffect.RESULT
+    for namespace, names in (("request", _REQUEST_FUNCTIONS), ("ticker", _TICKER_FUNCTIONS)):
+        for name in names:
+            effects[f"{namespace}.{name}"] = CallEffect.RESULT
+
+    # A write can return a value too, for instance the element removed
+    # by pop(). Use the same distinction as collection history.
+    for namespace, writes in (
+        ("array", ARRAY_CHANGING_METHODS), ("map", MAP_CHANGING_METHODS),
+        ("matrix", MATRIX_CHANGING_METHODS),
+    ):
+        for method in _COLLECTION_PARAMETERS[namespace]:
+            effects[f"{namespace}.{method}"] = (
+                CallEffect.WRITE if method in writes else CallEffect.RESULT)
+    return effects
+
+
+BUILTIN_EFFECTS = _builtin_effects()
+
+
+def shares_collection(namespace, name):
+    """A slice shares elements, and concatenation returns the collection it changed."""
+    return ((namespace, name) == ("array", "slice")
+            or BUILTIN_EFFECTS.get(f"{namespace}.{name}") is CallEffect.WRITE
+            and sigs.method_result(namespace, name) == sigs.SAME)
+
+
+def effect_arguments(namespace, name, call, receiver):
+    """The collection a write changes and the arguments used as positions or counts.
+
+    A missing element can travel through the collection. A missing index can
+    stop the run in the call itself. Bind keywords to the same places as
+    positional arguments, counting a method's receiver as its first argument.
+    """
+    if namespace in _COLLECTION_PARAMETERS:
+        names = _COLLECTION_PARAMETERS[namespace][name]
+        args = call.args if receiver is None else [receiver, *call.args]
+        bound = {**dict(zip(names, args)), **call.kwargs}
+        places = [value for key, value in bound.items()
+                  if (namespace == "array" and (key.startswith("index") or key in ("size", "nth"))
+                      or namespace == "matrix" and is_place(namespace, name, key))]
+        target = bound.get(names[0]) if names else None
+        return target, places
+
+    full = f"{namespace}.{name}" if namespace else name
+    function = sigs.get_value_function(full)
+    if function is None and namespace == "request":
+        function = sigs.UNSERVED_REQUESTS.get(name)
+    if function is None:
+        return None, ()
+    # All integer inputs of ta.* are lookbacks, offsets or occurrence
+    # numbers. Elsewhere an integer can also be data, such as a timestamp.
+    places = [value for form in bound_parameters(function, call) for param, value in form
+              if param.pine_type is PineType.INT and (
+                  namespace == "ta" or param.name in (
+                      "length", "repeat", "occurrence", "begin_pos", "end_pos", "index",
+                      "num", "trade_num", "bars_back", "timeframe_bars_back", "calc_bars_count"))]
+    return None, places
 
 
 # ---------------------------------------------------------------------------

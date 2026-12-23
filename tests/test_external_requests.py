@@ -3,15 +3,9 @@
 ``request.security`` on another symbol and ``request.financial`` /
 ``earnings`` / ``dividends`` / ``splits`` / ``footprint`` read data the engine
 does not load, and each was refused outright. ``external_requests.TradeSlice``
-follows the request's value through the script: one that reaches alerts,
-plots and tables only is lowered to ``na`` with a warning (a watchlist, a
-market-cap cell -- michaellitton16-money-mike-macd-rsi-watchlist-mtf-strategy,
-job-1361-shitholed-lema-system-v2-4); one that can reach an order, a
-``runtime.error``, a collection, a drawing or a history offset keeps its
-refusal. TradingView's tapes of a strategy with such a watchlist and of the
-same strategy with it deleted are byte for byte one tape
-(``fixtures/xsym_tv/xa_watchlist``), on BINANCE:ETHUSDT.P 15 and on
-a US-listed stock, 15-minute chart.
+follows the request's value through the script, including reads of a collection
+that holds it. Values used only for display or alerts become ``na`` with a
+warning. Orders, runtime errors and uses as an index or length still need data.
 """
 
 from __future__ import annotations
@@ -78,9 +72,109 @@ def _reason(body: str) -> str | None:
     'var int ups = 0\nif other > other[1]\n    ups += 1\n'
     'var table t = table.new(position.top_right, 1, 1)\n'
     'if barstate.islast\n    table.cell(t, 0, 0, str.tostring(ups))\n',
+    # The array is never read. The condition only decides whether to draw.
+    'arr = array.new_float()\narray.push(arr, other)\n',
+    'if other > close\n    label.new(bar_index, high, "x")\n',
 ])
 def test_display_only_values_are_inert(body):
     assert _reason(body + TRADE) is None
+
+
+_PE = 'pe = request.financial(syminfo.tickerid, "PRICE_EARNINGS", "TTM")\n'
+_STORED = 'values = array.new_float()\narray.push(values, pe)\n'
+
+
+@pytest.mark.parametrize("body", [
+    'text = str.substring(str.tostring(pe), 0, 4)\n'
+    'if barstate.islast\n    label.new(bar_index, high, text)\n',
+    'parts = str.split(str.tostring(pe), ".")\nplot(array.size(parts))\n',
+    _STORED + 'alert(array.join(values, ", "))\n',
+    'items = map.new<string, float>()\nmap.put(items, "key", pe)\n'
+    'plot(map.get(items, "key"))\n',
+    'grid = matrix.new<float>(1, 1)\nmatrix.set(grid, 0, 0, pe)\nplot(grid.get(0, 0))\n',
+    'tag = label.new(bar_index, high)\nlabel.set_text(tag, str.tostring(pe))\n',
+    'collect(float x) =>\n    values = array.new_float(2)\n'
+    '    values.fill(x)\n    values\nplot(array.first(collect(pe)))\n',
+    'values = array.from(pe)\nalert(str.repeat(values.join(", "), 2))\n',
+    # A copy has its own elements. Only the original sets this order's size.
+    'original = array.from(close)\nvalues = array.copy(original)\narray.set(values, 0, pe)\n'
+    'strategy.entry("copy", strategy.long, qty = array.first(original))\n',
+])
+def test_missing_data_used_only_for_display(body):
+    result = transpile_full(HEAD + _PE + body + TRADE)
+    # The orders read chart prices. The request is on the third line.
+    assert any(d.message == (
+        'request.financial(syminfo.tickerid, "PRICE_EARNINGS", ...) at line 3: '
+        'value reaches only display/alert sinks; lowered to na; trades are unaffected.')
+        for d in result["diagnostics"])
+
+
+def test_missing_collection_data_names_the_request_at_the_read():
+    src = HEAD + _PE + _STORED + 'strategy.entry("L", strategy.long, qty = array.sum(values))\n'
+    program, request = _first_request(src)
+    # Storing the price is safe. Using the sum as an order size needs the price.
+    assert TradeSlice(program).reason(request) == "it reaches strategy.entry(...)"
+    cpp = transpile(src)
+    assert "if (_pf_rec_missing_0) _PF_NO_DATA_STOP" in cpp
+    assert (r'request.financial(syminfo.tickerid, \"PRICE_EARNINGS\", ...) at line 3: '
+            + PINNED) in cpp
+
+
+@pytest.mark.parametrize("store", [
+    'values = array.new_float()\nif pe > 0\n    values.push(close)\n',
+    'store(array<float> a, float x) => a.push(x)\nvalues = array.new_float()\n'
+    'store(x = pe, a = values)\n',
+    'values = array.new_float()\nmore = values\narray.push(value = pe, id = more)\n',
+    'values = array.from(close)\npart = array.slice(values, 0, 1)\narray.set(part, 0, pe)\n',
+    'collect() =>\n    a = array.new_float(1)\n    array.fill(a, pe)\n    a\n'
+    'values = collect()\n',
+])
+def test_a_collection_write_reaches_the_order_that_reads_it(store):
+    src = HEAD + _PE + store + 'strategy.entry("L", strategy.long, qty = array.sum(values))\n'
+    program, request = _first_request(src)
+    # Each write changes the array that supplies the order size.
+    assert TradeSlice(program).reason(request) == "it reaches strategy.entry(...)"
+
+
+@pytest.mark.parametrize("body", [
+    'items = map.new<string, float>()\nitems.put("key", pe)\nif items.get("key") > close\n',
+    'grid = matrix.new<float>(1, 1)\nmatrix.set(id = grid, value = pe, row = 0, column = 0)\n'
+    'if matrix.get(grid, 0, 0) > close\n',
+])
+def test_a_stored_value_can_decide_whether_to_close(body):
+    program, request = _first_request(HEAD + _PE + body + '    strategy.close_all()\n')
+    # The order takes no arguments, but the condition reads the stored value.
+    assert TradeSlice(program).reason(request) == "it reaches strategy.close_all(...)"
+
+
+@pytest.mark.parametrize("use, call", [
+    ('plot(array.get(a, n))', "array.get"),
+    ('a.set(value = close, index = n)', "a.set"),
+    ('alert(str.repeat("x", n))', "str.repeat"),
+    ('label.new(bar_index, high, text = str.repeat("x", n))', "str.repeat"),
+    ('alert(str.substring(end_pos = n, source = "abc", begin_pos = 0))', "str.substring"),
+    ('plot(ta.sma(close, n))', "ta.sma"),
+    ('plot(ta.highest(n))', "ta.highest"),
+    ('plot(ta.highest(length = n, source = high))', "ta.highest"),
+    ('plot(array.size(array.new_float(n)))', "array.new_float"),
+    ('plot(matrix.rows(matrix.new<float>(columns = n, rows = 1)))', "matrix.new"),
+])
+def test_a_missing_position_needs_data_even_for_display(use, call):
+    # Finding a character just returns a number. Using it as a place or a
+    # count can stop the script, even when only a plot needs the result.
+    program, request = _first_request(
+        HEAD + _PE + 'n = str.pos(str.tostring(pe), ".")\na = array.from(close)\n' + use + "\n")
+    assert TradeSlice(program).reason(request) == f"it reaches {call}(...)"
+
+
+@pytest.mark.parametrize("receiver", ["holder.items", "make()"])
+def test_writes_without_a_collection_name_need_data(receiver):
+    program, request = _first_request(
+        HEAD + 'type Holder\n    array<float> items\nmake() => array.new_float()\n'
+        'holder = Holder.new(make())\n' + _PE + 'price = str.tonumber(str.tostring(pe))\n'
+        f'array.push({receiver}, price)\n')
+    # The write has no binding whose later reads the analysis could follow.
+    assert TradeSlice(program).reason(request) == "it reaches array.push(...)"
 
 
 @pytest.mark.parametrize("body", [
@@ -128,8 +222,6 @@ def test_loop_dependency_belongs_to_its_own_counter():
     ('go(x) =>\n    if x > 0\n        strategy.entry("L", strategy.long)\ngo(other)\n',
      "strategy.entry"),
     ('if na(other)\n    runtime.error("no data")\n', "runtime.error"),
-    ('arr = array.new_float()\narray.push(arr, other)\n', "array.push"),
-    ('if other > close\n    label.new(bar_index, high, "x")\n', "label.new"),
     ('x = close[int(nz(other))]\nplot(x)\n', "history offset"),
     ('for i = 0 to 3\n    if other > close\n        break\n', "break"),
 ])
