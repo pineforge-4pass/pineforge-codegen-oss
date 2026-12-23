@@ -595,12 +595,13 @@ def test_a_whole_number_goes_by_its_type(setting):
         "lookahead = barmerge.lookahead_off, ignore_invalid_symbol = true, "
         "calc_bars_count = 100)", id="security"),
     pytest.param(
-        'request.security_lower_tf(syminfo.tickerid, "1", close, true)',
+        'request.security_lower_tf(syminfo.tickerid, "1", close, true, calc_bars_count = 100)',
         'request.security_lower_tf(syminfo.tickerid, "1", close, '
         "ignore_invalid_symbol = true, calc_bars_count = 100)", id="security_lower_tf"),
 ])
 def test_a_request_takes_every_argument_by_place_and_by_name(by_place, by_name):
-    """A number of bars stands in both calls of ``request.security``: there it can
-    say on how many of the chart's last bars the script runs. In a request of a
-    lower timeframe it changes nothing."""
-    assert transpile(_script(f"x = {by_place}")) == transpile(_script(f"x = {by_name}"))
+    """Both request functions limit the bars they read when given calc_bars_count."""
+    cpp = transpile(_script(f"x = {by_place}"))
+    assert cpp == transpile(_script(f"x = {by_name}"))
+    # Both spellings ask for 100 bars on the script's only request.
+    assert "limit_security_bars(0, 100);" in cpp

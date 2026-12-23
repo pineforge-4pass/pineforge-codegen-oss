@@ -454,11 +454,13 @@ def test_fractional_carrier_keeps_its_current_counter_family(name):
     # named native gaps catch a fraction lost before the loop starts.
     family = CARRIER_FAMILIES[name]
     cpp = transpile(CARRIER_SOURCES[name])
-    assert re.search(rf"\bfor \({family} i = ", cpp), cpp
-    other = "int" if family == "double" else "double"
-    assert not re.search(rf"\bfor \({other} i = ", cpp), cpp
+    # For an integer counter the range of n / 2 is bounded by that of n.
+    # Adding 2 for the end can take that bound past 32 bits, so the whole
+    # header widens together (TypeInferer._counted_loop_cpp_types).
+    expected = "int64_t" if family == "int" else family
+    assert re.findall(r"\bfor \((\w+) i = _for_start_\d+;", cpp) == [expected]
     for slot in ("start", "end", "step"):
-        assert re.search(rf"\b{family} _for_{slot}_\d+ = ", cpp), cpp
+        assert re.findall(rf"\b(\w+) _for_{slot}_\d+ = ", cpp) == [expected]
 
 
 @pytest.mark.parametrize("argument", ["0", "0.0", "4 / 2"])

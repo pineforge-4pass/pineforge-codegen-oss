@@ -991,21 +991,21 @@ def test_a_refused_call_has_the_error_sentence_wherever_it_stands(place):
     assert any(e["code"] == "PF-E1088" and e["severity"] == "error" for e in envelope["diagnostics"])
 
 
-ARRAY_HISTORY_IN_REQUEST = (
+MATRIX_HISTORY_IN_REQUEST = (
     '//@version=6\nstrategy("shape", overlay = true, max_lines_count = 500)\n'
-    "a = array.from(close)\n"
-    'r = request.security(syminfo.tickerid, "60", (a[1]).size())\n'
+    "m = matrix.new<float>(1, 1, close)\n"
+    'r = request.security(syminfo.tickerid, "60", matrix.get(m[1], 0, 0))\n'
     "if r > 0\n"
     '    strategy.entry("L", strategy.long)\n')
 
 
 def test_array_history_in_a_request_is_described_as_array_history_not_references():
-    """PF-E6062 is the array and matrix history scope check (collection_history.py,
-    tests/test_array_history.py ``request_security_size``); the history of a
-    user-defined type or drawing reference in a request is PF-E3043's."""
+    """The request can replay an array, but a matrix still reaches PF-E6062.
+    PF-E3043 describes user-defined types and drawings instead.
+    """
     catalog = diagnostics_catalog()["codes"]
     with pytest.raises(CompileError) as refused:
-        transpile_full(ARRAY_HISTORY_IN_REQUEST)
+        transpile_full(MATRIX_HISTORY_IN_REQUEST)
     found = [d for d in refused.value.diagnostics if d.code == "PF-E6062"]
     assert found, [(d.code, d.message) for d in refused.value.diagnostics]
     assert all("inside a request.security expression" in d.message for d in found)
@@ -1014,7 +1014,7 @@ def test_array_history_in_a_request_is_described_as_array_history_not_references
     assert "array" in sentence and "matrix" in sentence and "request.security" in sentence
     assert "user-defined" not in sentence and "drawing" not in sentence
     assert sentence != catalog["PF-E3043"]["user_message"]
-    envelope = json.loads(_glue()(ARRAY_HISTORY_IN_REQUEST))
+    envelope = json.loads(_glue()(MATRIX_HISTORY_IN_REQUEST))
     assert envelope["ok"] is False
     assert {e["user_message"] for e in envelope["diagnostics"] if e["code"] == "PF-E6062"} == {sentence}
 

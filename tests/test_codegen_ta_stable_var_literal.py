@@ -487,7 +487,8 @@ if bar_index >= 0
 
 
 def test_reassigned_block_length_is_not_its_initializer():
-    # A second assignment invalidates the proof, even when it writes a literal.
+    # Reassignment makes m a series even with a literal. TradingView requires
+    # a simple length for ta.ema and points to the argument that breaks the rule.
     source = """//@version=6
 strategy("Reassigned length")
 float v = na
@@ -496,8 +497,11 @@ if bar_index >= 0
     m := 5
     v := ta.ema(close, m)
 """
-    with pytest.raises(CompileError, match="Unsupported TA constructor length 'm' for ta::EMA"):
+    with pytest.raises(CompileError) as caught:
         transpile(source)
+    error, = [d for d in caught.value.diagnostics if d.level is Level.ERROR]
+    assert error.message == "Cannot call 'ta.ema' with a series argument for simple parameter 'length'."
+    assert (error.location.line, error.location.col) == (7, source.splitlines()[6].index("m)") + 1)
 
 
 # What ``requested(p)`` answers under each rebinding of ``q`` below, on the

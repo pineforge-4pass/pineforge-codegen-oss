@@ -14,8 +14,8 @@ The TradingView tapes behind them are replayed in
   cannot hold is its own variable (``block_locals``);
 - a fresh array binds to a callee's array parameter (an array that a call
   returns: ``tests/test_returned_array_identity.py``);
-- a product of two C++ ``int`` operands is worked out in 64 bits, as Pine's
-  ``int`` is, unless it is known to fit in 32.
+- a product too large for 32 bits but below 2**53 is exact in 64 bits
+  (``tests/test_whole_number_width.py``).
 """
 
 from __future__ import annotations
@@ -99,11 +99,13 @@ def test_an_overload_binds_by_its_arguments_qualifiers():
                     'fixed = len * 2\na = ov.pick(7)\nb = ov.pick(len)\nc = ov.pick(fixed)\n'
                     'd = ov.pick(bar_index)\ne = ov.pick(fixed + bar_index)\n'
                     'x = a + b + c + d + e\n' + TAIL, libraries=OVERLOADS)
-    assert "a = Overloads_v1__pick(7);" in cpp
-    assert "b = Overloads_v1__pick(len);" in cpp
-    assert "c = Overloads_v1__pick(fixed);" in cpp
-    assert "d = Overloads_v1__pick_2(" in cpp
-    assert "e = Overloads_v1__pick_2(" in cpp
+    # The first exit in overload_qualifiers_tv_trades.csv reads 107|103|106|900|915:
+    # three simple calls and two series calls. Widening an argument for the C++
+    # parameter does not change which overload Pine chose.
+    for name in ("a", "b", "c"):
+        assert f"{name} = Overloads_v1__pick(" in cpp
+    for name in ("d", "e"):
+        assert f"{name} = Overloads_v1__pick_2(" in cpp
     compile_cpp(cpp, label="overloads")
 
 
@@ -275,12 +277,15 @@ def test_an_int_product_is_64_bit():
                     'v = (array.get(st, 0) * 48271) % 2147483647\n'
                     'x = s + v\n' + TAIL)
     from tests._numeric_expected import integer_arithmetic
-    product = integer_arithmetic("s", "*", "48271")
-    # Count the complete result contract for both operand forms.
-    result_contract = product[product.index("using _pf_val_t = "):]
-    assert product in cpp
-    assert cpp.count("auto _pna_l = ([&](auto&& __pf_array)") == 1
-    assert cpp.count(result_contract) == 2
+    # The remainder bounds the next product by 2147483646 * 48271, below
+    # 2**53. The seed is already wide and the divisor is never zero.
+    assert "int64_t s;" in cpp
+    assert "(s * 48271)" in cpp
+    # An int array can hold na. Check its element before widening the operands.
+    before, after = integer_arithmetic("element", "*", "48271").split("element")
+    array_product, = (line for line in cpp.splitlines()
+                      if before + "[&](auto&& __pf_array)" in line)
+    assert after in array_product
     compile_cpp(cpp, label="int product")
 
 

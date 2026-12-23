@@ -2,8 +2,8 @@
 
 Preservation rows compare complete C++, including embedded manifests;
 sibling readers also retain their reference definitions. Local variants
-compare complete C++ after renaming, or compare tuple-history refusal text
-with the control. Compile rows using these same source builders live in
+compare diagnostics and complete C++ after renaming the local.
+Compile rows using these same source builders live in
 test_builtin_named_locals_compile.py. These checks do not run the emitted
 code or supply hosted-engine evidence.
 """
@@ -638,9 +638,10 @@ def test_generator_refusal_restores_builtin_named_local(name):
 
 
 def _matrix_local_history_source(name):
+    # The previous matrix is still a matrix. math.abs needs a number.
     return _program(
         f"h() =>\n    matrix<float> {name} = matrix.new<float>(2, 2, 1.0)\n"
-        f"    x = {name}[1]\n    matrix.det(x)\n",
+        f"    math.abs({name}[1])\n",
         "plot(h())\n",
     )
 
@@ -654,7 +655,7 @@ def test_matrix_local_history_refusal_retains_authored_receiver():
     expected = control.value.diagnostics[0]
     actual = subject.value.diagnostics[0]
     assert expected.phase.value == actual.phase.value == "ANALYZER"
-    assert "aa[1]" in expected.message
+    assert "aa[1]" in expected.message and "math.abs" in expected.message
     assert actual.message == expected.message.replace("aa[1]", "second[1]")
     assert "__pfhist" not in actual.message
     assert "__pfhist" not in str(subject.value)
@@ -914,14 +915,7 @@ def test_callable_local_diagnostics_match_renamed_control(name, build_source):
     source = build_source(name)
     control_source = build_source("aa")
     chart = getattr(build_source, "func", None) is _chart_local_source
-    if variant == "tuple" and string:
-        with pytest.raises(CompileError) as control:
-            transpile_full(control_source)
-        with pytest.raises(CompileError) as subject:
-            transpile_full(source)
-        assert str(subject.value) == str(control.value)
-        original, renamed = control.value, subject.value
-    elif chart and (name, string) not in (("second", True), ("high", False)):
+    if chart and (name, string) not in (("second", True), ("high", False)):
         # Only the two original chart controls require successful translation.
         def outcome(text):
             try:

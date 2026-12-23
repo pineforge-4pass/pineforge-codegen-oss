@@ -325,14 +325,15 @@ def test_joined_string_options_reach_settings():
 
 
 def test_joined_option_preserves_existing_literal_default_descriptor():
-    """An option alone used to leave the list unsupported without blocking translation."""
+    """The constant option joins "up" and "ward" without changing the literal default."""
     full = transpile_full(
         HEAD + 'seed = "up"\nword = seed + "ward"\n'
         'value = input.string("down", "Direction", options = ["down", word])\n')
-    assert '{"Direction", "string", std::string("down"), {}, ' in full["cpp"]
+    assert ('{"Direction", "string", std::string("down"), '
+            '{std::string("down"), std::string("upward")}') in full["cpp"]
     assert full["inputs"] == [{
         "title": "Direction", "type": "string", "default": "down",
-        "options": [], "supported": False,
+        "options": ["down", "upward"], "supported": True,
     }]
 
 

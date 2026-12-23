@@ -23,8 +23,7 @@ import pytest
 
 from pineforge_codegen import _generate, transpile, transpile_full
 from pineforge_codegen.analyzer.value_bindings import ValueBindings
-from pineforge_codegen.codegen.security import SecurityEmitter
-from pineforge_codegen.errors import CompileError
+from pineforge_codegen.errors import CompileError, Level
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from pineforge_codegen.security_contexts import (
@@ -124,10 +123,11 @@ def test_registration_uses_the_qualifier_of_the_input_default():
 
 
 def test_bound_receiver_is_not_a_pure_namespace():
-    program = _program("type Cell\n    float value\nmath = Cell.new(close)\nx = math.value\n")
-    ValueBindings(program, "<input>").resolve()
-    read = program.body[-1].value
-    assert SecurityEmitter()._security_root_chart_read(read, (), 0, set()) is not None
+    gen, ctx, *_ = _generate(
+        HEAD + "type Cell\n    float value\nmath = Cell.new(close)\nx = math.value\n",
+        True, "<input>")
+    read = ctx.global_expr_map["x"]
+    assert gen._security_root_chart_read(read, (), 0, set()) is not None
 
 
 def test_chart_dependency_follows_the_declared_value_of_a_bar_name():
@@ -898,7 +898,11 @@ def test_returned_merge_value_needs_the_right_group_and_qualifier(definition, ch
     with pytest.raises(CompileError, match="gaps must be barmerge") as err:
         transpile(HEAD + definition + '\na = request.security(syminfo.tickerid, "D", close, '
                   'gaps=option())\nplot(a)\n', check_support=check_support)
-    assert [d.code for d in err.value.diagnostics] == ["PF-E1084"]
+    expected = [(Level.ERROR, "PF-E1084")]
+    if check_support:
+        # The support checker also notes that plot(a) is visual only.
+        expected.append((Level.NOTE, "PF-W1508"))
+    assert [(d.level, d.code) for d in err.value.diagnostics] == expected
 
 
 def test_repeated_requested_history_reads_share_requested_clock_storage():

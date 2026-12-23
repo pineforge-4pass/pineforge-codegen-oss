@@ -9,7 +9,6 @@ import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError, Level, Phase
 from tests._compile import compile_cpp
-from tests._legacy_cpp import without_source_rename
 from tests.test_table_receiver_types import _observe
 
 
@@ -254,14 +253,15 @@ observed = pick()
         id="list-built-in-place"),
 ])
 def test_scalar_local_named_array_does_not_change_the_namespace_call_type(read):
+    # Pine looks up produce in the definitions above the call in blocked.
     source = f'''//@version=6
 strategy("Array namespace call beside a scalar local")
 global_values = array.from("x")
+produce() =>
+    "x"
 blocked() =>
     int array = 1
-{read}produce() =>
-    "x"
-observed = blocked()
+{read}observed = blocked()
 '''
     cpp = transpile(source)
     # The call is the array namespace's get over an array<string>: a string
@@ -488,13 +488,13 @@ read_value() =>
     {terminal}
 observed = read_value()
 '''
-    raw_cpp = transpile(source)
-    cpp = without_source_rename(raw_cpp)
+    cpp = transpile(source)
     assert f"{expected_cpp} read_value(" in cpp
     if type_name == "string":
         assert "double read_value(" not in cpp
-    assert f"std::vector<{expected_cpp}>(source)" in cpp
-    compile_cpp(raw_cpp)
+    # The host reserves source. Check the script's renamed receiver at the copy.
+    assert f"std::vector<{expected_cpp}>(pf_safe_source)" in cpp
+    compile_cpp(cpp)
 
 
 @pytest.mark.parametrize(
