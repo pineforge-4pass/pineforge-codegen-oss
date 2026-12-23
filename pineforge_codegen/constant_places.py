@@ -217,6 +217,8 @@ def _choice(condition, first, second):
 
 
 def _checked(value):
+    if type(value) is int:
+        value = int(float(value))  # A whole number has no more than 53 bits, either.
     if type(value) is not str:
         return constant_fold._numeric(value)
     if _units(value) > TEXT_UNIT_LIMIT:
@@ -490,7 +492,7 @@ class ConstantPlaces:
     def _read(self, node):
         match node:
             case NumberLiteral() | StringLiteral() | BoolLiteral():
-                return _Constant(node.value, node.value)
+                return _work_out(lambda: node.value)
             case Identifier():
                 key = self.bindings.get(id(node))
                 return self.known.get(key) or self.lasting.get(key)

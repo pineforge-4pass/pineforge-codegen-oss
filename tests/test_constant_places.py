@@ -170,6 +170,10 @@ ROWS = {
         "zero + (0.1 + 0.2)": "0.3",
         "zero + 0.1 + 0.2": "0.30000000000000004",
         "1.0 / 7.0 + close * 0.0": SHORT,
+        # Not recorded with a division: tests/test_constant_folding.py has the recording, that
+        # 9007199254740993 is equal to 9007199254740992, and that plus one less itself is 0.
+        "(9007199254740993 == 9007199254740992 ? 1.0 : 3.0) / 7.0": SHORT,
+        "(9007199254740992 + 1 - 9007199254740992 == 0 ? 1.0 : 3.0) / 7.0": SHORT,
     },
     "a built-in function": {
         "math.sqrt(0.05)": "0.223606797749979",
