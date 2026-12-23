@@ -212,6 +212,67 @@ def test_a_requests_expression_runs_wherever_its_line_runs():
          2 * bar] for bar in range(1, 21)]
 
 
+FILLS = """var a = array.new<float>()
+adds() =>
+    a.push(close)
+    a.size()
+"""
+STAYS = "var q = array.new<int>(50, 7)\n"
+
+# For each row lines of a script, what each of its requests asks for, what the chart
+# reads behind them, and its value on the chart's bar 1, 2, 3 and so on with this close.
+LEFT_ON_THE_CHART = {
+    # Two of the four are gone: 10 * 2 + 2.
+    "a_list_of_each_bar": (
+        "q = array.from(1, 2, 3, 4)\n", ["10 * q.pop() + q.pop()"], "10 * q.size() + q.last()",
+        lambda bar, close: 22),
+    "a_list_that_stays": (STAYS, ["q.pop()"], "q.size()", lambda bar, close: 50 - bar),
+    "a_list_that_two_requests_take_from": (
+        STAYS, ["q.pop()", "q.pop()"], "q.size()", lambda bar, close: 50 - 2 * bar),
+    "a_list_that_a_function_takes_from": (
+        STAYS + "taken() => q.pop()\n", ["taken()"], "q.size()", lambda bar, close: 50 - bar),
+    "a_list_that_a_function_fills": (
+        FILLS, ["adds()"], "100 * a.size() + a.last()", lambda bar, close: 100 * bar + close),
+    "an_object": (COUNTS, ["ofObject()"], "box.count", lambda bar, close: bar),
+    "a_map": (COUNTS, ["ofMap()"], 'nz(held.get("n"))', lambda bar, close: bar),
+}
+
+# A way to ask, the parts of 15 minutes in each bar of the chart, and its timeframe.
+ASKED = {
+    "an_hour": ('request.security(syminfo.tickerid, "60", {})', 4, "15"),
+    "the_charts_own_bars": ("request.security(syminfo.tickerid, timeframe.period, {})", 4, "15"),
+    "finer_bars": ('request.security_lower_tf(syminfo.tickerid, "15", {})', 3, "45"),
+}
+
+
+@pytest.mark.parametrize("way", list(ASKED))
+@pytest.mark.parametrize("name", list(LEFT_ON_THE_CHART))
+def test_the_chart_works_an_expression_out_once_a_bar_on_what_it_keeps(name, way):
+    lines, asked, read, value = LEFT_ON_THE_CHART[name]
+    request, parts, chart = ASKED[way]
+    bars = _shown(
+        lines + "".join(f"asked{place} = {request.format(expression)}\n"
+                        for place, expression in enumerate(asked)) + f"left = {read}\n",
+        ["left"], HOURS, parts=parts, chart=chart)
+    # Four bars of the chart have an hour's close, or one.
+    closes = [close for close in HOURS for _part in range(4 if chart == "15" else 1)]
+    assert bars == [[value(bar, close)] for bar, close in enumerate(closes, 1)]
+
+
+@pytest.mark.parametrize("way", ["an_hour", "the_charts_own_bars"])
+def test_an_order_reads_the_charts_own_list_behind_a_request(way):
+    # Each bar adds one value to the chart's list. A bar without a position orders one more
+    # than the list holds, and the next bar closes it: 2, 4, 6 and so on.
+    request, parts, chart = ASKED[way]
+    bars = _shown(FILLS + f"asked = {request.format('adds()')}\n" + """held = strategy.position_size
+if held == 0
+    strategy.entry("L", strategy.long, qty = a.size() + 1)
+else
+    strategy.close_all()
+""", ["held"], HOURS, parts=parts, chart=chart)
+    assert bars == [[0 if bar % 2 else bar] for bar in range(1, 21)]
+
+
 def test_an_hour_counts_once_where_each_chart_bar_has_a_fill():
     names = [f"count{place}" for place in range(4)]
     calculations = _shown(
