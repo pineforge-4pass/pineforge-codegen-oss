@@ -14452,7 +14452,6 @@ class SecurityEmitter:
                         expr_node.object.name, helper_binding_stack
                     )
                 if binding is None:
-                    self._security_warn_unbound_param(expr_node.object)
                     unread = self._security_unread_name(expr_node, sec_id, helper_binding_stack)
                     if unread is not None:
                         return unread
@@ -16858,10 +16857,12 @@ class SecurityEmitter:
             (part for part in nodes.values() if part.name == read.name), None)
         binding = self.ctx.identifier_decl_bindings.get(id(read))
         if binding is None:
-            # The past of a function's parameter has a warning of its own.
-            if (read is not node and scope.startswith("func_")
-                    or not (self._ident_is_resolvable(read.name)
-                            or self._binding_is_series(read.name))
+            if read is not node and scope.startswith("func_"):
+                # The past of a function's parameter has a warning of its own.
+                self._security_warn_unbound_param(read)
+                return None
+            if (not (self._ident_is_resolvable(read.name)
+                     or self._binding_is_series(read.name))
                     or self._security_given_its_namesake(own or read)):
                 return None
         elif own is not read or not (read.name in self._security_script_members

@@ -140,6 +140,8 @@ HOLDERS = {
                              (NA, 7, 3, 9, 4, 10, 2, 8)),
     "given_a_text": ("holds(v) => @str.tonumber(v[1])@\n", "holds(str.tostring(close))",
                      (NA, 7, 3, 9, 4, 10, 2, 8)),
+    "read_by_a_builtin": ("holds(v) => @nz(v[1], -1.0)@\n", "holds(math.abs(close))",
+                          (-1, 7, 3, 9, 4, 10, 2, 8)),
     "given_a_variable_with_a_builtin": (PAST, "holds(sized)", (NA, 14, 6, 18, 8, 20, 4, 16)),
     "given_a_variable_with_a_past": (PAST, "holds(earlier)", (NA, NA, 7, 3, 9, 4, 10, 2)),
     # The highest close so far is 7, 7, 9, 9, 10, 10, 10 and 10.
@@ -172,62 +174,50 @@ def _row(kind: str, name: str) -> str:
     return re.sub(r"\b(holds|gives)\(", rf"\1_{name}(", f"{functions}row_{name} = {call}\n")
 
 
-def _script(kind: str, names) -> str:
-    """One request for each row. No value is below -100, so no order is ever
-    placed; but another symbol's bars are read only for a value that an order
-    needs."""
-    source = HEAD
-    for name in names:
-        source += _row(kind, name)
-        if kind != "a_lower_timeframe":
-            source += f'if row_{name} < -100.0\n    strategy.entry("L", strategy.long)\n'
-    return source
+def _script(kind: str, name: str) -> str:
+    """The script of a row. No value is below -100, so no order is ever placed;
+    but another symbol's bars are read only for a value that an order needs."""
+    source = HEAD + _row(kind, name)
+    if kind == "a_lower_timeframe":
+        return source
+    return source + f'if row_{name} < -100.0\n    strategy.entry("L", strategy.long)\n'
 
 
-def _values(kind: str) -> dict[str, list[float]]:
-    """The value of every row on the eight bars."""
+def _values(kind: str, name: str) -> list[float]:
+    """The value of a row on the eight bars."""
     lower = kind == "a_lower_timeframe"
     on_the_chart = kind in ("a_timeframe_of_the_run", "the_chart")
-    names = list(EXPECTED)
-    result = "_req_sec_lower_tf_{}.back()" if lower else "_req_sec_{}"
-    finished = "true" if lower else "complete"
-    evaluated = "".join(
-        f"if (id == {number} && {finished}) "
-        f"std::cout << {number} << ' ' << {result.format(number)} << '\\n';\n"
-        for number in range(len(names)))
-    shown = "".join(f"std::cout << {number} << ' ' << row_{name} << '\\n';\n"
-                    for number, name in enumerate(names))
+    evaluated = "if (complete) std::cout << _req_sec_0 << '\\n';"
+    if lower:
+        evaluated = "std::cout << _req_sec_lower_tf_0.back() << '\\n';"
     output = run_emitted_tu(
-        transpile(_script(kind, names)),
+        transpile(_script(kind, name)),
         DRIVER
         .replace("@EVALUATED@", "" if on_the_chart else evaluated)
-        .replace("@CHART@", shown if on_the_chart else "")
+        .replace("@CHART@", f"std::cout << row_{name} << '\\n';" if on_the_chart else "")
         .replace("@CLOSES@", ", ".join(map(str, CLOSES)))
         .replace("@QUARTERS@", "1" if lower or kind == "the_chart" else "4")
         .replace("@OTHER@", str(kind == "another_symbol").lower())
         .replace("@CHART_TIMEFRAME@", "60" if lower else "15"),
-        opt="-O0", label=f"the past of a parameter, {kind}",
+        opt="-O0", label=f"the past of a parameter, {kind}, {name}",
     )
-    values = {name: [] for name in names}
-    for line in output.splitlines():
-        number, value = line.split()
-        values[names[int(number)]].append(float(value))
-    if kind == "a_timeframe_of_the_run":
-        # The chart shows an hour's value from the hour's last quarter on.
-        values = {name: rows[3::4] for name, rows in values.items()}
-    return values
+    values = [float(line) for line in output.split()]
+    # The chart shows an hour's value from the hour's last quarter on.
+    return values[3::4] if kind == "a_timeframe_of_the_run" else values
 
 
 @pytest.mark.parametrize("kind", list(KINDS))
-def test_a_parameters_past_is_what_its_call_was_given(kind):
-    assert _values(kind) == {
-        name: pytest.approx(expected, nan_ok=True) for name, expected in EXPECTED.items()}
+@pytest.mark.parametrize("name", list(EXPECTED))
+def test_a_parameters_past_is_what_its_call_was_given(name, kind):
+    """Each row is a program of its own: what one row makes the converter do
+    helps no other row."""
+    assert _values(kind, name) == pytest.approx(EXPECTED[name], nan_ok=True)
 
 
 @pytest.mark.parametrize("name", list(EXPECTED))
 def test_the_function_runs_on_the_requested_bars(name):
     for kind in REQUESTS:
-        messages = [d.message for d in transpile_full(_script(kind, [name]))["diagnostics"]]
+        messages = [d.message for d in transpile_full(_script(kind, name))["diagnostics"]]
         assert not [message for message in messages
                     if "on the chart's bar" in message
                     or "does not recompute on the requested bars" in message], kind
