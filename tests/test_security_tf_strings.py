@@ -230,10 +230,12 @@ def test_text_in_an_arm_is_left_to_the_run(shape, strings, fn, sample):
 
 
 def test_empty_constant_timeframe_still_reads_the_chart():
-    # An empty string is the chart's timeframe: it registers input_tf_ as
-    # before, and never reaches the C++ as a literal.
+    # An empty string is the chart's timeframe: it registers what
+    # timeframe.period does, and never reaches the C++ as a literal.
+    # expectation corrected: input_tf_ -> script_tf_, because input_tf_ is the timeframe
+    # of the bars the chart is made from (test_empty_timeframe_is_the_chart.py).
     cpp = transpile(PRELUDE + _shapes(SECURITY)["constant"].format(tf='""'))
-    assert "register_security_eval(0, input_tf_, input_tf_, false, false);" in cpp
+    assert "register_security_eval(0, script_tf_, input_tf_, false, false);" in cpp
 
 
 @pytest.mark.parametrize("tf", ["²", "1²", "①"])

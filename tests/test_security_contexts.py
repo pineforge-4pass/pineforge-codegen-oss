@@ -688,12 +688,15 @@ def test_dead_helper_keeps_the_chart_timeframe():
 
 
 def test_empty_timeframe_constant_keeps_the_chart_timeframe():
-    """``tf = ""`` is the chart's timeframe: it registers as every earlier
-    build did, through a helper too."""
+    """``tf = ""`` is the chart's timeframe, as ``timeframe.period`` is,
+    through a helper too."""
+    # expectation corrected: input_tf_ -> script_tf_, because the empty text names the
+    # chart's timeframe (test_empty_timeframe_is_the_chart.py), and input_tf_ is that of
+    # the bars the chart is made from.
     for body in ('tfX = ""\na = request.security(syminfo.tickerid, tfX, close)\n',
                  'tfX = ""\nf(tf) => request.security(syminfo.tickerid, tf, close)\na = f(tfX)\n'):
         cpp = transpile(HEAD + body + 'b = close\n' + TAIL)
-        assert _registrations(cpp) == ['0, input_tf_, input_tf_, false, false']
+        assert _registrations(cpp) == ['0, script_tf_, input_tf_, false, false']
 
 
 @pytest.mark.parametrize("declarations, source_sha256, getter_read", [

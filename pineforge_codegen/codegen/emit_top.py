@@ -1782,8 +1782,9 @@ class TopLevelEmitter:
                 if tf:
                     tf_expr = self._security_tf_literal(tf)
                 elif tf == "" and not tf_expr:
-                    # An empty timeframe string is the chart's.
-                    tf_expr = "input_tf_"
+                    # An empty timeframe string is the chart's, also where
+                    # the run makes the chart from finer bars.
+                    tf_expr = "script_tf_"
                 elif not tf_expr:
                     # Every timeframe is resolved or refused
                     # (``_resolve_security_tf``); none registers by default.

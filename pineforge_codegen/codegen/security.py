@@ -7189,7 +7189,7 @@ class SecurityEmitter:
             return self._security_tf_literal(info["tf"])
         if info.get("tf_expr"):
             return info["tf_expr"]
-        return "input_tf_"
+        return "script_tf_"
 
     def _build_security_timeframe_member(self, sec_id: int, node: MemberAccess) -> str | None:
         """Lower timeframe.* reads inside request.security to the requested TF."""
