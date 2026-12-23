@@ -365,14 +365,16 @@ def test_session_history_under_a_builtin_is_the_direct_read(session_runs):
 
 
 def test_session_history_beside_a_value_of_the_timeframe(session_runs):
-    # expectation corrected: refused -> 60 where the flag was on a bar before, because
-    # a script's variable of the timeframe is worked out for the requested one there.
-    # The chart's own number is 15.
+    # The flag of the bar before decides when a number comes. Which one a script's
+    # variable of the timeframe has in a request, the chart's 15 or the requested 60,
+    # isn't recorded on TradingView, so both are taken here.
     replay = session_runs["builtin"]
     flag, minutes = (_values(replay.traces, name) for name in ("a_ref", "t"))
     assert len(flag) == len(minutes)
-    assert all(same(value, 60.0 * on) for value, on in zip(minutes, flag))
-    assert {0.0, 60.0} <= set(minutes)
+    [number] = {value for value in minutes if value > 0}
+    assert number in (15.0, 60.0)
+    assert all(same(value, number * on) for value, on in zip(minutes, flag))
+    assert 0.0 in minutes
 
 
 def test_an_epoch_parameter_beside_a_flags_history(session_runs):
