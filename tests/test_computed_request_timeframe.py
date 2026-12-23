@@ -202,3 +202,93 @@ def test_a_new_day_picks_the_timeframe():
     _assert_rows(HEADER + """got = request.security(
      syminfo.tickerid, str.tostring(timeframe.change("D") ? 480 : 1440), open)
 """, {"got": (NA, NA, NA, NA, NA, 9, 40, 9, 9, 9, 9, 60)}, minutes=240)
+
+
+# Twelve four-hour bars starting at midnight. Every sixth bar completes a
+# day, so the first daily close is 60 and the second is 120. Eight hours
+# takes two bars, the same grouping as HALF on the 15-minute chart.
+DAY = (NA, NA, NA, NA, NA, 60, 60, 60, 60, 60, 60, 120)
+
+
+def test_a_function_joins_the_requested_timeframe():
+    _assert_rows(HEADER + """hours(int count) =>
+    string text = str.tostring(count * 60)
+    if count == 24
+        text := "D"
+    text
+daily(int count) =>
+    string unit = "1"
+    unit += "D"
+    request.security(syminfo.tickerid, unit, close)
+c = daily(1)
+""", {"c": DAY}, minutes=240)
+    _assert_rows(HEADER + 'c = request.security(syminfo.tickerid, "1D", close)\n',
+                 {"c": DAY}, minutes=240)
+
+
+@pytest.mark.parametrize("inputs, period, expected", [
+    ((), "D", DAY),
+    ((("Hours", "8"),), "480", HALF),
+])
+def test_a_local_timeframe_takes_the_branch_for_the_given_input(inputs, period, expected):
+    # 8 * 60 minutes makes an eight-hour bar. 24 selects the daily spelling.
+    # The earlier copy keeps the text it read, even after another assignment.
+    source = HEADER + """number = input.int(24, "Hours")
+const string suffix = "D"
+fetch(string tf) => request.security(syminfo.tickerid, tf, close)
+hours(int count) =>
+    string part = ""
+    part += str.tostring(count * 60)
+    string unit = part
+    if count == 24
+        unit := suffix
+    string saved = unit
+    unit := "240"
+    fetch(saved)
+selected = hours(number)
+"""
+    _assert_rows(source, {"selected": expected}, inputs=inputs, minutes=240)
+    _assert_rows(HEADER + f'selected = request.security(syminfo.tickerid, "{period}", close)\n',
+                 {"selected": expected}, minutes=240)
+
+
+def test_local_writes_use_the_value_at_each_read_and_each_call():
+    # The true arm builds 1D, the false arm builds 480. Each reads its
+    # previous text, including a second write in the same arm.
+    source = HEADER + """choose(bool daily) =>
+    string unit = ""
+    if daily
+        unit := "1"
+        unit += "D"
+    else
+        unit := "48"
+        unit := unit + "0"
+    request.security(syminfo.tickerid, unit, close)
+dayValue = choose(true)
+shortValue = choose(false)
+"""
+    expected = {"dayValue": DAY, "shortValue": HALF}
+    _assert_rows(source, expected, minutes=240)
+    _assert_rows(HEADER + """dayValue = request.security(syminfo.tickerid, "1D", close)
+shortValue = request.security(syminfo.tickerid, "480", close)
+""", expected, minutes=240)
+
+
+def test_a_second_call_reads_the_text_after_the_append():
+    # "48" joined with "0" gives eight hours. The first call sees the
+    # preceding daily value, even though it reads the very same name.
+    source = HEADER + """fetch(string tf) => request.security(syminfo.tickerid, tf, close)
+both() =>
+    string unit = "D"
+    first = fetch(unit)
+    unit := "48"
+    unit += "0"
+    first + fetch(unit)
+total = both()
+"""
+    expected = {"total": tuple(day + short for day, short in zip(DAY, HALF))}
+    _assert_rows(source, expected, minutes=240)
+    _assert_rows(HEADER + """a = request.security(syminfo.tickerid, "D", close)
+b = request.security(syminfo.tickerid, "480", close)
+total = a + b
+""", expected, minutes=240)

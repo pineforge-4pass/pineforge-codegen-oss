@@ -284,6 +284,37 @@ NO_OTHER_CANDLES = ("request.security: PineForge can build Heikin-Ashi candles o
                     "chart's symbol, and the id asks for another symbol's")
 
 
+def test_a_joined_symbol_gets_the_same_bars_as_the_literal():
+    # OTHER supplies just the third bar. Its open is 50, the chart's is 102.
+    joined = """prefix = input.string("PF:", "Prefix")
+readOther(string ending) =>
+    string key = ""
+    key := prefix
+    key += ending
+    request.security(key, "15", open)
+seen = readOther("OTHER")
+"""
+    direct = 'seen = request.security("PF:OTHER", "15", open)\n'
+    assert _runs(joined, "seen", OTHER) == _runs(direct, "seen", OTHER) == [
+        ({"seen": "na na 50"}, "")]
+
+
+def test_a_symbol_can_end_with_a_whole_number_from_an_input():
+    # OTHER supplies the third quarter hour. The override changes 1 to 2,
+    # selecting the key of that feed before the first bar.
+    setup = OTHER.replace("PF:OTHER", "PF:2") + 'strategy.set_input("Number", "2");'
+    joined = """number = input.int(1, "Number")
+readOther(int n) =>
+    string key = "PF:"
+    key += str.tostring(n)
+    request.security(key, "15", open)
+seen = readOther(number)
+"""
+    direct = 'seen = request.security("PF:2", "15", open)\n'
+    assert _runs(joined, "seen", setup) == _runs(direct, "seen", setup) == [
+        ({"seen": "na na 50"}, "")]
+
+
 @pytest.mark.parametrize("donor, chart, other", [
     pytest.param("candleId", [CANDLES, CANDLES], [({}, PINNED), ({}, PINNED)], id="fixed"),
     pytest.param(CHOSEN, [CANDLES, PLAIN],

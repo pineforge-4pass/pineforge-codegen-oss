@@ -145,7 +145,9 @@ from .builtin_constants import constant_value
 from .errors import (
     CompileError, Diagnostic, Level, Phase, SourceLocation, _reduce_exception,
 )
-from .limits import TimeBudget, iter_ast_nodes, syntax_children
+from .limits import (
+    MAX_NESTING_DEPTH, MAX_SECURITY_TIMEFRAME_WORK, TimeBudget, iter_ast_nodes, syntax_children,
+)
 from .namespace_calls import NamespaceCalls
 from .parser import short_circuits
 from .pine_spelling import input_binding_names, is_input_call
@@ -153,7 +155,7 @@ from .signatures import (
     BUILTIN_VARIABLES, INPUT_FUNCTIONS, REQUEST_VALUE_FUNCTIONS, SECURITY_LOWER_TF,
     STRATEGY_PARAMS_BY_NAME,
 )
-from .symbols import PineType
+from .symbols import PineType, TypeSpec
 
 
 CONTEXT_ANNOTATION = "pf_security_context"
@@ -1137,6 +1139,12 @@ class ScriptIndex:
                     for write in self.writes.get(binding, ()):
                         if needs_parameters(write.value, active | {binding}):
                             return True
+                        # A parameter can select the write without appearing
+                        # in the text on its right side.
+                        for condition, _ in self._local_writes[1].get(id(write), ()):
+                            if condition is not None and needs_parameters(
+                                    condition, active | {binding}):
+                                return True
             return False
 
         if needs_parameters(authored):
@@ -1169,9 +1177,9 @@ class ScriptIndex:
     # -- values --------------------------------------------------------------
 
     def argument_key(self, expr) -> tuple:
-        """Keep references to distinct declarations apart, including block locals."""
+        """Keep distinct declarations and reads separated by a write apart."""
         return context_key(expr), tuple(
-            (self.refs.get(id(node)), self.input_names.get(id(node)))
+            (self.refs.get(id(node)), self.input_names.get(id(node)), self._write_position(node))
             for node in _walk(expr) if isinstance(node, (Identifier, FuncCall)))
 
     def immutable_source(self, expr):
@@ -1385,6 +1393,127 @@ class ScriptIndex:
         symbol = resolve_ticker(node).symbol
         return None if symbol is node else [symbol]
 
+    @cached_property
+    def _setup_constants(self):
+        from .codegen.constant_values import ConstantResolver
+
+        return ConstantResolver(self.program)
+
+    @cached_property
+    def _argument_type(self):
+        """Numeric inference after parameters and function locals are substituted."""
+        from .loop_types import LoopTypeSources, argument_value_query
+
+        bindings = {read: (id(decl), decl.name) for read, key in self.refs.items()
+                    if (decl := self.decls.get(key)) is not None}
+        return argument_value_query(LoopTypeSources(self.program), bindings, {})
+
+    @cached_property
+    def _local_writes(self):
+        """For each read, how many writes precede it, and what guards each write.
+
+        A write takes effect *after* its right side is read. Keep the original
+        nodes so each name still refers to its own declaration. A loop or
+        switch is not a sequence of writes we can replay at registration.
+        """
+        counts = {}
+        guards = {}
+        position = {}
+
+        def visit(node, path):
+            if isinstance(node, Identifier):
+                binding = self.refs.get(id(node))
+                if binding in self.writes and binding[0] == "local":
+                    counts[id(node)] = position.get(binding, 0)
+                return
+            if isinstance(node, IfStmt):
+                visit(node.condition, path)
+                for taken, body in ((True, node.body), (False, node.else_body)):
+                    for stmt in body:
+                        visit(stmt, (*path, (node.condition, taken)))
+                return
+            if isinstance(node, (ForStmt, ForInStmt, WhileStmt, SwitchStmt)):
+                path = (*path, (None, False))
+            for child in reversed(list(syntax_children(node))):
+                visit(child, path)
+            if isinstance(node, Assignment) and isinstance(node.target, Identifier):
+                binding = self.refs.get(id(node.target))
+                if binding is not None and binding[0] == "local":
+                    guards[id(node)] = path
+                    position[binding] = position.get(binding, 0) + 1
+
+        for func in self.funcs.values():
+            for stmt in func.body:
+                visit(stmt, ())
+        return counts, guards
+
+    @cached_property
+    def _local_values(self):
+        # The same declaration can be reached with different arguments.
+        return {}
+
+    def _written_value(self, expr, binding, env, seen):
+        """The local's value at this use, if registration can compute it."""
+        counts, guards = self._local_writes
+        count = counts.get(id(expr))
+        decl = self.decls[binding]
+        version = (binding, count)
+        if (count is None or decl.is_var or decl.is_varip or version in seen
+                or len(seen) >= MAX_NESTING_DEPTH):
+            raise _Unresolvable()
+
+        def fixed(node):
+            value = self.resolve(node, env, seen | {version})
+            if not self.registration_value(value):
+                raise _Unresolvable()
+            return value
+
+        # Keep the environment alive with its key. A self-read on the right
+        # of := uses the preceding entry without replaying the whole prefix.
+        _, values = self._local_values.setdefault((binding, id(env)), (env, []))
+        if not values:
+            values.append(fixed(decl.value))
+        for write in self.writes[binding][len(values) - 1:count]:
+            value = values[-1]
+            conditions = []
+            for condition, taken in guards[id(write)]:
+                if condition is None:
+                    raise _Unresolvable()
+                test = fixed(condition)
+                choice = self._setup_constants.expression(test, contract="held")
+                if choice is not None and choice.pine_type == PineType.BOOL:
+                    if choice.value != taken:
+                        break
+                else:
+                    conditions.append((test, taken))
+            else:
+                assigned = fixed(write.value)
+                if write.op == "+=":
+                    assigned = BinOp(left=value, op="+", right=assigned, loc=write.loc)
+                elif write.op != ":=":
+                    raise _Unresolvable()
+                # The condition can be an input. Preserve the choice for
+                # registration rather than folding the input's default.
+                for test, taken in reversed(conditions):
+                    assigned = Ternary(condition=test, true_val=assigned if taken else value,
+                                       false_val=value if taken else assigned, loc=write.loc)
+                value = assigned
+            values.append(value)
+        value = values[count]
+        # An append behind a choice can put the previous value in both arms.
+        # Bound the expanded syntax before handing it to the context planner.
+        for steps, (_, depth) in enumerate(iter_ast_nodes(value), 1):
+            if steps > MAX_SECURITY_TIMEFRAME_WORK or depth > MAX_NESTING_DEPTH:
+                raise _Unresolvable()
+        return value
+
+    def _write_position(self, node):
+        """Which version of a local this argument hands to the next call."""
+        binding = self.refs.get(id(node))
+        if binding in self.writes and binding[0] == "local":
+            return self._local_writes[0].get(id(node))
+        return None
+
     def resolve(self, expr, env: dict | None, seen: frozenset = frozenset(), *,
                 per_bar_timeframe: bool = False):
         """``expr``, read in a scope whose parameters ``env`` binds, as an
@@ -1415,6 +1544,12 @@ class ScriptIndex:
                 if decl.value is not None:
                     return self.resolve(decl.value, env, seen | {binding},
                                         per_bar_timeframe=per_bar_timeframe)
+            if binding[0] == "local" and binding in self.writes and binding not in seen:
+                try:
+                    return self._written_value(expr, binding, env, seen)
+                except _Unresolvable:
+                    # Keep the per-bar inventory or the original diagnostic.
+                    pass
             if (per_bar_timeframe and binding[0] == "local"
                     and binding not in seen):
                 writes = self.writes.get(binding, ())
@@ -1600,6 +1735,11 @@ class ScriptIndex:
                 return False
             if callee.object.name == "input":
                 return _fixed_input(callee.member)
+            if (callee.object.name == "str" and callee.member == "tostring"
+                    and len(expr.args) + len(expr.kwargs) == 1):
+                arg = expr.args[0] if expr.args else expr.kwargs.get("value")
+                return (self.registration_value(arg, seen)
+                        and self._argument_type(arg) == TypeSpec.primitive("int"))
             if callee.object.name == "ticker" and callee.member in ("inherit", "standard"):
                 symbol = ticker_symbol_arg(expr)
                 return symbol is not None and self.registration_value(symbol, seen)

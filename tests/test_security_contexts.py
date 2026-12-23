@@ -617,11 +617,48 @@ def test_helper_local_resolves_through_its_definition():
     compile_cpp(cpp, label="nested-local")
 
 
+@pytest.mark.parametrize("block", [
+    'if close > open\n        unit += "D"',
+    'for i = 1 to 2\n        unit += "0"',
+    'switch start\n        "1" => unit += "D"',
+])
+def test_an_append_outside_a_fixed_path_keeps_its_diagnostic(block):
+    source = HEAD + f"""readPeriod(string start) =>
+    string unit = start
+    {block}
+    request.security(syminfo.tickerid, unit, close)
+a = readPeriod("1")
+plot(a)
+"""
+    with pytest.raises(CompileError) as error:
+        transpile(source)
+    # The unresolved local is named at the request, with the call path.
+    diagnostic, = [d for d in error.value.diagnostics if d.code == "PF-E3063"]
+    assert diagnostic.message == (
+        "request.security timeframe cannot be resolved before the first bar on the "
+        "call path readPeriod(): 'unit' is not a value fixed before the first bar")
+
+
+def test_a_joined_timeframe_registers_only_its_final_value():
+    cpp = transpile(HEAD + """daily(int count) =>
+    string unit = "1"
+    unit += "D"
+    request.security(syminfo.tickerid, unit, close)
+a = daily(1)
+b = close
+""" + TAIL)
+    # Neither the initial minute nor a changing timeframe needs a stream.
+    registration, = _registrations(cpp)
+    assert "_pf_selected_tf" not in cpp
+    assert '"1D"' in registration or ('"1"' in registration and '"D"' in registration)
+
+
 @pytest.mark.parametrize("body, streams, per_bar", [
     ('h(x) => g(x)\na = h(close > open ? "60" : "240")\n',
      2, True),
+    # Every call replaces x with "15" before g reads t. Only that stream is used.
     ('h(x) =>\n    t = x\n    t := "15"\n    g(t)\na = h(tfA)\n',
-     2, True),
+     1, False),
     ('pick() => "60"\nh(x) => g(x)\na = h(pick())\n',
      1, False),
 ])
