@@ -538,7 +538,7 @@ def test_request_security_lower_tf_alternate_symbol_warning_names_call():
         + 'data = request.security_lower_tf(sym, "1", close)\n'
     )
     assert _errors(src) == []
-    warning, = [d for d in _warnings(src) if "can select an alternate symbol" in d.message]
+    warning, = [d for d in _warnings(src) if "can select another symbol" in d.message]
     assert warning.message.startswith("request.security_lower_tf(")
     assert warning.code == "PF-W1523"
 

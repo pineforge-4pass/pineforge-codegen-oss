@@ -45,8 +45,8 @@ def test_mixed_from_entry_warns_once(body):
     assert 'ID "Exit"' in warning.message
     assert "lines 5 and 6" in warning.message
     assert "with and without from_entry" in warning.message
-    assert "results may differ from TradingView" in warning.message
-    assert '"Known differences from TradingView" in the 2.0.0 release notes' in warning.message
+    assert "Both calls share one exit" in warning.message
+    assert "Use two IDs for two exits." in warning.message
 
 
 def test_each_mixed_id_lists_all_its_calls():

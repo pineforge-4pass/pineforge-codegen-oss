@@ -361,6 +361,18 @@ int main() {
         catch (const std::exception& error) { return error.what(); }
         return "no stop";
     };
+    const auto reason = [&](const std::string& pattern) -> std::string {
+        try { pine_str_format_tv(pattern, {_PFTvFormatValue("text")}); }
+        catch (const std::exception& error) {
+            const auto failure = ::pineforge::classify_run_failure(error);
+            return failure.args ? *failure.args : "no arguments";
+        }
+        return "no stop";
+    };
+    assert(reason("{0") == R"({"reason":"format_pattern_invalid"})");
+    assert(reason("{a}") == R"({"reason":"format_pattern_invalid"})");
+    assert(reason("{0,number}") == R"({"reason":"format_argument_type"})");
+    assert(reason("{10000}") == R"({"reason":"format_index_overflow"})");
     // A number without its argument stays as text up to 9999.
     assert(format("1") == "{1}" && format("9999") == "{9999}");
     for (const std::string number : {"10000", "10001", "999999999"})

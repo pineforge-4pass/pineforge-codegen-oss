@@ -413,10 +413,10 @@ static std::string pine_str_format_tv(
     // Why the run stops: the pattern can't be read, or an argument isn't of
     // the type its placeholder asks for.
     const auto pattern_stop = [](const std::string& words) {
-        _PF_STRING_STOP("format_index_overflow", words.c_str());
+        _PF_STRING_STOP("format_pattern_invalid", words.c_str());
     };
     const auto argument_stop = [](const std::string& words) {
-        _PF_STRING_STOP("format_index_overflow", words.c_str());
+        _PF_STRING_STOP("format_argument_type", words.c_str());
     };
     // First the whole pattern is read. A fault in it stops the run, whatever
     // the arguments are.

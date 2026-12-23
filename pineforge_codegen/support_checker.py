@@ -2022,8 +2022,9 @@ class SupportChecker:
                 DRAWN_LOWERING if reason is None else CHART_LOWERING)}
             self._warn(
                 symbol_node,
-                f"{spell_call(node)}: this request can select an alternate symbol, but "
-                "PineForge always loads the current chart symbol.",
+                f"{spell_call(node)}: this request can select another symbol, and PineForge has no "
+                "bars of it for this request. With that symbol a value that is only drawn is na, and "
+                "any other read of it stops the run.",
                 hint="Every reachable symbol value must resolve to syminfo.tickerid or syminfo.ticker for exact results.",
             )
             return

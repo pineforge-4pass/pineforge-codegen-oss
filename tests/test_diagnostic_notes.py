@@ -510,6 +510,9 @@ def test_exact_catalog_delta_and_legacy_pin():
     assert current["PF-E2093"] == "b2d5cd10ea46245c7a9e31ff15db9db7d8538221d5443c9cc15ba0013a19e93f"
     assert set(LOOKAHEAD_MIGRATION) == {"PF-E1085", "PF-W1085"}
     assert {code: set(fields) for code, fields in TEXT_DELTAS.items()} == {
+        "PF-E2037": {"explanation"},
+        "PF-E3004": {"explanation"},
+        "PF-E3007": {"explanation"},
         "PF-E6067": {"message"},
         "PF-E6068": {"message"},
         "PF-E6069": {"message"},
