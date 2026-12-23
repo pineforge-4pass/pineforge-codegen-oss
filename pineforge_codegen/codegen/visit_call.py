@@ -266,6 +266,30 @@ PINEFORGE_MEMBER_NAMES = frozenset(
 )
 
 
+def _constructor_size_check(missing: str, limit_type: str, prefix: str = "") -> str:
+    """Check one constructor size in its original type before narrowing it."""
+    return (
+        "using _pf_array_new_size_type=decltype(_pf_array_new_size); "
+        "if constexpr(!std::is_same_v<_pf_array_new_size_type,bool>) { "
+        f"if(is_na(_pf_array_new_size)) return {missing}; "
+        "} if(!std::isfinite((double)_pf_array_new_size)||"
+        "_pf_array_new_size<0||"
+        f"(long double)_pf_array_new_size>(long double)std::numeric_limits<{limit_type}>::max()) "
+        f'_PF_ARRAY_STOP("size_invalid", "new", "{prefix}cannot create std::vector larger than max_size()"); '
+    )
+
+
+def _matrix_dimension(node: ASTNode, value: str) -> str:
+    """A missing count is zero, as for an omitted dimension or array.new(na)."""
+    if isinstance(node, NumberLiteral) and isinstance(node.value, int) and 0 <= node.value < 2**31:
+        return value
+    check = _constructor_size_check("0", "int", "matrix.new: ")
+    return (
+        "([](auto _pf_array_new_size) -> int { "
+        f"{check}return static_cast<int>(_pf_array_new_size); }}({value}))"
+    )
+
+
 def _spec_for_cpp_param(cpp: str | None):
     """A TypeSpec for an untyped parameter's emitted C++ type, if known.
 
@@ -2991,14 +3015,7 @@ class CallVisitor:
                     # with ``int n = na`` is an empty array on every bar); a
                     # size that is present but invalid (not finite, negative,
                     # beyond size_t, beyond max_size) keeps its coded stop.
-                    construct = (
-                        "using _pf_array_new_size_type=decltype(_pf_array_new_size); "
-                        "if constexpr(!std::is_same_v<_pf_array_new_size_type,bool>) { "
-                        f"if(is_na(_pf_array_new_size)) return {cpp_type}(); "
-                        "} if(!std::isfinite((double)_pf_array_new_size)||"
-                        "_pf_array_new_size<0||"
-                        "(long double)_pf_array_new_size>(long double)std::numeric_limits<size_t>::max()) "
-                        '_PF_ARRAY_STOP("size_invalid", "new", "cannot create std::vector larger than max_size()"); '
+                    construct = _constructor_size_check(f"{cpp_type}()", "size_t") + (
                         f"try {{ return {cpp_type}({list_room('0', '(size_t)(_pf_array_new_size)')}"
                         "(size_t)(_pf_array_new_size), _pf_array_new_value); "
                         "} catch (const std::length_error& _pf_array_new_error) { "
@@ -3541,20 +3558,14 @@ class CallVisitor:
                 elem_spec = (self._type_spec_from_hint_name(f"matrix<{targs[0]}>").element
                              if targs else TypeSpec.primitive("float"))
                 self._reject_unknown_element_type(node, elem_spec)
-                args_e = [self._visit_expr(a) for a in node.args]
-                rows = args_e[0] if args_e else "0"
-                cols = args_e[1] if len(args_e) > 1 else "0"
-                if elem_spec.kind == "primitive" and elem_spec.name == "float":
-                    init = (
-                        self._array_init_value_expr(
-                            elem_spec, node.args[2], render=lambda _value: args_e[2])
-                        if len(args_e) > 2 else self._omitted_value_expr(elem_spec))
-                    return f"PineMatrix::new_({rows}, {cols}, {init})"
+                sizes = [_matrix_dimension(arg, self._array_constructor_arg_expr(arg))
+                         for arg in node.args[:2]]
+                rows, cols = sizes + ["0"] * (2 - len(sizes))
                 matrix_cpp = self._type_spec_to_cpp(TypeSpec.matrix(elem_spec))
                 elem_spec = self._held_type_spec(TypeSpec.matrix(elem_spec))
                 init = (
-                    self._array_init_value_expr(elem_spec, node.args[2])
-                    if len(args_e) > 2 else self._omitted_value_expr(elem_spec)
+                    self._array_init_value_expr(elem_spec, node.args[2], render=self._array_constructor_arg_expr)
+                    if len(node.args) > 2 else self._omitted_value_expr(elem_spec)
                 )
                 return f"{matrix_cpp}::new_({rows}, {cols}, {init})"
             matrix_receiver = _matrix_functional_receiver(func_name, node)
