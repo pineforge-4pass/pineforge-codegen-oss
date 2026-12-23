@@ -67,11 +67,14 @@ _VALUES_ONCE = "        if (!_var_initialized) {"
 _INDICATORS_ONCE = "        if (!_ta_initialized_) {"
 _ONCE = (_INPUTS_ONCE, _VALUES_ONCE, _INDICATORS_ONCE)
 
-_NAMES = re.compile(r"(?<![\w.])[A-Za-z_]\w*")
+# Where a name of the program begins: ``b`` in ``a.b`` and ``a->b`` is a member
+# of something else, in ``this->b`` it is the program's own.
+_OWN = r"(?<![\w.])(?:(?<!->)|(?<=this->))"
+_NAMES = re.compile(_OWN + r"[A-Za-z_]\w*")
 _WRITES = re.compile(
-    r"(?<![\w.])([A-Za-z_]\w*)(?:\[[^\[\]]*\])?\s*(?:(?:[-+*/%&|^]|<<|>>)?=(?!=)|\+\+|--)"
+    _OWN + r"([A-Za-z_]\w*)(?:\[[^\[\]]*\])?\s*(?:(?:[-+*/%&|^]|<<|>>)?=(?!=)|\+\+|--)"
     r"|(?:\+\+|--|&\s*\w+\s*=)\s*(?:this->)?([A-Za-z_]\w*)")
-_CALLS_ON = re.compile(r"(?<![\w.])([A-Za-z_]\w*)\.([A-Za-z_]\w*)\s*(?:<[^<>;()]*>\s*)?\(")
+_CALLS_ON = re.compile(_OWN + r"([A-Za-z_]\w*)\.([A-Za-z_]\w*)\s*(?:<[^<>;()]*>\s*)?\(")
 _CALLS_THAT_READ = frozenset({"current", "size", "is_na", "empty"})
 _LOCALS = re.compile(
     r"^( +)(?!(?:return|else|case|throw|goto|delete)\b)(?:const )?[A-Za-z_][\w:]*(?:<[^;=()]*>)?"
