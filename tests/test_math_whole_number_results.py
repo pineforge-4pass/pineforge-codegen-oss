@@ -91,6 +91,11 @@ _ADD = "add(int value) => value + 1\n"
         # 3.5, na is one beside an int, and so is what wrap(-3) is given.
         pytest.param("int first = 7\nplot(add(first / 2))\n", id="quotient"),
         pytest.param("int first = 7\nplot(add(math.abs(first / 2)))\n", id="abs-of-a-quotient"),
+        # An exact quotient and a varying one both have type int, even after a copy.
+        pytest.param("plot(add(math.max(6 / 2, 1)))\n", id="quotient-of-two-literals"),
+        pytest.param("plot(add(bar_index / 2))\n", id="quotient-alone"),
+        pytest.param(
+            "half = bar_index / 2\nplot(add(half))\n", id="variable-that-holds-a-quotient"),
         pytest.param("int first = 7\nplot(add(math.max(first, na)))\n", id="na-argument"),
         pytest.param(
             "wrap(v) => add(math.abs(v))\nplot(wrap(-3))\n",

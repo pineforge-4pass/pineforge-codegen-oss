@@ -67,6 +67,27 @@ def _source(body):
         whole = measure(n)
         observed = measure(n / 2) + (whole - n)
     """, id="mixed_argument_families"),
+    # TradingView takes 5 / 2 as an int and keeps 2.5 in an int parameter.
+    pytest.param("""
+        measure(int seed) => seed
+        observed = measure(n / 2)
+    """, id="declared_parameter"),
+    pytest.param("""
+        method measure(float price, int seed) => seed
+        observed = close.measure(n / 2)
+    """, id="declared_parameter_of_a_method"),
+    pytest.param("""
+        measure(int seed) => seed
+        whole = measure(n)
+        observed = measure(n / 2) + (whole - n)
+    """, id="declared_parameter_with_and_without_a_fraction"),
+    pytest.param("""
+        inner(seed) => seed
+        measure(int seed) =>
+            int kept = seed
+            inner(kept)
+        observed = measure(n / 2)
+    """, id="declared_parameter_handed_on"),
 ])
 def test_native_callable_quotient_matches_pine_arithmetic(
     tmp_path, native_env, body,

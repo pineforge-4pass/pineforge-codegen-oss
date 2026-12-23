@@ -73,6 +73,51 @@ PLACES = {
         half = n / 2
         observed = twice(half)
     """, 5),
+    # On the second bar the parameter still holds the first bar's 5 / 2.
+    "a_parameters_previous_value": ("""
+        previous(int seed) => seed[1]
+        observed = previous(n / 2)
+    """, 2.5),
+    # A copy has the same previous value: 5 / 2, so nz does not replace it.
+    "the_previous_value_of_a_copy": ("""
+        previous(int seed) =>
+            int kept = seed
+            nz(kept[1])
+        observed = previous(n / 2)
+    """, 2.5),
+    # The requested function receives 5 / 2. The larger of 1 and 2.5 is 2.5.
+    "a_function_in_a_request": ("""
+        measure(int seed) => math.max(1, seed)
+        value = request.security(syminfo.tickerid, timeframe.period, measure(n / 2))
+        observed = value
+    """, 2.5),
+    # Both choices give 5 / 2. abs(-2.5) * 2 + 2.5 + 1 is 8.5, with remainder 0.5.
+    "arithmetic_on_either_choice": ("""
+        measure(int seed) =>
+            part = seed > 0 ? seed : 0
+            other = seed < 0 ? 0 : seed
+            (math.abs(-part) * 2 + other + 1) % 2
+        observed = measure(n / 2)
+    """, 0.5),
+    # The last iteration takes the else arm and the switch returns 5 / 2.
+    "the_last_value_of_a_loop": ("""
+        measure(int seed) =>
+            for i = 0 to 1
+                if i == 0
+                    0
+                else
+                    switch
+                        seed > 0 => seed
+                        => 0
+        observed = measure(n / 2)
+    """, 2.5),
+    # The mean of 5 and 0 is 2.5. The latest matching bar is the current one.
+    "a_mean_passed_on_by_its_source": ("""
+        measure(int seed) => fixnan(seed)
+        parts = array.from(n, 0)
+        held = measure(parts.avg())
+        observed = ta.valuewhen(n > 0, held, 0)
+    """, 2.5),
     # Recorded: 7 / 2 + 1, the same through math.abs(), and 5 / 2 + 1
     "a_quotient_given_to_a_parameter": ("""
         add(int k) => k + 1
@@ -88,6 +133,16 @@ PLACES = {
         copied = half
         observed = copied
     """, 2.5),
+    # The method gives 5. The sign and the copy keep the half in -(5 / 2).
+    "a_copy_of_half_a_methods_result": ("""
+        type Plan
+            int size
+        method count(Plan plan) => plan.size
+        plan = Plan.new(n)
+        half = -(plan.count() / 2)
+        copied = half
+        observed = copied
+    """, -2.5),
     # 5 / 2
     "an_element_divided_in_a_variable": ("""
         type Plan
@@ -147,6 +202,15 @@ PLACES = {
 def test_a_place_for_whole_numbers_keeps_a_fraction(name):
     body, expected = PLACES[name]
     assert _observed(body, name) == expected
+
+
+def test_only_a_quotient_with_a_possible_fraction_needs_a_wider_history():
+    # 6 / 2 is exactly 3. The other input can be odd, so its half needs a double.
+    cpp = transpile(
+        '//@version=6\nstrategy("Previous halves")\n'
+        'previous(int exact, int varying) => exact[1] + varying[1]\n'
+        'plot(previous(6 / 2, bar_index / 2))\n')
+    assert "const Series<int64_t>& exact, const Series<double>& varying" in cpp
 
 
 def test_the_arrays_of_a_lower_timeframe_keep_a_fraction():

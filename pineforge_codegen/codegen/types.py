@@ -5138,12 +5138,17 @@ class TypeInferer:
                     and (candidate.name in DRAWING_TYPE_TO_CPP
                          or candidate.name in self._udt_defs)):
                 return self._type_spec_to_cpp(candidate)
+        # The caller's buffer and the parameter must agree on how to store
+        # the previous value, including the half in an int such as 5 / 2.
+        node = func_info.node
+        key = (id(node), node.params[index]) if node and index < len(node.params) else None
+        integer = "double" if key in self._index_int_fractions else "int64_t"
         # A declared type is authoritative across every written call. Only a
         # truly untyped slot may consult the per-callsite specialization map.
         spec = declared_spec
         if spec is not None and spec.kind == "primitive":
             if spec.name in ("int", "int64"):
-                return "int64_t"
+                return integer
             if spec.name == "bool":
                 return "bool"
             if spec.name == "color":
@@ -5163,7 +5168,7 @@ class TypeInferer:
                 else PineType.UNKNOWN
             )
             if pine_type == PineType.INT:
-                return "int64_t"
+                return integer
             if pine_type == PineType.BOOL:
                 return "bool"
             if pine_type == PineType.COLOR:
@@ -5177,7 +5182,7 @@ class TypeInferer:
         spec = specs[index] if index < len(specs) else None
         if spec is not None and spec.kind == "primitive":
             if spec.name in ("int", "int64"):
-                return "int64_t"
+                return integer
             if spec.name == "bool":
                 return "bool"
             if spec.name == "color":
@@ -5189,7 +5194,7 @@ class TypeInferer:
         param_types = list(getattr(func_info, "param_types", ()) or ())
         pine_type = param_types[index] if index < len(param_types) else None
         if pine_type == PineType.INT:
-            return "int64_t"
+            return integer
         if pine_type == PineType.BOOL:
             return "bool"
         if pine_type == PineType.COLOR:
@@ -6580,6 +6585,7 @@ class TypeInferer:
         typed = {}  # a variable or a part of a tuple -> the nodes that give its type
         links = []  # places that have one type
         fixed = set()
+        history_places = set()  # integer buffers widen only for fractions
         loops = {}  # the name a loop gives an element -> the element's place
         counters = set()  # the counters that are whole numbers
         carried = set()  # the whole numbers that a ``fixnan`` goes back to
@@ -6748,14 +6754,16 @@ class TypeInferer:
                         for index, arg in args:
                             if index >= len(params):
                                 continue
-                            if params[index] not in history:
-                                key = (id(fi.node), params[index])
-                                parameters[key] = fi, index
-                                write(key, (arg,), owner,
-                                      hints[index] if index < len(hints) else None)
-                            elif fi.is_udt_method and isinstance(arg, Identifier):
-                                # A method takes the buffer itself, with its type.
-                                fixed.add(place(arg, owner))
+                            key = (id(fi.node), params[index])
+                            parameters[key] = fi, index
+                            hint = hints[index] if index < len(hints) else None
+                            if params[index] in history:
+                                # A series or a copy of the parameter holds the
+                                # argument before a later bar reads it.
+                                history_places.add(key)
+                                if fi.is_udt_method and isinstance(arg, Identifier):
+                                    history_places.add(place(arg, owner))
+                            write(key, (arg,), owner, hint)
                     if member in PLACE_METHODS:
                         indexes.extend((arg, owner) for arg in (*node.args, *node.kwargs.values()))
                     if callees:
@@ -6855,7 +6863,11 @@ class TypeInferer:
             kind = pine_type(value)
             if kind == real or id(value) in steps:
                 return False
-            if value_type(value) != real or unshown and kind is None:
+            # A method can leave the Pine type open even though the numeric
+            # query proves a fractional value, as in -(plan.count() / 2).
+            # Only a known int check type already gets float storage from
+            # widen_reassignments. An exact division such as 6 / 2 stays int.
+            if value_type(value) != real:
                 return None
             return not unshown or checked_type(value) != whole
 
@@ -6896,6 +6908,7 @@ class TypeInferer:
         hidden = asker(partial(has_fraction, unshown=True), [
             (value, owner) for key, value, owner in whole_writes if key in split])
         split.update([key for key, value, owner in typed_writes if hidden(value, owner)])
+        fixed.update(history_places - split)
         live |= split - {self._ELEMENT}
         whole_loops = {key for key, kept in loops.items() if kept == self._ELEMENT}
         held = (any(is_double(value, owner) for value, owner in writes[self._ELEMENT])
@@ -7077,13 +7090,17 @@ class TypeInferer:
             if isinstance(value, tuple):
                 pending.extend(writes[value])
             elif isinstance(value, BinOp):
-                if (told is None and value.op == "/"
-                        and not constant_number(self, self.ctx.ast, value.right)):
-                    return True
+                if value.op == "/":
+                    # The numeric query decides the quotient itself, including
+                    # exact divisions. Only infinity also follows its operands.
+                    if told is not None:
+                        continue
+                    if not constant_number(self, self.ctx.ast, value.right):
+                        return True
                 if value.op in ("+", "-", "*", "/") or told is not None and value.op == "%":
                     pending.extend(((value.left, owner), (value.right, owner)))
                     parts.update((id(value.left), id(value.right)))
-            elif isinstance(value, UnaryOp):
+            elif isinstance(value, UnaryOp) and (told is None or value.op in ("+", "-")):
                 pending.append((value.operand, owner))
                 parts.add(id(value.operand))
             elif isinstance(value, Ternary):
