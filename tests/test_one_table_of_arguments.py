@@ -112,7 +112,9 @@ def test_the_table_has_tradingviews_places():
         form, = recorded[f"array.{method}"]
         if names != tuple(name for name, _ in form):
             different.add(f"array.{method}")
-    assert different == set(_DIFFERENT)
+    # expectation corrected: the two above alone -> the eight parts of a time, too, because
+    # hour(timezone = "UTC") reads the bar's own time again, as up to 1.16.0 (signatures.py).
+    assert different == {*_DIFFERENT, *TIME_FIELD_EXPRS}
     # No function of these namespaces is missing from the table, and no bare one
     # but the casts to a kind of drawing.
     # expectation corrected: [] -> these casts, because the functions that only show
@@ -195,6 +197,8 @@ def _needed(record) -> dict[str, str]:
         arguments["value"] = "strategy.direction.long"
     if record.name == "strategy.exit":
         arguments["profit"] = "10"  # An exit needs one of its prices.
+    if record.name in TIME_FIELD_EXPRS:
+        arguments["time"] = "3"  # Left out, it is the bar's own.
     return arguments
 
 
