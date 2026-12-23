@@ -7,7 +7,7 @@ import pytest
 from pineforge_codegen import signatures as sigs, transpile
 from pineforge_codegen.analyzer import Analyzer
 from pineforge_codegen.codegen.helpers import CPP_TEMPORARY_NAMES
-from pineforge_codegen.errors import CompileError
+from pineforge_codegen.errors import CompileError, Level
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from pineforge_codegen.symbols import PineType, TypeSpec
@@ -69,33 +69,30 @@ def _live_timeframe_source(member, function, form):
     "form", ("direct", "named", "helper", "named-helper", "alias", "return"),
 )
 def test_sizing_timeframe_arguments_reach_live_string_lowering(member, function, form):
-    cpp = transpile(_live_timeframe_source(member, function, form))
+    source = _live_timeframe_source(member, function, form)
+    if form != "return":
+        # expectation corrected: C++ that hands the text to the engine -> a refusal that names the
+        # text, because no run can use it. TradingView stops at a text that is no timeframe:
+        # "Cannot parse resolution 'fixed'. - Invalid format".
+        with pytest.raises(CompileError) as refused:
+            transpile(source)
+        error, = [d for d in refused.value.diagnostics if d.level is Level.ERROR]
+        assert (error.code, error.message) == (
+            "PF-E1099", f"Cannot parse resolution '{SIZING_TEXTS[member]}'. - Invalid format")
+        return
+    # What a function gives is looked at on the bar: there the run stops with the same words.
+    cpp = transpile(source)
     body = _source_body(cpp)
     assert re.search(r"\bsampleValue\s*=", body)
     assert re.search(r"if \([^;]*\bsampleValue\b", body)
     assert 'strategy_entry(std::string("L"), true' in body
     literal = f'std::string("{SIZING_TEXTS[member]}")'
-    if form in ("helper", "named-helper"):
-        # Each call of a function with timeframe.change has a copy of its own.
-        helper = "withFrame_cs0" if function == "change" else "withFrame"
-        assert f"{helper}({literal})" in body
-        assert re.search(rf"\b{helper}\(std::string frameArg\)", cpp)
-        assert _engine_call(function, "frameArg") in cpp
-        assert "(frameArg).empty()" in cpp
-    elif form == "alias":
-        assert f"frameMode = {literal};" in body
-        assert _engine_call(function, "frameMode") in body
-        assert "(frameMode).empty()" in body
-    elif form == "return":
-        assert re.search(r"\bstd::string chosenFrame\(", cpp)
-        assert f"return {literal};" in cpp
-        assert "const std::string _pf_timeframe_arg = (chosenFrame());" in body
-        assert _engine_call(
-            function, "(_pf_timeframe_arg.empty() ? script_tf_ : _pf_timeframe_arg)",
-        ) in body
-    else:
-        assert _engine_call(function, literal) in body
-        assert f"({literal}).empty()" in body
+    assert re.search(r"\bstd::string chosenFrame\(", cpp)
+    assert f"return {literal};" in cpp
+    assert "const std::string _pf_timeframe_arg = (chosenFrame());" in body
+    assert _engine_call(
+        function, "(_pf_timeframe_arg.empty() ? script_tf_ : _pf_timeframe_arg)",
+    ) in body
     assert not re.search(r"\(\s*(?:[+-]?\d+(?:\.\d*)?|true|false)\s*\)\.empty\(", cpp)
 
 
