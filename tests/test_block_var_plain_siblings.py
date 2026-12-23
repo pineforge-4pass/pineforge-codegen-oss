@@ -222,6 +222,51 @@ def test_history_and_reassignment_belong_to_the_persistent_declaration():
     assert _run(_HISTORY.format(name="pending"), *members) == expected
 
 
+# Two blocks with a ``var`` of one name and one type, in the script and in a function. Whatever
+# reads the second one has to know its type.
+_SAME_TYPES = """//@version=6
+strategy("one name in two blocks")
+var float letters = na
+var float missing = na
+var float flagged = na
+var float third = na
+if bar_index % 2 == 0
+    var string word = "even"
+    var int count = 4
+    var bool flag = true
+    letters := str.length(word + "!")
+    third := count / 3
+    flagged := str.tostring(flag) == "true" ? 1 : 0
+if bar_index % 2 == 1
+    var string word = "odd"
+    var int count = na
+    var bool flag = false
+    word += "."
+    letters := str.length(word + "!") + (word == "odd." ? 1000 : 0)
+    missing := na(count + 1) ? 1 : 0
+    flagged := str.tostring(flag) == "false" ? 1 : 0
+inFunction(bool even) =>
+    string out = ""
+    if even
+        var string part = "a"
+        out := part + "!"
+    else
+        var string part = "b"
+        part += "."
+        out := part + "!"
+    str.length(out)
+lettersInFunction = inFunction(bar_index % 2 == 0)
+"""
+
+
+def test_the_second_block_knows_the_type_of_its_own_var():
+    # The last bar is the 60th of the second block. It has added 60 points: 3 + 60 letters of
+    # "odd." and so on, 1 + 60 of "b.", and one more for the "!" in both.
+    assert _run(
+        _SAME_TYPES, "letters", "missing", "flagged", "third", "lettersInFunction",
+    ) == (64, 1, 1, 4 / 3, 62)
+
+
 _SHADOWS = """//@version=6
 strategy("persistent block nested reads")
 var float kept = na

@@ -8262,6 +8262,12 @@ class TypeInferer:
                     return self._type_spec_to_cpp(spec)
                 return "double"
             sym = self._variable_symbol(name)
+            if sym is None and name != node.name:
+                # The second of two blocks keeps its ``var`` in a member that no scope
+                # knows by name. The member has the type of its declaration.
+                held = self._slot_scalar_cpp_type(name)
+                if held is not None:
+                    return held
             if (sym is not None and sym.pine_type == PineType.INT
                     and (name not in getattr(self, "_current_func_locals", ())
                          or self.ctx.identifier_binding_scopes.get(id(node)) == "global")):
