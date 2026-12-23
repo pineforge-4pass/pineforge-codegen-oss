@@ -227,6 +227,7 @@ from .tables import (
     CHECKED_ARRAY_METHOD_KWARGS,
     DRAWING_NS,
     DRAWING_TYPE_TO_CPP,
+    ELEMENT_WRITES,
     MAP_METHODS,
     MAP_METHOD_KWARGS,
     MATH_FUNC_MAP,
@@ -965,18 +966,13 @@ class CallVisitor:
         finally:
             frame["memo"] = saved_memo
 
-    def _array_init_value_expr(self, elem_spec: TypeSpec | None, value_node,
-                               store: bool = True, render=None, braced: bool = False) -> str:
-        if isinstance(value_node, NaLiteral):
-            if UNPINNED_ANNOTATION in (value_node.annotations or {}):
-                return self._unpinned_read(
-                    value_node, lambda na: self._array_init_value_expr(elem_spec, na))
-            if elem_spec is not None and elem_spec.kind == "udt":
-                return self._default_for_spec(elem_spec)
-            cpp_type = self._element_cpp_type(elem_spec)
-            if cpp_type in ("double", "int", "int64_t", "bool", "std::string"):
-                return f"na<{cpp_type}>()"
-            return self._default_for_spec(elem_spec)
+    def _collection_element_expr(self, elem_spec: TypeSpec | None, value_node,
+                                 store: bool = True, render=None, braced: bool = False) -> str:
+        """Write an element or search value. Only a bare na borrows its type
+        from the destination, just as it does in a declaration."""
+        if self._is_na_expr(value_node):
+            return self._visit_rhs_value(
+                value_node, target_cpp_type=self._element_cpp_type(elem_spec))
         rendered = (
             render(value_node)
             if render is not None
@@ -1030,7 +1026,7 @@ class CallVisitor:
         # and array.new_int(size) are na, not 0), and a color's.
         if (elem_spec.kind == "primitive"
                 and elem_spec.name in ("float", "int", "int64", "color")):
-            return self._array_init_value_expr(elem_spec, NaLiteral())
+            return self._collection_element_expr(elem_spec, NaLiteral())
         return self._default_for_spec(elem_spec)
 
     def _index_expr(self, node: ASTNode, keep) -> str:
@@ -1040,16 +1036,23 @@ class CallVisitor:
         value = self._visit_expr(node)
         return keep(value) if id(node) in self._infinite_indexes else value
 
-    def _matrix_method_args(self, method: str, arg_nodes: list) -> list[str | None]:
-        """The arguments of a matrix's call: a row and a column stop on an infinity, None is an omitted one."""
+    def _matrix_method_args(
+        self, method: str, arg_nodes: list, spec: TypeSpec | None,
+    ) -> list[str | None]:
+        """Write the bound value as a cell and check row and column indices separately."""
         parameters = MATRIX_METHOD_KWARGS.get(method, ())
         args = []
         for index, node in enumerate(arg_nodes):
+            parameter = parameters[index] if index < len(parameters) else None
             if node is None:
                 args.append(None)
-            elif index < len(parameters) and is_place("matrix", method, parameters[index]):
+            elif (parameter == "value" and spec is not None
+                  and spec.kind == "matrix" and spec.element is not None):
+                self._warn_narrow_int_element(node, spec, node)
+                args.append(self._collection_element_expr(self._held_type_spec(spec), node))
+            elif parameter is not None and is_place("matrix", method, parameter):
                 args.append(self._index_expr(node, partial(
-                    _integer_get_index, stop=infinite_line_stop(method, parameters[index]))))
+                    _integer_get_index, stop=infinite_line_stop(method, parameter))))
             else:
                 args.append(self._visit_expr(node))
         return args
@@ -1064,34 +1067,20 @@ class CallVisitor:
             if spec is not None and spec.kind == "array" and spec.element is not None
             else TypeSpec.primitive("float")
         )
-        value_arg_indexes = {
-            "set": {1},
-            "push": {0},
-            "unshift": {0},
-            "insert": {1},
-            "fill": {0},
-            "includes": {0},
-            "indexof": {0},
-            "lastindexof": {0},
-            "binary_search": {0},
-            "binary_search_leftmost": {0},
-            "binary_search_rightmost": {0},
-        }.get(method, set())
-        stores = method in ("set", "push", "unshift", "insert", "fill")
-        if stores:
-            for idx in value_arg_indexes:
-                if idx < len(arg_nodes):
-                    self._warn_narrow_int_element(arg_nodes[idx], spec,
-                                                  arg_nodes[idx])
-        parameters = CHECKED_ARRAY_METHOD_KWARGS.get(method, ())
-        return [
-            self._array_init_value_expr(elem_spec, arg, stores)
-            if idx in value_arg_indexes
-            else self._index_expr(arg, index_with_infinity)
-            if idx < len(parameters) and is_place("array", method, parameters[idx])
-            else self._visit_expr(arg)
-            for idx, arg in enumerate(arg_nodes)
-        ]
+        parameters = sigs.ARRAY_METHOD_PARAMETERS.get(method, ())[1:]
+        stores = method in ELEMENT_WRITES
+        args = []
+        for index, arg in enumerate(arg_nodes):
+            parameter = parameters[index] if index < len(parameters) else None
+            if parameter in ("value", "val"):
+                if stores:
+                    self._warn_narrow_int_element(arg, spec, arg)
+                args.append(self._collection_element_expr(elem_spec, arg, store=stores))
+            elif parameter is not None and is_place("array", method, parameter):
+                args.append(self._index_expr(arg, index_with_infinity))
+            else:
+                args.append(self._visit_expr(arg))
+        return args
 
     def _array_receiver_expr(self, receiver: ASTNode, name: str) -> str:
         """The array, matrix or map called ``name`` a method call reads or
@@ -1182,23 +1171,6 @@ class CallVisitor:
     def _matrix_method_arg_nodes(self, method, node, functional=False):
         arguments = self._collection_arg_nodes("matrix", method, node, functional)
         return arguments[1:] if functional else arguments
-
-    def _matrix_bool_value_args(
-        self, method: str, args: list[str], arg_nodes: list,
-        spec: TypeSpec | None,
-    ) -> list[str]:
-        """The arguments, with the value that goes into the matrix written as
-        an array of the same type takes it."""
-        value_at = {"set": 2, "fill": 0}.get(method)
-        if (value_at is None or value_at >= min(len(args), len(arg_nodes))
-                or arg_nodes[value_at] is None
-                or spec is None or spec.kind != "matrix" or spec.element is None):
-            return args
-        node, written = arg_nodes[value_at], args[value_at]
-        self._warn_narrow_int_element(node, spec, node)
-        args[value_at] = self._array_init_value_expr(
-            self._held_type_spec(spec), node, render=lambda _value: written)
-        return args
 
     def _array_function_arg_nodes(self, method: str, node: FuncCall) -> list:
         """Merge ``array.method(id=..., ...)`` arguments in signature order."""
@@ -1387,25 +1359,18 @@ class CallVisitor:
         extending temporary receiver lifetime through the operation.
         """
         value = self._held_type_spec(spec) if spec is not None else None
-        handle_type = (self._type_spec_to_cpp(value)
-                       if value is not None and value.kind == "udt" else None)
-        if handle_type == "double":
-            # An enum or a table: no object of its own in the C++.
-            handle_type = None
+        render = None
+        if value is not None and value.kind == "udt":
+            handle_type = self._type_spec_to_cpp(value)
+            if handle_type != "double":
+                # Keep the target type for a selection of object handles.
+                render = partial(self._visit_rhs_value, target_cpp_type=handle_type)
         args = [
-            self._visit_rhs_value(arg, target_cpp_type=handle_type)
-            if param == "value" and handle_type is not None
+            self._collection_element_expr(value, arg, render=render)
+            if param == "value" and value is not None
             else self._visit_expr(arg)
             for param, arg in zip(MAP_METHOD_KWARGS[method], arg_nodes, strict=True)
         ]
-        if method == "put" and value is not None:
-            written = args[-1]
-            args[-1] = (
-                self._security_array_element(arg_nodes[-1], written, value) or written
-                if handle_type is not None else
-                # Written as an array of the same type takes it.
-                self._array_init_value_expr(
-                    value, arg_nodes[-1], render=lambda _value: written))
         key_type = self._map_key_type(spec)
         if key_type and method in KEY_ARGUMENT:
             if self._element_is_double(spec.key):
@@ -2479,8 +2444,7 @@ class CallVisitor:
             if receiver_spec is not None and receiver_spec.kind == "matrix":
                 self._check_matrix_method_allowed(callee.member, receiver_spec, node)
                 raw_args = self._matrix_method_arg_nodes(callee.member, node)
-                arguments = self._matrix_bool_value_args(
-                    callee.member, self._matrix_method_args(callee.member, raw_args), raw_args, receiver_spec)
+                arguments = self._matrix_method_args(callee.member, raw_args, receiver_spec)
                 matrix_expr = self._visit_expr(callee.object)
                 meth_raw = callee.member
                 try:
@@ -2665,13 +2629,7 @@ class CallVisitor:
                         arr = self._array_receiver_expr(obj, oname)
                         self._check_matrix_method_allowed(meth_raw, recv_spec, node)
                         raw_args = self._matrix_method_arg_nodes(meth_raw, node)
-                        margs = self._matrix_bool_value_args(
-                            meth_raw,
-                            self._matrix_method_args(meth_raw, raw_args),
-                            raw_args,
-                            recv_spec,
-                        )
-                        fn = MATRIX_METHODS[meth_raw]
+                        margs = self._matrix_method_args(meth_raw, raw_args, recv_spec)
                         try:
                             return self._matrix_method_expr(arr, meth_raw, margs, raw_args, node)
                         except IndexError:
@@ -2916,13 +2874,7 @@ class CallVisitor:
             arr = self._array_receiver_expr(callee.object, namespace)
             self._check_matrix_method_allowed(func_name, namespace_spec, node)
             raw_args = self._matrix_method_arg_nodes(func_name, node)
-            args = self._matrix_bool_value_args(
-                func_name,
-                self._matrix_method_args(func_name, raw_args),
-                raw_args,
-                namespace_spec,
-            )
-            fn = MATRIX_METHODS[func_name]
+            args = self._matrix_method_args(func_name, raw_args, namespace_spec)
             try:
                 return self._matrix_method_expr(arr, func_name, args, raw_args, node)
             except IndexError:
@@ -2969,7 +2921,7 @@ class CallVisitor:
                     )
                     if value_node is not None:
                         self._warn_narrow_int_element(value_node, spec, value_node)
-                        init_val = self._array_init_value_expr(
+                        init_val = self._collection_element_expr(
                             elem_spec, value_node,
                             render=self._array_constructor_arg_expr,
                         )
@@ -3060,7 +3012,7 @@ class CallVisitor:
                 for a in node.args:
                     self._warn_narrow_int_element(a, spec, a)
                 elems = ", ".join(
-                    self._array_init_value_expr(elem_spec, a, braced=True)
+                    self._collection_element_expr(elem_spec, a, braced=True)
                     for a in node.args
                 )
                 cpp_type = self._type_spec_to_cpp(spec)
@@ -3564,7 +3516,7 @@ class CallVisitor:
                 matrix_cpp = self._type_spec_to_cpp(TypeSpec.matrix(elem_spec))
                 elem_spec = self._held_type_spec(TypeSpec.matrix(elem_spec))
                 init = (
-                    self._array_init_value_expr(elem_spec, node.args[2], render=self._array_constructor_arg_expr)
+                    self._collection_element_expr(elem_spec, node.args[2], render=self._array_constructor_arg_expr)
                     if len(node.args) > 2 else self._omitted_value_expr(elem_spec)
                 )
                 return f"{matrix_cpp}::new_({rows}, {cols}, {init})"

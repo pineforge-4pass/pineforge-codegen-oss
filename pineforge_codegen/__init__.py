@@ -190,7 +190,7 @@ def _run_pipeline(pine_source: str, check_support: bool, filename: str,
     pipeline runs again (``block_locals``). It also runs again when the script
     copies objects whose array fields were stored apart: their types take the
     storage an object shares with its copy (``codegen/retained_alias.py``).
-    And once more when the script writes a field of a ``chart.point``: then
+    And once more when a field write or array search needs point identity: then
     everything that holds a point holds it by its name (``codegen/drawing.py``).
     Where it would refuse a parameter that a request's evaluator cannot read,
     it runs once more, and each history offset a payload reads from a
@@ -362,7 +362,7 @@ def _run_pipeline(pine_source: str, check_support: bool, filename: str,
             renamed |= apart
             del ast, ctx, gen, cpp, sites
             continue
-        if gen.writes_point_field:
+        if gen.needs_point_names:
             points_have_names = True
             del ast, ctx, gen, cpp, sites
             continue

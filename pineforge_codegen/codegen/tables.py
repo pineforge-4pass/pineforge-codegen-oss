@@ -1337,6 +1337,15 @@ def _array_searches(same: str) -> dict:
 
 # A drawing is compared by the number of its handle, never by its points.
 DRAWING_ARRAY_SEARCHES = _array_searches("_pf_item.id==_pf_needle.id")
+# Records and points also compare by identity, even when all their fields agree.
+RECORD_ARRAY_SEARCHES = _array_searches("_pf_item.__pf_id==_pf_needle.__pf_id")
+POINT_ARRAY_SEARCHES = _array_searches("_pf_item.held==_pf_needle.held")
+# Before the pass that gives points names, the engine holds the three fields.
+POINT_VALUE_ARRAY_SEARCHES = _array_searches(
+    "_pf_item.index==_pf_needle.index && _pf_item.time==_pf_needle.time "
+    "&& (_pf_item.price==_pf_needle.price || "
+    "(is_na(_pf_item.price) && is_na(_pf_needle.price)))"
+)
 # A search among floats finds what Pine's ``==`` takes for equal.
 FLOAT_ARRAY_SEARCHES = _array_searches(
     f"std::fabs(_pf_item-_pf_needle)<={PINE_FLOAT_COMPARISON_BAND!r}")

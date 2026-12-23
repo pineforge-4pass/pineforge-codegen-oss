@@ -56,9 +56,8 @@ struct _PFPolyline {
 struct _PFPolylineRec { bool alive = true; };
 """
 
-# A script that writes no field of a chart.point cannot tell a point from its
-# fields: there the engine's value type stands for it. In a script that writes
-# one, a point is what every variable, field and element holds by its name.
+# A script can tell points with the same fields apart by writing a field or
+# searching an array. Otherwise the engine's value type stands for a point.
 POINT_HANDLE_CPP = """\
 // A point whose fields the script changes: whoever holds it sees the change,
 // a history and a copied object too. A drawing takes the fields as they are.
@@ -655,11 +654,10 @@ class DrawingVisitor:
     # ------------------------------------------------------------------
     # chart.point — inline aggregate literals (no arena)
     # ------------------------------------------------------------------
-    # Whether a point is held by its name (``POINT_HANDLE_CPP``), and whether
-    # the C++ of a script whose points are values writes a field of one: then
-    # the script is translated again with points that have names.
+    # A field write or an array search can ask for a second translation with
+    # point handles (``POINT_HANDLE_CPP``).
     _points_have_names = False
-    writes_point_field = False
+    needs_point_names = False
 
     def _new_point(self, fields: str) -> str:
         """The C++ of a new chart.point with these fields."""
@@ -671,7 +669,7 @@ class DrawingVisitor:
         """The C++ of the field ``node`` of the chart.point ``point``."""
         written = getattr(self, "_udt_assignment_target", None) is node
         if not self._points_have_names:
-            self.writes_point_field |= written
+            self.needs_point_names |= written
             return f"{point}.{node.member}"
         if written:
             return f"this->_pf_points_.change({point}).{node.member}"

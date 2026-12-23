@@ -894,8 +894,7 @@ class CollectionHistoryEmitter:
         recv = self._visit_expr(receiver)
         raw_args = self._matrix_method_arg_nodes(
             method, node, receiver is not node.callee.object)
-        args = self._matrix_bool_value_args(
-            method, self._matrix_method_args(method, raw_args), raw_args, spec)
+        args = self._matrix_method_args(method, raw_args, spec)
         try:
             return self._matrix_method_expr(recv, method, args, raw_args, node)
         except IndexError:

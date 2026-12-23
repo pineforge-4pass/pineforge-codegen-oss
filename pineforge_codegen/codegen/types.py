@@ -115,6 +115,9 @@ from .tables import (
     ELEMENT_READS,
     ELEMENT_WRITES,
     FLOAT_ARRAY_SEARCHES,
+    POINT_ARRAY_SEARCHES,
+    POINT_VALUE_ARRAY_SEARCHES,
+    RECORD_ARRAY_SEARCHES,
     MATRIX_NUMERIC_ONLY,
     PINE_TYPE_TO_CPP,
     PLACE_METHODS,
@@ -4035,7 +4038,7 @@ class TypeInferer:
                 append = "rows" if method == "add_row" else "columns"
                 note_list(self, node, f"std::vector<{element_cpp}>", None)
                 values = (f"std::vector<{element_cpp}>((size_t)_pf_matrix_target.{count}(), "
-                          f"{self._array_init_value_expr(element_spec, NaLiteral())})")
+                          f"{self._collection_element_expr(element_spec, NaLiteral())})")
                 if untyped_number:
                     inserted = MATRIX_METHODS[method]("_pf_matrix_target", ["_pf_matrix_arg", values])
                     appended = MATRIX_METHODS[method]("_pf_matrix_target", [
@@ -4377,6 +4380,15 @@ class TypeInferer:
             operation = self._array_operation(method, node)
             if spec.element is not None and spec.element.name in DRAWING_ARENA:
                 operation = DRAWING_ARRAY_SEARCHES.get(method, operation)
+            elif method in POINT_ARRAY_SEARCHES and spec.element == TypeSpec.udt("chart.point"):
+                if self._points_have_names:
+                    operation = POINT_ARRAY_SEARCHES[method]
+                else:
+                    self.needs_point_names = True
+                    operation = POINT_VALUE_ARRAY_SEARCHES[method]
+            elif (spec.element is not None and spec.element.kind == "udt"
+                  and spec.element.name in self._udt_defs):
+                operation = RECORD_ARRAY_SEARCHES.get(method, operation)
             elif elem_cpp == "double":
                 operation = FLOAT_ARRAY_SEARCHES.get(method, operation)
             if method == "sort_indices":

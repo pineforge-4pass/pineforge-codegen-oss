@@ -832,7 +832,7 @@ class StmtVisitor:
                         r = self._visit_expr(node.value.args[0])
                         c = self._visit_expr(node.value.args[1])
                         v = (
-                            self._array_init_value_expr(elem_spec, node.value.args[2])
+                            self._collection_element_expr(elem_spec, node.value.args[2])
                             if len(node.value.args) > 2
                             else self._omitted_value_expr(elem_spec)
                         )
