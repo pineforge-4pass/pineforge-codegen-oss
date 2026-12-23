@@ -4906,7 +4906,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         emitted = set(pattern.findall(cpp_code_only(cpp)))
         # One error per read, the refusal rendered first (a read can be
         # rendered on the chart and in a request.security evaluator).
-        refused: dict[tuple[int, int], Diagnostic] = {}
+        by_place: dict[tuple[int, int], Diagnostic] = {}
         needing: set[str] = set()
         for name, (_read, where, message, uncloned) in self._refused_session_reads.items():
             if name not in emitted:
@@ -4915,10 +4915,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 needing.add(uncloned)
                 continue
             diagnostic = self._codegen_error_diagnostic(where, message)
-            refused.setdefault(
+            by_place.setdefault(
                 (diagnostic.location.line, diagnostic.location.col), diagnostic)
-        if refused:
-            raise CompileError([refused[key] for key in sorted(refused)])
+        if by_place:
+            raise CompileError([by_place[key] for key in sorted(by_place)])
         self.session_functions_needing_clones = frozenset(needing)
 
     def _prescan_session_history(self) -> None:
