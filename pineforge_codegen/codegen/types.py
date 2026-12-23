@@ -2083,7 +2083,7 @@ class TypeInferer:
         return (isinstance(node, BinOp) and node.op in ("+", "-", "*")
                 and self._arithmetic_checks_integer_na(node))
 
-    def _integer_slot_value_is_present(self, node) -> bool:
+    def _integer_slot_value_is_present(self, node, *, narrows=True) -> bool:
         """Prove integer presence without losing the physical slot's sentinel.
 
         Follow declaration identities and every write, rather than treating a
@@ -2095,6 +2095,8 @@ class TypeInferer:
         An element read follows the values its array was given only for a
         fresh array no reference lets escape (``_present_array_element_sources``).
         This query owns no alias cache and does not change the shared NA walk.
+        Without ``narrows`` a function's result needs no range proof: it is
+        asked for na alone.
         """
         owner = self._func_info_map.get(
             getattr(self, "_active_func_name", "") or "")
@@ -2157,7 +2159,7 @@ class TypeInferer:
                                 or sum(other.name == info.name
                                        for other in self.ctx.func_infos) != 1):
                             return False
-                        if (result_cpp_type == "int"
+                        if (narrows and result_cpp_type == "int"
                                 and self._integer_presence_int32_constant(terminal) is None):
                             # A finite body value can still narrow to INT_MIN
                             # at the callable's physical return boundary.
@@ -5684,6 +5686,28 @@ class TypeInferer:
         record = (sigs.TRADE_ACCESSOR_FUNCTIONS.get(member_path(node.callee))
                   if isinstance(node, FuncCall) else None)
         return record is not None and record.primary.return_type == PineType.INT
+
+    # Built-ins that can give na though their arguments are there, and are an
+    # integer in C++.
+    _MISSING_INT_CALLS = frozenset({
+        "time", "time_close", "pos", "get_x", "get_x1", "get_x2", "get_left", "get_right",
+    })
+
+    def _call_may_give_na(self, node) -> bool:
+        """Whether ``node`` is a call whose whole number can be missing in C++'s
+        integer though its arguments are there: it reads a trade, which need not
+        exist, takes an element out of an array, a map or a matrix, or asks a
+        function or a method of the script, or one of ``_MISSING_INT_CALLS``."""
+        if not isinstance(node, FuncCall):
+            return False
+        if self._reads_trade_whole_number(node):
+            return True
+        if self._emitted_value_is_double(node):
+            return False
+        if self._wide_callable_args(node) or self._element_read(node) == self._ELEMENT:
+            return not self._integer_slot_value_is_present(node, narrows=False)
+        name = getattr(node.callee, "member", None) or getattr(node.callee, "name", None)
+        return name in self._MISSING_INT_CALLS
 
     def _expr_is_int64_builtin(self, expr) -> bool:
         """True if ``expr`` is a top-level int64-returning Pine builtin: either a

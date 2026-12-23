@@ -86,6 +86,39 @@ for walkIndex = {header}
         assert float(count) == expected
 
 
+# A missing start or end makes no pass and a missing step makes one, as recorded above, wherever
+# the missing number comes from. The digits are the passes with it as start, as end and as step.
+@pytest.mark.parametrize("requested", [False, True], ids=["chart", "requested"])
+@pytest.mark.parametrize("line, number, expected", [
+    pytest.param("kept = array.new<int>(3)", "kept.get(1)", 1, id="array-get"),
+    pytest.param("kept = array.new<int>(3)", "kept.first()", 1, id="array-first"),
+    pytest.param("kept = map.new<string, int>()", 'kept.get("k")', 1, id="map-without-the-key"),
+    pytest.param("kept = matrix.new<int>(1, 1, int(na))", "kept.get(0, 0)", 1, id="matrix-get"),
+    pytest.param("kept = 1", "give()", 1, id="function"),
+    pytest.param("kept = Held.new()", "kept.read()", 1, id="method"),
+    pytest.param("kept = array.from(2, 2)", "kept.get(1)", 232, id="number-that-is-there"),
+])
+def test_loop_passes_with_a_whole_number_of_a_call(line, number, expected, requested):
+    # A loop that goes on reaches its break on pass seven.
+    lines = f"{line}\n" + "".join(
+        f"float {name} = 0\nfor walkIndex = {header}\n    {name} += 1\n    if {name} == 7\n        break\n"
+        for name, header in (("starts", f"{number} to 3"), ("ends", f"0 to {number}"),
+                             ("steps", f"0 to 3 by {number}")))
+    passes = "100 * starts + 10 * ends + steps"
+    pine = ('//@version=6\nstrategy("Missing bound")\ntype Held\n    int it\n'
+            "give() => int(na)\nmethod read(Held this) => this.it\n")
+    if requested:
+        pine += "total() =>\n" + indent(f"{lines}{passes}\n", "    ")
+        pine += 'float observed = request.security(syminfo.tickerid, "240", total())\n'
+    else:
+        pine += f"{lines}float observed = {passes}\n"
+    pine += "finished = true\nplot(observed)\n"
+    error, finished, count = run_emitted_tu(
+        transpile(pine), LOOP_DRIVER, opt="-O2", label=number,
+    ).splitlines()
+    assert (error, finished, float(count)) == ("", "1", expected)
+
+
 ARRAY_DRIVER = r"""
 #include <cmath>
 #include <iostream>

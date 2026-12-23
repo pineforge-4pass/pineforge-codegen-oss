@@ -415,6 +415,8 @@ def test_integer_bound_that_may_be_na_keeps_the_loop_guard(pine):
 @pytest.mark.parametrize("pine", [
     "int trips = 0\nfor i = 1 to 3\n    trips += 1\nplot(trips)",
     "int trips = 0\nfor i = 1 to 10 by 2\n    trips += 1\nplot(trips)",
-], ids=["literal-bounds", "literal-step"])
+    "kept = array.from(1, 2)\nint trips = 0\nfor i = 0 to kept.size() - 1\n    trips += 1\nplot(trips)",
+    "after(int n) => n + 1\nint trips = 0\nfor i = after(0) to after(4)\n    trips += 1\nplot(trips)",
+], ids=["literal-bounds", "literal-step", "array-size", "function-of-literals"])
 def test_integer_bounds_proven_present_stay_unguarded(pine):
     assert "is_na(" not in _counted_loop_header(pine)
