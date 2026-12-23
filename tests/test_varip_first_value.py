@@ -112,6 +112,26 @@ COUNTERS = {
         "kept.list.get(0)",
         TAKEN_BACK_ONCE_IT_IS_OLD,
     ),
+    # The names of one array part when the bar ends, not with each calculation of it.
+    # The tens are the first name's array, the ones the second's.
+    "a list in a varip object that a varip array names too": (
+        "type Holder\n    array<int> list\n"
+        "varip Holder kept = Holder.new(array.new<int>(1, 0))\n"
+        "varip array<int> also = kept.list",
+        "kept.list.set(0, kept.list.get(0) + 1)",
+        "10 * kept.list.get(0) + also.get(0)",
+        "11 22 33 44 54 54 54 54 64 64 64 64 ",
+    ),
+    # Each bar's first calculation gives the varip the array of the var. The next one
+    # takes the var back, and what both have written stays with the varip.
+    "a var array that a varip array names too": (
+        "var array<int> made = array.new<int>(1, 0)\nvarip array<int> kept = na\n"
+        "varip int calls = 0",
+        "calls += 1\nif calls % 4 == 1\n    kept := made\n"
+        "made.set(0, made.get(0) + 1)\nkept.set(0, kept.get(0) + 1)",
+        "10 * made.get(0) + kept.get(0)",
+        "22 13 14 15 33 24 25 26 44 35 36 37 ",
+    ),
     # Every further calculation of the first bar gives the var another object.
     "a varip that starts with the object of a var": (
         COUNTER + "var Counter made = Counter.new(0)\nvarip Counter kept = made",
@@ -286,6 +306,13 @@ LIVE = {
         "if barstate.isnew\n    kept := Counter.new()\nkept.n += 1",
         "kept.n",
         "1 1 1 2 3 4 1 2 3 4 ",
+    ),
+    # The second name comes below the change, so only the bar's next calculation has both.
+    "an array that two varips name": (
+        "varip array<int> kept = array.new<int>(1, 0)\nvarip array<int> also = na",
+        "kept.set(0, kept.get(0) + 1)\nif barstate.isnew\n    also := kept",
+        "10 * kept.get(0) + also.get(0)",
+        "11 22 33 44 55 66 77 88 99 110 ",
     ),
 }
 

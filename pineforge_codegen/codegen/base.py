@@ -6157,6 +6157,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         _script_state_decl_start = len(lines)
         if self._points_have_names:
             lines.append("    _PFPoints _pf_points_;")
+        if self._bar_names_cpp is not None:
+            lines.append(f"    {self._array_bar_cpp}::Names {self._bar_names_cpp};")
         for source, member in self._retained_alias_plan.sources.items():
             spec = self._widen_array_spec_for_name(
                 source, self._array_spec_for_name(source))

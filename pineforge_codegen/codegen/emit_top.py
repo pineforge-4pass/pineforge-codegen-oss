@@ -272,6 +272,8 @@ class TopLevelEmitter:
         lines.append("#include <vector>")
         if getattr(self, "_uses_array_slice_views", False):
             lines.extend(("#include <stdexcept>", "#include <utility>"))
+        if self._arrays_have_names:
+            lines.append("#include <functional>")
         if self._retained_alias_plan:
             lines.append("#include <utility>")
         if getattr(self, "_array_journal_members", {}):
@@ -632,6 +634,8 @@ class TopLevelEmitter:
             names.add("_varip_initialized")
         if self._varip_histories:
             names.add("_varip_bar")
+        if self._bar_names_cpp is not None:
+            names.add(self._bar_names_cpp)
         return names
 
     def _varip_storages(self) -> dict[int, set[str]]:
@@ -678,10 +682,24 @@ class TopLevelEmitter:
                 names.add(name)
         return names
 
+    # The member that has the names of arrays between two calculations of a bar,
+    # where a varip can hold an array that has several (array_slice.py).
+    _bar_names_cpp: str | None = None
+
+    def _varip_holds_arrays(self) -> bool:
+        """Whether a ``varip`` can hold an array, by itself or in an object."""
+        return bool(self._varip_object_kinds()) or any(
+            spec is not None and spec.kind == "array" for spec, _ in self._varip_specs())
+
     def _varip_object_kinds(self) -> set[str]:
         """The kinds of ``varip`` that can hold an object of a type the script
         declares: a "field", or a variable, "udt" by itself and otherwise the
         kind of its collection."""
+        return {"field" if in_field else spec.kind for spec, in_field in self._varip_specs()
+                if f"::{self._UDT_NAMESPACE}::" in self._type_spec_to_cpp(spec)}
+
+    def _varip_specs(self) -> list[tuple]:
+        """The type of each ``varip``, with whether it is a field of an object."""
         specs = getattr(self.ctx, "var_member_type_specs_by_node", {}) or {}
         metadata = getattr(self.ctx, "var_member_metadata_by_node", {}) or {}
         held = [(self._type_spec_from_hint_name(field.type_name), True)
@@ -694,8 +712,7 @@ class TopLevelEmitter:
                 spec = (self._type_spec_from_hint_name(decl.type_hint) if decl.type_hint
                         else self._type_spec_from_expr(decl.value))
             held.append((spec, False))
-        return {"field" if in_field else spec.kind for spec, in_field in held
-                if f"::{self._UDT_NAMESPACE}::" in self._type_spec_to_cpp(spec)}
+        return held
 
     def _emit_script_run_prepare(self, lines: list[str], declarations: list[str]) -> int:
         """Reset every declared script member, then prepare this run's cache.
@@ -1314,6 +1331,9 @@ class TopLevelEmitter:
         lines.append("")
         lines.append("    void restore_script_state() override {")
         lines.append("        if (!_pf_script_state_checkpoint_) return;")
+        if self._bar_names_cpp is not None:
+            # Ahead of everything else, for the first use of an array ends its names.
+            lines.append(f"        {self._array_bar_cpp}::again(this->{self._bar_names_cpp});")
         lines.extend(before_restore)
         if journal:
             for idx, name in enumerate(members):
@@ -1341,6 +1361,9 @@ class TopLevelEmitter:
         lines.append("    }")
         lines.append("")
         lines.append("    void commit_script_state() override {")
+        if self._bar_names_cpp is not None:
+            # The bar is over, and with it the names.
+            lines.append(f"        this->{self._bar_names_cpp}.clear();")
         lines.append("        snapshot_script_state();")
         lines.append("    }")
 
@@ -2178,7 +2201,8 @@ class TopLevelEmitter:
         lines.append("    void on_source_bar(const Bar& bar) override {")
         opened_at = len(lines)
         if self._arrays_have_names:
-            lines.append(f"        {self._array_bar_cpp} _pf_array_bar;")
+            kept = f"{{this->{self._bar_names_cpp}}}" if self._bar_names_cpp is not None else ""
+            lines.append(f"        {self._array_bar_cpp} _pf_array_bar{kept};")
         if self._udt_defs:
             # No local of the script is alive here. With a checkpoint the
             # objects are freed where the next one replaces it.

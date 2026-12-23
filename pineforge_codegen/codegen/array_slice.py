@@ -117,6 +117,8 @@ def prepare_names(gen) -> None:
         gen._array_bar_cpp = gen._allocate_generated_cpp_name("_PFArrayBar", used)
         gen._name_array_cpp = gen._allocate_generated_cpp_name("_pf_name_array", used)
         gen._own_arrays_cpp = gen._allocate_generated_cpp_name("_pf_own_arrays", used)
+        if gen._varip_holds_arrays():
+            gen._bar_names_cpp = gen._allocate_generated_cpp_name("_pf_bar_names_", used)
 
 
 def lower_storage(cpp: str, gen) -> str:
@@ -182,30 +184,62 @@ struct _PFArrayNames {
 // while the bar runs has bars of its own.
 class _PFArrayBar {
 public:
+    // Copies of elements, each under the address of those that it was made of.
+    using Copies = std::unordered_map<const void*, std::shared_ptr<void>>;
+    struct Shared {
+        std::weak_ptr<_PFArrayNames> names;
+        std::function<void(Copies&)> take_own_elements;
+    };
+    using Names = std::vector<Shared>;
+
     explicit _PFArrayBar(bool runs = true) : outer_(running()) {
         running() = runs ? this : nullptr;
+    }
+    // One calculation of a bar that can have several. A varip stays from one to the
+    // next, and so does an object that it holds: they go on sharing their arrays.
+    // `kept` has the names in between, and again() says that the bar goes on.
+    explicit _PFArrayBar(Names& kept) : _PFArrayBar(true) {
+        for (auto& shared : kept) {
+            const auto names = shared.names.lock();
+            if (names && names->listed) shared_.push_back(std::move(shared));
+        }
+        kept.clear();
+        kept_ = &kept;
+    }
+    // Said before the script goes back to the bar's opening. What goes back has the
+    // elements of that time in their old place, so what stays takes its own along.
+    static void again(Names& kept) {
+        Copies copies;
+        for (const auto& shared : kept) {
+            if (const auto names = shared.names.lock()) {
+                shared.take_own_elements(copies);
+                *names = {true, false};
+            }
+        }
     }
     _PFArrayBar(const _PFArrayBar&) = delete;
     _PFArrayBar& operator=(const _PFArrayBar&) = delete;
     ~_PFArrayBar() {
         running() = outer_;
         for (const auto& shared : shared_) {
-            if (const auto names = shared.lock()) *names = {false, true};
+            if (const auto names = shared.names.lock()) *names = {false, true};
         }
+        if (kept_) kept_->swap(shared_);
     }
     static _PFArrayBar*& running() {
         static thread_local _PFArrayBar* bar = nullptr;
         return bar;
     }
-    void add(const std::shared_ptr<_PFArrayNames>& names) {
-        if (names->listed) return;
-        shared_.push_back(names);
+    void add(const std::shared_ptr<_PFArrayNames>& names,
+             std::function<void(Copies&)> take_own_elements) {
+        shared_.push_back({names, std::move(take_own_elements)});
         names->listed = true;
     }
 
 private:
     _PFArrayBar* outer_;
-    std::vector<std::weak_ptr<_PFArrayNames>> shared_;
+    Names shared_;
+    Names* kept_ = nullptr;
 };
 """
 
@@ -242,10 +276,37 @@ _STORAGE_PARTS = {
         part();
         if (auto* bar = _PFArrayBar::running()) {
             if (!identity_) identity_ = std::make_shared<State>(std::move(local_));
-            bar->add(std::shared_ptr<_PFArrayNames>(identity_, &identity_->names));
+            if (!identity_->names.listed)
+                bar->add(std::shared_ptr<_PFArrayNames>(identity_, &identity_->names),
+                         [shared = identity_.get()](_PFArrayBar::Copies& copies) {
+                             take_own_elements(*shared, copies);
+                         });
         }
         return identity_ != nullptr;
     }
+    // Two windows of the same elements take the same copy, and nothing is copied
+    // that nobody else holds.
+    static void take_own_elements(State& shared, _PFArrayBar::Copies& copies) {
+        if (!shared.owner) return;
+        auto copy = copies.find(shared.owner.get());
+        if (copy == copies.end()) {
+            if (shared.owner.use_count() == 1) return;
+            copy = copies.emplace(shared.owner.get(),
+                                  std::make_shared<storage_type>(*shared.owner)).first;
+        }
+        shared.owner = std::static_pointer_cast<storage_type>(copy->second);
+    }
+"""),
+    "@REBIND@": (
+        r"""        identity_ = binding.identity;
+        local_ = {};
+        state() = binding.data;
+""",
+        r"""        // Names that shared the array then may share it still. What goes back has it alone.
+        identity_ = binding.data.names.listed ? nullptr : binding.identity;
+        local_ = {};
+        state() = binding.data;
+        if (!identity_) local_.names = {};
 """),
     "@SHARED@": ("value.identity_", "value.named()"),
     "@UNSHARED@": ("!identity_", "!named()"),
@@ -439,10 +500,7 @@ public:
     }
     Binding binding() const { return Binding{state(), identity_}; }
     void rebind(const Binding& binding) {
-        identity_ = binding.identity;
-        local_ = {};
-        state() = binding.data;
-    }
+@REBIND@    }
 
     void reserve(size_type count) {
         ensure_owner();

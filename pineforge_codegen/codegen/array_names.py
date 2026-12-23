@@ -12,7 +12,8 @@ copy is one more name (array_slice.py). Every other script keeps its C++.
 A variable is known by its declaration, a field by its name in every object.
 Each bar begins with an array of its own under every name (recorded for
 tests/fixtures/silent2_tv, cgs2_udt_array_fields), so only what one bar does
-counts.
+counts. A bar that is calculated several times is still one bar: a varip, and an
+object that one holds, stay from each calculation to the next with their names.
 """
 
 from __future__ import annotations
@@ -116,6 +117,8 @@ class _Walk:
         self.arrays = set()
         # The ``var`` names of functions: each call of one has an array of its own.
         self.lasting = set()
+        # The ``varip`` names, which no further calculation of the bar takes back.
+        self.staying = set()
         # The C++ references of the running function, each with what it refers to.
         self.references = frozenset()
         # What a call was given so far while its other arguments are worked out.
@@ -340,6 +343,8 @@ class _Walk:
         lasts = node.is_var or node.is_varip
         if lasts and self.body is not None:
             self.lasting.add(holder)
+        if node.is_varip:
+            self.staying.add(holder)
         refers = self._refers(node)
         if refers:
             self.references |= {(holder, name) for name, kind in _parts(value) if kind is PLACE}
@@ -567,10 +572,20 @@ def arrays_have_names(gen) -> bool:
     # The emitter works this out for itself once it knows every name.
     bar_local = getattr(gen, "_udt_bar_local_cache", None)
     try:
-        for line in gen.ctx.ast.body:
-            walk.run(line)
+        while True:
+            before, walk.references = walk.shared, frozenset()
+            for line in gen.ctx.ast.body:
+                walk.run(line)
+            if not gen._varip_holds_arrays():
+                return False
+            # The bar's next calculation begins with the names that stay.
+            walk.shared = _joined(before, {
+                pair: copied for pair, copied in walk.shared.items()
+                if all(name in walk.staying or name[0] == _FIELD for name in pair)})
+            if walk.shared == before:
+                return False
+            walk._check_time()
     except (_Missed, RecursionError):
         return True
     finally:
         gen._udt_bar_local_cache = bar_local
-    return False
