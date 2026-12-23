@@ -310,6 +310,20 @@ relay = Relay.new()
 a = read(relay)
 b = bar_index % 2 == 1 ? read(relay) : false
 ''',
+    # expectation corrected: refused with PF-E5048 -> translated, because a function
+    # that is given objects of two types now has a body, and a method, for each.
+    '''type Relay
+    float enabled = 1.0
+type Lamp
+    float lit = 1.0
+method previous(Relay self) => session.ispostmarket[1] and self.enabled > 0
+method previous(Lamp self) => session.ispostmarket[1] and self.lit > 0
+read(untyped) => untyped.previous()
+relay = Relay.new()
+lamp = Lamp.new()
+a = read(relay)
+b = bar_index % 2 == 1 ? read(lamp) : false
+''',
     SPARSE_METHOD + '''a = clock.previous()
 b = bar_index % 2 == 1 ? clock.previous() : false
 // @pf-trace traced=clock.previous()
@@ -317,7 +331,7 @@ b = bar_index % 2 == 1 ? clock.previous() : false
 ], ids=["function-through-method-and-wrapper", "method-through-method-with-keyword",
         "function-result-receiver", "typed-loop-receiver", "scalar-expression-receiver",
         "untyped-receiver", "untyped-receiver-in-a-loop", "function-behind-an-untyped-receiver",
-        "a-trace-calls-it-too"])
+        "untyped-receiver-of-two-types", "a-trace-calls-it-too"])
 def test_resolved_method_call_paths_keep_independent_histories(body: str) -> None:
     current, got = _native_session_rows(body)
     assert got["a"] == function_rule(current)["a"]
@@ -341,28 +355,6 @@ if onRequested or onChart
     start = cpp.index("void _eval_security_0(")
     assert f"{on_chart}(" not in cpp[start:cpp.index("\n    }\n", start)]
     compile_cpp(cpp, label="requested helper session history")
-
-
-@pytest.mark.parametrize("body, reason", [
-    ('''type PostClock
-    float enabled = 1.0
-type MarketClock
-    float enabled = 1.0
-method previous(PostClock self) => session.ispostmarket[1] and self.enabled > 0
-method previous(MarketClock self) => session.ismarket[1] and self.enabled > 0
-read(untyped) => untyped.previous()
-postClock = PostClock.new()
-marketClock = MarketClock.new()
-x = read(postClock) or read(marketClock)
-''', "a method, whose calls PineForge cannot always tell apart"),
-], ids=["unresolved-same-name-owners"])
-def test_unsafe_method_paths_keep_pf_e5048(body: str, reason: str) -> None:
-    with pytest.raises(CompileError) as caught:
-        transpile('//@version=6\nstrategy("unsafe history")\n' + body
-                  + 'if x\n    strategy.entry("L", strategy.long)\n')
-    errors = [d for d in caught.value.diagnostics if d.code == "PF-E5048"]
-    assert errors, caught.value.diagnostics
-    assert all(reason in d.message for d in errors), errors
 
 
 def test_type_field_default_call_is_refused_before_pf_e5048() -> None:
@@ -433,7 +425,10 @@ def test_scripts_without_emitted_method_session_history_keep_exact_cpp(body, tmp
         assert now["cpp"].count("_sec0_expr_hist_0.push(") == 1
     else:
         projected = without_udt_namespace(actual, body)
-        assert without_nonfinite_float_forms(projected) == before["cpp"]
+        # expectation corrected in the row with the plain function: ``int y`` ->
+        # ``bool y``, because a function that gives a session flag gives a bool.
+        expected = before["cpp"].replace("    int y = 0;\n", "    bool y = false;\n")
+        assert without_nonfinite_float_forms(projected) == expected
     compile_cpp(now["cpp"], label="unchanged method emission")
 
 

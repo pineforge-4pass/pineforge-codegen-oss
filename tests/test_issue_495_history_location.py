@@ -11,7 +11,6 @@ from pineforge_codegen import transpile, transpile_full
 from pineforge_codegen.analyzer import Analyzer
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
-from tests._compile import compile_cpp
 from tests.test_issue_495_requested_string_history import _requested_values
 from tests.test_issue_517_request_holder_refusal import assert_holder_refusal
 from tests.test_security_helper_arg_history import _run_requested
@@ -106,9 +105,13 @@ plot(v + w + other)
     ]
 
 
-def test_later_store_does_not_newly_require_replaying_a_top_level_for_in_loop():
-    # This builtin already compiled using chart history. A request cannot
-    # replay a for...in loop that writes txt; adding it as mutable would refuse.
+# Statement replay leaves out a for...in loop, and an if or a switch that gives a
+# value. A request in a function that reads what one of them writes runs the
+# lines above its call on its own bars instead.
+# expectation corrected in the next three: the chart's history (lengths 5, 6, 7,
+# with PF-W3013) -> that of the requested bars (1, 2, 3, without it), because the
+# lines of a request now run on its own bars.
+def test_later_store_reads_requested_history_through_a_top_level_for_in_loop():
     source = """//@version=6
 strategy("existing loop-written string")
 arr = array.from(0, 1)
@@ -122,14 +125,13 @@ held := h()
 v = past()
 plot(v)
 """
-    result = transpile_full(source, filename="loop.pine")
-    compile_cpp(result["cpp"], label="later store with a for-in-written string")
-    warnings = [(d.args, d.location.file, d.location.line, d.location.col)
-                for d in result["diagnostics"] if d.code == "PF-W3013"]
-    assert warnings == [({"object_name": "txt"}, "loop.pine", 7, 22)]
+    diagnostics = transpile_full(source)["diagnostics"]
+    assert [d for d in diagnostics if d.code == "PF-W3013"] == []
+    # The last write of a bar is close + 1: "8", "43" and "317".
+    assert _four_hour_values_after_warmup(source) == [1, 2, 3]
 
 
-def test_later_store_keeps_chart_history_for_if_with_for_in_loop():
+def test_later_store_reads_requested_history_for_if_with_for_in_loop():
     source = """//@version=6
 strategy("store in an if with a for-in loop")
 arr = array.from(0, 1)
@@ -144,7 +146,7 @@ held := h()
 v = past()
 plot(v)
 """
-    assert _four_hour_values_after_warmup(source) == [5, 6, 7]
+    assert _four_hour_values_after_warmup(source) == [1, 2, 3]
 
 
 @pytest.mark.parametrize("source", [
@@ -195,8 +197,8 @@ v = past()
 plot(v)
 """, id="value-writes-plain-global"),
 ])
-def test_later_store_keeps_chart_history_for_selection_value(source):
-    assert _four_hour_values_after_warmup(source) == [5, 6, 7]
+def test_later_store_reads_requested_history_for_selection_value(source):
+    assert _four_hour_values_after_warmup(source) == [1, 2, 3]
 
 
 @pytest.mark.parametrize("source", [
@@ -457,7 +459,7 @@ plot(v + x)
     assert_holder_refusal(source, "CE10098", 4, 1)
 
 
-def test_blocked_request_reads_chart_string_even_when_another_request_samples_it():
+def test_request_reads_its_own_string_beside_another_request_that_samples_it():
     source = """//@version=6
 strategy("two strings on a blocked request")
 arr = array.from(1)
@@ -474,9 +476,12 @@ held := h()
 v = past()
 plot(hourly + v)
 """
-    # The tens digit measures txt alone. The preceding rising chart child
-    # wrote "up" to u, contributing 2 in each group.
-    assert _four_hour_values_after_warmup(source, sec_id=1) == [52, 62, 72]
+    # The tens digit measures txt alone, two four-hour bars back: "7", "42" and
+    # "316". The four-hour bar before rose each time and wrote "up" to u, which
+    # contributes 2.
+    # expectation corrected: 52, 62, 72 -> 12, 22, 32, the past of the chart's
+    # bars -> that of the requested ones, as above.
+    assert _four_hour_values_after_warmup(source, sec_id=1) == [12, 22, 32]
 
 
 def _four_hour_values_after_warmup(source, *, sec_id=0):

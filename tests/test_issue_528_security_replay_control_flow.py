@@ -10,17 +10,16 @@ Uses the five-group four-hour feed from tests/test_issue_520_requested_string_hi
 A request works out the lines above it, whatever stands around them: top-level
 ``for``, ``while`` and ``switch`` writers (including their control flow and
 plain locals) replay on the requested clock without PF-W2010. A request in a
-function counts the lines below it too. If one of those reads what cannot be
-replayed (a ``for...in`` loop, or a loop/switch that relies on a persistent
-``var`` local), it reads the chart value with PF-W2010 (noting that the
-requested value may differ from TradingView's).
+function counts the lines below it too. If one of those reads what statement
+replay leaves out (a loop or a switch that relies on a persistent ``var``
+local), the request runs the lines above its call on its own bars instead,
+without PF-W2010 as well.
 """
 
 from __future__ import annotations
 
 from pineforge_codegen import transpile_full
 from pineforge_codegen.analyzer import Analyzer
-from pineforge_codegen.errors import Level
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from tests.test_issue_520_requested_string_history import (
@@ -197,22 +196,15 @@ def test_condition_switch_writer_replays_requested_clock():
     )
 
 
-def test_switch_writer_with_var_local_keeps_pf_w2010_and_reads_chart_value():
+def test_switch_writer_with_var_local_runs_on_the_requested_bars():
+    # expectation corrected: 3, 4, 5 with PF-W2010 -> 1, 2, 3 without it, because
+    # such a request runs the lines above its call on its own bars.
     assert _replayed_names(_SCRIPT_SWITCH_VAR_LOCAL) == [("held",)]
     _, warnings = _transpile_and_warnings(_SCRIPT_SWITCH_VAR_LOCAL)
-    assert len(warnings) == 1, warnings
-    warning = warnings[0]
-    assert warning.level == Level.WARNING
-    assert warning.args == {"name": "a", "statement": "switch"}
-    assert "switch" in warning.message
-    assert "differ from TradingView's" in warning.message
-    assert warning.location is not None and warning.location.line == 4
+    assert warnings == []
     values = _four_hour_values_after_warmup(_SCRIPT_SWITCH_VAR_LOCAL)
     print(f"Top-level switch with var local read {values}")
-    assert values == [3, 4, 5], (
-        f"read {values}; switch depending on a persistent var local cannot be "
-        "replayed so held's store reads the chart value ([3, 4, 5])"
-    )
+    assert values == [1, 2, 3], f"read {values}; [3, 4, 5] are the chart's values"
 
 
 def test_switch_writer_with_reassigned_plain_local_replays_requested_clock():

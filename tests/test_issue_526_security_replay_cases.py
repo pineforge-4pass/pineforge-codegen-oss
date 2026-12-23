@@ -27,8 +27,9 @@ start + 2 and four-hour closes 7, 42, 316, 2024, 5).
    declaration and reads the requested value without PF-W2011, matching
    TradingView (120 of 120 sampled bars on 2026-04-25 across all five shapes).
    Reassigning the source before the request replays both without warning.
-   PF-W2011 remains for copies whose pre-call declaration cannot be emitted by
-   statement replay (such as a tuple declaration).
+   A copy of a tuple's name, whose declaration statement replay leaves out,
+   reads the requested value too: such a request runs the lines above its call
+   on its own bars.
 """
 
 from __future__ import annotations
@@ -637,17 +638,11 @@ plot(htf + other)
 """
 
 
-def test_tuple_declared_source_copied_before_post_call_reassignment_still_warns_pf_w2011():
-    # Statement replay cannot emit a tuple declaration, so PF-W2011 remains
-    # active when a copy's post-call-reassigned source is tuple-declared.
+def test_a_copy_of_a_tuple_name_reads_the_requested_value_before_the_later_write():
+    # expectation corrected: the warning PF-W2011 -> none, and the four-hour
+    # closes, because such a request runs the lines above its call on its own bars.
     assert _replayed_names(_SCRIPT_TUPLE_DECL_COPY_LATE_REASSIGN) == [("accAlias",)]
-    warnings = _replay_warnings(_SCRIPT_TUPLE_DECL_COPY_LATE_REASSIGN, "PF-W2011")
-    assert len(warnings) == 1, warnings
-    warning = warnings[0]
-    assert warning.level == Level.WARNING
-    assert warning.args == {"source": "acc"}
-    assert "differ from TradingView's" in warning.message
-    rendered = render(warning.user_message, warning.args)
-    assert rendered is not None and "may differ from TradingView's" in rendered
-    assert warning.location is not None and warning.location.line == 6
+    assert _replay_warnings(_SCRIPT_TUPLE_DECL_COPY_LATE_REASSIGN, "PF-W2011") == []
+    values = _four_hour_values_after_warmup(_SCRIPT_TUPLE_DECL_COPY_LATE_REASSIGN)
+    assert values == [316.0, 2024.0, 5.0], f"read {values}"
 

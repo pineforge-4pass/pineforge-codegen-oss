@@ -335,16 +335,20 @@ def test_currency_alone_distinguishes_method_requests():
     assert '_pf_sec_currency_1 = std::string("EUR");' in cpp
 
 
-def test_dynamic_method_request_keeps_the_missing_data_diagnostic():
+def test_dynamic_method_request_names_the_feed_that_it_needs():
     result = pineforge_codegen.transpile_full(_PRELUDE + (
         'count() =>\n    var int n = 0\n    n += 1\n    n\n'
         'method price(string id) => '
         'request.security(id, "60", nz(count() + (session.isfirstbar ? 1 : 0)))\n'
         'symbol = close > open ? "PF:A" : "PF:B"\n'
         'if symbol.price() > 0\n    strategy.entry("Long", strategy.long)\n'))
-    # The counter needs the chart's session. The symbol changes with each
-    # bar, so the request has no data and stops the run when read.
-    assert any("no data is pinned" in d.message for d in result["diagnostics"])
+    # The symbol changes with each bar, so the request opens with the one that
+    # comes. Without a feed for it the run stops where the value is read.
+    # expectation corrected: "no data is pinned" -> the feed that is read, because
+    # a counter and a session flag now run on bars that are chosen during the run.
+    messages = [d.message for d in result["diagnostics"]]
+    assert any("another symbol's bars, read from the feed" in text for text in messages), messages
+    assert not any("no data is pinned" in text for text in messages), messages
     assert '_PF_OTHER_SYMBOL_STOP("request.security",' in result["cpp"]
 
 

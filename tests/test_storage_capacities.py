@@ -293,18 +293,18 @@ def test_requested_helper_dynamic_reads_use_the_existing_typed_limit(value, stor
     assert '_PF_LIMIT_STOP("max_bars_back", 100LL,' in cpp
 
 
-def test_requested_composed_literal_offset_cannot_hide_static_overflow():
+def test_a_requested_past_of_a_past_needs_room_for_each_of_them():
+    # expectation corrected: refused with room for 100 bars -> translated, because
+    # the request runs the function on its own bars: close[60] and the past of the
+    # parameter are kept apart, and neither goes back further than 60 bars.
     source = HEADER + (
         "read(float src, int k) => src[k]\n"
         'observed = request.security(syminfo.tickerid, "1", read(close[60], 60))\n'
     )
+    assert transpile(source, history_capacity=100)
     with pytest.raises(CompileError) as error:
-        transpile(source, history_capacity=100)
+        transpile(source, history_capacity=60)
     assert error.value.diagnostics[0].code == OFFSET_CODE
-    # Reading 60 bars back from a source already shifted 60 needs offset 120.
-    assert error.value.diagnostics[0].args == {"offset": 120, "capacity": 100}
-    assert error.value.diagnostics[0].location.line == 3
-    assert transpile(source, history_capacity=200)
 
 
 def test_runtime_history_bound_emits_the_existing_limit_stop():

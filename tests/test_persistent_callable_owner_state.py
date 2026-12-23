@@ -1000,7 +1000,9 @@ def test_input_source_global_remains_scalar_with_same_named_history_udf(
     state
 """
     source = prefix + (global_decl + udf if global_first else udf + global_decl)
-    source += "a = left()\nbasis = ta.sma(state, 2)\nb = state\n"
+    # Only an average inside an expression is worked out ahead of the run. One
+    # that a declaration takes whole is worked out on the bar.
+    source += "a = left()\nbasis = 1 + ta.sma(state, 2)\nb = state\n"
 
     cpp = transpile(source)
     _qualified_member(cpp, "Series<double>", "state", "left")

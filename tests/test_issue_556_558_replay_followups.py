@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from pineforge_codegen import transpile, transpile_full
 from pineforge_codegen.analyzer import Analyzer
-from pineforge_codegen.diagnostic_codes import render
 from pineforge_codegen.errors import Level
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
@@ -82,20 +81,16 @@ plot(sample)
 """
 
 
-def test_tuple_series_later_store_history_fallback_warns_and_pins_chart_values():
+def test_tuple_series_later_store_reads_the_past_of_the_requested_bars():
+    # expectation corrected: 3, 4, 5 with PF-W2013 -> 0, 1, 2 without it, because
+    # such a request runs the lines above its call on its own bars.
     assert _replayed_names(_SCRIPT_TUPLE_SERIES_DYNAMIC_LATER_STORE) == [("held",)]
-    warnings = _replay_warnings(_SCRIPT_TUPLE_SERIES_DYNAMIC_LATER_STORE, "PF-W2013")
-    assert len(warnings) == 1, warnings
-    warning = warnings[0]
-    assert warning.level == Level.WARNING
-    assert warning.args == {"name": "a"}
-    assert "differ from TradingView's" in warning.message
-    rendered = render(warning.user_message, warning.args)
-    assert rendered is not None and "may differ from TradingView's" in rendered
+    assert _replay_warnings(_SCRIPT_TUPLE_SERIES_DYNAMIC_LATER_STORE, "PF-W2013") == []
     values = _four_hour_values_after_warmup(_SCRIPT_TUPLE_SERIES_DYNAMIC_LATER_STORE)
-    assert values == [3, 4, 5], (
-        f"read {values}; chart-history fallback for a[1] gives [3, 4, 5], "
-        "whereas requested-clock replay gives [0, 1, 2] and an unadvanced copy gives [0, 0, 0]"
+    # held[2] is the text of the close three bars before: none, "7" and "42".
+    assert values == [0, 1, 2], (
+        f"read {values}; [3, 4, 5] are the chart's values, "
+        "and an unadvanced copy gives [0, 0, 0]"
     )
 
 
