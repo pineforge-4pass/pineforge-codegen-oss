@@ -319,3 +319,29 @@ a = of({first})
 b = of({second})
 seen = str.tostring(a) + " " + str.tostring(b)
 """) == result.split()
+
+
+REQUEST = 'request.security(syminfo.tickerid, "15", {})'
+TWICE = "of(x) =>\n    y = x\n    y := y * 2\n    y\n"
+
+
+# A number that is written from itself has no known end, and a quotient can be infinite. The last
+# bar has the index 3, closes at 98 and has a volume of 1.
+@pytest.mark.parametrize("function, first, result", [
+    pytest.param(TWICE, REQUEST.format("of(bar_index + 1)"), "8 0.5", id="written-again"),
+    pytest.param("of(x) =>\n    s = 0 * x\n    for i = 0 to 1\n        s += x\n    s\n",
+                 REQUEST.format("of(bar_index + 1)"), "8 0.5", id="a-sum-in-turn"),
+    pytest.param(TWICE, "of(bar_index + 1)", "8 0.5", id="first-on-the-chart"),
+    pytest.param(TWICE.replace("of", "inner") + "of(x) => inner(x)\n",
+                 REQUEST.format("of(bar_index + 1)"), "8 0.5", id="through-a-function"),
+    pytest.param("of(x) => x * 2\n", REQUEST.format("of(int(close / volume))"), "196 0.5",
+                 id="a-quotient"),
+    pytest.param("of(x) => ta.highest(x * 2, 1)\n", REQUEST.format("of(int(close / volume))"),
+                 "196 0.5", id="into-an-indicator"),
+])
+def test_a_request_gives_a_function_the_types_of_its_own_call(function, first, result):
+    # The first call hands over a whole number, the second one a decimal.
+    assert _run(f"""{function}a = {first}
+b = {REQUEST.format("of(0.25)")}
+seen = str.tostring(a) + " " + str.tostring(b)
+""") == result.split()

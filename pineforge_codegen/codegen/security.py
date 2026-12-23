@@ -372,6 +372,7 @@ class _SecurityHelperArgumentFrame(dict):
         self.func_info = func_info
         self.call = call
         self.float_parameters: frozenset[str] = frozenset()
+        self.others: tuple | None = None  # ``_security_call_others`` of the call
         # Runtime metadata only: the dict's values remain the authored ASTs,
         # which key TA discovery and binding signatures.
         self.samples: dict[str, _SecurityArgumentSample] = {}
@@ -14010,6 +14011,62 @@ class SecurityEmitter:
             return self._may_leave_int32(node)
         return self._expr_is_int64_builtin(node)
 
+    def _security_call_others(self, call, bindings) -> tuple:
+        """The parameters and the result of the function that ``call`` runs
+        below ``bindings`` which are no whole numbers in this call, as keys of
+        ``_index_int_widths``.
+
+        Those are planned with the types of a function's first call. Each copy
+        of it on the chart has the types of its own calls, and so has a
+        request, which writes the function's lines where the call stands."""
+        info = self._func_info_map.get(self._security_user_call_key(call))
+        if info is None or info.node is None or not any(
+                (id(info.node), name) in self._index_int_widths
+                for name in (*info.node.params, None)):
+            return ()
+        copy = None
+        for part in bindings or ():
+            outer = getattr(part, "call", None)
+            if outer is not None:
+                # A variable of the script makes its calls outside of a function.
+                copy = (self._called_copies.get((copy, id(outer)))
+                        or self._called_copies.get((None, id(outer))))
+        current, self._current_instance_name = self._current_instance_name, copy
+        try:
+            site = self._callable_target_callsite_idx(info, call)
+            past = self.ctx.func_series_vars.get(info.name, ())
+            others = [name for index, name in enumerate(info.node.params)
+                      if name not in past and self._func_param_int_cpp_type(info, index, site)
+                      not in NA_PRESERVING_INT_TYPES]
+            if id(call.callee) in self._index_int_calls and self._index_int_read_type(call) is None:
+                others.append(None)
+        finally:
+            self._current_instance_name = current
+        return tuple((id(info.node), name) for name in others)
+
+    def _security_others(self, node, bindings) -> tuple:
+        """The same for the function whose lines ``node`` stands in, and for
+        the one it calls."""
+        if not self._index_int_widths:
+            return ()
+        called = (() if self._security_user_call_key(node) is None
+                  else self._security_call_others(node, bindings))
+        frame = next((part for part in reversed(bindings or ())
+                      if getattr(part, "call", None) is not None), None)
+        if frame is None:
+            return called
+        if frame.others is None:
+            frame.others = self._security_call_others(frame.call, frame.caller_stack)
+        return (*frame.others, *called)
+
+    def _security_reads_one_of(self, places, node) -> bool:
+        """Whether ``node`` reads one of these places or calls a function
+        whose result is one."""
+        info = self._func_info_map.get(self._security_user_call_key(node))
+        place = (self._index_int_key(node.object if isinstance(node, Subscript) else node)
+                 if info is None else (id(info.node), None))
+        return place in places
+
     def _build_security_expr(self, sec_id, expr_node, ta_range, ta_results,
                              resolving=None, security_mutable_names=None,
                              helper_binding_stack=None, emitted_lines=None, **options):
@@ -14029,8 +14086,11 @@ class SecurityEmitter:
             return self._unpinned_read(
                 expr_node,
                 lambda node: self._build_security_expr(sec_id, node, *args, **options))
-        outer_names = self._security_names
+        others = self._security_others(expr_node, helper_binding_stack)
+        outer_names, outer_widths = self._security_names, self._index_int_widths
         self._security_names = helper_binding_stack or ()
+        if any(outer_widths.get(place) is not None for place in others):
+            self._index_int_widths = {**outer_widths, **dict.fromkeys(others)}
         try:
             if self._index_int_target(expr_node):
                 def render(operand):
@@ -14056,7 +14116,9 @@ class SecurityEmitter:
             raise
         finally:
             self._security_names = outer_names
-        if self._index_int_read_type(expr_node) is None:
+            self._index_int_widths = outer_widths
+        if (self._index_int_read_type(expr_node) is None
+                or self._security_reads_one_of(others, expr_node)):
             return value
         # A copied argument or arm can still be a whole number here.
         return self._index_int_store(value, self._INDEX_INT_SPOT)
