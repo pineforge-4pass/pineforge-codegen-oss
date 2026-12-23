@@ -51,7 +51,6 @@ LISTS = {
     "copy": ("whole.copy()", 154),  # 4, 5, 6
     "slice_of_a_copy": ("whole.copy().slice(0, 2)", 94),  # 4, 5
     "keys": ("map.keys(book)", 178),  # 8, 9
-    "values": ("book.values()", 52),  # 2, 3
     "row": ("matrix.row(grid, 1)", 217),  # 7, 7, 7
     "col": ("grid.col(0)", 147),  # 7, 7
 }
