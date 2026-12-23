@@ -764,6 +764,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # Whether the result of a pure call is a whole number that can be na,
         # by ``_security_shared_call_key`` and the depth of the question.
         self._security_integer_na_calls: dict[tuple, bool] = {}
+        # Whether a script variable that nothing writes again stands for a whole
+        # number of C++ where a request reads it (``_security_is_whole``).
+        self._security_whole_globals: dict[str, bool] = {}
         # Helper history and the seed used on recomputation share a typed map.
         self._security_helper_stores: dict[str, str] = {}
         self._security_persistent_helper_series: set[str] = set()

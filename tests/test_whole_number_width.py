@@ -72,6 +72,26 @@ ROWS = {
     "part_that_goes_back_into_its_tuple": (
         "var int p = 0\n[a, b] = if close > open\n    [p, 1]\nelse\n    [0, 2]\n"
         "p := a + b\no0 = p * 1500000000\n", 3000000000),
+    # A float is one in a request, too, where a whole number is written to it. On the second bar
+    # each of these holds 50001: 50001 * 50001.
+    "square_of_a_float_in_a_request": (
+        "float x = bar_index + 50000\n"
+        'o0 = request.security(syminfo.tickerid, "15", x * x)\n', 2500100001),
+    "square_of_a_float_parameter_in_a_request": (
+        "square(float v) => v * v\n"
+        'o0 = request.security(syminfo.tickerid, "15", square(bar_index + 50000))\n', 2500100001),
+    # The same function is given a price as well.
+    "square_of_a_parameter_in_a_request": (
+        "square(x) => x * x\nprice = square(close)\n"
+        'o0 = request.security(syminfo.tickerid, "15", square(bar_index + 50000))\n', 2500100001),
+    # 50002 * 50002
+    "square_of_a_float_that_takes_a_count_in_a_request": (
+        "var int count = 50000\ncount += 1\nfloat x = count\n"
+        'o0 = request.security(syminfo.tickerid, "15", x * x)\n', 2500200004),
+    # 5 / 2 * 2, and 4 in whole numbers.
+    "half_of_a_float_in_a_request": (
+        "float x = bar_index + 4\n"
+        'o0 = request.security(syminfo.tickerid, "15", math.abs(x) / 2 * 2)\n', 5),
 }
 
 DRIVER = r"""

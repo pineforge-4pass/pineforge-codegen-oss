@@ -7478,6 +7478,60 @@ class SecurityEmitter:
             return rendered
         return self._coerce_double_slot(rendered, None)
 
+    def _security_float_slot(self, rendered, value, bindings=()) -> str:
+        """``rendered``, the C++ of ``value``, where a name that is a float stands
+        for it. The chart keeps that name in a double, so a whole number of C++
+        becomes one here too: after ``float x = bar_index`` neither ``x * x`` nor
+        ``math.abs(x) / 2`` is worked out in whole numbers."""
+        if self._security_integer_na_operand(value, bindings):
+            return self._coerce_double_slot(rendered, None)
+        if (self._security_emits_double(value, bindings)
+                or not self._security_is_whole(value, bindings)):
+            return rendered
+        return f"(double)({rendered})"
+
+    def _security_fills_float(self, value, bindings) -> bool:
+        """Whether ``_security_float_slot`` makes a double of the number ``value``."""
+        return (self._security_in(bindings, self._infer_type, value) in ("int", "int64_t", "double")
+                and (self._security_in(bindings, self._int_operand_may_be_na, value)
+                     or self._security_is_whole(value, bindings)))
+
+    def _security_float_global(self, name: str) -> bool:
+        """Whether the script's ``name`` is a float whatever its value is."""
+        symbol = self._variable_symbol(name)
+        return symbol is not None and self._global_float_na_selection(name, symbol.pine_type)
+
+    def _security_is_whole(self, node, bindings) -> bool:
+        """Whether the evaluator has a whole number of C++ for ``node``, if it has
+        no double. A name stands for its value here, and that can be one although
+        ``_int_range`` knows nothing of the name: of ``float x = bar_index``, and
+        of a parameter that another call gives a price."""
+        if self._int_range(node) is not None:
+            return True
+        if isinstance(node, Identifier):
+            value, names = self._security_held(node, bindings)
+            if isinstance(value, str):
+                return self._security_local_cpp_types.get(value) in NA_PRESERVING_INT_TYPES
+            if value is not node:
+                return self._security_is_whole(value, names)
+            if (not self._security_identifier_is_global_binding(node)
+                    or node.name in self._global_mutable_infos):
+                return False
+            whole = self._security_whole_globals
+            if node.name not in whole:
+                whole[node.name] = False
+                whole[node.name] = self._security_is_whole(
+                    self.ctx.global_expr_map.get(node.name), ())
+            return whole[node.name]
+        if isinstance(node, UnaryOp):
+            return self._security_is_whole(node.operand, bindings)
+        if isinstance(node, Ternary):
+            return (self._security_is_whole(node.true_val, bindings)
+                    and self._security_is_whole(node.false_val, bindings))
+        return (isinstance(node, BinOp) and node.op in ("+", "-", "*")
+                and self._security_is_whole(node.left, bindings)
+                and self._security_is_whole(node.right, bindings))
+
     def _security_integer_na_operand(self, node, bindings=(), depth=0) -> bool:
         """Resolve integer missingness on the same bindings as the evaluator."""
         if node is None or depth > 64:
@@ -10438,8 +10492,11 @@ class SecurityEmitter:
             values = self._security_arg_global_values
             for index, stmt in enumerate(self._in_run_order(
                     [stmt for stmt in self.ctx.ast.body if id(stmt) in dependencies])):
-                value = build(self._final_values.get(
-                    (id(stmt), getattr(stmt, "name", None)), stmt.value))
+                name = getattr(stmt, "name", None)
+                given = self._final_values.get((id(stmt), name), stmt.value)
+                value = build(given)
+                if name is not None and self._security_float_global(name):
+                    value = self._security_float_slot(value, given)
                 local = self._allocate_generated_cpp_name(f"_pf_fixed_{index}", used)
                 lines.append(f"        const auto {local} = {value};")
                 if isinstance(stmt, TupleAssign):
@@ -13769,9 +13826,13 @@ class SecurityEmitter:
 
         # The left operand first, as on the chart (``_left_operand_first``).
         sides = expr_node.left, expr_node.right
-        wide = (expr_node.op in ("+", "-", "*") and self._may_leave_int32(expr_node)
+        # A whole number can need 64 bits as well where nothing is known of its size.
+        wide = (expr_node.op in ("+", "-", "*")
+                and not self._fits_int32(size := self._int_range(expr_node))
                 and not any(self._security_emits_double(side, helper_binding_stack)
-                            for side in sides))
+                            for side in sides)
+                and (size is not None
+                     or self._security_is_whole(expr_node, helper_binding_stack)))
         if wide and self._int_operation_is_double(expr_node):
             return self._left_operand_first(
                 expr_node, left, right,
@@ -13958,7 +14019,7 @@ class SecurityEmitter:
                     emitted_lines,
                 )
                 if self._security_float_parameter(expr_node.name, helper_binding_stack):
-                    rendered = self._security_float_cpp(rendered, bound, bound_stack)
+                    rendered = self._security_float_slot(rendered, bound, bound_stack)
                 return rendered
             unread = self._security_unread_name(expr_node, sec_id, helper_binding_stack)
             if unread is not None:
@@ -14124,10 +14185,8 @@ class SecurityEmitter:
                         (self._security_sample_lines, self._security_scope_path,
                          self._security_scope_opener, self._security_call_clock) = saved_hoist
                     resolving.remove(expr_node.name)
-                symbol = self._variable_symbol(expr_node.name)
-                if (symbol is not None
-                        and self._global_float_na_selection(expr_node.name, symbol.pine_type)):
-                    resolved = self._security_float_cpp(resolved, value)
+                if self._security_float_global(expr_node.name):
+                    resolved = self._security_float_slot(resolved, value)
                 if hoist_shared and (prelude or (
                     (clocked or self._security_call_has_state(value))
                     and not resolved.isidentifier()
@@ -16158,8 +16217,8 @@ class SecurityEmitter:
         the way the builder lowers it: a helper-bound name reads its
         argument's (or evaluator local's) C++ type, an immutable global the
         builder re-evaluates reads its value, and a user call it inlines reads
-        its final expression -- the chart's inference knows none of them (a
-        ``float g = 1`` global is re-emitted as ``1``)."""
+        its final expression -- the chart's inference knows none of them. A name
+        that is a float has a double for a whole number (``_security_float_slot``)."""
         if node is None or depth > 64:
             return False
         if self._index_int_target(node):
@@ -16196,26 +16255,18 @@ class SecurityEmitter:
                                     and series_name not in self._security_color_series)
                         return self._security_local_cpp_types.get(bound) == "double"
                     if (self._security_float_parameter(node.name, helper_binding_stack)
-                            and self._security_in(bound_stack, self._infer_type, bound)
-                            in ("int", "int64_t", "double")
-                            and self._security_in(
-                                bound_stack, self._int_operand_may_be_na, bound)):
+                            and self._security_fills_float(bound, bound_stack)):
                         return True
                     return self._security_emits_double(bound, bound_stack, depth + 1)
             else:
                 global_expr_map = getattr(self.ctx, "global_expr_map", {}) or {}
                 if (node.name in global_expr_map
                         and node.name not in self._global_mutable_infos):
-                    symbol = self._variable_symbol(node.name)
                     value = global_expr_map[node.name]
-                    if (symbol is not None
-                            and self._global_float_na_selection(node.name, symbol.pine_type)
-                            and self._infer_type(value) in ("int", "int64_t", "double")
-                            and self._int_operand_may_be_na(value)):
+                    if (self._security_float_global(node.name)
+                            and self._security_fills_float(value, ())):
                         return True
-                    return self._security_emits_double(
-                        global_expr_map[node.name], (), depth + 1
-                    )
+                    return self._security_emits_double(value, (), depth + 1)
         if isinstance(node, FuncCall) and self._security_user_call_key(node) is not None:
             share_key = self._security_shared_call_key(node, helper_binding_stack)
             if share_key is not None:

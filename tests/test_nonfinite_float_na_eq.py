@@ -166,7 +166,7 @@ bool observed = request.security(syminfo.tickerid, "15", sourceValue > 0)
 
     # The evaluator expands the initializers instead of reading the chart slots.
     floating = requested_assignment("int sourceValue = math.floor(close)")
-    integral = requested_assignment("float sourceValue = bar_index")
+    integral = requested_assignment("int sourceValue = bar_index")
     assert "std::floor(bar.close)" in floating
     assert "_sec0_bar_index_" in integral
     assert "std::isnan(_pf_v)" in floating, floating

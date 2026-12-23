@@ -225,7 +225,8 @@ f(float LEN) => {call} + LEN * 0
 v = request.security(syminfo.tickerid, "60", f(10))
 plot(v)
 """
-    assert "_req_sec_0 = ((bar.close * 3) + (10 * 0));" in _eval_bodies(transpile(src))
+    # The parameter is a float, so the 10 it is given is one.
+    assert "_req_sec_0 = ((bar.close * 3) + ((double)(10) * 0));" in _eval_bodies(transpile(src))
 
 
 def test_method_integer_default_keeps_its_type_under_a_local_shadow():
