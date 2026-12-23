@@ -48,7 +48,9 @@ from .host_members import HOST_MEMBER_NAMES
 from .memory_sites import _REQUEST_CONTEXTS
 from .object_memory import _member_types, object_lines, requested_collector
 from .run_stops import list_room
-from .tables import ARRAY_JOURNAL_READ_METHODS, DRAWING_ARENA, SECURITY_BAR_FIELD_EXPRS
+from .tables import (
+    ARRAY_JOURNAL_READ_METHODS, DRAWING_ARENA, SECURITY_BAR_FIELD_EXPRS, TIMEZONE_LAMBDA_BODIES,
+)
 
 
 class NoRequestedRun(Exception):
@@ -78,6 +80,9 @@ _LOCAL_PARTS = re.compile(r"^( +)(?:const )?auto&?&? *\[([^\]]*)\]", re.MULTILIN
 _FUNCTION = re.compile(r" {4}(?=[A-Za-z_])[^(){}=;]*?\b([A-Za-z_]\w*)\(.*\{")
 # Where a loop says which bar it stops the run on: no value of the script.
 _LOOP_PLACE = re.compile(r"\{bar_index_, \d+\}|\bstd::to_string\(bar_index_\)")
+# The fixed text of a calendar call. It has locals of its own and calls the C library: a name
+# in it is never the script's, also where a variable of the script is spelled the same.
+_CALENDAR_TEXTS = tuple(map(cpp_code_only, TIMEZONE_LAMBDA_BODIES))
 
 # What stands for one bar of the chart in the text of a calculation.
 _BAR_NAMES = frozenset({
@@ -88,7 +93,7 @@ _RESULTS = re.compile(
     r"|_pf_(?:sec|rec)_(?:missing|missed|rate|currency)_")
 # What only the chart does: an order, a risk rule, a line in the log.
 _ORDERS = re.compile(r"strategy_(?!convert_)\w+|set_pine_risk_\w+")
-_LOGS = re.compile(r"pine_log_(?:info|warning|error)")
+_LOGS = re.compile(r"pine_log_info|pine_log_warning|pine_log_error")
 # What the script draws matters to a request that reads it from a drawing.
 _DRAWING_STORES = frozenset({*DRAWING_ARENA.values(), "_pf_filled_line_"})
 _DRAWING_READS = re.compile(r"pf_(?:line|box|label|linefill)_(?:get|copy)\w*")
@@ -108,6 +113,8 @@ _ANY_READ_METHOD = frozenset().union(*_READ_METHODS.values())
 
 def _read(code: str) -> tuple[frozenset, frozenset]:
     """The names in ``code``, and those that it writes itself."""
+    for fixed in _CALENDAR_TEXTS:
+        code = code.replace(fixed, " ")
     code = _LOOP_PLACE.sub(" ", code)
     writes = {match[1] or match[2] for match in _WRITES.finditer(code)}
     writes.update(name for name, method in _CALLS_ON.findall(code)

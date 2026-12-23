@@ -289,9 +289,7 @@ _pf_ts_mu := int(open)
 _pf_ts_mu_lock := int(high)
 out = request.security(syminfo.tickerid, "60", timestamp(1970, 1, 2, t[1], _pf_ts_mu[1], _pf_ts_mu_lock[1]))
 """
-    # The script's own lines run for this request, with copies of the three names that belong to
-    # it alone, so each name stands in the calendar as the script writes it.
-    [body] = [line for line in transpile(source).split("\n") if "_requested1 = [&]() -> int64_t { " in line]
+    body = _evaluator(transpile(source))
     _assert_calendar_locals(body)
     # Hour, minute and second evaluate their distinct requested series before the local tm exists.
     # The three series hold int(float) values, which are int64_t, so each int argument reads its
@@ -304,9 +302,9 @@ out = request.security(syminfo.tickerid, "60", timestamp(1970, 1, 2, t[1], _pf_t
         )
 
     assert re.search(
-        "int _hr = " + read("t[1]") + "; "
-        "int _min = " + read("_pf_ts_mu[1]") + "; "
-        "int _sc = " + read("_pf_ts_mu_lock[1]") + "; ",
+        "int _hr = " + read("_sec0_t[1]") + "; "
+        "int _min = " + read("_sec0__pf_ts_mu[1]") + "; "
+        "int _sc = " + read("_sec0__pf_ts_mu_lock[1]") + "; ",
         body,
     ), body
 
