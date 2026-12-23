@@ -27,8 +27,9 @@ from pineforge_codegen.ast_nodes import Assignment, ExprStmt, FuncCall, SwitchSt
 from pineforge_codegen.errors import CompileError, Level
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
-from tests._compile import compile_cpp
+from tests._compile import compile_cpp, run_emitted_tu
 from tests._pine_libraries import library_sources
+from tests._series_sma_oracle import per_bar_driver, per_bar_rows
 
 HEAD = '//@version=6\nstrategy("T", overlay = true)\n'
 TAIL = 'if x > 0\n    strategy.entry("L", strategy.long)\n'
@@ -281,10 +282,14 @@ def test_an_int_product_is_64_bit():
     from tests._numeric_expected import integer_arithmetic
     # The remainder bounds the next product by 2147483646 * 48271, below
     # 2**53. The seed is already wide and the divisor is never zero.
-    # expectation corrected: a product that looks for na and widens both sides ->
-    # (s * 48271), because s has 64 bits itself and always holds a number.
     assert "int64_t s;" in cpp
-    assert "(s * 48271)" in cpp
+    # 42 * 48271 is 2027382, and the next two numbers are 1226992407 and 551494037.
+    # A product in 32 bits gives others.
+    # expectation corrected: the text (s * 48271) -> the numbers, because the C++ may widen s
+    # to 64 bits once more, which changes none of them.
+    output = run_emitted_tu(cpp, per_bar_driver(("s", "v"), closes=(1, 2, 3)), opt="-O0")
+    assert per_bar_rows(output, 2, 3) == [
+        (2027382, 2027382), (1226992407, 2027382), (551494037, 2027382)]
     # An int array can hold na. Check its element before widening the operands.
     before, after = integer_arithmetic("element", "*", "48271").split("element")
     array_product, = (line for line in cpp.splitlines()
