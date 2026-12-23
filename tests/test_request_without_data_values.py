@@ -19,8 +19,54 @@ SYMBOL = "str.lower(syminfo.ticker)"
 STOP = "no data is pinned for this request, and its value was read"
 CLOSES = (1.0, 2.0, 4.0, 8.0)
 
+# The first call can look up a series, but none is supplied here. The
+# currency conversion in the second has no series to look up, so the
+# converter supplies a missing value that must still stop the run on a read.
+FINANCIAL = 'request.financial(syminfo.tickerid, "TOTAL_REVENUE", "FQ")'
+EARNINGS = "request.earnings(syminfo.tickerid, earnings.actual, currency = syminfo.currency)"
+
 # Bars 0 to 2 read nothing of the request, so ``seen`` is ten closes there.
 READ_ON_BAR_3 = {
+    "financial_in_a_choice": f"""
+factor = bar_index >= 3 ? {FINANCIAL} : 1
+float seen = close * 10.0 * factor
+""",
+    "missing_value_in_a_choice": f"""
+factor = bar_index < 3 ? 1 : {EARNINGS}
+float seen = close * 10.0 * factor
+""",
+    "if_value": f"""
+float seen = if bar_index >= 3
+    {EARNINGS}
+else
+    close * 10.0
+""",
+    "switch_value": f"""
+float seen = switch bar_index
+    3 => {EARNINGS}
+    => close * 10.0
+""",
+    "tuple_element": f"""
+[amount, factor] = if bar_index >= 3
+    [{EARNINGS}, 1.0]
+else
+    [close, 10.0]
+float seen = amount * factor
+""",
+    "argument": f"""
+twice(float amount) => amount * 2.0
+float seen = bar_index >= 3 ? twice({EARNINGS}) : close * 10.0
+""",
+    "financial_equality": f"""
+float seen = bar_index >= 3 and {FINANCIAL} == 5 ? 0.0 : close * 10.0
+""",
+    # Pine forbids comparing a literal na. Neither operand here is one.
+    "left_of_equality": f"""
+float seen = bar_index >= 3 and {EARNINGS} == 5 ? 0.0 : close * 10.0
+""",
+    "right_of_equality": f"""
+float seen = bar_index >= 3 and 5 == {EARNINGS} ? 0.0 : close * 10.0
+""",
     "each_into_a_parameter_of_its_type": f"""
 measure(float price, int opened, string name, bool up) =>
     nz(price) + nz(opened) + str.length(name) + (up ? 1 : 0)
