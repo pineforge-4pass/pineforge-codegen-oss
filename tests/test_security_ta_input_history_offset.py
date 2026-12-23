@@ -12,9 +12,9 @@ import pytest
 
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError, Level, Phase
-from tests._compile import compile_cpp
+from tests._compile import compile_cpp, run_emitted_tu
 from tests.test_history_on_requested_bars import _hours
-from tests.test_requested_loop_state import _request_run, NA
+from tests.test_requested_loop_state import _bars, _request_run, NA
 from tests.test_security_helper_local_var import _compile_and_run
 
 
@@ -626,22 +626,111 @@ plot(x)
         transpile(src)
 
 
-def test_excellent_control_keeps_literal_security_ema_path():
-    # Source-faithful core of Concordance Execution Mandate [JOAT], whose
-    # idxHigher folds to 0 in the requested-context barstate approximation.
+def _hour_ends(source):
+    """Read the chart's result at the same hour ends in a backtest and live."""
+    # Four chart bars per hour. Warm up through three hours at 8, so the
+    # first EMA(3) is 8 and each later step halves the distance to the close.
+    bars = _bars([close for close in (8, 8, 8, 12, 16, 20) for _ in range(4)], 15)
+    driver = r"""
+#include <iostream>
+int main() {
+    const Bar bars[] = {@BARS@};
+    GeneratedStrategy live;
+    if (!live.stream_begin(bars, 12, "15", "15")) return 1;
+    for (int i = 12; i < 24; ++i) {
+        if (!live.stream_push_bar(bars[i])) return 2;
+        if ((i + 1) % 4 != 0) continue;
+        GeneratedStrategy history;
+        history.run(bars, i + 1, "15", "15");
+        if (!history.last_error().empty()) return 3;
+        std::cout << history.observed << ' ' << live.observed << '\n';
+    }
+    return live.stream_end() && live.last_error().empty() ? 0 : 4;
+}
+"""
+    output = run_emitted_tu(transpile(source), driver.replace("@BARS@", bars),
+                            opt="-O0", label="hourly history offsets")
+    return [tuple(map(float, line.split())) for line in output.splitlines()]
+
+
+@pytest.mark.parametrize("offset", ["barstate.isrealtime ? 1 : 0", "barstate.ishistory ? 0 : 1"])
+@pytest.mark.parametrize("value, expected", [
+    # Each pair is this hour's value over history and the previous hour's live.
+    ("close", [(12, 8), (16, 12), (20, 16)]),
+    # Starting at 8: (8 + 12) / 2 = 10, (10 + 16) / 2 = 13, then 16.5.
+    ("ta.ema(close, 3)", [(10, 8), (13, 10), (16.5, 13)]),
+])
+def test_requested_offset_follows_the_run(offset, value, expected):
+    src = f"""//@version=6
+strategy("Hourly history")
+x = request.security(syminfo.tickerid, "60", {value}[{offset}])
+observed = x
+plot(observed)
+"""
+    assert _hour_ends(src) == expected
+
+
+def test_requested_and_chart_offsets_in_a_function_follow_the_run():
     src = """//@version=6
-strategy("Concordance control")
-f_secure_ema(string tf, int length, int idxHigher, int idxCurrent) =>
-    request.security(syminfo.tickerid, tf, ta.ema(close, length)[idxHigher])[idxCurrent]
-idxHigher = barstate.isrealtime ? 1 : 0
-idxCurrent = barstate.isrealtime ? 0 : 1
-primaryTf = input.timeframe("240", "Primary Bias Timeframe")
-crossFastLen = input.int(21, "Crossframe Fast EMA", minval=2, maxval=100)
-primaryFast = f_secure_ema(primaryTf, crossFastLen, idxHigher, idxCurrent)
-plot(primaryFast)
+strategy("Two history offsets")
+average(string tf, int length, int requestedBack, int chartBack) =>
+    request.security(syminfo.tickerid, tf, ta.ema(close, length)[requestedBack])[chartBack]
+hourBack = barstate.isrealtime ? 1 : 0
+barBack = barstate.isrealtime ? 0 : 1
+period = input.timeframe("60", "Timeframe")
+lengthInput = input.int(3, "Length")
+observed = average(period, lengthInput, hourBack, barBack)
+plot(observed)
+"""
+    # At each hour end, [0] in the request and [1] on the chart still see
+    # the previous hour's EMA. Live, [1] in the request and [0] on the chart
+    # read that same EMA directly: 8, then (8 + 12) / 2, then (10 + 16) / 2.
+    assert _hour_ends(src) == [(8, 8), (10, 10), (13, 13)]
+
+
+@pytest.mark.parametrize("value, history", [
+    ("close", "_sec0_hist_close"),
+    ("ta.ema(close, 5)", "_sec0__ta_ema_1_hist"),
+])
+def test_requested_offset_keeps_the_larger_branch_through_a_parameter(value, history):
+    src = f"""//@version=6
+strategy("History for both offsets")
+readAt(int i) => request.security(syminfo.tickerid, "60", {value}[i])
+x = readAt(barstate.ishistory ? 0 : 600)
+plot(x)
 """
     cpp = transpile(src)
-    body = _eval_body(cpp)
-    assert "_req_sec_0 = _secval_0;" in body
-    assert "_sec0__ta_ema_1_hist" not in cpp
-    assert "int _hidx" not in body
+    # The live branch needs 600 past slots plus the current one, even when
+    # the historical branch reads only the current value.
+    assert f"Series<double> {history}{{601}};" in cpp
+    assert "stream_is_realtime()" in _eval_body(cpp)
+
+
+@pytest.mark.parametrize("value", ["twice()", "part", "total"])
+def test_requested_value_keeps_both_offsets(value):
+    src = f"""//@version=6
+strategy("Past values")
+twice() => close * 2.0
+pair() => [close, open]
+[part, _] = pair()
+total = high + low
+past = barstate.isrealtime ? 600 : 1
+x = request.security(syminfo.tickerid, "60", {value}[past])
+plot(x)
+"""
+    cpp = transpile(src)
+    # All three expressions need the current slot and the 600 before it.
+    assert "Series<double> _sec0_expr_hist_0{601};" in cpp
+    assert "stream_is_realtime()" in _eval_body(cpp)
+
+
+def test_a_requested_argument_keeps_the_previous_live_value():
+    src = """//@version=6
+strategy("An argument on the requested bars")
+past(float value) => value[barstate.isrealtime ? 1 : 0]
+x = request.security(syminfo.tickerid, "60", past(close * 2.0))
+observed = x
+plot(observed)
+"""
+    # The argument is twice the hourly close: 16 at warmup, then 24, 32 and 40.
+    assert _hour_ends(src) == [(24, 16), (32, 24), (40, 32)]

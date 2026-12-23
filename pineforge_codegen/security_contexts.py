@@ -51,10 +51,10 @@ resolved like the symbol and the timeframe, bar series and user calls
 allowed, the requests are copied once per distinct value, and each copy's
 payload reads the value in the parameter's place (``fastMa[1]``; an untitled
 input carries its declaration's key as its title). A length or history index
-with one value on every path needs no extra copy. Where the evaluator
-cannot read a parameter, the pipeline runs once more
-with ``offsets_by_value``, and a history index takes the caller's value like
-every other read. Only a value the request builder lowers on the
+with one value on every path needs no extra copy. An offset can vary by
+bar. Where the evaluator cannot read a parameter, the pipeline runs once
+more with ``offsets_by_value`` to try whole arguments as offsets too.
+Only a value the request builder lowers on the
 requested bars in the read's place is put in (``_Lowered``); any other keeps
 the earlier lowering at first, never a refusal: a reassigned or ``var`` name, a loop
 variable, a name the helper declares, a user call other than a global's
@@ -2712,6 +2712,12 @@ class _Lowered:
     def value(self, node, seen: frozenset = frozenset(), globals_ok: bool = True) -> bool:
         if isinstance(node, _LITERALS):
             return True
+        if isinstance(node, MemberAccess) and isinstance(node.object, Identifier):
+            from .codegen.tables import STREAM_MEMBERS
+
+            return (node.object.name not in self.declared
+                    and id(node.object) not in self.prog.refs
+                    and (node.object.name, node.member) in STREAM_MEMBERS)
         if isinstance(node, Identifier):
             if node.name in self.prog.program_names:
                 return globals_ok and self._judged(
@@ -3064,8 +3070,7 @@ def _payload_values(prog: ScriptIndex, func: str, request: FuncCall, reads: list
     the builder lowers that value on the requested bars in the place of every
     read of it (``_Lowered``): a history object, a ``ta.*`` length or history
     index, a value -- naming no global under a builtin rendered on the
-    chart's terms (``nz(g)`` would read the chart's ``g``). With
-    ``offsets_by_value`` a history index may differ from bar to bar."""
+    chart's terms (``nz(g)`` would read the chart's ``g``)."""
     if prog.made is not None and prog.made.takes_lines(request):
         raise _Unresolvable("it reads a variable of the function")
     objects, lengths, offsets, rendered = _payload_positions(prog, request)
@@ -3089,7 +3094,10 @@ def _payload_values(prog: ScriptIndex, func: str, request: FuncCall, reads: list
             if id(read) in objects:
                 ok = lowered.history(value, globals_ok=id(read) not in rendered)
             elif id(read) in lengths:
-                ok = lowered.length(value)
+                # Only a length must be fixed. Put a varying offset in the
+                # request so both history discovery and evaluation see it.
+                ok = lowered.length(value) or (
+                    id(read) in offsets and lowered.value(value, globals_ok=id(read) not in rendered))
             else:
                 ok = (lowered.value(value, globals_ok=id(read) not in rendered)
                       or lowered.argument(value, globals_ok=id(read) not in rendered)

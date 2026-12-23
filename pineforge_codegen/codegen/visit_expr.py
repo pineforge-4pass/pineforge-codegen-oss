@@ -148,6 +148,7 @@ from .tables import (
     DRAWING_TYPE_TO_CPP,
     NAN_ONLY_IS_NA_CPP,
     SKIP_NAMESPACES,
+    STREAM_MEMBERS,
     SYMINFO_MEMBER_MAP,
     TA_COMPUTE_ARGS,
     TA_IMPLICIT_COMPUTE_FULL,
@@ -1341,6 +1342,10 @@ class ExprVisitor:
                     # Batch engine does not support tick-resolution data.
                     return "false"
                 self._refuse_unknown_member(node, "PF-E5036")
+            stream_read = STREAM_MEMBERS.get((ns, node.member))
+            if stream_read is not None:
+                self._order_shape_host_reads.add("stream_is_realtime")
+                return stream_read
             if ns == "barstate":
                 if node.member == "isfirst":
                     return "(bar_index_ == 0)"
@@ -1351,13 +1356,6 @@ class ExprVisitor:
                     return "is_first_tick()"
                 if node.member == "isconfirmed":
                     return "is_last_tick_"
-                # A backtest has history only. A live run goes on from its warmup, which is history.
-                if node.member == "ishistory":
-                    self._order_shape_host_reads.add("stream_is_realtime")
-                    return "(!stream_is_realtime())"
-                if node.member == "isrealtime":
-                    self._order_shape_host_reads.add("stream_is_realtime")
-                    return "stream_is_realtime()"
                 if node.member == "islastconfirmedhistory":
                     # The last bar of a backtest or of a warmup. barstate_islast_ is false on the
                     # latter, because another bar follows it, and true on every new bar.

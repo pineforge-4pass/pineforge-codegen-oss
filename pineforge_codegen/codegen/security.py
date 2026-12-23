@@ -121,7 +121,7 @@ from .tables import (
     BAR_BUILTINS, BAR_FIELDS, CURRENT_BAR_BUILTINS, DRAWING_TYPE_TO_CPP,
     MAP_METHOD_KWARGS, MAP_METHODS, MATH_FUNC_MAP, MATRIX_METHOD_KWARGS, MATRIX_METHODS,
     PINE_TYPE_TO_CPP, SECURITY_BAR_FIELDS,
-    SECURITY_BAR_FIELD_EXPRS, SECURITY_BAR_FIELD_TYPES,
+    SECURITY_BAR_FIELD_EXPRS, SECURITY_BAR_FIELD_TYPES, STREAM_MEMBERS,
     TA_TUPLE_FIELDS, TIMEZONE_LAMBDA_BODIES,
     _math_minmax_na_expr, _math_round_digits_expr, _matrix_functional_receiver, _merge_kwargs,
 )
@@ -3535,31 +3535,17 @@ class SecurityEmitter:
             return None
         return None
 
-    # Only batch invariants can select a history offset at translation time.
-    # Other flags use the same runtime reads as ordinary expressions.
-    _SECURITY_CONST_BARSTATE = {
-        "isrealtime": False,
-        "ishistory": True,
-    }
-
     def _fold_security_const_bool(
         self,
         node,
         helper_binding_stack: tuple[dict[str, ASTNode], ...] | None = None,
         resolving: set[str] | None = None,
     ) -> bool | None:
-        """Fold a boolean expression to a compile-time constant, or None.
-
-        Only reduces expressions whose non-literal leaves are fixed in
-        batch mode. Used to resolve a request.security history index
-        expressed as ``barstate.isrealtime ? 1 : 0`` and friends."""
+        """Fold boolean literals and operations on them through their bindings."""
         if resolving is None:
             resolving = set()
         if isinstance(node, BoolLiteral):
             return bool(node.value)
-        if (isinstance(node, MemberAccess)
-                and ValueBindings.namespace_name(node.object) == "barstate"):
-            return self._SECURITY_CONST_BARSTATE.get(node.member)
         if isinstance(node, UnaryOp) and node.op == "not":
             inner = self._fold_security_const_bool(
                 node.operand, helper_binding_stack, resolving
@@ -3598,6 +3584,7 @@ class SecurityEmitter:
             if (
                 self._security_identifier_is_global_binding(node)
                 and node.name in global_expr_map
+                and node.name not in self._global_mutable_infos
                 and node.name not in resolving
             ):
                 resolving.add(node.name)
@@ -3614,15 +3601,7 @@ class SecurityEmitter:
         helper_binding_stack: tuple[dict[str, ASTNode], ...] | None = None,
         resolving: set[str] | None = None,
     ) -> int | None:
-        """Resolve a request.security TA/bar-field history index to a literal int.
-
-        Extends ``_literal_int_for_security_index`` by also resolving the index
-        through helper-parameter bindings and global aliases and constant-folding
-        a ternary whose condition has a constant batch value
-        (e.g. ``idxHigher = barstate.isrealtime ? 1 : 0`` -> 0). A literal index
-        short-circuits on the first line, so behaviour is unchanged for every
-        already-literal index. Returns None when the index cannot be reduced to
-        a compile-time literal, so the caller can emit a dynamic offset."""
+        """Return a fixed offset, or None to evaluate it on the requested bar."""
         direct = self._literal_int_for_security_index(node)
         if direct is not None:
             return direct
@@ -3651,6 +3630,7 @@ class SecurityEmitter:
             if (
                 self._security_identifier_is_global_binding(node)
                 and node.name in global_expr_map
+                and node.name not in self._global_mutable_infos
                 and node.name not in resolving
             ):
                 resolving.add(node.name)
@@ -3669,6 +3649,26 @@ class SecurityEmitter:
                 chosen, helper_binding_stack, resolving
             )
         return None
+
+    def _security_index_bounds(self, index, bindings) -> tuple[int | None, int | None]:
+        """The fixed offset, if any, and how far back to keep values.
+
+        An offset chosen on the bar can still have a known upper bound.
+        Leave an unbounded read to the usual limit for its series.
+        """
+        if self._security_index_reads_helper_local(index, bindings):
+            return None, None
+        offset = self._resolve_security_index_literal(index, bindings)
+        if offset is not None:
+            return offset, offset
+        value, stack = self._security_index_expression(index, bindings)
+        if not isinstance(value, Ternary):
+            return None, None
+        yes = self._resolve_security_index_literal(value.true_val, stack)
+        no = self._resolve_security_index_literal(value.false_val, stack)
+        if yes is None or no is None:
+            return None, None
+        return None, max(yes, no)
 
     def _security_identifier_is_global_binding(self, node: Identifier) -> bool:
         """Whether this exact identifier AST resolved to a global binding.
@@ -4979,14 +4979,15 @@ class SecurityEmitter:
                 return self._security_series_binding_target(bound) is not None
             return self._security_direct_history(bound) is not None
 
-        offset = (None if self._security_index_reads_helper_local(read.index, bindings)
-                  else self._resolve_security_index_literal(read.index, bindings))
+        offset, depth = self._security_index_bounds(read.index, bindings)
         if (offset is not None and (offset < 0 or offset == 0 and has_series())
                 or not skippable and has_series()):
             # [0] alone needs no persistent history; literal negatives stay
             # with the existing composer's diagnostics.
             return False
-        if not skippable and not isinstance(bound, str):
+        # The older argument store can only address fixed offsets. A varying
+        # one needs the call's ring even when every bar runs the call.
+        if offset is not None and not skippable and not isinstance(bound, str):
             try:
                 if self._security_derived_argument_history(bound, read, bindings) is not None:
                     return False
@@ -5066,7 +5067,7 @@ class SecurityEmitter:
                 # call: the composer says so.
                 return False
             self._security_arm_vars.setdefault(sec_id, {}).setdefault(id(info.node), read)
-        self._security_give_ring(sec_id, (path, parameter), offset, cpp_type,
+        self._security_give_ring(sec_id, (path, parameter), depth, cpp_type,
                                  counted_loop=counted_loop, derived=derived, converted=converted)
         return True
 
@@ -5871,21 +5872,14 @@ class SecurityEmitter:
                             # call computes its sites where it opens
                             # (``_security_open_call_ta``). Keep the field
                             # composition available for reads outside it.
-                        local_index = n.index
-                        resolved_local_index = (
-                            None
-                            if self._security_index_reads_helper_local(n.index, bindings)
-                            else self._resolve_security_index_literal(n.index, bindings)
-                        )
-                        if resolved_local_index is not None:
-                            local_index = NumberLiteral(
-                                value=resolved_local_index
-                            )
-                        else:
-                            # Lowered in this helper's scope by the emitter
-                            # (``__pf_security_index_``): a dynamic read of the
-                            # bound series, never resolved in the caller's.
+                        offset, depth = self._security_index_bounds(n.index, bindings)
+                        if offset is None:
+                            # The offset runs in this helper, not its caller.
                             walk(n.index, bindings)
+                        if offset is not None or (depth is not None and depth > 0):
+                            # Only the storage walk composes the largest lag.
+                            local_index = NumberLiteral(value=depth)
+                        else:
                             local_index = Identifier(name="__pf_security_index_dynamic")
                         composed = self._compose_security_helper_history_subscript(
                             bound, local_index, n, bindings)
@@ -5903,9 +5897,8 @@ class SecurityEmitter:
                         walk(n.index, bindings)
                     return
                 field = self._security_bar_history_field(n.object)
-                idx = (None if self._security_index_reads_helper_local(n.index, bindings)
-                       else self._resolve_security_index_literal(n.index, bindings))
-                self._ask_bars(idx, (self._security_arg_history_sec, field or n.object.name),
+                idx, depth = self._security_index_bounds(n.index, bindings)
+                self._ask_bars(depth, (self._security_arg_history_sec, field or n.object.name),
                                limit=history_limit(field))
                 if field is not None:
                     # field[0] uses the current requested bar; k>=1 reads the
@@ -6414,13 +6407,12 @@ class SecurityEmitter:
                 resolved = resolve_ta_site(n.object, bindings)
                 if resolved is not None:
                     site, site_stack = resolved
-                    idx_lit = (None if self._security_index_reads_helper_local(n.index, bindings)
-                               else self._resolve_security_index_literal(n.index, bindings))
+                    idx_lit, depth = self._security_index_bounds(n.index, bindings)
                     if idx_lit is None or idx_lit >= 1:
                         site_idx = self._ta_index_by_site_id.get(id(site))
                         if site_idx is not None:
                             out.add(site_idx)
-                            self._ask_bars(idx_lit, (self._security_arg_history_sec, site_idx))
+                            self._ask_bars(depth, (self._security_arg_history_sec, site_idx))
                             # TA result history needs the helper's clock even
                             # when no parameter has a history subscript.
                             if site_stack and getattr(site, "owner_func", None):
@@ -6822,6 +6814,14 @@ class SecurityEmitter:
             [expr_node, *self._security_relevant_top_level_stmts(mutable_names, above)])
         for idx, (node, may_skip) in enumerate(reads):
             name = f"_sec{sec_id}_expr_hist_{idx}"
+            # The same subscript on the chart can have a different binding.
+            # Keep the request's bound on its own series.
+            size_key = id(node)
+            offset, depth = self._security_index_bounds(node.index, ())
+            if offset is None and depth is not None:
+                size_key = (sec_id, "expression", id(node))
+                self._ask_bars(depth, size_key)
+            size = self._series_decl_suffix(size_key)
             if (history_annotation(node) or {}).get("use") == "requested":
                 plan = self._security_chart_arrays().get(node.object.name)
                 if plan is None:
@@ -6831,7 +6831,7 @@ class SecurityEmitter:
                     "name": name, "type": cpp_t, "object": node.object,
                     "may_skip": may_skip, "tuple_global": False,
                 }
-                lines.append(f"    Series<{cpp_t}> {name}{self._series_decl_suffix(id(node))};")
+                lines.append(f"    Series<{cpp_t}> {name}{size};")
                 continue
             # A session.* flag is a bool: its history reads false, not na,
             # before the first requested bar.
@@ -6873,7 +6873,7 @@ class SecurityEmitter:
                 # its past isn't read.
                 meta["sampled_global"] = True
                 self._security_sampled_globals.setdefault((sec_id, node.object.name), meta)
-            lines.append(f"    Series<{cpp_t}> {name}{self._series_decl_suffix(id(node))};")
+            lines.append(f"    Series<{cpp_t}> {name}{size};")
         # The OHLC prepass has also resolved the receivers of composed
         # parameter reads. They have no authored global subscript to key by.
         for idx, obj in enumerate(
@@ -15357,7 +15357,7 @@ class SecurityEmitter:
         evaluator replays (with their history), and names it spells from the
         requested bar may surround a call inlined there. Anything else --
         a global, history the builder does not own, ``bar_index``,
-        ``barstate.*`` -- would put two bars side by side. A user call the
+        chart position -- would put two bars side by side. A user call the
         evaluator refused is not such a read: it stays on the chart by itself,
         with its own warning (``_security_chart_call``). The builder has
         written the operands in ``values`` already. Where a function's own
@@ -15410,6 +15410,7 @@ class SecurityEmitter:
             if isinstance(n, MemberAccess):
                 namespace = ValueBindings.namespace_name(n.object)
                 if (self._builtin_constant(n) is not None
+                        or (namespace, n.member) in STREAM_MEMBERS
                         or namespace in _SECURITY_PURE_MEMBER_NAMESPACES
                         or namespace in _SECURITY_REQUESTED_NAMESPACES
                         # A member of the script's own enum is a constant.

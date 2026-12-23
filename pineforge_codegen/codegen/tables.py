@@ -177,6 +177,13 @@ BAR_BUILTINS = {
     "last_bar_time": "last_bar_time_",
 }
 
+# The chart and every request share the run's transition from warmup to live.
+# These expressions read it at evaluation time, independently of bar position.
+STREAM_MEMBERS = {
+    ("barstate", "ishistory"): "(!stream_is_realtime())",
+    ("barstate", "isrealtime"): "stream_is_realtime()",
+}
+
 # The class member BAR_BUILTINS["time_tradingday"] calls; the emitter adds it
 # only when a call of it survives (codegen/base.py), so a script that does not
 # read time_tradingday keeps its text.
