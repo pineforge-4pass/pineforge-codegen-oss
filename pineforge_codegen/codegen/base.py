@@ -358,7 +358,7 @@ from .helpers import (
 )
 from .constant_fold import FoldedBinding, fold_numeric_expression
 from .heikinashi import MARKED_TICKER_ID_CALLS, TICKER_ID_CALLS
-from .object_memory import object_lines, object_memory, without_object_memory
+from .object_memory import object_lines, object_memory, varip_object_marks, without_object_memory
 from .for_loops import TV_FLOAT_STEP_END_CPP
 from .value_types import MAP_DRAWING_VALUE_CPP, requested_value
 
@@ -5659,6 +5659,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # The two-phase order also permits self/nested UDT fields without
         # embedding a C++ type recursively by value.
         handle_ends: dict[str, str] = {}
+        varip_collections = False
         if self._udt_defs:
             # Before its first value a request's object is na, yet its fields
             # read na (request_objects.py): its ID is negative and still names
@@ -5679,8 +5680,13 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             # A calculation that is taken back leaves an object as it was when
             # the bar opened. One made after that has nothing to go back to: it
             # stays as it is while something holds it, and only a varip can.
-            new_objects_stay = self._varip_can_hold_object()
+            varip_kinds = self._varip_object_kinds()
+            new_objects_stay = bool(varip_kinds)
             made_in = "_pf_checkpoint_generation_" if new_objects_stay else "0"
+            # An older object in a varip collection can stay too. Its entry then
+            # gives nothing back (object_memory.py, varip_object_marks).
+            varip_collections = bool(varip_kinds & {"array", "map", "matrix"})
+            unless_it_stays = "if (!restore_slot.stays) " if varip_collections else ""
             # A request that has lines of its own has objects of its own too.
             change_places = any(
                 item.get("own_lines") is not None for item in self._security_calls)
@@ -5781,12 +5787,14 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "    struct _PFSlot {",
                 "        _PFRecord value;",
                 "        uint64_t logged_generation = 0;",
+                *(["        bool stays = false;"] if varip_collections else []),
                 *object_lines(
                     "        bool live = true;",
                     "        bool reached = false;",
                 ),
                 "    };",
                 "    std::deque<_PFSlot> _pf_records_;",
+                *(["    std::vector<_PFSlot*> _pf_staying_;"] if varip_collections else []),
                 f"    {self._udt_undo_coordinator_cpp_name}* _pf_coordinator_;",
                 "    std::size_t _pf_checkpoint_size_ = 0;",
                 "    uint64_t _pf_checkpoint_generation_ = 0;",
@@ -5825,7 +5833,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "        _pf_coordinator_->record(_pf_checkpoint_generation_,",
                 "            [this, index, snapshot = std::move(snapshot)]() mutable {",
                 "                auto& restore_slot = _PF_INVARIANT_AT(_pf_records_, index);",
-                "                _PFRecordTraits::restore(restore_slot.value, snapshot);",
+                f"                {unless_it_stays}_PFRecordTraits::restore(restore_slot.value, snapshot);",
                 "                restore_slot.logged_generation = 0;",
                 "            });",
                 "        slot.logged_generation = _pf_checkpoint_generation_;",
@@ -5852,6 +5860,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 f"        {self._udt_arena_template_cpp_name}&&) = delete;",
                 "",
                 "    void reset_for_run() {",
+                *(["        _pf_staying_.clear();"] if varip_collections else []),
                 "        _pf_records_.clear();",
                 "        _pf_checkpoint_size_ = 0;",
                 "        _pf_checkpoint_generation_ = 0;",
@@ -5930,6 +5939,16 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 if waiting else "        return get(value);",
                 "    }",
                 "    std::size_t size() const { return _pf_records_.size(); }",
+                *([
+                    "    // Said before a calculation is taken back, and forgotten after that.",
+                    "    void mark_stays(_PFHandle value, bool stays) {",
+                    "        if (value.__pf_id < 0) return;",
+                    "        auto& slot = _PF_INVARIANT_AT(",
+                    "            _pf_records_, static_cast<std::size_t>(value.__pf_id));",
+                    "        if (stays && !slot.stays) _pf_staying_.push_back(&slot);",
+                    "        slot.stays = stays;",
+                    "    }",
+                ] if varip_collections else []),
                 *object_lines(
                     "    std::size_t used() const { return _pf_used_.size(); }",
                     "    // A collection: reach() what the script holds, look into each object",
@@ -5992,6 +6011,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "                || !_pf_coordinator_->empty()) {",
                 '            _PF_ENGINE_INVARIANT("invalid UDT checkpoint token", std::runtime_error);',
                 "        }",
+                *([
+                    "        for (auto* slot : _pf_staying_) slot->stays = false;",
+                    "        _pf_staying_.clear();",
+                ] if varip_collections else []),
                 *([] if new_objects_stay else [
                     *object_lines(
                         "        // A slot taken from the free ones goes back in the same order, so the",
@@ -6899,7 +6922,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             _script_state_members.append(member)
             lines.insert(
                 watchdog_reset_at, f"        this->{member} = {{na<int64_t>(), na<int64_t>()}};")
-        self._emit_script_state_hooks(_script_state_hooks, _script_state_members)
+        self._emit_script_state_hooks(
+            _script_state_hooks, _script_state_members,
+            varip_object_marks(self, _variable_decls) if varip_collections else [])
         _script_state_hooks = _period_declarations + _runtime_templates + _script_state_hooks
         lines[_script_state_hooks_at:_script_state_hooks_at] = _script_state_hooks
 

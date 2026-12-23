@@ -6,8 +6,10 @@ its value at the bar's open. On the first bar that is no value at all, so the
 ``var`` gets its first value again. A ``varip`` is never taken back: it keeps
 what the calculation before put in, on the first bar like on any other.
 
-An object goes back with the bar too, even one that a ``varip`` holds. An object
-made after the bar opened has nothing to go back to: it stays as it is.
+An object goes back with the bar too, even one that a ``varip`` holds. Two kinds
+stay as they are: an object made after the bar opened, which has nothing to go back
+to, and one in a ``varip`` array, map or matrix. A ``var`` or ``varip`` that holds
+such an object itself takes it back all the same.
 """
 
 import pytest
@@ -47,6 +49,7 @@ TAKEN_BACK = "1 1 1 1 2 2 2 2 3 3 3 3 "
 TAKEN_BACK_ONCE_IT_IS_OLD = "1 2 3 4 5 5 5 5 6 6 6 6 "
 
 COUNTER = "type Counter\n    int n = 0\n"
+KEPT = "varip array<Counter> kept = array.new<Counter>()"
 COUNTERS = {
     "a varip array": (
         "varip array<int> kept = array.new<int>(1, 0)",
@@ -115,6 +118,66 @@ COUNTERS = {
         "made.n += 1",
         "kept.n",
         "1 " * 12,
+    ),
+    # A plain variable of the script reads the object in every calculation. That
+    # does not take it back.
+    "an object in a varip array, and its own list": (
+        "type Counter\n    int n = 0\n    array<int> list\n" + KEPT,
+        "if kept.size() == 0\n    kept.push(Counter.new(0, array.new<int>(1, 0)))\n"
+        "Counter found = kept.first()\nfound.n += 1\n"
+        "found.list.set(0, found.list.get(0) + 1)",
+        "found.n == found.list.get(0) ? found.n : 0",
+        NEVER_TAKEN_BACK,
+    ),
+    "an object in a varip map": (
+        COUNTER + "varip map<string, Counter> kept = map.new<string, Counter>()",
+        'if kept.size() == 0\n    kept.put("k", Counter.new())\n'
+        'Counter found = kept.get("k")\nfound.n += 1',
+        "found.n",
+        NEVER_TAKEN_BACK,
+    ),
+    "an object in a varip matrix": (
+        COUNTER + "varip matrix<Counter> kept = matrix.new<Counter>(1, 1, Counter.new())",
+        "Counter found = kept.get(0, 0)\nfound.n += 1",
+        "found.n",
+        NEVER_TAKEN_BACK,
+    ),
+    # The first of the two is in a var array as well, the second in a field.
+    "two objects in a varip array that a var array and a field hold too": (
+        COUNTER + "    Counter next = na\n" + KEPT
+        + "\nvar array<Counter> also = array.new<Counter>()",
+        "if kept.size() == 0\n    kept.push(Counter.new())\n    kept.push(Counter.new())\n"
+        "    Counter holder = kept.first()\n    holder.next := kept.last()\n"
+        "if also.size() == 0\n    also.push(kept.first())\n"
+        "Counter listed = kept.first()\nlisted.n += 1\n"
+        "Counter near = kept.last()\nnear.n += 1",
+        "listed.n == near.n ? listed.n : 0",
+        NEVER_TAKEN_BACK,
+    ),
+    "an object in a varip array that a varip gives up on the second bar": (
+        COUNTER + KEPT + "\nvarip Counter also = na\nvarip int calls = 0",
+        "calls += 1\nif calls == 1\n    kept.push(Counter.new())\n    also := kept.first()\n"
+        "if calls == 5\n    also := na\nCounter found = kept.first()\nfound.n += 1",
+        "found.n",
+        NEVER_TAKEN_BACK,
+    ),
+    "two objects in a varip array that a var and a varip hold too": (
+        COUNTER + KEPT + "\nvar Counter also = na\nvarip Counter again = na",
+        "if kept.size() == 0\n    kept.push(Counter.new())\n    kept.push(Counter.new())\n"
+        "if na(also)\n    also := kept.first()\nif na(again)\n    again := kept.last()\n"
+        "also.n += 1\nagain.n += 1",
+        "also.n == again.n ? also.n : 0",
+        TAKEN_BACK_ONCE_IT_IS_OLD,
+    ),
+    "two objects that only a field and a list of such an object hold": (
+        COUNTER + "    Counter next = na\n    array<Counter> list\n" + KEPT,
+        "if kept.size() == 0\n"
+        "    Counter made = Counter.new(0, Counter.new(), array.new<Counter>())\n"
+        "    made.list.push(Counter.new())\n    kept.push(made)\n"
+        "Counter holder = kept.first()\nCounter near = holder.next\nnear.n += 1\n"
+        "Counter listed = holder.list.first()\nlisted.n += 1",
+        "near.n == listed.n ? near.n : 0",
+        TAKEN_BACK_ONCE_IT_IS_OLD,
     ),
 }
 

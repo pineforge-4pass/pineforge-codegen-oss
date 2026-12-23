@@ -635,13 +635,17 @@ class TopLevelEmitter:
         return names
 
     def _varip_storages(self) -> dict[int, set[str]]:
-        """The members of each ``varip`` declaration, one for each place that
-        calls the function it stands in."""
-        found: dict[int, set[str]] = {}
+        """The members of each ``varip`` declaration."""
+        return {node_id: storages for node_id, decl, storages in self._persistent_storages()
+                if decl.is_varip}
+
+    def _persistent_storages(self):
+        """Each ``var`` and ``varip`` declaration with its members, one for each
+        place that calls the function it stands in."""
         metadata = getattr(self.ctx, "var_member_metadata_by_node", {}) or {}
         for node_id, meta in metadata.items():
             decl = meta[0]
-            if not (isinstance(decl, VarDecl) and decl.is_varip):
+            if not (isinstance(decl, VarDecl) and (decl.is_var or decl.is_varip)):
                 continue
             base = self._safe_name(meta[1])
             storages = {base}
@@ -652,8 +656,7 @@ class TopLevelEmitter:
                 clone = (instance.get("var_remap") or {}).get(base)
                 if clone is not None:
                     storages.add(clone)
-            found[node_id] = storages
-        return found
+            yield node_id, decl, storages
 
     def _varip_first_bar_members(self) -> set[str]:
         """The ``varip`` members whose first value stands in the first-bar
@@ -675,12 +678,13 @@ class TopLevelEmitter:
                 names.add(name)
         return names
 
-    def _varip_can_hold_object(self) -> bool:
-        """Whether a ``varip``, a variable or a field, can hold an object of a
-        type the script declares, by itself or in a collection."""
+    def _varip_object_kinds(self) -> set[str]:
+        """The kinds of ``varip`` that can hold an object of a type the script
+        declares: a "field", or a variable, "udt" by itself and otherwise the
+        kind of its collection."""
         specs = getattr(self.ctx, "var_member_type_specs_by_node", {}) or {}
         metadata = getattr(self.ctx, "var_member_metadata_by_node", {}) or {}
-        held = [self._type_spec_from_hint_name(field.type_name)
+        held = [(self._type_spec_from_hint_name(field.type_name), True)
                 for fields in self._udt_defs.values() for field in fields if field.is_varip]
         for node_id, (decl, *_rest) in metadata.items():
             if not (isinstance(decl, VarDecl) and decl.is_varip):
@@ -689,9 +693,9 @@ class TopLevelEmitter:
             if spec is None:
                 spec = (self._type_spec_from_hint_name(decl.type_hint) if decl.type_hint
                         else self._type_spec_from_expr(decl.value))
-            held.append(spec)
-        return any(f"::{self._UDT_NAMESPACE}::" in self._type_spec_to_cpp(spec)
-                   for spec in held)
+            held.append((spec, False))
+        return {"field" if in_field else spec.kind for spec, in_field in held
+                if f"::{self._UDT_NAMESPACE}::" in self._type_spec_to_cpp(spec)}
 
     def _emit_script_run_prepare(self, lines: list[str], declarations: list[str]) -> int:
         """Reset every declared script member, then prepare this run's cache.
@@ -1218,7 +1222,8 @@ class TopLevelEmitter:
                     names.add(self._security_init_flag_name(sec_id, name))
         return names
 
-    def _emit_script_state_hooks(self, lines: list[str], members: list[str]) -> None:
+    def _emit_script_state_hooks(self, lines: list[str], members: list[str],
+                                 before_restore: list[str]) -> None:
         """Emit the engine's Pine rollback checkpoint hook implementation.
 
         The checkpoint owns detached snapshots of all generated mutable state.
@@ -1301,6 +1306,7 @@ class TopLevelEmitter:
         lines.append("")
         lines.append("    void restore_script_state() override {")
         lines.append("        if (!_pf_script_state_checkpoint_) return;")
+        lines.extend(before_restore)
         if journal:
             for idx, name in enumerate(members):
                 if name in journal_members:

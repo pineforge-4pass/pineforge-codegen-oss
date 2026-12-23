@@ -231,6 +231,69 @@ def _member_types(cg, declarations: list[str]) -> dict[str, str]:
     return types
 
 
+def _for_each_object(cpp: str, value: str, statement: str) -> list[str]:
+    """The C++ that runs ``statement`` for each ``_pf_item`` of a collection."""
+    if cpp.startswith("PineMap<"):
+        loop = [
+            f"    {value}.visit_values([&](std::size_t, const auto& _pf_item) {{",
+            f"        {statement}",
+            "    });",
+        ]
+    elif cpp.startswith("PineGenericMatrix<"):
+        loop = [
+            f"    for (int _pf_row = 0; _pf_row < {value}.rows(); ++_pf_row) {{",
+            f"        for (int _pf_column = 0; _pf_column < {value}.columns(); ++_pf_column) {{",
+            f"            const auto _pf_item = {value}.get(_pf_row, _pf_column);",
+            f"            {statement}",
+            "        }",
+            "    }",
+        ]
+    elif cpp.startswith("std::vector<"):
+        return [f"for (const auto& _pf_item : {value}) {statement}"]
+    else:
+        # A list that can be na, or one that an object's field may share.
+        items = f"{value}.get()" if cpp.startswith("_PFArrayHistoryValue<") else f"*{value}"
+        loop = [f"    for (const auto& _pf_item : {items}) {statement}"]
+    return [f"if (!{value}.is_na()) {{", *loop, "}"]
+
+
+def varip_object_marks(cg, declarations: list[str]) -> list[str]:
+    """The C++ that names the objects which stay when a calculation is taken back.
+
+    An object in a ``varip`` array, map or matrix stays as the calculation left
+    it, with the lists in its fields. Only a ``var`` or ``varip`` variable that
+    holds the object itself takes it back all the same; a ``var`` collection or a
+    field of another object does not. What they hold at the end of the calculation
+    decides, so this stands before everything that goes back.
+    """
+    persistent = {name: decl.is_varip for _, decl, names in cg._persistent_storages()
+                  for name in names}
+    stores = {handle: cg._udt_arena_member_name(name)
+              for handle, name in cg._udt_names_by_cpp_type.items()}
+    stay: list[str] = []
+    go_back: list[str] = []
+    for name, cpp in _member_types(cg, declarations).items():
+        handle = _HANDLE.search(cpp) if name in persistent else None
+        if handle is None:
+            continue
+        value = f"this->{name}"
+        mark = f"this->{stores[handle[0]]}.mark_stays"
+        if cpp.startswith(_OBJECT):
+            go_back.append(f"{mark}({value}, false);")
+        elif cpp.startswith("Series<"):
+            # The object it holds now, not one of an earlier bar.
+            go_back.append(f"if ({value}.size()) {mark}({value}[0], false);")
+        elif persistent[name]:
+            stay.extend(_for_each_object(cpp, value, f"{mark}(_pf_item, true);"))
+    if not stay:
+        return []
+    return [
+        f"        if (!this->{cg._udt_undo_coordinator_member_name}.empty()) {{",
+        *(f"            {line}" for line in (*stay, *go_back)),
+        "        }",
+    ]
+
+
 def object_memory(cg, declarations: list[str]) -> str | None:
     """The C++ that frees a script's objects, to stand behind its class.
 
