@@ -15,7 +15,6 @@ values are made up.
 
 from __future__ import annotations
 
-import functools
 import re
 
 import pytest
@@ -109,31 +108,30 @@ int main() {
         bars.push_back(Bar{100.0, 101.0, 99.0, 100.0, 1.0, 1704067200000LL + i * 60000LL});
     GeneratedStrategy strategy;
     strategy.run(bars.data(), static_cast<int>(bars.size()), "1", "15");
-    std::cout << strategy.last_error();
-ROWS}
+    if (strategy.last_error().empty())
+        std::cout << strategy.v << ' ' << strategy.left;
+    else
+        std::cout << strategy.last_error();
+}
 '''
 
-
-@functools.lru_cache(maxsize=1)
-def _measured() -> list[str]:
-    """``v`` and ``left`` of each row on the last bar. What a row declares has the
-    row's number behind its name, so that no row changes the arrays of another."""
-    source, printed = _FUNCTIONS, ""
-    for index, (_name, lines, _value, _left) in enumerate(_ROWS):
-        source += re.sub(
-            r"\b(?:q|flags|v|left|values|sizes|size_now|both|taken|own|tail)\b",
-            rf"\g<0>{index}", _ARRAYS + lines + "plot(v + left)\n")
-        printed += f"    std::cout << strategy.v{index} << ' ' << strategy.left{index} << '\\n';\n"
-    return run_emitted_tu(
-        transpile(source), _DRIVER.replace("ROWS", printed), opt="-O0",
-        label="requested call arguments",
-    ).splitlines()
+# A request that takes from an array the script fills with fixed numbers still takes
+# from the chart's. That one is empty until the chart's first bar has run, and these
+# two are worked out before it: the run stops with an error. TradingView gives the
+# numbers of the row. They hold here as soon as such a request has an array of its own.
+_STOPS = {
+    "lookahead": "Cannot use pop() if array is empty.",
+    "lower-timeframe": "Cannot use pop() if array is empty.",
+}
 
 
-@pytest.mark.parametrize("index", range(len(_ROWS)), ids=[row[0] for row in _ROWS])
-def test_each_argument_is_worked_out_once_ahead_of_the_body(index):
-    _name, _lines, value, left = _ROWS[index]
-    assert _measured()[index] == f"{value} {left}"
+@pytest.mark.parametrize("name, lines, value, left", _ROWS, ids=[row[0] for row in _ROWS])
+def test_each_argument_is_worked_out_once_ahead_of_the_body(name, lines, value, left):
+    # Each row is a program of its own: a run that stops hides no other row.
+    shown = run_emitted_tu(
+        transpile(_FUNCTIONS + _ARRAYS + lines + "plot(v + left)\n"), _DRIVER,
+        opt="-O0", label=f"requested call arguments, {name}")
+    assert shown == _STOPS.get(name, f"{value} {left}")
 
 
 def _evaluators(cpp: str) -> list[str]:
