@@ -65,7 +65,7 @@ def test_a_text_kind_is_converted_at_the_order(call, declared, kind, text):
     ("useGroup ? strategy.oca.reduce : strategy.oca.none", "((useGroup) ? (2) : (0))"),
     # A missing kind is none of Pine's words, as an empty text is.
     ("useGroup ? strategy.oca.cancel : na",
-     f"((useGroup) ? (1) : ({_conversion('std::string(\"\")')}))"),
+     "((useGroup) ? (1) : (" + _conversion('std::string("")') + "))"),
 ])
 def test_a_constant_written_in_the_call_is_the_hosts_number(kind, number):
     assert _kind_argument("useGroup = input.bool(true)\n", kind) == number
