@@ -535,18 +535,32 @@ def test_an_update_of_a_field_reads_the_number_like_a_difference():
 
 
 # nz gives its replacement as it is, a missing one too. x is missing on bars 0
-# and 1 and is 11, 100 and 11 on bar 2; m is missing on bar 0. An order of a
-# missing size takes the default size, 3.
+# and 1 and is 11, 100 and 11 on bar 2; m is missing on bar 0. int(na) keeps m in
+# an integer of the C++, a bare na would make it a double. An order of a missing
+# size takes the default size, 3.
+MISSING_ON_BAR_0 = "int m = close == 10 ? int(na) : 50\n"
+
+
 @pytest.mark.parametrize("source", [
     pytest.param("float x = close == 11 ? close : na", id="float"),
     pytest.param("int x = math.floor(100 / (close == 11 ? 1.0 : 0.0))", id="infinite-whole-number"),
-    pytest.param("int x = close == 11 ? int(close) : na", id="whole-number-of-64-bits"),
+    pytest.param("int x = close == 11 ? int(close) : int(na)", id="whole-number-of-64-bits"),
 ])
 def test_a_missing_replacement_stays_missing(source):
-    body = (f"{source}\nint m = bar_index == 0 ? na : 50\nseen = {_signs('nz(x, m)')}\n"
+    body = (f"{source}\n{MISSING_ON_BAR_0}seen = {_signs('nz(x, m)')}\n"
             'if bar_index == 0\n    strategy.entry("L", strategy.long, qty = nz(x, m))\n'
             "heldSize = strategy.position_size\n")
     assert _answers(body, ("seen", "heldSize")) == [(111, 0), (1100000, 3), (100000, 3)]
+
+
+def test_a_request_gives_the_replacement_of_the_chart():
+    # The chart keeps the function's result in an integer, the request in a
+    # double. x is missing on bars 0 and 1 and is 5 on bar 2.
+    body = (f"pick() => close == 11 ? 5 : na\nint x = pick()\n{MISSING_ON_BAR_0}"
+            f"seen = {_signs('nz(x, m)')}\n"
+            "n = request.security(syminfo.tickerid, timeframe.period, nz(x, m))\n"
+            f"asked = {_signs('n')}\n")
+    assert _answers(body, ("seen", "asked")) == [(111, 111), (1100000, 1100000), (100000, 100000)]
 
 
 # These can be infinite and are not: their values must not move.

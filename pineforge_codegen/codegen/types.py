@@ -6067,6 +6067,9 @@ class TypeInferer:
         literal = scalar_literal_cpp_type(node)
         if literal is not None:
             return literal == "double"
+        if (getattr(self, "_security_fallback_frame", None) is not None
+                and self._security_writes_double(node)):
+            return True
         if isinstance(node, Subscript) and isinstance(node.object, Identifier):
             # A history read keeps the series' element type.
             base = node.object.name

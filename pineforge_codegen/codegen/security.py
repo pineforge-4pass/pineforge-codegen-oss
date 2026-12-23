@@ -15841,6 +15841,22 @@ class SecurityEmitter:
         memo[id(node)] = text
         return text
 
+    def _security_writes_double(self, node) -> bool:
+        """Whether the expression visitor gets a double for ``node`` from this
+        builder. The chart can hold a whole number there: a variable that was
+        given ``math.round(close)`` or a function's ``close > open ? 5 : na``.
+        A request writes that value itself, a double."""
+        frame = self._security_fallback_frame
+        if node is frame["root"] or id(node) in frame["chart"]:
+            return False
+        names = self._security_names
+        self._security_fallback_frame = None
+        try:
+            return (self._security_fallback_owns(node, names, frame["args"][0])
+                    and self._security_emits_double(node, names))
+        finally:
+            self._security_fallback_frame = frame
+
     def _security_refuse_local_read(self, node: Identifier) -> None:
         """Refuse a name the payload itself reads and only the chart's code
         around the request declares: a local of its function, the counter of
