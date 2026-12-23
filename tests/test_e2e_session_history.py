@@ -540,9 +540,10 @@ _MARKET_METHOD = ("type Foo\n    float v = 1\n"
     # The past counts the hours, read or not: hour 2 reads it first, and has that of hour 1.
     pytest.param("", "hour >= 2 and session.ismarket[1]", "0000-0500", [0, 0, 1, 1, 1],
                  id="behind-and"),
-    # Two out-of-session cases return with the engine fix for requested-bar closes
-    # (pineforge-engine issue #1616), in the same PR as the ENGINE_SHA bump that
-    # carries that fix.
+    # Recorded on TradingView (2026-12-14): the previous hour's flag, also where that hour or
+    # the current one lies outside the session. Excludes chart history.
+    pytest.param(_MARKET, "m[1]", "0100-0300", [0, 0, 1, 1, 0], id="ga2e"),
+    pytest.param(_MARKET_HELPER, "f(m)", "0100-0300", [0, 0, 1, 1, 0], id="ga2f"),
 ])
 def test_requested_session_flag(tmp_path, definitions, payload, session, expected):
     """Four 15-minute children per hour, starting at midnight UTC.
