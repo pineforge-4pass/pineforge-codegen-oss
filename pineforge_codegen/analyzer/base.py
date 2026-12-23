@@ -4125,12 +4125,14 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             return False
 
         # A read written in a request.security expression keeps the requested
-        # clock's history (codegen security.py), not its function's calls.
+        # clock's history (codegen security.py), not its function's calls. A
+        # request with lines of its own still knows the expression they hold.
         requested_node_ids = {
             id(child)
             for sec in getattr(self, "_security_calls", []) or []
-            if getattr(sec, "expression", None) is not None
-            for child, _depth in iter_ast_nodes(sec.expression)
+            for asked in (getattr(sec, "expression", None), getattr(sec, "own_lines", None))
+            if asked is not None
+            for child, _depth in iter_ast_nodes(asked)
         }
 
         def _has_synthetic_history_state(
