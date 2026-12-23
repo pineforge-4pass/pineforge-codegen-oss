@@ -1037,12 +1037,37 @@ through(value) => counted(value)
 first = through(map.new<string, int>())
 second = through(map.new<string, string>())
 ''',
-    # One read of the past has one form in C++: the one for a map does not read a number.
-    '''before(value) => na(value[1])
-first = before(map.new<string, int>())
-second = before(close)
-''',
 ])
 def test_a_map_is_not_mixed_with_another_type(body: str) -> None:
     with pytest.raises(CompileError, match="cannot emit multiple map specializations"):
         transpile('//@version=6\nstrategy("PineMap beside another type")\n' + body)
+
+
+def test_one_function_reads_the_past_of_a_map_and_of_a_number() -> None:
+    # expectation corrected: refused -> read, because each kind of argument has a
+    # definition of its own now. Only the first bar has no bar before it.
+    source = '''//@version=6
+strategy("PineMap beside a number")
+before(value) => na(value[1])
+first = before(map.new<string, int>())
+second = before(close)
+'''
+    driver = r'''
+#include <iostream>
+int main() {
+    const Bar bars[] = {
+        Bar{1.0, 1.0, 1.0, 1.0, 1.0, 0},
+        Bar{2.0, 2.0, 2.0, 2.0, 1.0, 900000},
+        Bar{3.0, 3.0, 3.0, 3.0, 1.0, 1800000},
+    };
+    for (int count : {1, 2, 3}) {
+        GeneratedStrategy strategy;
+        strategy.run(bars, count);
+        if (!strategy.last_error().empty()) return 2;
+        std::cout << strategy.first << ' ' << strategy.second << '\n';
+    }
+}
+'''
+    assert _compile_and_run(
+        transpile(source) + driver, label="pinemap-past-beside-a-number",
+    ) == "1 1\n0 0\n0 0\n"

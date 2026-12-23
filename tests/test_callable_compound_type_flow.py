@@ -8,9 +8,15 @@ from pineforge_codegen import transpile
 from tests._compile import compile_cpp, run_emitted_tu
 
 
+def emitted_name(name):
+    """What the C++ calls a function. A definition for another kind of array,
+    matrix or map has a name of its own, and so has a copy for a call."""
+    return rf"(?:{re.escape(name)}|pf_overload_{re.escape(name)}_\d+)(?:_cs\d+|__ni\d+)?"
+
+
 def signatures(cpp, name):
     return re.findall(
-        rf"^    ([^\n]+?) {re.escape(name)}(?:_cs\d+|__ni\d+)?\(([^\n]*)\) \{{$",
+        rf"^    ([^\n]+?) {emitted_name(name)}\(([^\n]*)\) \{{$",
         cpp,
         re.MULTILINE,
     )
@@ -147,7 +153,7 @@ trim(decimals, 4)
         "std::vector<int>& values, int maximum",
     ]
     targets = re.findall(
-        r"^        (trim(?:_cs\d+|__ni\d+)?)\((integers|decimals), 4\);$",
+        rf"^        ({emitted_name('trim')})\((integers|decimals), 4\);$",
         cpp, re.MULTILINE,
     )
     assert len(targets) == 2 and len({name for name, _ in targets}) == 2
