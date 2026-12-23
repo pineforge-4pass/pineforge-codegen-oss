@@ -7,7 +7,9 @@ however often it is worked out and however often the chart's bar is calculated.
 Recorded on TradingView on 23 December 2026 with an object, a map and a matrix
 that a script keeps and that a function of a request changes: in an array of a
 lower timeframe (192 of 192 rows), and in a script that calculates again on each
-fill, with lookahead and without it (381 of 381 rows).
+fill, with lookahead and without it (381 of 381 rows). And with two requests of
+one function: what an expression changes, it changes wherever its line runs, for
+the chart and for each request below it (192 of 192 rows).
 """
 
 from __future__ import annotations
@@ -141,11 +143,16 @@ def test_a_chart_bar_that_is_calculated_again_adds_nothing(name):
         ["place", "off", "on"], HOURS, parts=4, chart="15", head=CALCULATED_AGAIN)
     last = {int(place): values for place, *values in calculations}
     assert len(calculations) > len(last) == 20
+    # The second request stands below the first one. Where the expression itself adds to
+    # what the script keeps, it runs that of the first one as well: twice as much an hour.
+    # expectation corrected: once an hour in both -> twice in the second, because that is
+    # what TradingView does (recorded; the test of the lines that both run is below).
+    twice = 2 if name in ("an_object", "a_map_and_a_matrix") else 1
     # An hour shows its value from its last quarter on, and with lookahead from
     # its first one on.
     assert last == {place: pytest.approx([
         value(HOURS[:(place + 1) // 4]) if place > 2 else NA,
-        value(HOURS[:place // 4 + 1])], nan_ok=True) for place in range(20)}
+        twice * value(HOURS[:place // 4 + 1])], nan_ok=True) for place in range(20)}
 
 
 # The scripts that were recorded: each function adds 1 to something that the
@@ -180,9 +187,29 @@ def test_three_finer_bars_in_each_bar_of_the_chart_count_three_times():
         COUNTS + "".join(
             f'finer{place} = request.security_lower_tf(syminfo.tickerid, "15", {asked})\n'
             f"last{place} = finer{place}.last()\n" for place, asked in enumerate(COUNTED))
-        + "elements = finer0.size()\n",
-        ["elements", *names], HOURS, parts=3, chart="45")
-    assert bars == [[3, *[3 * bar] * 4] for bar in range(1, 6)]
+        + "elements = finer0.size()\nchart = box.count\n",
+        ["elements", *names, "chart"], HOURS, parts=3, chart="45")
+    # The chart works ofObject() out once a bar.
+    assert bars == [[3, *[3 * bar] * 4, bar] for bar in range(1, 6)]
+
+
+def test_a_requests_expression_runs_wherever_its_line_runs():
+    # Recorded on TradingView, 192 of 192 bars. A request runs the lines above its call,
+    # and the expressions in them: ``off`` runs that of ``on`` ahead of its own, so its
+    # object counts two an hour. The chart runs both, two a bar. ``both`` has the line
+    # that adds 10 and its own function that adds 1.
+    asked = ("ofObject()", "ofMap()", "ofMatrix()", "ofBoth()")
+    names = ("counted", "mapped", "placed", "eleven")
+    bars = _shown(
+        COUNTS + "var Box both = Box.new()\nboth.count += 10\n"
+        "ofBoth() =>\n    both.count += 1\n    both.count\n" + "".join(
+            f'{name} = request.security(syminfo.tickerid, "60", {call}, '
+            "lookahead = barmerge.lookahead_on)\n" for name, call in zip(names, asked))
+        + 'off = nz(request.security(syminfo.tickerid, "60", ofObject()), -1)\nchart = box.count\n',
+        [*names, "off", "chart"], HOURS, parts=4, chart="15")
+    assert bars == [
+        [*[(bar - 1) // 4 + 1] * 3, 11 * ((bar - 1) // 4 + 1), 2 * (bar // 4) if bar > 3 else -1,
+         2 * bar] for bar in range(1, 21)]
 
 
 def test_an_hour_counts_once_where_each_chart_bar_has_a_fill():

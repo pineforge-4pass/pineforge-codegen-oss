@@ -40,8 +40,8 @@ from ..errors import CompileError, Diagnostic, Phase
 from ..external_requests import request_place
 from ..limits import iter_ast_nodes
 from ..pine_spelling import _matching_paren
-from ..requested_lines import request_places
-from ..security_contexts import REQUESTED_LINE_ANNOTATION
+from ..requested_lines import request_places, requests_with_a_turn
+from ..security_contexts import REQUESTED_LINE_ANNOTATION, _request_payload
 from .drawing import DRAWING_COLLECTED
 from .graph_journal import MAP_READ, MATRIX_READ
 from .helpers import cpp_code_only
@@ -841,7 +841,10 @@ class RequestedRunEmitter:
         """Whether the evaluator of ``item`` works something out from the
         chart's bar, reads what the chart changes from bar to bar or what
         another request gave it, repeats a statement that stands below the call,
-        leaves one out, or misses bars in a past."""
+        leaves one out, or misses bars in a past; or whether the chart works
+        out what ``item`` asks for as well."""
+        if id(item["expr_node"]) in self._payloads_with_a_turn:
+            return True
         code = cpp_code_only("\n".join(text))
         names, _writes = _read(code)
         _functions, behind, writes = self._requested_calls(names)
@@ -914,6 +917,12 @@ class RequestedRunEmitter:
                 and (value.callee.member.startswith("new") or value.callee.member == "from")):
             return all(map(self._requested_is_fixed, (*value.args, *value.kwargs.values())))
         return self._fixed_values.is_fixed(value, {})
+
+    @cached_property
+    def _payloads_with_a_turn(self) -> frozenset[int]:
+        """The ids of the expressions that the chart works out for a request."""
+        return frozenset(id(_request_payload(request)) for _function, _stmt, request
+                         in requests_with_a_turn(self._security_tf_inventory().index))
 
     @cached_property
     def _request_places(self) -> dict[int, int | None]:

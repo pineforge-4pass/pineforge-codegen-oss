@@ -149,10 +149,12 @@ from a parameter then takes the caller's value (`security_contexts`,
 
 Where a request's evaluator refuses the script, takes a value from the chart's
 bar, repeats a line that stands below the call, leaves a line out, or misses bars
-in the past of an expression or of a constant, `_generate` runs (2)-(6) once
+in the past of an expression or of a constant, or where the chart has to work out
+what a request asks for as well, `_generate` runs (2)-(6) once
 more: `requested_lines.write_requested_lines` makes what those requests ask for
 lines of the script, after `builtin_keywords` and, for a request behind a method,
-once more after the analysis. Before that `security_contexts` has made a function
+once more after the analysis. Before that `requested_lines.write_chart_turns` has
+written the lines that the chart runs, and `security_contexts` has made a function
 for each of these payloads that takes a parameter, or a name that the function or
 the block around its request declares. `codegen/requested_run.py` takes these
 lines out of the chart's calculation and runs them on the requested bars. A

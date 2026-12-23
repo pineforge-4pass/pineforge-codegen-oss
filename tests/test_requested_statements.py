@@ -444,19 +444,23 @@ plot(p + before)
     assert cpp.count("if (trace_enabled_)") == 1
 
 
-def test_a_list_that_a_requested_function_takes_from_stays_whole_on_the_chart():
-    # Each hour takes the next value from the list of the requested bars. The chart's
-    # list keeps its five, with 5 as the last one.
-    source = """
-var hist = array.from(1.0, 2.0, 3.0, 4.0, 5.0)
+def test_a_requested_function_takes_from_a_list_of_the_requests_and_from_the_charts():
+    # Each hour takes the next of thirty values from the list of the requested bars,
+    # and each chart bar one from the chart's.
+    # expectation corrected: the chart's list keeps all its values -> it loses one a bar,
+    # because TradingView works the expression of a request out on the chart, too
+    # (recorded; test_a_requests_expression_runs_wherever_its_line_runs has the numbers).
+    source = f"""
+var hist = array.from({", ".join(map(str, range(1, 31)))})
 f() =>
     x = array.pop(hist)
     x
 p = request.security(syminfo.tickerid, "60", f())
-q = array.size(hist) + array.last(hist) / 10.0
+q = array.size(hist) + array.last(hist) / 100.0
 """
     assert _at_the_hours_ends(source, ["p", "q"]) == {
-        "p": pytest.approx([5, 4, 3, 2, 1]), "q": pytest.approx([5.5] * 5)}
+        "p": pytest.approx([30, 29, 28, 27, 26]),
+        "q": pytest.approx([26.26, 22.22, 18.18, 14.14, 10.10])}
 
 
 # For each row lines of the script, the expression, and its value on each

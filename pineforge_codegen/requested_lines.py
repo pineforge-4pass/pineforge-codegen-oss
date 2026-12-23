@@ -14,6 +14,18 @@ The writer of the chart's statements writes that line as it writes any other,
 with the statements that lead to it, and ``codegen/requested_run.py`` runs
 those lines on the requested bars. The chart never runs the new line.
 
+TradingView works an expression out wherever its line runs: on the chart too,
+and in each request below it. Where that changes a list or an object of the
+script, a copy of the expression stands between the new line and the statement
+(``write_chart_turns``)::
+
+    pf_requested1 = add(box)
+    pf_turn1 = add(box)
+    x = request.security(syminfo.tickerid, "60", pf_requested1)
+
+That copy is a line like any other. The request of its own expression sees the
+lines above its new line alone, so it runs the expression once.
+
 The line stands ahead of the statement that makes the request. For a request in
 a function that is the first statement that leads to the function. The function
 follows the line then, and so does every function on the way to it: each name
@@ -33,6 +45,7 @@ makes.
 
 from __future__ import annotations
 
+import copy
 from dataclasses import replace
 
 from .analyzer.tables import TA_TUPLE_ELEMENT_COUNTS
@@ -44,9 +57,9 @@ from .ast_nodes import (
 )
 from .limits import syntax_children
 from .security_contexts import (
-    DEAD_ANNOTATION, OBJECT_PARTS_ANNOTATION, OWN_LINES_ANNOTATION, REQUESTED_LINE_ANNOTATION,
-    WRITTEN_PAYLOAD_ANNOTATION, PayloadNames, ScriptIndex, _request_name, _request_payload,
-    _walk, replace_nodes, request_key, taken_names,
+    CHART_TURN_ANNOTATION, DEAD_ANNOTATION, OBJECT_PARTS_ANNOTATION, OWN_LINES_ANNOTATION,
+    REQUESTED_LINE_ANNOTATION, WRITTEN_PAYLOAD_ANNOTATION, PayloadNames, ScriptIndex,
+    _request_name, _request_payload, _walk, chart_turn_of, replace_nodes, request_key, taken_names,
 )
 
 
@@ -70,17 +83,8 @@ def write_requested_lines(program: Program, payloads: PayloadNames,
         return False
     prog = ScriptIndex(program, method_bindings)
     ways = _Ways(prog)
-    asked_for = _calls_in(prog, [_request_payload(request) for requests in prog.requests.values()
-                                 for request in requests])
-    inner = {id(call) for call in asked_for if _request_name(call)}
-    taken = taken_names(prog)
-
-    def fresh() -> str:
-        number = 1
-        while (name := f"pf_requested{number}") in taken:
-            number += 1
-        taken.add(name)
-        return name
+    inner = _asked_by_requests(prog)
+    fresh = _names_after("pf_requested", prog)
 
     lines: dict[int, list] = {}
     following: set[str] = set()
@@ -98,6 +102,10 @@ def write_requested_lines(program: Program, payloads: PayloadNames,
                     or ways.changes_first(request, payload, on_the_way)):
                 continue
             written, asked = _lines_for(prog, payload, fresh, request.loc)
+            # Its own turn on the chart stands behind the line.
+            key = request_key(request)
+            place = next((index for index, stmt in enumerate(program.body[:place])
+                          if chart_turn_of(stmt) == key), place)
             lines.setdefault(place, []).extend(written)
             following |= on_the_way
             replace_nodes(request, {id(payload): asked})
@@ -119,6 +127,99 @@ def write_requested_lines(program: Program, payloads: PayloadNames,
         if stmt is not None and id(stmt) not in moved:
             program.body.append(stmt)
     return True
+
+
+def requests_with_a_turn(prog: ScriptIndex) -> list[tuple]:
+    """The requests whose expression the chart works out too, since that
+    changes something outside of it: ``(function, statement, request)``, None
+    for the function where a statement of the script makes the request.
+
+    A request that a bar can pass by, or make more than once, is none of them:
+    what TradingView does there isn't recorded. Nor is one in the first value
+    of a ``var``, or one whose expression makes a request itself."""
+    inner = _asked_by_requests(prog)
+    on_every_bar = {id(call) for call in prog.calls_every_run_makes()}
+    found = []
+    for owner, requests in prog.requests.items():
+        for request in sorted(requests, key=request_key):
+            payload = _request_payload(request)
+            if (id(request) in inner or id(request) not in on_every_bar
+                    or not _changes_outside(prog, payload)
+                    or any(map(_request_name, _calls_in(prog, [payload])))):
+                continue
+            function = prog.funcs.get(owner)
+            stmt = next(stmt for stmt in (function or prog.program).body
+                        if any(node is request for node in _walk(stmt)))
+            if not (isinstance(stmt, VarDecl) and (stmt.is_var or stmt.is_varip)):
+                found.append((function, stmt, request))
+    return found
+
+
+def write_chart_turns(program: Program, payloads: PayloadNames) -> None:
+    """Write what the requests in ``payloads.runs`` ask for as lines that the
+    chart runs, for each of ``requests_with_a_turn``. Such a line stands ahead
+    of the statement that makes the request."""
+    if not payloads.runs:
+        return
+    prog = ScriptIndex(program)
+    fresh = _names_after("pf_turn", prog)
+    for function, stmt, request in requests_with_a_turn(prog):
+        if request_key(request) not in payloads.runs:
+            continue
+        body = (function or program).body
+        at = next(index for index, item in enumerate(body) if item is stmt)
+        body[at:at] = _turns_of(prog, request, fresh)
+        if function is not None:
+            function.is_single_expr = False
+
+
+def _turns_of(prog: ScriptIndex, request: FuncCall, fresh) -> list:
+    """The lines with which the chart works out the parts of ``request``'s
+    expression that change something outside of them."""
+    payload = _request_payload(request)
+    turns = []
+    for part in payload.elements if isinstance(payload, TupleLiteral) else [payload]:
+        if not _changes_outside(prog, part):
+            continue
+        value, size = copy.deepcopy(part), _tuple_size(prog, part)
+        kept = {"loc": part.loc or request.loc,
+                "annotations": {CHART_TURN_ANNOTATION: request_key(request)}}
+        turns.append(TupleAssign(names=[fresh() for _place in range(size)], value=value, **kept)
+                     if size else VarDecl(name=fresh(), value=value, **kept))
+    return turns
+
+
+def turns_without_lines(program: Program, payloads: PayloadNames) -> set[tuple]:
+    """The requests that have a turn on the chart but no lines of their own:
+    an evaluator, which repeats the lines above its call, would run it too."""
+    if not payloads.runs:
+        return set()
+    nodes = list(_walk(program))
+    turns = {chart_turn_of(node) for node in nodes} - {None}
+    return {request_key(node) for node in nodes
+            if _request_name(node) and request_key(node) in turns
+            and (node.annotations or {}).keys().isdisjoint((OWN_LINES_ANNOTATION, DEAD_ANNOTATION))}
+
+
+def _names_after(stem: str, prog: ScriptIndex):
+    """Gives a new name of the script at each call: ``stem`` with a number."""
+    taken = taken_names(prog)
+
+    def fresh() -> str:
+        number = 1
+        while (name := f"{stem}{number}") in taken:
+            number += 1
+        taken.add(name)
+        return name
+
+    return fresh
+
+
+def _asked_by_requests(prog: ScriptIndex) -> set[int]:
+    """The ids of the requests that the expression of another one makes."""
+    asked_for = _calls_in(prog, [_request_payload(request) for requests in prog.requests.values()
+                                 for request in requests])
+    return {id(call) for call in asked_for if _request_name(call)}
 
 
 class _Ways:
@@ -235,8 +336,9 @@ class _Ways:
                       start: int | None = None) -> bool:
         """Whether the way to ``request`` can change a variable of the script
         that ``payload`` reads: a line ahead of the way would miss it. The way
-        starts at the statement ``start``, or at any that leads to it."""
-        prog = self.prog
+        starts at the statement ``start``, or at any that leads to it. The
+        request's own turn on the chart is no part of it."""
+        prog, own = self.prog, request_key(request)
         read = {prog.refs[id(node)] for node in _nodes_behind(prog, [payload])
                 if prog.refs.get(id(node), ("",))[0] == "global"}
         if not read:
@@ -246,7 +348,8 @@ class _Ways:
                 if start is None else [start])
         regions = [prog.program.body[min(used):max(used) + 1],
                    *(prog.funcs[name].body for name in on_the_way)]
-        return any(not read.isdisjoint(_changed(prog, _nodes_behind(prog, _ahead(region, leads))))
+        return any(not read.isdisjoint(_changed(prog, _nodes_behind(prog, [
+                       part for part in _ahead(region, leads) if chart_turn_of(part) != own])))
                    for region in regions)
 
 
@@ -337,13 +440,14 @@ def _changed_by(prog: ScriptIndex, node) -> list[Identifier]:
             held.append(node.callee.object)
     else:
         return []
-    names = []
-    for value in held:
-        while isinstance(value, (MemberAccess, Subscript)):
-            value = value.object
-        if isinstance(value, Identifier):
-            names.append(value)
-    return names
+    return [name for value in held if isinstance(name := _holder(value), Identifier)]
+
+
+def _holder(value):
+    """What holds ``value``: the name in front of its fields and indexes."""
+    while isinstance(value, (MemberAccess, Subscript)):
+        value = value.object
+    return value
 
 
 def _changed(prog: ScriptIndex, nodes) -> set[tuple]:
@@ -351,6 +455,27 @@ def _changed(prog: ScriptIndex, nodes) -> set[tuple]:
     of a collection or an object, never a plain value."""
     return {prog.refs[id(name)] for node in nodes for name in _changed_by(prog, node)
             if id(name) in prog.refs and (isinstance(node, Assignment) or not prog.is_plain(name))}
+
+
+def _changes_outside(prog: ScriptIndex, value) -> bool:
+    """Whether working ``value`` out changes what a collection or an object
+    holds that a name outside of it knows. What a function does to its
+    parameter it does to the argument; what it keeps for itself no other line
+    can see."""
+    nodes = _nodes_behind(prog, [value])
+    calls = [node for node in nodes if id(node) in prog.call_ids]
+    changed = _changed(prog, [
+        node for node in nodes if id(node) not in prog.call_ids
+        and not (isinstance(node, Assignment) and isinstance(node.target, Identifier))])
+    known = -1
+    while known < len(changed):
+        known = len(changed)
+        changed |= {
+            prog.refs[id(held)] for call in calls for function in [prog.call_target(call)]
+            for param in prog.funcs[function].params if ("param", function, param) in changed
+            for held in [_holder(prog.param_arg(function, call, param))] if id(held) in prog.refs}
+    around = {prog.refs.get(id(node)) for node in _walk(value)}
+    return any(name[0] == "global" or name in around for name in changed)
 
 
 def _lines_for(prog: ScriptIndex, payload, fresh, loc) -> tuple[list, object]:

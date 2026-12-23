@@ -107,9 +107,13 @@ def test_an_ordered_operand_and_a_wide_product_share_one_expression():
 
 
 def test_a_payload_orders_its_operands_and_folds_the_global_it_expands():
+    # In a loop: an expression that changes an array is a line of the script elsewhere,
+    # which reads the global by its name.
     cpp = transpile(HEAD + '''int step = 2 * 60 * 60 * 1000
 ints = array.from(5, 10, 20)
-p = request.security(syminfo.tickerid, "60", ints.remove(-1) * 0 + ints.size() + 400 * step)
+p = 0.0
+for i = 0 to 0
+    p := request.security(syminfo.tickerid, "60", ints.remove(-1) * 0 + ints.size() + 400 * step)
 if p > 0
     strategy.entry("L", strategy.long)
 ''')

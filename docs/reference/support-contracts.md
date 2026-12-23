@@ -53,6 +53,18 @@ chart gets a copy of a map or a matrix, as of a list (`tests/test_requested_obje
 Two names of one list stay one list there until the requested bar ends
 (`tests/test_security_chart_array_in_request.py`).
 
+TradingView works the expression of a request out wherever its line runs: on the
+chart, and in each request below it (recorded with two requests of one function,
+192 of 192 bars). Where that changes a list or an object of the script, the
+expression stands a second time, as an ordinary line: `pf_turn1 = <payload>`,
+between the line of the request's own and the statement
+(`requested_lines.write_chart_turns`). Each bar of the chart runs it, and so does
+each request below. The request itself sees only what stands above its own line,
+so it runs the expression once. A request that a bar can pass by or make more
+than once (in a block or a loop, in an arm of `?:`, behind `and` or `or`) has no
+such line yet, since what TradingView does there isn't recorded
+(`tests/test_requested_objects.py`).
+
 The position, the orders and the trades belong to the chart alone, so a request
 that comes to one of them has the chart's value. A warning names each such value
 where it stands: in the request, in a function that it calls, or in a line above

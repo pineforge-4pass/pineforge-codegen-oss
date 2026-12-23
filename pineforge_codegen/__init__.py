@@ -37,7 +37,7 @@ from .pragmas import extract_pf_trace_pragmas
 from .request_discovery import discover_requests, request_sites
 from .request_feed_inventory import build_request_feed_inventory
 from .request_objects import lower_requested_objects
-from .requested_lines import write_requested_lines
+from .requested_lines import turns_without_lines, write_chart_turns, write_requested_lines
 from .security_contexts import (
     PayloadNames, specialize_method_security_payloads, specialize_security_contexts,
 )
@@ -254,6 +254,7 @@ def _run_pipeline(pine_source: str, check_support: bool, filename: str,
         try:
             ast = lower_no_data_requests(ast, bindings)
             lower_requested_objects(ast)
+            write_chart_turns(ast, payloads)
             del bindings
             ast = specialize_security_contexts(
                 ast, filename=filename, offsets_by_value=offsets_by_value, budget=budget,
@@ -290,6 +291,8 @@ def _run_pipeline(pine_source: str, check_support: bool, filename: str,
             opened.read(ast)
         # The requests that methods lead to can have lines of their own now.
         specialized |= write_requested_lines(ast, payloads, ctx.method_call_bindings)
+        if left := turns_without_lines(ast, payloads):
+            raise NoRequestedRun(left)
         if specialized:
             del ctx
             ast = bind_builtin_keywords(ast)

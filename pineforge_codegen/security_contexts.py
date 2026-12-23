@@ -197,6 +197,9 @@ OBJECT_PARTS_ANNOTATION = "pf_object_parts"
 # those lines.
 OWN_LINES_ANNOTATION = "pf_own_lines"
 REQUESTED_LINE_ANNOTATION = "pf_requested_line"
+# On a line with which the chart works out what a request asks for: the
+# request (``request_key``).
+CHART_TURN_ANNOTATION = "pf_chart_turn"
 # On a function made for a request (``_RequestFunctions``), and on the call that
 # stands for the request's payload: the payload as the script wrote it.
 REQUEST_FUNCTION_ANNOTATION = "pf_request_function"
@@ -292,6 +295,11 @@ def request_key(request) -> tuple:
     """Where the script writes ``request``: the copies of its function share it."""
     loc = request.loc
     return () if loc is None else (loc.file, loc.line, loc.col)
+
+
+def chart_turn_of(stmt) -> tuple | None:
+    """The request whose expression the line ``stmt`` works out on the chart."""
+    return (getattr(stmt, "annotations", None) or {}).get(CHART_TURN_ANNOTATION)
 
 
 def _is_feed(request) -> bool:
@@ -3172,7 +3180,7 @@ class _RequestFunctions:
         payload = _request_payload(request)
         func = path[-1][0] if path else None
         stem = func.rsplit(".", 1)[-1] if path else "request"
-        name = self._make(stem, func, payload, (id(request),))
+        name = self._make(stem, func, payload, (id(request),), request_key(request))
         made = [name]
         for index in reversed(range(len(path))):
             params, env = self.parts[name][0], path[index][1]
@@ -3219,11 +3227,12 @@ class _RequestFunctions:
             lines = None
         return self.prog.argument_key(arg), lines
 
-    def _lines_behind(self, owner: str | None, value) -> tuple:
+    def _lines_behind(self, owner: str | None, value, own: tuple = ()) -> tuple:
         """The statements of ``owner`` (None: of the block of the script)
         above ``value`` that the names in it have their values from: they
         declare or write a variable, or change what a variable or a parameter
-        holds."""
+        holds. For what the request ``own`` asks for, its own turn on the
+        chart is none of them."""
         from .requested_lines import _changed
         from .unread_results import _bodies
 
@@ -3242,6 +3251,7 @@ class _RequestFunctions:
         above = []
         for block in (body, *(inner for node in around for inner in _bodies(node) if holds(inner))):
             above += block[:next(index for index, stmt in enumerate(block) if holds(stmt))]
+        above = [stmt for stmt in above if chart_turn_of(stmt) != own]
         gives = {id(stmt): prog.declared(stmt) | _changed(prog, _walk(stmt)) for stmt in above}
         wanted = {prog.refs[id(read)] for read in reads}
         taken: set[int] = set()
@@ -3262,11 +3272,13 @@ class _RequestFunctions:
         self.behind[key] = tuple(stmt for stmt in above if id(stmt) in taken)
         return self.behind[key]
 
-    def _make(self, stem: str, owner: str | None, value: ASTNode, key: tuple) -> str:
-        """The function that gives ``value``, written in ``owner``."""
+    def _make(self, stem: str, owner: str | None, value: ASTNode, key: tuple,
+              own: tuple = ()) -> str:
+        """The function that gives ``value``, written in ``owner``: what the
+        request ``own`` asks for, or a call on the way to it."""
         if key in self.names:
             return self.names[key]
-        lines = self._lines_behind(owner, value)
+        lines = self._lines_behind(owner, value, own)
         if _asks(self.prog, [*lines, value]):
             raise _Unresolvable("it holds a request")
         reads = set()
