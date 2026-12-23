@@ -348,22 +348,23 @@ _TIMESTAMP_PAIRS = [
     pytest.param(_CONTROL, id="different-names"),
 ]
 
-_UNCHANGED_DIRECT_DECLARATIONS = [
+# A declaration above the two blocks, and what its name holds at the end of the script.
+_DIRECT_DECLARATIONS = [
     pytest.param(
         _SOURCE.replace(
             "var float kept = na\n",
             declaration + "\nvar float kept = na\n",
-        ),
-        id=identity,
+        ) + "outside = sp\n",
+        outside, id=identity,
     )
-    for declaration, identity in [
-        ("float sp = close", "direct-plain"),
-        ("var float sp = close", "direct-var"),
-        ("varip float sp = close", "direct-varip"),
+    for declaration, outside, identity in [
+        ("float sp = close", _CLOSES[-1], "direct-plain"),
+        ("var float sp = close", _CLOSES[0], "direct-var"),
+        ("varip float sp = close", _CLOSES[0], "direct-varip"),
         (
             "pair(float source) => [source, source * 2]\n"
             "[sp, unused] = pair(close)",
-            "direct-tuple",
+            _CLOSES[-1], "direct-tuple",
         ),
     ]
 ]
@@ -505,15 +506,10 @@ def test_timestamp_scripts_keep_compatible_cpp(source, reference, tmp_path):
         _undo_timestamp_stop(cpp.replace(STOP_BRANCH_HEADER, OLD_BRANCH_HEADER, 1))
 
 
-@pytest.mark.parametrize("source", _UNCHANGED_DIRECT_DECLARATIONS)
-def test_direct_declarations_keep_reference_outcome(source, reference, tmp_path):
-    pine = tmp_path / "strategy.pine"
-    pine.write_text(source, encoding="utf-8")
-    before = transpile_json(pine, root=reference)
-    actual = transpile_json(pine)
-    assert actual["ok"] == before["ok"], (actual, before)
-    if before["ok"]:
-        assert legacy_tickerid_cpp(actual["cpp"]) == before["cpp"]
-    else:
-        assert actual["error"] == before["error"]
-        assert actual["diagnostics"] == before["diagnostics"]
+@pytest.mark.parametrize("source,outside", _DIRECT_DECLARATIONS)
+def test_a_direct_declaration_and_the_blocks_keep_their_own_values(source, outside):
+    # expectation corrected: refused, as by the older converter -> the values of the script with
+    # three different names, because each declaration of ``sp`` has its own scope in Pine and
+    # keeps a value of its own now (issue #839).
+    assert _run(source, "kept", "other", "n", "outside") == (
+        _CLOSES[9], 2 * _CLOSES[118], 119, outside)
