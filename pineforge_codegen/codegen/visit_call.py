@@ -252,6 +252,7 @@ from .tables import (
     index_with_infinity,
     infinite_line_stop,
     is_place,
+    NAN_ONLY_IS_NA_CPP,
     TIMESTAMP_CALENDAR_BODY,
     _math_arguments,
     _math_minmax_na_expr,
@@ -272,11 +273,15 @@ PINEFORGE_MEMBER_NAMES = frozenset(
 )
 
 
-def _constructor_size_check(missing: str, limit_type: str, prefix: str = "") -> str:
-    """Check one constructor size in its original type before narrowing it."""
+def _constructor_size_check(
+    missing: str, limit_type: str, is_double: bool, prefix: str = "",
+) -> str:
+    """Check one constructor size in its original type before narrowing it. A
+    double can be infinite: that is no missing size but an invalid one."""
     return (
         "using _pf_array_new_size_type=decltype(_pf_array_new_size); "
         "if constexpr(!std::is_same_v<_pf_array_new_size_type,bool>) { "
+        f"{NAN_ONLY_IS_NA_CPP if is_double else ''}"
         f"if(is_na(_pf_array_new_size)) return {missing}; "
         "} if(!std::isfinite((double)_pf_array_new_size)||"
         "_pf_array_new_size<0||"
@@ -285,11 +290,11 @@ def _constructor_size_check(missing: str, limit_type: str, prefix: str = "") -> 
     )
 
 
-def _matrix_dimension(node: ASTNode, value: str) -> str:
+def _matrix_dimension(node: ASTNode, value: str, is_double: bool) -> str:
     """A missing count is zero, as for an omitted dimension or array.new(na)."""
     if isinstance(node, NumberLiteral) and isinstance(node.value, int) and 0 <= node.value < 2**31:
         return value
-    check = _constructor_size_check("0", "int", "matrix.new: ")
+    check = _constructor_size_check("0", "int", is_double, "matrix.new: ")
     return (
         "([](auto _pf_array_new_size) -> int { "
         f"{check}return static_cast<int>(_pf_array_new_size); }}({value}))"
@@ -951,7 +956,8 @@ class CallVisitor:
 
     def _matrix_new_sizes(self, node: FuncCall) -> list[str]:
         """The rows and the columns that a ``matrix.new()`` asks for, each checked."""
-        sizes = [_matrix_dimension(arg, self._array_constructor_arg_expr(arg))
+        sizes = [_matrix_dimension(arg, self._array_constructor_arg_expr(arg),
+                                   self._emitted_value_is_double(arg))
                  for arg in node.args[:2]]
         return sizes + ["0"] * (2 - len(sizes))
 
@@ -2976,7 +2982,9 @@ class CallVisitor:
                     # with ``int n = na`` is an empty array on every bar); a
                     # size that is present but invalid (not finite, negative,
                     # beyond size_t, beyond max_size) keeps its coded stop.
-                    construct = _constructor_size_check(f"{cpp_type}()", "size_t") + (
+                    construct = _constructor_size_check(
+                        f"{cpp_type}()", "size_t", self._emitted_value_is_double(size_node),
+                    ) + (
                         f"try {{ return {cpp_type}({list_room('0', '(size_t)(_pf_array_new_size)')}"
                         "(size_t)(_pf_array_new_size), _pf_array_new_value); "
                         "} catch (const std::length_error& _pf_array_new_error) { "
