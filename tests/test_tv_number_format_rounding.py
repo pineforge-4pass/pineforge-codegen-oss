@@ -450,6 +450,9 @@ namespace pineforge {
 [[noreturn]] void pine_engine_invariant(const char* english) {
     throw std::logic_error(english);
 }
+[[noreturn]] void pine_string_stop(const char*, const char* english) {
+    throw std::runtime_error(english);
+}
 }
 """
     lines = ["int main() {"]
