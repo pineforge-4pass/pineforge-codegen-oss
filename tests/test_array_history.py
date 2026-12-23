@@ -598,6 +598,8 @@ def test_function_scope_probe_history(name):
 # Where the use can still consume an element, retain the warning. In a
 # callable the corresponding collection reads now use the written call's slot.
 CURRENT_ELEMENT = "array history indexing uses the current collection element"
+# The whole array that the script's variable held on the bar before.
+THE_BAR_BEFORE = "the array of the bar before"
 HISTORY_LOWERING = {
     "tostring": (
         "a = array.from(close)\ns = str.tostring(a[1])\nr = str.length(s)\n",
@@ -614,7 +616,7 @@ HISTORY_LOWERING = {
     "request_security_na": (
         "a = array.from(close)\n"
         'r = request.security(syminfo.tickerid, "60", na(a[1]) ? 0 : 1)\n',
-        CURRENT_ELEMENT),
+        THE_BAR_BEFORE),
     "global_read_in_a_function_na": (
         "a = array.from(close)\nf() => na(a[1]) ? 0 : 1\nr = f()\n", None),
     "function_local_tostring": (
@@ -648,13 +650,15 @@ HISTORY_LOWERING = {
     "parameter_abs_into_a_namespace_call": (
         "f(array<float> x) => array.sum(array.abs(x[1]))\n"
         "a = array.from(close, open)\nr = f(a)\n", None),
-    # An overloaded method took the element through its number overload.
+    # expectation corrected: an element of the current array through the overload for a
+    # number -> the array of the bar before through the overload for arrays, because an
+    # argument is asked for its type before the method is chosen.
     "overloaded_method_argument": (
         "type T\n    float v\n"
         "method add(T this, array<float> xs) => this.v + xs.size()\n"
         "method add(T this, float z) => this.v + z\n"
         "a = array.from(close, open)\nt = T.new(1.0)\nr = t.add(a[1])\n",
-        CURRENT_ELEMENT),
+        THE_BAR_BEFORE),
     "string_pop_statement_in_a_function": (
         "s = array.from(\"a\", \"bc\")\nf() =>\n    array.pop(s[1])\n    1\nr = f()\n",
         None),
@@ -677,6 +681,9 @@ def test_history_storage_and_warnings(name):
         assert any(call in result["cpp"]
                    for call in (".enter(", ".open_slot_at(this->", ".choose("))
         assert not any(CURRENT_ELEMENT in m or "reads the current array" in m for m in messages)
+    elif warning == THE_BAR_BEFORE:
+        assert "_PFCollectionHistory<decltype(a)> _pf_collection_hist_a{" in result["cpp"]
+        assert not messages
     else:
         assert any(warning in m for m in messages), messages
         assert "_PFCollectionHistory" not in result["cpp"]

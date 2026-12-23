@@ -442,11 +442,11 @@ def test_each_ta_length_takes_its_lanes_lowering() -> None:
 
 
 def test_calls_with_different_simple_lengths_have_an_evaluator_each() -> None:
-    # Context specialization copies the request per value of a payload
-    # parameter (tests/test_e2e_cgint3_compositions.py). A simple syminfo length
-    # isn't put in the parameter's place: each copy takes it as the argument of
-    # a function that the payload calls. The text moved from the copy's reset
-    # to its first call, where the symbol is the requested one; no value did.
+    # The script's own lines run for each request, and there every call of the
+    # function has an evaluator of its own with the length of that call.
+    # expectation corrected: _sec0__ta_ema_1 and _sec1__ta_ema_1, built at their
+    # first call -> _ta_ema_1 and _ta_ema_1_cs1, built from the length that the
+    # call gave, because a request no longer copies the indicator; no value moved.
     src = HEAD + '''g(len) => request.security(syminfo.tickerid, "60", ta.ema(close, len))
 a = g(syminfo.type == "crypto" ? 9 : 14)
 b = g(syminfo.type == "crypto" ? 21 : 30)
@@ -454,10 +454,10 @@ if a > b
     strategy.entry("L", strategy.long)
 '''
     cpp = transpile(src)
-    for request, length in (("_sec0", "(9) : (14)"), ("_sec1", "(21) : (30)")):
-        assert _member_type(cpp, f"{request}__ta_ema_1") == \
-            "pineforge::source::FirstCallBound<pineforge::source::PineEma>"
-        assert length in _first_call(cpp, f"{request}__ta_ema_1")
+    for member, length in (("_ta_ema_1", "(9) : (14)"), ("_ta_ema_1_cs1", "(21) : (30)")):
+        assert _member_type(cpp, member) == "pineforge::source::PineEma"
+        assert length in _line(cpp, rf"^\s*this->_pf_ta_arg0{member} = \[&\]")
+        assert f" {member} = pineforge::source::PineEma(_pf_ta_arg0{member});" in cpp
     compile_cpp(cpp, label="an evaluator for each simple length")
 
 
