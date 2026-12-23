@@ -2,6 +2,8 @@
 
 A whole number beside a decimal makes a decimal, so a choice with a whole
 number in one arm keeps the fraction of the others wherever its value stands.
+Two objects of one type make that type, so what is chosen has its fields and
+its methods.
 """
 
 from __future__ import annotations
@@ -119,6 +121,24 @@ else
 else
     prices.get(0)
 """,
+    "name-of-an-element": """if close > open
+    1
+else
+    half = prices.get(0)
+""",
+    # The third pass leaves 3 / 2.
+    "loop": """if close > open
+    1
+else
+    for i = 1 to 3
+        i / 2.0
+""",
+    # The numbers are 1, 2, 1, 2, and between two neighbours lies 1.5.
+    "median-of-whole-numbers": """if bar_index < 0
+    1
+else
+    ta.median(bar_index % 2 + 1, 2)
+""",
 }
 
 
@@ -230,3 +250,72 @@ else
     int(na)
 seen = (na(unmet) ? "missing" : "number") + " " + (na(whole) ? "missing" : "number")
 """) == ["missing", "missing"]
+
+
+OBJECTS = """type Cell
+    float v
+method kept(Cell this) =>
+    var float total = 0.0
+    total += this.v
+    total
+var a = Cell.new(1.5)
+var b = Cell.new(2.5)
+var aLine = line.new(0, 1.5, 1, 1.5)
+var bLine = line.new(0, 2.5, 1, 2.5)
+"""
+
+# Each of them gives the first object on the first two bars, then the second.
+OBJECT_CHOICES = {
+    "?:": "close > open ? {first} : {second}\n",
+    "if": """if close > open
+    {first}
+else
+    {second}
+""",
+    "else-if": """if bar_index == 0
+    {first}
+else if bar_index == 1
+    {first}
+else
+    {second}
+""",
+    "switch": """switch
+    close > open => {first}
+    => {second}
+""",
+}
+
+
+@pytest.mark.parametrize("first, second, place, reading, shown", [
+    pytest.param("a", "b", "{name} = {choice}", "{name}.v", "2.5", id="field"),
+    # Each of the two calls adds up 1.5 + 1.5 + 2.5 + 2.5 = 8 for itself.
+    pytest.param("a", "b", "{name} = {choice}"
+                 "{name}One = {name}.kept()\n{name}Two = {name}.kept()\n",
+                 "{name}One * 100 + {name}Two", "808", id="method"),
+    # Two bars add 1 to each object: 1.5 + 2 = 3.5 and 2.5 + 2 = 4.5.
+    pytest.param("{name}A", "{name}B",
+                 "var {name}A = Cell.new(1.5)\nvar {name}B = Cell.new(2.5)\n"
+                 "{name} = {choice}{name}.v += 1\n",
+                 "{name}A.v * 100 + {name}B.v", "354.5", id="written-field"),
+    # The first bar has no object before it, and a field of a missing object
+    # stops the run: tests/fixtures/udt_history_tv, udth_na_field.
+    pytest.param("a", "b", "{name} = {choice}", "na({name}[1]) ? 0.0 : ({name}[1]).v", "2.5",
+                 id="bar-before"),
+    # The first bar closes above its open, so it keeps the first object.
+    pytest.param("a", "b", "var {name} = {choice}", "{name}.v", "1.5", id="var"),
+    pytest.param("a", "b", "{name} = {choice}if bar_index < 0\n    {name} := a\n",
+                 "{name}.v", "2.5", id="written-again"),
+    pytest.param("a", "b", "{name}() =>\n    picked = {inner}    picked.v\n",
+                 "{name}()", "2.5", id="name-in-a-function"),
+    pytest.param("aLine", "bLine", "{name} = {choice}", "{name}.get_y1()", "2.5", id="line"),
+])
+def test_a_choice_between_two_objects_is_the_chosen_one(first, second, place, reading, shown):
+    script, readings = OBJECTS, []
+    for number, form in enumerate(OBJECT_CHOICES.values()):
+        name = f"x{number}"
+        choice = form.format(first=first.format(name=name), second=second.format(name=name))
+        script += place.format(
+            name=name, choice=choice, inner=indent(choice, "    ").lstrip())
+        readings.append(f"str.tostring({reading.format(name=name)})")
+    seen = _run(script + "seen = " + ' + " " + '.join(readings) + "\n")
+    assert dict(zip(OBJECT_CHOICES, seen, strict=True)) == dict.fromkeys(OBJECT_CHOICES, shown)

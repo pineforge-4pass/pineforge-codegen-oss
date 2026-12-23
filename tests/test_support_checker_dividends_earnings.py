@@ -1,4 +1,7 @@
-"""A field name is a string. Reading the data itself needs a data source."""
+"""A field name such as ``earnings.actual`` is a string like any other
+(tests/test_constants_are_values.py). The variables that hold the data itself
+are refused: PineForge has no source for them.
+"""
 import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.lexer import Lexer

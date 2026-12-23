@@ -98,6 +98,15 @@ class _Scope:
     def inside(self, kind: str) -> bool:
         return self.enclosing(kind) is not None
 
+    def declared_around(self, name: str) -> bool:
+        """Whether the script gives the name to a variable around this scope."""
+        scope = self.parent
+        while scope is not None and scope.kind != "builtin":
+            if name in scope.declarations:
+                return True
+            scope = scope.parent
+        return False
+
 
 def _declared_names(node: ASTNode):
     if isinstance(node, (FuncDef, MethodDef)):
@@ -448,6 +457,58 @@ class ValueBindings(DiagnosticsHelper):
                     writes.setdefault(binding, set()).add(id(node))
         return writes
 
+    def _check_declared_once(self, scope: _Scope, name: str, node: ASTNode) -> None:
+        """One scope gives a name to one variable: TradingView refuses the
+        second (CE10095). A function's parameters belong to the scope of its
+        body. The body of a loop may give the name of the loop's own variable
+        to one of its own."""
+        if (is_source_form(self.program) and is_source_form(node)
+                and any(item.kind != "loop" for item in scope.declarations.get(name, ()))):
+            self._error(
+                f'"{name}" is already defined in this scope. Use another name, '
+                "or write := to change the value of an existing variable.", node.loc)
+
+    def below_a_namesake(self) -> set[tuple[int, str]]:
+        """The declarations that stand below a parameter, a local or a loop's
+        variable of their name, in a callable or in a block of the script."""
+        return {
+            (item.declaration, name)
+            for scope in self.scopes
+            for name, declarations in scope.declarations.items()
+            for item in declarations
+            if getattr(scope.resolve(name, item.position), "kind", None)
+            in ("parameter", "local", "loop")
+        }
+
+    def block_namesakes(self) -> set[tuple[int, str]]:
+        """A block's declarations whose name a scope around the block declares
+        too, above the block or below it."""
+        return {
+            (item.declaration, name)
+            for scope in self.scopes if scope.kind == "block"
+            for name, declarations in scope.declarations.items()
+            if scope.declared_around(name)
+            for item in declarations
+        }
+
+    def reads_a_namesake(self) -> set[tuple[int, str]]:
+        """The plain declarations whose own value reads the variable of their
+        name further out, as ``x = x * 2`` does."""
+        reading = set()
+        for node, _ in iter_ast_nodes(self.program):
+            if (not isinstance(node, VarDecl) or node.value is None
+                    or node.is_var or node.is_varip):
+                continue
+            if self.budget is not None:
+                self.budget.check(node.loc, Phase.ANALYZER)
+            inside = [part for part, _ in iter_ast_nodes(node.value)]
+            read = {self.ctor_binding(part) for part in inside if isinstance(part, Identifier)}
+            # A declaration in the value itself is not further out.
+            own = {(id(part), node.name) for part in inside}
+            if any(key[1] == node.name for key in read - own - {None}):
+                reading.add((id(node), node.name))
+        return reading
+
     def check_use(self, node: Identifier) -> None:
         use = (node.annotations or {}).get(_VALUE_USE)
         if (not isinstance(use, _ValueUse) or use.binding is not None
@@ -602,6 +663,10 @@ class ValueBindings(DiagnosticsHelper):
                 function_name = self._local_global_only_calls.get(id(node))
                 if function_name is not None and binding is None:
                     self._error(f"Cannot use '{function_name}' in local scope.", node.loc)
+                if (role == "write" and binding is not None and binding.kind == "global"
+                        and scope.inside("callable")):
+                    self._error(
+                        f"Cannot modify global variable '{node.name}' in function", node.loc)
                 origin = _ValueUse(
                     binding,
                     None if binding is not None else self._missing(
@@ -714,6 +779,7 @@ class ValueBindings(DiagnosticsHelper):
         elif isinstance(node, (VarDecl, TupleAssign)):
             self._visit(node.value, scope)
             for name in _declared_names(node):
+                self._check_declared_once(scope, name, node)
                 self._declare(
                     scope, name, node, "global" if scope.kind == "global" else "local",
                     "loop local" if self._loop_depth else None,

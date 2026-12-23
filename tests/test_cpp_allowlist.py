@@ -4,8 +4,8 @@
 findings -- the checker may never refuse real codegen output.
 (2) Each rule has one small hand-written translation unit that produces
 exactly that rule's finding.
-(3) The two sealed timezone templates keep their environment calls and the
-same templates with any other spelling do not.
+(3) The sealed timezone template keeps its environment calls and the same
+template with any other spelling does not.
 (4) The allowlist table holds the lines the emitters spell, and the checker
 needs no source file.
 """
@@ -294,13 +294,6 @@ def test_known_macro_with_a_different_body_is_refused():
     assert {finding.rule for finding in findings} == {"define"}, findings
 
 
-TZ_FIELD_SEALED = """\
-int f() {
-    if (x) {
-    } else { static std::mutex _pf_tz_mu; std::lock_guard<std::mutex> _pf_tz_lock(_pf_tz_mu); const char* _old = std::getenv("TZ"); std::string _old_tz = _old ? _old : ""; bool _had_old = (_old != nullptr); ::setenv("TZ", _tz.c_str(), 1); ::tzset(); localtime_r(&_secs, &tm_buf); if (_had_old) { ::setenv("TZ", _old_tz.c_str(), 1); } else { ::unsetenv("TZ"); } ::tzset(); }
-}
-"""
-
 TZ_CALENDAR_SEALED = """\
 int f() {
     if (x) {
@@ -309,20 +302,12 @@ int f() {
 """
 
 
-@pytest.mark.parametrize(
-    "source", [TZ_FIELD_SEALED, TZ_CALENDAR_SEALED], ids=["field", "calendar"]
-)
-def test_sealed_timezone_templates_keep_their_environment_calls(source: str):
-    assert check_generated_cpp(source) == []
+def test_the_sealed_timezone_template_keeps_its_environment_calls():
+    assert check_generated_cpp(TZ_CALENDAR_SEALED) == []
 
 
-@pytest.mark.parametrize(
-    "source", [TZ_FIELD_SEALED, TZ_CALENDAR_SEALED], ids=["field", "calendar"]
-)
-def test_a_timezone_template_with_any_other_spelling_is_refused(source: str):
-    mutated = source.replace("_pf_tz_mu", "_pf_tz_mu_x").replace(
-        "_pf_ts_mu", "_pf_ts_mu_x"
-    )
+def test_a_timezone_template_with_any_other_spelling_is_refused():
+    mutated = TZ_CALENDAR_SEALED.replace("_pf_ts_mu", "_pf_ts_mu_x")
     findings = check_generated_cpp(mutated)
     assert {finding.rule for finding in findings} == {"env"}, findings
 

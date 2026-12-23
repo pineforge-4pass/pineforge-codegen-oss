@@ -1,4 +1,4 @@
-"""String inputs carry immutable global literals and refuse unproven variables."""
+"""String inputs carry the constant text of a variable and refuse unproven ones."""
 
 import re
 
@@ -362,11 +362,25 @@ def test_carried_text_uses_string_literal_escaping():
     }]
 
 
-@pytest.mark.parametrize("body,line,col,control", [
+# TradingView recording of input.color: the default is what the variable holds
+# where the call stands, also for a var and after a write before the call.
+@pytest.mark.parametrize("body", [
+    pytest.param('varip D = "a"\nvalue = input.string(D, "Choice")\n', id="varip"),
     pytest.param(
-        'varip D = "a"\nvalue = input.string(D, "Choice")\n',
-        4, 22, 'var D = "a"\nvalue = input.string(D, "Choice")\n',
-        id="varip"),
+        'choose() =>\n    var D = "a"\n    input.string(D, "Choice")\n'
+        'value = choose()\n', id="function-local"),
+    pytest.param('D = "b"\nD := "a"\nvalue = input.string(D, "Choice")\n',
+                 id="earlier-write"),
+    pytest.param('D = "a"\nvalue = input.string(D, "Choice")\nD := "b"\n',
+                 id="later-write-of-a-plain-name"),
+])
+def test_a_variable_gives_the_text_it_holds_at_the_call(body):
+    """The text of the last statement before the call becomes the default."""
+    defaults = re.findall(r'get_input_string\("Choice", (.*?\))\)', transpile(HEAD + body))
+    assert set(defaults) == {'std::string("a")'}
+
+
+@pytest.mark.parametrize("body,line,col,control", [
     pytest.param(
         'var D = "a"\nvalue = input.string(D, "Choice")\nD := "b"\n',
         4, 22, 'var D = "a"\nvalue = input.string(D, "Choice")\n',
@@ -382,11 +396,6 @@ def test_carried_text_uses_string_literal_escaping():
         4, 22, 'var D = "a"\nvalue = input.string(D, "Choice")\n',
         id="loop-write"),
     pytest.param(
-        'var D = "a"\nvalue = input.string(D, "Choice")\n'
-        'change() =>\n    D := "b"\n    D\n',
-        4, 22, 'var D = "a"\nvalue = input.string(D, "Choice")\n',
-        id="function-write"),
-    pytest.param(
         'var D = str.tostring(1)\nvalue = input.string(D, "Choice")\n',
         4, 22, 'var D = "1"\nvalue = input.string(D, "Choice")\n',
         id="call-initializer"),
@@ -394,12 +403,6 @@ def test_carried_text_uses_string_literal_escaping():
         'var D = syminfo.ticker\nvalue = input.string(D, "Choice")\n',
         4, 22, 'var D = "a"\nvalue = input.string(D, "Choice")\n',
         id="runtime-member"),
-    pytest.param(
-        'choose() =>\n    var D = "a"\n    input.string(D, "Choice")\n'
-        'value = choose()\n',
-        5, 18, 'var D = "a"\nchoose() =>\n    input.string(D, "Choice")\n'
-        'value = choose()\n',
-        id="function-local"),
     pytest.param(
         'choose(string D) =>\n    input.string(D, "Choice")\n'
         'value = choose("a")\n',
@@ -430,12 +433,9 @@ def test_unproven_variables_are_located_refusals(body, line, col, control):
 
 
 def test_duplicate_persistent_declaration_stops_before_the_default():
-    """The existing declaration check already stops this shape before the default."""
-    expected = (
-        "choice.pine:4:1: Persistent bindings named 'D' still share generated "
-        "storage across distinct lexical declarations; this declaration shape "
-        "is not supported yet."
-    )
+    """TradingView refuses the second declaration of a name (CE10095)."""
+    expected = ('choice.pine:4:1: "D" is already defined in this scope. Use another name, '
+                "or write := to change the value of an existing variable.")
     with pytest.raises(CompileError, match="^" + re.escape(expected) + "$"):
         transpile(
             HEAD + 'var D = "a"\nvar D = "b"\n'

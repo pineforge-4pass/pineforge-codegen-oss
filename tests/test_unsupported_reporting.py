@@ -94,7 +94,7 @@ def test_bare_builtins_still_transpile():
 # ---------------------------------------------------------------------------
 
 def test_str_of_compile_error_includes_location():
-    src = PRELUDE + "\n\n" + 'x = request.seed("A","B","C")\n'  # line 5
+    src = PRELUDE + "\n\n" + 'x = request.tape("A","B","C")\n'  # line 5
     with pytest.raises(CompileError) as exc:
         transpile(src)
     s = str(exc.value)
@@ -102,7 +102,7 @@ def test_str_of_compile_error_includes_location():
 
 
 def test_transpile_filename_threads_to_diagnostics():
-    src = PRELUDE + 'x = request.seed("A","B","C")\n'  # line 3
+    src = PRELUDE + 'x = request.tape("A","B","C")\n'  # line 3
     with pytest.raises(CompileError) as exc:
         transpile(src, filename="my_strategy.pine")
     loc = exc.value.diagnostics[0].location
@@ -131,21 +131,12 @@ def test_undefined_variable_read_rejected_with_line():
     assert "undefined_var" in exc.value.diagnostics[0].message
 
 
-@pytest.mark.parametrize("var", ["ask", "bid"])
-def test_realtime_only_builtin_read_rejected(var):
-    # ask / bid are valid Pine v6 builtins with no batch feed; reading them
-    # used to emit `x = ask;` — an undeclared C++ symbol. Reject loudly.
-    src = PRELUDE + f"x = {var}\n"  # line 3
-    with pytest.raises(CompileError) as exc:
-        transpile(src)
-    assert _line_of(exc.value) == 3
-    assert var in exc.value.diagnostics[0].message
-
-
 def test_supported_reads_still_transpile():
     # a spread of legitimate reads that must NOT be flagged
     ok = [
         "x = close",
+        "x = ask",                                # na on a bar
+        "x = bid",
         "x = bar_index",
         "x = hl2",
         "x = math.pi",

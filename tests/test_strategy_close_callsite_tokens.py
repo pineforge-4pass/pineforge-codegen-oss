@@ -47,13 +47,15 @@ strategy.close_all()
 strategy.close("", qty=2)
 """
 
-    assert _close_calls(transpile(source)) == [
+    cpp = transpile(source)
+    assert _close_calls(cpp) == [
         # derived from the rule; the old value had no TradingView reading
         'strategy_close(std::string(""), "", na<double>(), na<double>(), false, 1ULL);',
-        'strategy_close("", "", na<double>(), na<double>(), false);',
         # derived from the rule; the old value had no TradingView reading
         'strategy_close(std::string(""), "", 2, na<double>(), false, 2ULL);',
     ]
+    # pine_strategy_host.hpp: strategy_close_all(comment, immediately)
+    assert 'strategy_close_all("", false);' in cpp
 
 
 def test_close_inside_loop_emits_one_literal_for_every_iteration_and_id():

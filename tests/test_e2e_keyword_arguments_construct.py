@@ -225,22 +225,23 @@ def test_a_keyword_no_parameter_has_is_refused_with_the_typed_code(name, line, c
 
 
 # Calls whose every keyword is a parameter of SOME overload of `timestamp`, so the
-# keyword-name check passes, but that bind to no overload: the lowering refuses
-# them with the code the typed methods use for the same fault. (call, code, the
-# name the message quotes)
+# keyword-name check passes, but that bind to none of TradingView's three forms
+# (tests/fixtures/pine_v6_places.txt): the check of all arguments refuses them.
+# (call, the name the message quotes)
 NO_OVERLOAD = [
-    ('x = timestamp(dateString = "2024-03-01", year = 2024)\n', "PF-E2027", "year"),
-    ('x = timestamp(2024, dateString = "2024-03-01")\n', "PF-E2027", "dateString"),
-    ('x = timestamp("UTC+5", 2024, 3, 1, timezone = "UTC+5")\n', "PF-E2024", "timezone"),
+    ('x = timestamp(dateString = "2024-03-01", year = 2024)\n', "year"),
+    ('x = timestamp(2024, dateString = "2024-03-01")\n', "dateString"),
+    ('x = timestamp("UTC+5", 2024, 3, 1, timezone = "UTC+5")\n', "timezone"),
 ]
 
 
-@pytest.mark.parametrize("line,code,quoted", NO_OVERLOAD, ids=[row[2] for row in NO_OVERLOAD])
-def test_a_timestamp_that_binds_to_no_overload_is_refused_with_the_typed_code(line, code, quoted):
+@pytest.mark.parametrize("check_support", [True, False])
+@pytest.mark.parametrize("line,quoted", NO_OVERLOAD, ids=[row[1] for row in NO_OVERLOAD])
+def test_a_timestamp_that_binds_to_no_overload_is_refused(line, quoted, check_support):
     with pytest.raises(CompileError) as caught:
-        transpile(HEADER + line)
+        transpile(HEADER + line, check_support=check_support)
     codes = [d.code for d in caught.value.diagnostics]
-    assert codes == [code], codes
+    assert codes == ["PF-E1088"], codes
     assert f"'{quoted}'" in caught.value.diagnostics[0].message
 
 

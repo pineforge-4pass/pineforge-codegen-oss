@@ -101,8 +101,7 @@ def test_local_alias_cycle_keeps_seen_fallback_and_query_context(monkeypatch):
     # Both initializers are identifiers, hence neither is a pure literal.
     monkeypatch.setattr(query, "_pure_int_literal_value", lambda value: None)
     root = Identifier(name="left")
-    info = query._narrow_int_name_info(root.name)
-    expected = info is None or info[1]
+    expected = query._int_name_may_be_na(root.name)
     assert expected is True
     assert query._int_operand_may_be_na(root, _seen=frozenset({"left"})) is expected
     assert query._int_operand_may_be_na(root) is expected

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from pineforge_codegen.builtin_constants import CONSTANT_GROUPS
 from pineforge_codegen.errors import CompileError, Level, Phase, SourceLocation
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
@@ -28,11 +29,10 @@ def _assert_refusal(name, suffix, code, message):
 
 
 @pytest.mark.parametrize("name", [
-    "barstate.isfoo", "session.isfoo", "adjustment.foo", "backadjustment.foo",
-    "settlement_as_close.foo", "order.foo", "display.foo", "barmerge.foo",
-    "color.foo", "size.foo", "position.foo",
-    "line.foo", "box.foo", "label.foo", "table.foo", "polyline.foo", "chart.foo",
-    "strategy.oca.foo", "strategy.direction.foo", "strategy.commission.foo",
+    # Every group of constants; a day has a refusal of its own below.
+    *(f"{group}.foo" for group in CONSTANT_GROUPS if group != "dayofweek"),
+    "barstate.isfoo", "session.isfoo", "color.foo", "box.foo", "table.foo",
+    "polyline.foo", "chart.foo",
 ])
 def test_undeclared_member_names_the_whole_identifier(name):
     _assert_refusal(name, "", "PF-E5105", f'Undeclared identifier "{name}"')
@@ -68,8 +68,11 @@ def test_missing_argument_names_the_parameter_and_function(name, arguments, para
 
 
 @pytest.mark.parametrize("name", [
-    "timeframe.foo", "request.foo", "chart.foo", "display.foo", "size.foo",
-    "position.foo", "polyline.foo",
+    "timeframe.foo", "request.foo", "chart.foo", "polyline.foo",
+    # No group of constants has a function.
+    "display.foo", "size.foo", "position.foo", "font.foo", "format.foo",
+    "location.foo", "plot.foo", "text.foo",
+    "runtime.foo", "ta.foo", "math.foo", "str.foo", "syminfo.foo", "log.foo",
     # Built-in values: none of them is a function.
     "math.pi", "math.e", "math.phi", "math.rphi", "syminfo.mintick",
 ])
@@ -105,8 +108,6 @@ def test_visitor_literal_returns_and_value_errors():
         (expr, "node.member in ('fg_color', 'bg_color', 'left_visible_bar_time', "
                "'right_visible_bar_time')", "0"),  # No theme or viewport in batch.
         (expr, "node.member == 'isticks'", "false"),  # No tick charts in batch.
-        (expr, "node.member == 'isrealtime'", "false"),  # Historical bars.
-        (expr, "node.member == 'percent'", "0"),  # Percentage commission.
         (expr, "sub == 'closedtrades' and node.member == 'first_index'", "0"),  # No trimming.
         (expr, "ns == 'table' and node.member == 'all'", "0"),  # Table snapshots remain open.
         (call, "arg is None", "0"),  # Default time offset.
@@ -114,7 +115,7 @@ def test_visitor_literal_returns_and_value_errors():
         (call, "func_name in SKIP_FUNC_NAMES and namespace is None", "0"),  # Inert plot handle.
         (call, "func_name == 'max_bars_back' and namespace is None", "0"),  # Directive already applied.
         (call, "func_name in NO_DATA_REQUEST_FUNCS or func_name in "
-               "('economic', 'quandl', 'seed')", "na<double>()"),  # No data for this feed.
+               "ABSENT_REQUEST_FUNCS", "na<double>()"),  # No data for this feed.
         (call, "not effects", "0"),  # Unread gradient with no effects.
         (call, "func_name == 'new'", "0"),  # Older library with no transparency argument.
     ])

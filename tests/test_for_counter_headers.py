@@ -14,10 +14,11 @@ from tests import _compile as compile_env
 from tests._checked_ta_cpp import without_nonfinite_float_forms, without_ordered_na_predicate
 from tests._e2e import build_strategy_library
 from tests._legacy_cpp import (
-    with_country_derivation, with_update_sums_in_parentheses, without_loop_watchdog,
+    with_country_derivation, with_order_forms, with_range_loops,
+    with_update_sums_in_parentheses, without_loop_watchdog,
 )
 from tests._for_counter_header_cases import (
-    BASELINE_SOURCES, INT_START_SOURCES, MAIN_COMMIT,
+    BASELINE_SOURCES, INT_START_SOURCES, MAIN_COMMIT, prior_counter_widths,
 )
 
 
@@ -136,7 +137,7 @@ def test_counter_type_follows_start_type(
 
 @pytest.mark.parametrize("name,pine", sorted(INT_START_SOURCES.items()))
 def test_int_or_unresolved_start_keeps_int_header_slots(name, pine):
-    cpp = transpile(pine)
+    cpp = prior_counter_widths(transpile(pine), name)
     counter = _counter_pattern(name.split("_", 1)[0], "walkIndex")
     assert re.search(rf"\bfor \(int {counter} = ", cpp), cpp
     assert not re.search(rf"\bdouble {counter} = ", cpp), cpp
@@ -350,7 +351,7 @@ def test_existing_loop_cpp_matches_reference_except_step_stop(
     assert hashlib.sha256(pine.encode("utf-8")).hexdigest() == baseline["source_sha256"], (
         f"{name}: the source inventory differs from its reference"
     )
-    cpp = transpile(pine)
+    cpp = prior_counter_widths(transpile(pine), name)
     # Project away #440's watchdog and RE10021's nonpositive-step stop.
     cpp = without_loop_watchdog(cpp)
     cpp = re.sub(
@@ -363,8 +364,17 @@ def test_existing_loop_cpp_matches_reference_except_step_stop(
     # Project #607's float ==/!= and float na() before hashing the actual C++.
     cpp = without_nonfinite_float_forms(cpp)
     cpp = with_country_derivation(cpp)
+    # The stored checksums are of text whose receipt listed order forms: none here.
+    cpp = with_order_forms(cpp)
     # TradingView adds the parts of ``total += walkIndex + 1`` one by one.
     cpp = with_update_sums_in_parentheses(cpp, pine)
+    # A request makes the script's array ``a`` itself: one line, and a name of its own.
+    cpp, made = re.subn(
+        r"(?m)^ *const auto _pf_shared_0_0 = std::vector<\w+>\{.*\};\n", "", cpp)
+    if made:
+        cpp = cpp.replace("_pf_shared_0_0", "a")
+    # A loop over an array asks for its size in each pass (issue #827).
+    cpp = with_range_loops(cpp)
     assert hashlib.sha256(cpp.encode("utf-8")).hexdigest() == baseline["cpp_sha256"], (
         f"{name}: the complete C++ changed from reference {MAIN_COMMIT}"
     )

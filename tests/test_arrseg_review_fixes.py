@@ -87,14 +87,8 @@ KEYWORD_CASES = {
     "insert_row": (
         "m1.add_row(row = 0)",
         "m1.rows() == 3 and na(m1.get(0, 0)) and m1.get(1, 0) == 10 and m1.get(2, 0) == 20"),
-    "insert_row_legacy_keyword": (
-        "m1.add_row(row_index = 0)",
-        "m1.rows() == 3 and na(m1.get(0, 0)) and m1.get(1, 0) == 10 and m1.get(2, 0) == 20"),
     "insert_col": (
         "matrix.add_col(m1, column = 0)",
-        "m1.columns() == 3 and na(m1.get(0, 0)) and m1.get(0, 1) == 10"),
-    "insert_col_legacy_keyword": (
-        "matrix.add_col(m1, col_index = 0)",
         "m1.columns() == 3 and na(m1.get(0, 0)) and m1.get(0, 1) == 10"),
     "append_row_array_keyword": (
         "m1.add_row(array_id = array.from(3.0, 4.0))",
@@ -273,7 +267,6 @@ TWINS = [
     ("r = m1.diff(id2 = m2)", "r = m1.diff(m2)"),
     ("r = matrix.mult(id1 = m1, id2 = m2)", "r = matrix.mult(m1, m2)"),
     ("m1.add_row(row = 1, array_id = array.from(3.0, 4.0))", "m1.add_row(1, array.from(3.0, 4.0))"),
-    ("m1.add_row(row_index = 1, array_id = array.from(3.0, 4.0))", "m1.add_row(1, array.from(3.0, 4.0))"),
     ("matrix.add_col(m1, column = 1, array_id = array.from(3.0, 4.0))",
      "matrix.add_col(m1, 1, array.from(3.0, 4.0))"),
     ("m1.add_row(array_id = array.from(3.0, 4.0))", "m1.add_row(array.from(3.0, 4.0))"),
@@ -334,6 +327,8 @@ def test_array_template_missing_argument_is_a_located_refusal(call, method):
 @pytest.mark.parametrize("call", [
     "matrix.sort(m1, columm = 1)", "m1.sort(order = order.descending, bogus = 1)",
     "matrix.submatrix(m1, row = 1)", "m1.add_row(index = 0)",
+    # The Pine reference names these parameters row and column.
+    "m1.add_row(row_index = 0)", "matrix.add_col(m1, col_index = 0)",
     "matrix.add_col(m1, row = 0)", "matrix.rows(m1, ignored = 1)",
     "matrix.sort(m1, 1, column = 0)", "matrix.fill(m1, 1.0, rows = 1)",
     "matrix.add_row(m1, row = 0, row_index = 1)", "m1.add_row(0, row = 1)",
@@ -489,11 +484,7 @@ def _concat_bars(source, code):
         void on_source_bar(const Bar& bar) override {
             try { GeneratedStrategy::on_source_bar(bar); }
             catch (const std::exception& error) {
-#ifdef PINEFORGE_HAS_RUN_FAILURE_CODES_V1
                 expected_stop = std::string(run_failure_code_name(classify_run_failure(error).code)) == "EXPECTED_CODE";
-#else
-                expected_stop = true;
-#endif
                 std::cout << error.what();
                 throw;
             }

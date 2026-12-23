@@ -4,8 +4,8 @@ The codegen initially holds declarations of the script's top level -- direct
 ones and ones inside top-level ``if`` / loop / ``switch`` blocks -- in one
 class member per name. Pine scopes a block's declaration to its block, so two
 blocks may declare one name with types one member cannot hold: a counter
-``k = 0`` in one block and a string in another. Even equal types need
-distinct members when an inner block can overwrite a live outer binding.
+``k = 0`` in one block and a string in another. A declaration below another
+one of its name has a name of its own already (``separate_namesakes``).
 A block's ``var`` / ``varip`` also needs separate storage from a plain
 declaration in a sibling block,
 which would overwrite its persistent value. The codegen selects declarations
@@ -66,19 +66,6 @@ def _declarations(node, block: tuple[int, ...] | None):
         owner = (*block, id(body)) if block else (id(body),)
         for stmt in body:
             yield from _declarations(stmt, owner)
-
-
-def overlapping_member_keys(body: list, writers: set[int]) -> set[tuple]:
-    """Separate a nested store while another binding of its member is live.
-
-    A declaration becomes live after its initializer. Each arm owns its
-    declarations, including when the selection itself occurs in a value.
-    Lexical C++ locals and loop binders do not touch the member or end
-    the enclosing member's lifetime.
-    """
-    walk = _MemberLifetimes(writers)
-    walk.block(body, {})
-    return walk.needing
 
 
 def persistent_plain_block_keys(body: list) -> frozenset:
@@ -204,26 +191,6 @@ class _BlockWalk:
                 self.expr(list(value.values()), names)
             elif isinstance(value, (ASTNode, list, tuple)):
                 self.expr(value, names)
-
-
-class _MemberLifetimes(_BlockWalk):
-    def __init__(self, writers: set[int]) -> None:
-        self.writers = writers
-        self.needing: set[tuple] = set()
-
-    def declare(self, stmt, live):
-        if id(stmt) not in self.writers:
-            return
-        if stmt.name in live and (key := decl_key(stmt)) is not None:
-            self.needing.add(key)
-        live[stmt.name] = stmt
-
-    def hide(self, name, live):
-        # A lexical binder hides the name but cannot free the member.
-        pass
-
-    def read(self, node, live):
-        pass
 
 
 class _Renamer(_BlockWalk):

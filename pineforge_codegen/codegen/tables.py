@@ -16,7 +16,6 @@ consumers should never reach for them directly.
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Callable
 from functools import partial
@@ -27,8 +26,8 @@ from ..signatures import ARRAY_OPTIONAL_PARAMS, CHECKED_ARRAY_METHOD_KWARGS, Int
 from ..symbols import PineType
 from ..color_constants import COLOR_CONSTANT_VALUES
 from .helpers import (
-    _int_cast_body, checked_int_length, evaluate_args_once, na_preserving_int_cast,
-    pine_index_int_cast, pine_truth_cast,
+    PINE_FLOAT_COMPARISON_BAND, _int_cast_body, checked_int_length, evaluate_args_once,
+    na_preserving_int_cast, pine_index_int_cast, pine_truth_cast,
 )
 from .helpers_syminfo import ChartSymbol
 from .run_stops import list_room
@@ -59,12 +58,8 @@ def _pine_bool_arg(value: str) -> str:
 # Bar field / built-in mappings
 # ---------------------------------------------------------------------------
 
-# Pine string values, independent of the risk host's signed integer encoding.
-STRATEGY_DIRECTION_VALUES = {
-    "long": "long",
-    "short": "short",
-    "all": "all",
-}
+# The risk host's number for each of Pine's directions. A missing text limits nothing.
+STRATEGY_DIRECTION_NUMBERS = {"": 0, "all": 0, "long": 1, "short": -1}
 
 BAR_FIELDS = {
     "close": "current_bar_.close", "open": "current_bar_.open", "high": "current_bar_.high",
@@ -90,119 +85,44 @@ TIME_FIELD_EXPRS = {
 # These suffixes contain only emitter-owned code. Keep the argument
 # initializers outside them so requested-context rewrites still reach the
 # user's expressions without capturing the lambdas' local bindings.
-# True stops the run at the call's first evaluation when timezone_accepted refuses a zone.
-# False emits the earlier behavior: silently interpret that zone as UTC.
-TIMESTAMP_REJECTED_ZONE_STOPS_RUN = True
-
-
-def build_timestamp_calendar_body(stops_run: bool) -> str:
-    """Select the rejected-zone branch without changing the calendar suffix."""
-    body = (
-        "static thread_local std::string _last_tz; "
-        "static thread_local int _last_yr = -1, _last_mo = -1, _last_dy = -1, _last_hr = -1, _last_min = -1, _last_sc = -1; "
-        "static thread_local int64_t _last_res = -1; "
-        "if (_last_res != -1 && _last_tz == _tz && _last_yr == _yr && _last_mo == _mo && _last_dy == _dy && _last_hr == _hr && _last_min == _min && _last_sc == _sc) { "
-        "return _last_res; "
-        "} "
-        "struct tm t = {}; "
-        "t.tm_year = _yr - 1900; t.tm_mon = _mo - 1; "
-        "t.tm_mday = _dy; t.tm_hour = _hr; t.tm_min = _min; t.tm_sec = _sc; "
-        "t.tm_isdst = -1; "
-        "int64_t _res; "
-        "if (_tz.empty() || _tz == \"UTC\" || _tz == \"Etc/UTC\" || "
-        "!pineforge::native_calendar::timezone_accepted(_tz)) { "
-        "_res = (int64_t)timegm(&t) * 1000; "
-        "} else { "
-        "static std::mutex _pf_ts_mu; "
-        "std::lock_guard<std::mutex> _pf_ts_mu_lock(_pf_ts_mu); "
-        "const char* _old = std::getenv(\"TZ\"); "
-        "std::string _old_tz = _old ? _old : \"\"; bool _had_old = (_old != nullptr); "
-        "::setenv(\"TZ\", _tz.c_str(), 1); ::tzset(); "
-        "_res = (int64_t)mktime(&t) * 1000; "
-        "if (_had_old) { ::setenv(\"TZ\", _old_tz.c_str(), 1); } "
-        "else { ::unsetenv(\"TZ\"); } ::tzset(); "
-        "} "
-        "_last_tz = _tz; _last_yr = _yr; _last_mo = _mo; _last_dy = _dy; _last_hr = _hr; _last_min = _min; _last_sc = _sc; "
-        "_last_res = _res; "
-        "return _res; "
-        "}()"
-    )
-    if not stops_run:
-        return body
-    before = json.dumps('Incorrect `timezone` value for the timestamp() function: "')
-    after = json.dumps(
-        '". The value must be a string in either UTC/GMT notation '
-        '(e.g. "UTC-5", "GMT+0530") or an IANA time zone database name '
-        '(e.g. "America/New_York").'
-    )
-    return body.replace(
-        'if (_tz.empty() || _tz == "UTC" || _tz == "Etc/UTC" || '
-        '!pineforge::native_calendar::timezone_accepted(_tz)) { '
-        '_res = (int64_t)timegm(&t) * 1000; } else { ',
-        'if (_tz.empty() || _tz == "UTC" || _tz == "Etc/UTC") { '
-        '_res = (int64_t)timegm(&t) * 1000; '
-        '} else if (!pineforge::native_calendar::timezone_accepted(_tz)) { '
-        '_PF_TIMEZONE_STOP("timestamp", _tz.c_str(), '
-        f'(std::string({before}) + _tz + {after}).c_str()); '
-        '} else { ',
-        1,
-    )
-
-
-TIMESTAMP_CALENDAR_BODY = build_timestamp_calendar_body(TIMESTAMP_REJECTED_ZONE_STOPS_RUN)
-
-_TZ_TIME_FIELD_BODY = (
-    "struct tm tm_buf; "
-    "if (_tz.empty() || _tz == \"UTC\" || _tz == \"Etc/UTC\" || "
-    "!pineforge::native_calendar::timezone_accepted(_tz)) { "
-    "gmtime_r(&_secs, &tm_buf); "
+# A zone that timezone_accepted refuses stops the run at the call's first evaluation.
+TIMESTAMP_CALENDAR_BODY = (
+    "static thread_local std::string _last_tz; "
+    "static thread_local int _last_yr = -1, _last_mo = -1, _last_dy = -1, _last_hr = -1, _last_min = -1, _last_sc = -1; "
+    "static thread_local int64_t _last_res = -1; "
+    "if (_last_res != -1 && _last_tz == _tz && _last_yr == _yr && _last_mo == _mo && _last_dy == _dy && _last_hr == _hr && _last_min == _min && _last_sc == _sc) { "
+    "return _last_res; "
+    "} "
+    "struct tm t = {}; "
+    "t.tm_year = _yr - 1900; t.tm_mon = _mo - 1; "
+    "t.tm_mday = _dy; t.tm_hour = _hr; t.tm_min = _min; t.tm_sec = _sc; "
+    "t.tm_isdst = -1; "
+    "int64_t _res; "
+    "if (_tz.empty() || _tz == \"UTC\" || _tz == \"Etc/UTC\") { "
+    "_res = (int64_t)timegm(&t) * 1000; "
+    "} else if (!pineforge::native_calendar::timezone_accepted(_tz)) { "
+    "_PF_TIMEZONE_STOP(\"timestamp\", _tz.c_str(), "
+    r'(std::string("Incorrect `timezone` value for the timestamp() function: \"") + _tz + '
+    r'"\". The value must be a string in either UTC/GMT notation '
+    r'(e.g. \"UTC-5\", \"GMT+0530\") or an IANA time zone database name '
+    r'(e.g. \"America/New_York\").").c_str()); '
     "} else { "
-    "static std::mutex _pf_tz_mu; "
-    "std::lock_guard<std::mutex> _pf_tz_lock(_pf_tz_mu); "
+    "static std::mutex _pf_ts_mu; "
+    "std::lock_guard<std::mutex> _pf_ts_mu_lock(_pf_ts_mu); "
     "const char* _old = std::getenv(\"TZ\"); "
     "std::string _old_tz = _old ? _old : \"\"; bool _had_old = (_old != nullptr); "
     "::setenv(\"TZ\", _tz.c_str(), 1); ::tzset(); "
-    "localtime_r(&_secs, &tm_buf); "
+    "_res = (int64_t)mktime(&t) * 1000; "
     "if (_had_old) { ::setenv(\"TZ\", _old_tz.c_str(), 1); } "
     "else { ::unsetenv(\"TZ\"); } ::tzset(); "
     "} "
+    "_last_tz = _tz; _last_yr = _yr; _last_mo = _mo; _last_dy = _dy; _last_hr = _hr; _last_min = _min; _last_sc = _sc; "
+    "_last_res = _res; "
+    "return _res; "
+    "}()"
 )
 
-# Retain recognition of the time-field template for direct callers; it is
-# not emitted today because time fields use the engine's pine_<field>().
-TIMEZONE_LAMBDA_BODIES = (
-    TIMESTAMP_CALENDAR_BODY,
-    *(
-        _TZ_TIME_FIELD_BODY + f"return {field_expr}; }}()"
-        for field_expr in TIME_FIELD_EXPRS.values()
-    ),
-)
-
-
-def tz_time_field_lambda(field_expr: str, ts_arg: str, tz_arg: str) -> str:
-    """Inline C++ lambda decomposing a Unix-ms timestamp in a timezone.
-
-    UTC / "" / "Etc/UTC" stays on the cheap ``gmtime_r`` fast path (matching
-    the engine's ``_decompose_bar_time``), as do rejected zones. Accepted
-    non-UTC zones take a mutex-guarded setenv+``localtime_r`` block, mirroring
-    ``pine_tz::ScopedTimezone`` (src/timezone.cpp) which is not exposed via
-    any public ``<pineforge/...>`` header today.
-    """
-    return (
-        "[&]() -> int { "
-        f"std::string _tz = pineforge::normalize_timezone_for_posix(({tz_arg})); "
-        f"time_t _secs = (time_t)(({ts_arg}) / 1000); "
-        + _TZ_TIME_FIELD_BODY + f"return {field_expr}; }}()"
-    )
-
-
-# ``alert.freq_*``: TradingView's ``const string`` values. A TradingView tape
-# spells them as order comments: "all", "once_per_bar", "once_per_bar_close".
-ALERT_FREQ_VALUES = {
-    "freq_all": "all",
-    "freq_once_per_bar": "once_per_bar",
-    "freq_once_per_bar_close": "once_per_bar_close",
-}
+TIMEZONE_LAMBDA_BODIES = (TIMESTAMP_CALENDAR_BODY,)
 
 
 # time_tradingday's call of its class-scope helper (TIME_TRADINGDAY_HELPER_CPP).
@@ -213,19 +133,20 @@ CURRENT_BAR_BUILTINS = {
     "time": "current_bar_.timestamp",
     "timenow": "current_bar_.timestamp",
     # time_tradingday: the trading day that holds the current bar, through the
-    # class-scope helper TIME_TRADINGDAY_HELPER_CPP (below). On an engine with
-    # PINEFORGE_HAS_TIME_TRADINGDAY_CALENDAR_V1 it returns the host's
-    # pine_time_tradingday_calendar(t): with the run's symbol calendar, 00:00
-    # UTC of the calendar session day's date, so a night session that opens
-    # the evening before exchange holidays names the next open day; without a
-    # calendar, the free function's value. Without the macro it returns
-    # pine_time_tradingday(t, session, timezone), which reads the session
-    # string only.
+    # class-scope helper TIME_TRADINGDAY_HELPER_CPP (below). It returns the
+    # host's pine_time_tradingday_calendar(t): with the run's symbol calendar,
+    # 00:00 UTC of the calendar session day's date, so a night session that
+    # opens the evening before exchange holidays names the next open day;
+    # without a calendar, the value of pine_time_tradingday, which reads the
+    # session string only.
     "time_tradingday": TIME_TRADINGDAY_CPP,
     "hl2": "((current_bar_.high + current_bar_.low) / 2.0)",
     "hlc3": "((current_bar_.high + current_bar_.low + current_bar_.close) / 3.0)",
     "hlcc4": "((current_bar_.high + current_bar_.low + current_bar_.close + current_bar_.close) / 4.0)",
     "ohlc4": "((current_bar_.open + current_bar_.high + current_bar_.low + current_bar_.close) / 4.0)",
+    # Pine gives the quote on single ticks alone. A bar has none.
+    "ask": "na<double>()",
+    "bid": "na<double>()",
     # Time/date extraction from the bar timestamp. Pine v6 specifies the
     # EXCHANGE timezone (syminfo.timezone) for the bare variable forms, so
     # they route through the same timezone-aware lambda as the function
@@ -252,36 +173,35 @@ BAR_BUILTINS = {
     "last_bar_time": "last_bar_time_",
 }
 
-# time_tradingday's lowering before its helper, ``{t}`` the bar's open: the
-# helper's fallback branch, and a request.security payload on another
-# symbol's bars, which the chart symbol's calendar does not describe.
-TIME_TRADINGDAY_FREE = "pine_time_tradingday({t}, syminfo_.session, syminfo_.timezone)"
 # The class member BAR_BUILTINS["time_tradingday"] calls; the emitter adds it
 # only when a call of it survives (codegen/base.py), so a script that does not
 # read time_tradingday keeps its text.
 TIME_TRADINGDAY_HELPER_CPP = "\n".join((
     "    std::int64_t _pf_time_tradingday_(std::int64_t t) const {",
-    "#ifdef PINEFORGE_HAS_TIME_TRADINGDAY_CALENDAR_V1",
     "        return pine_time_tradingday_calendar(t);",
-    "#else",
-    "        return " + TIME_TRADINGDAY_FREE.format(t="t") + ";",
-    "#endif",
     "    }",
 ))
 
 # The class member SYMINFO_MEMBER_MAP["session"] calls, added like the one
 # above. Pine's syminfo.session is the kind of session, "regular" or
-# "extended"; the engine keeps it apart from the trading hours. An engine
-# without the macro has the hours only, and the read stays as it was there.
+# "extended"; the engine keeps it apart from the trading hours.
 # For a requested symbol the run does not describe the kind is empty text,
 # as syminfo.type and syminfo.currency are.
 SYMINFO_SESSION_HELPER_CPP = "\n".join((
     "    const std::string& _pf_syminfo_session_() const {",
-    "#ifdef PINEFORGE_HAS_SESSION_KIND_V1",
     "        return syminfo_.session_kind;",
-    "#else",
-    "        return syminfo_.session;",
-    "#endif",
+    "    }",
+))
+
+# The class member that timeframe.change asks which bar to compare this one
+# with, added like the two above. ``seen`` belongs to one place of the script:
+# the last other bar it saw, and the bar it sees now. A second question on the
+# same bar (a loop, a recalculation) gets the same answer. The first call has
+# seen no other bar and compares its own bar with itself: no change.
+PERIOD_FROM_HELPER_CPP = "\n".join((
+    "    static int64_t _pf_period_from(std::pair<int64_t, int64_t>& seen, int64_t now) {",
+    "        if (seen.second != now) seen = {seen.second, now};",
+    "        return is_na(seen.first) ? now : seen.first;",
     "    }",
 ))
 
@@ -337,6 +257,8 @@ BAR_SERIES_PUSH = {
     "hlc3": "((current_bar_.high + current_bar_.low + current_bar_.close) / 3.0)",
     "ohlc4": "((current_bar_.open + current_bar_.high + current_bar_.low + current_bar_.close) / 4.0)",
     "hlcc4": "((current_bar_.high + current_bar_.low + current_bar_.close + current_bar_.close) / 4.0)",
+    "ask": CURRENT_BAR_BUILTINS["ask"],
+    "bid": CURRENT_BAR_BUILTINS["bid"],
 }
 
 # Bar identifiers that refer to the *security* (HTF) bar inside
@@ -348,12 +270,17 @@ SECURITY_BAR_FIELD_EXPRS = {
     "close": "bar.close",
     "volume": "bar.volume",
     "time": "bar.timestamp",
+    # The host knows where the bar that is read ends, whatever its symbol. Its
+    # full name, since a member called ``time_close`` would hide the plain one.
+    "time_close": "pineforge::source::PineStrategyHost::time_close()",
     # The derived series, as the engine computes its source series of a bar;
     # their history is the requested bar's, like ``close[1]``'s.
     "hl2": "((bar.high + bar.low) / 2.0)",
     "hlc3": "((bar.high + bar.low + bar.close) / 3.0)",
     "ohlc4": "((bar.open + bar.high + bar.low + bar.close) / 4.0)",
     "hlcc4": "((bar.high + bar.low + bar.close + bar.close) / 4.0)",
+    "ask": CURRENT_BAR_BUILTINS["ask"],
+    "bid": CURRENT_BAR_BUILTINS["bid"],
 }
 SECURITY_BAR_FIELD_TYPES = {
     "open": "double",
@@ -364,10 +291,7 @@ SECURITY_BAR_FIELD_TYPES = {
     "time": "int64_t",
     "time_close": "int64_t",
 }
-# ``time_close`` is the requested bar's close time, which depends on the
-# requested timeframe: the evaluator renders it (security.py
-# ``_security_bar_field_expr``) instead of a fixed ``bar.*`` read.
-SECURITY_BAR_FIELDS = frozenset(SECURITY_BAR_FIELD_EXPRS) | {"time_close"}
+SECURITY_BAR_FIELDS = frozenset(SECURITY_BAR_FIELD_EXPRS)
 
 # Backwards-compatible name for consumers that only need the OHLCV subset.
 SECURITY_OHLC_BAR_FIELDS = frozenset({"open", "high", "low", "close", "volume"})
@@ -381,7 +305,6 @@ SECURITY_OHLC_BAR_FIELDS = frozenset({"open", "high", "low", "close", "volume"})
 # call sites that would otherwise embed it in an f-string. Greppable as
 # ``RUNTIME_REGISTER_SECURITY_EVAL_FN``.
 RUNTIME_REGISTER_SECURITY_EVAL_FN = "register_security_eval"
-RUNTIME_REGISTER_SECURITY_CHART_EVAL_FN = "register_security_chart_eval"
 # ``request.security_lower_tf`` registers via a thin wrapper that pins
 # lookahead/gaps off and tags the eval state with
 # ``lower_tf_array_requested = true`` so the runtime can reject
@@ -396,7 +319,7 @@ RUNTIME_REGISTER_SECURITY_LOWER_TF_EVAL_FN = "register_security_lower_tf_eval"
 # ``strategy.cash``). Pine v5 kept 1000000 / ``strategy.fixed`` / 1, which are
 # still the source host's own ``PineStrategyConfig`` defaults, so the
 # constructor declares these three whenever a script omits them (the analyzer
-# admits Pine v6 only). Every other ``strategy()`` parameter the lane probed --
+# admits Pine v6 only). Every other recorded ``strategy()`` parameter --
 # currency, commission, slippage, margin, pyramiding, process_orders_on_close,
 # close_entries_rule, use_bar_magnifier -- kept its default, which stays the
 # host's. Pinned by TradingView tapes (``tests/fixtures/strategy_defaults``).
@@ -412,10 +335,6 @@ PINE_V6_STRATEGY_DEFAULTS = {
 # ---------------------------------------------------------------------------
 
 TA_RETURNS_BOOL = {"crossover", "crossunder", "cross", "rising", "falling"}
-
-TA_IMPLICIT_COMPUTE = {
-    "atr": "current_bar_.high, current_bar_.low, current_bar_.close",
-}
 
 # Compute-arg indices: which positional args are forwarded to ``.compute()``.
 TA_COMPUTE_ARGS = {
@@ -476,19 +395,10 @@ TA_COMPUTE_ARGS = {
     "max": [0], "min": [0], "rci": [0],
 }
 
-# issue #178: ta.atr / ta.tr read their true range against the previous
-# CHART bar's close (close[1]) even when the call site executes sparsely —
-# the RMA advances on the executions only (TradingView pin 2026-09-06,
-# sparse ATR probe on BINANCE:BTCUSDT 60: 398/398 executions equal
-# the chart-close model, 0/398 the previous-execution model). The chart
-# context therefore passes ``BacktestEngine::prev_chart_close()`` as the
-# 4th compute() argument (the engine's always-on tracker); the per-object
-# prev_close (3-arg form) remains for request.security contexts, whose
-# ``bar.`` rewrite has no chart-close tracker.
-TA_CHART_PREV_CLOSE = {"atr", "tr"}
-TA_CHART_PREV_CLOSE_ARG = "prev_chart_close()"
-
-# TA functions whose ``.compute()`` always receives bar OHLC implicitly.
+# TA functions whose ``.compute()`` always receives bar OHLC implicitly. A true
+# range (atr, tr, supertrend, dmi, kc, kcw) reads the close one bar back, never
+# that of the call's last run: its class takes that close from the context the
+# call stands in, the chart's or a request's.
 TA_IMPLICIT_COMPUTE_FULL = {
     "atr": "current_bar_.high, current_bar_.low, current_bar_.close",
     "tr":  "current_bar_.high, current_bar_.low, current_bar_.close",
@@ -520,8 +430,8 @@ TA_IMPLICIT_APPEND = {
     # daily bar (17:00 ET on OANDA forex, 09:30 ET RTH on NASDAQ equities,
     # 00:00 UTC on a 24x7 UTC symbol). The engine's tz/session overload
     # reduces to the UTC-day integer math for the default UTC/24x7 syminfo.
-    # The tail is wrapped in PF_VWAP_SESSION_ANCHOR_ARGS (prelude, emit_top.py)
-    # so it compiles out against engines without the overload.
+    # The tail is wrapped in PF_VWAP_SESSION_ANCHOR_ARGS (prelude,
+    # emit_top.py).
     "vwap": "current_bar_.volume, current_bar_.timestamp PF_VWAP_SESSION_ANCHOR_ARGS(syminfo_.timezone, syminfo_.session)",
     # 3-arg bands form uses the same implicit append as the scalar form.
     "vwap_bands": "current_bar_.volume, current_bar_.timestamp PF_VWAP_SESSION_ANCHOR_ARGS(syminfo_.timezone, syminfo_.session)",
@@ -552,7 +462,7 @@ TA_TUPLE_FIELDS = {
 INT64_BUILTINS = {
     "time", "time_close", "timenow", "timestamp", "time_tradingday", "input.time",
     "strategy.closedtrades.entry_time", "strategy.closedtrades.exit_time",
-    "strategy.opentrades.entry_time",
+    "strategy.opentrades.entry_time", "syminfo.expiration_date",
 }
 
 # The int64_t builtins spelled as a bare identifier (no call args) in Pine.
@@ -578,22 +488,22 @@ PINE_TYPE_TO_CPP = {
 # ---------------------------------------------------------------------------
 # Drawing-objects-as-data (spec §4.1)
 # ---------------------------------------------------------------------------
-# Pine drawing type name -> C++ value type.
-# Polyline values have an opaque generated handle; their geometry remains a
-# visual no-op. Only the engine-backed kinds below have drawing arenas.
+# Pine drawing type name -> C++ value type. The handle of a polyline is
+# generated (codegen/drawing.py); nothing is kept of its points and its looks.
 DRAWING_TYPE_TO_CPP = {
     "line": "Line", "box": "Box", "label": "Label",
     "linefill": "Linefill", "chart.point": "ChartPoint",
     "polyline": "_PFPolyline",
 }
+# The fields of a chart.point and the C++ types they are stored in.
+CHART_POINT_FIELDS = {"time": "int64_t", "index": "int64_t", "price": "double"}
 # Function-call namespaces routed to the per-type arena dispatch.
 DRAWING_NS = {"line", "box", "label", "linefill"}
-# Drawing namespaces whose style constants are read as values.
-DRAWING_STYLE_NS = {"line", "box", "label"}
 # Per-type arena member name on the generated strategy.
 DRAWING_ARENA = {
     "line": "_pf_lines_", "box": "_pf_boxes_",
     "label": "_pf_labels_", "linefill": "_pf_linefills_",
+    "polyline": "_pf_polylines_",
 }
 
 # Pine typed array constructors for drawing handles — ``array.new_line(...)``
@@ -624,13 +534,10 @@ SKIP_FUNC_NAMES = {
     "fill", "hline", "barcolor", "bgcolor", "alert", "alertcondition",
 }
 # line / box / label / linefill REMOVED — they now route to real drawing
-# codegen (gated on _uses_drawing). table / polyline / chart / display / size
-# / position stay visual-only. Polyline creation/deletion is intercepted before
-# the generic skip to retain its typed handle and argument evaluations.
-SKIP_NAMESPACES = {
-    "table", "polyline", "chart",
-    "display", "size", "position",
-}
+# codegen (gated on _uses_drawing). table / chart stay visual-only. The
+# creation and deletion of a polyline are intercepted before the generic skip:
+# its handle, its count and its argument evaluations are real, its looks not.
+SKIP_NAMESPACES = {"table", "polyline", "chart"}
 SKIP_VAR_TYPES = {"table"}
 # The parameters of the ``table.*`` functions (Pine v6), in one order that
 # holds for each of them: ``table.new`` takes ``bgcolor`` after ``rows``,
@@ -643,6 +550,10 @@ TABLE_PARAMS = (
     "frame_color", "frame_width", "border_color", "border_width",
     "force_overlay",
 )
+
+# The currency of the chart's own symbol. In a request ``syminfo_`` is the
+# requested symbol's.
+CHART_CURRENCY_CPP = "pineforge::source::PineStrategyHost::chart_currency()"
 
 # ``syminfo.*`` -> runtime member access on the ``syminfo_`` struct.
 SYMINFO_MEMBER_MAP = {
@@ -668,20 +579,22 @@ SYMINFO_MEMBER_MAP = {
     "description": "syminfo_.description",
     # The run supplies the symbol's country. Empty text means no country.
     "country": "(syminfo_.country.empty() ? na<std::string>() : syminfo_.country)",
-    # Not in the SymInfo struct: prefix comes from the ticker id, root is na.
+    # Not in the SymInfo struct: it comes from the ticker id.
     "prefix": "_pf_derive_prefix(syminfo_.tickerid)",
-    "root": 'na<std::string>()',
+    # Texts of the run's record of the symbol, each by its Pine name; a text
+    # the run does not declare is na.
+    **{
+        name: f'get_syminfo_text("{name}")'
+        for name in ("root", "current_contract", "isin", "sector", "industry")
+    },
     # Read each value from runtime_overrides.syminfo_metadata; a value the
     # run does not declare is na.
     "pricescale": 'get_syminfo_metadata("pricescale")',
     "minmove": 'get_syminfo_metadata("minmove")',
     "mincontract": 'get_syminfo_metadata("mincontract")',
-    # --- External-data fields: na-accept so scripts compile ---
-    "current_contract": 'na<std::string>()',
-    "expiration_date": 'na<int64_t>()',
-    "isin": 'na<std::string>()',
-    "sector": 'na<std::string>()',
-    "industry": 'na<std::string>()',
+    # A whole number in Pine, and a time in milliseconds needs 64 bits.
+    "expiration_date": na_preserving_int_cast(
+        'get_syminfo_metadata("expiration_date")', "int64_t"),
     # --- Financial/fundamental data: have no OHLCV source; route to the
     # runtime metadata map (strategy_set_syminfo_metadata), which returns
     # na<double>() until a feed injects a value (#19). ---
@@ -710,46 +623,6 @@ _COLOR_CONSTANTS = {
     name: (f"pine_color::{name}", value) for name, value in COLOR_CONSTANT_VALUES.items()
 }
 COLOR_CONST_MAP = {name: cpp for name, (cpp, _) in _COLOR_CONSTANTS.items()}
-
-# dayofweek.* constants — Pine uses 1=Sunday .. 7=Saturday.
-DAYOFWEEK_MAP = {
-    "sunday": "1", "monday": "2", "tuesday": "3", "wednesday": "4",
-    "thursday": "5", "friday": "6", "saturday": "7",
-}
-
-# backadjustment.* and settlement_as_close.* share the same on/off/inherit
-# encoding. Emitted as integer constants (the engine ignores them; codegen
-# drops them from request.security kwargs).
-ON_OFF_INHERIT_MAP = {"on": "1", "off": "0", "inherit": "2"}
-
-# Each display destination occupies one bit. Adding distinct destinations
-# forms their union, so subtracting a member of the set clears only its bit.
-DISPLAY_MAP = {
-    "none": "0", "data_window": "1", "pane": "2",
-    "status_line": "4", "price_scale": "8", "pine_screener": "16",
-}
-DISPLAY_MAP["all"] = str(sum(map(int, DISPLAY_MAP.values())))
-
-# Values held or compared in expressions. Request arguments bind separately.
-NAMESPACE_CONSTANTS = {
-    "backadjustment": ON_OFF_INHERIT_MAP,
-    "settlement_as_close": ON_OFF_INHERIT_MAP,
-    "barmerge": {"gaps_on": "1", "lookahead_on": "1", "gaps_off": "0", "lookahead_off": "0"},
-    "dayofweek": DAYOFWEEK_MAP,
-    "display": DISPLAY_MAP,
-}
-
-NAME_ECHO_STRING_MEMBERS = {
-    "currency": frozenset({
-        "AED", "ARS", "AUD", "BDT", "BHD", "BRL", "BTC", "CAD", "CHF", "CLP",
-        "CNY", "COP", "CZK", "DKK", "EGP", "ETH", "EUR", "GBP", "HKD", "HUF",
-        "IDR", "ILS", "INR", "ISK", "JPY", "KES", "KRW", "KWD", "LKR", "MAD",
-        "MXN", "MYR", "NGN", "NOK", "NONE", "NZD", "PEN", "PHP", "PKR", "PLN",
-        "QAR", "RON", "RSD", "RUB", "SAR", "SEK", "SGD", "THB", "TND", "TRY",
-        "TWD", "USD", "USDT", "VES", "VND", "ZAR",
-    }),
-    "format": frozenset({"inherit", "price", "volume", "percent", "mintick"}),
-}
 
 
 # ---------------------------------------------------------------------------
@@ -811,7 +684,7 @@ def is_place(kind: str | None, method: str, parameter: str) -> bool:
 def _integer_get_index(value: str, stop: str | None = None) -> str:
     """At the read, report infinity before capping finite integer overflow."""
     return (
-        "([](double _pf_v) { "
+        "([](auto _pf_v) { "
         f"if (std::isinf(_pf_v)) {stop or _infinite_index_stop('get', 'index')}"
         f"{_int_cast_body('_pf_v', 'int64_t')}}})({value})"
     )
@@ -823,7 +696,8 @@ def index_with_infinity(value: str) -> str:
     A long double holds every other index exactly, up to the greatest one.
     """
     return (
-        "([](double _pf_v) -> long double { if (!std::isfinite(_pf_v)) return _pf_v; "
+        "([](auto _pf_v) -> long double { if (std::isinf(_pf_v)) return _pf_v; "
+        "if (is_na(_pf_v)) return na<double>(); "
         f"{_int_cast_body('_pf_v', 'int64_t')}}})({value})"
     )
 
@@ -1170,14 +1044,36 @@ def _checked_array_percentrank(a: str, args: list[str]) -> str:
         "double v=_pf_ranked; "
         "int le=0; for(auto x:__pf_array) "
         "if(!is_na(x) && x<=v) le++; "
-        "return (double)(le-1)/(__pf_array.size()-1)*100.0; "
+        "return 100.0*(le-1)/(__pf_array.size()-1); "
         f"}}(({args[0]})); }}(({a}))"
     )
 
 
-def _array_sort_indices(a: str, args: list[str]) -> str:
-    """Return integer indices without changing the source, with numeric NA last
-    in ascending order and first in descending order.
+# Ordering includes infinities. Totals and unranked extremes skip them.
+def _is_na_or_infinite(number: str) -> str:
+    return f"is_na({number})"
+
+
+def _is_na_alone(number: str) -> str:
+    return f"(is_na({number})&&!std::isinf((double){number}))"
+
+
+def _array_na_last(order: str = "less", missing=_is_na_alone) -> str:
+    # Missing numbers follow all present numbers and compare equal to each other.
+    return (
+        "[](const auto& _pf_sort_left,const auto& _pf_sort_right){ "
+        "using _pf_sort_element=std::decay_t<decltype(_pf_sort_left)>; "
+        "if constexpr(std::is_arithmetic_v<_pf_sort_element> && "
+        "!std::is_same_v<_pf_sort_element,bool>){ "
+        f"if({missing('_pf_sort_left')}) return false; "
+        f"if({missing('_pf_sort_right')}) return true; }} "
+        f"return std::{order}<>()(_pf_sort_left,_pf_sort_right); }}"
+    )
+
+
+def _array_sort_indices(a: str, args: list[str], element: str = "int") -> str:
+    """Return integer indices, stored as ``element``, without changing the
+    source, in the order of ``_array_sort``.
 
     Bind the order before taking any size/iterators, even for an empty source.
     The shared receiver wrapper establishes an expression receiver first.
@@ -1187,33 +1083,14 @@ def _array_sort_indices(a: str, args: list[str]) -> str:
     return (
         f"[&](){{ const bool _pf_sort_descending=(({order})==\"descending\"); "
         f"using _pf_sort_element=typename std::decay_t<decltype({a})>::value_type; "
-        f"std::vector<int> _pf_sort_indices({a}.size()); "
+        f"std::vector<{element}> _pf_sort_indices({a}.size()); "
         "std::iota(_pf_sort_indices.begin(),_pf_sort_indices.end(),0); "
         "std::stable_sort(_pf_sort_indices.begin(),_pf_sort_indices.end(),"
         "[&](int _pf_sort_i,int _pf_sort_j){ "
-        f"const _pf_sort_element _pf_sort_left={a}[_pf_sort_i]; "
-        f"const _pf_sort_element _pf_sort_right={a}[_pf_sort_j]; "
-        "if constexpr(std::is_arithmetic_v<_pf_sort_element>){ "
-        "const bool _pf_sort_left_na=is_na(_pf_sort_left); "
-        "const bool _pf_sort_right_na=is_na(_pf_sort_right); "
-        "if(_pf_sort_left_na||_pf_sort_right_na) "
-        "return _pf_sort_descending ? _pf_sort_left_na&&!_pf_sort_right_na "
-        ": !_pf_sort_left_na&&_pf_sort_right_na; } "
-        "return _pf_sort_descending ? _pf_sort_right<_pf_sort_left "
-        ": _pf_sort_left<_pf_sort_right; }); return _pf_sort_indices; }()"
-    )
-
-
-def _array_na_last(order: str = "less") -> str:
-    # Missing numbers follow all present numbers and compare equal to each other.
-    return (
-        "[](const auto& _pf_sort_left,const auto& _pf_sort_right){ "
-        "using _pf_sort_element=std::decay_t<decltype(_pf_sort_left)>; "
-        "if constexpr(std::is_arithmetic_v<_pf_sort_element> && "
-        "!std::is_same_v<_pf_sort_element,bool>){ "
-        "if(is_na(_pf_sort_left)) return false; "
-        "if(is_na(_pf_sort_right)) return true; } "
-        f"return std::{order}<>()(_pf_sort_left,_pf_sort_right); }}"
+        f"return {_array_na_last()}(_pf_sort_element({a}[_pf_sort_i]),"
+        f"_pf_sort_element({a}[_pf_sort_j])); }}); "
+        "if(_pf_sort_descending) std::reverse(_pf_sort_indices.begin(),_pf_sort_indices.end()); "
+        "return _pf_sort_indices; }()"
     )
 
 
@@ -1230,25 +1107,33 @@ def _array_sort(a: str, args: list[str], journal: str | None = None) -> str:
 
 
 def _array_extreme(a: str, args: list[str], order: str) -> str:
-    compare = _array_na_last(order)
     if not args:
-        # The first value in the requested order is the unranked extreme.
-        select = (
-            f"if({a}.empty()) return na<double>(); "
+        compare = _array_na_last(order, _is_na_or_infinite)
+        return (
+            f"[&](){{ if({a}.empty()) return na<double>(); "
             f"auto _pf_read=std::min_element({a}.begin(),{a}.end(),{compare}); "
+            "if(is_na(*_pf_read)) return na<double>(); "
+            "return (double)*_pf_read; }()"
         )
-    else:
-        # Read rank before taking iterators: its expression can change the array.
-        select = (
-            f"auto _pf_idx_v=({args[0]}); "
-            f"std::vector _pf_out({a}.begin(),{a}.end()); "
-            "if(!(_pf_idx_v>=0 && _pf_idx_v<(long double)_pf_out.size())) return na<double>(); "
-            "auto _pf_read=_pf_out.begin()+(size_t)_pf_idx_v; "
-            f"std::nth_element(_pf_out.begin(),_pf_read,_pf_out.end(),{compare}); "
-        )
+    # Read nth first: its expression can change the array. Missing entries
+    # count towards the bounds, but only present ones can supply a result.
+    # The stop names an infinite rank like an infinite index.
+    method = "min" if order == "less" else "max"
     return (
-        f"[&](){{ {select}"
-        "if(is_na(*_pf_read)) return na<double>(); "
+        f"[&](){{ auto _pf_idx_v=({args[0]}); "
+        f"std::vector _pf_out({a}.begin(),{a}.end()); "
+        "auto _pf_last=std::remove_if(_pf_out.begin(),_pf_out.end(),"
+        f"[](auto _pf_value){{ return {_is_na_alone('_pf_value')}; }}); "
+        "if(_pf_last==_pf_out.begin()) return na<double>(); "
+        f"if({_is_na_alone('_pf_idx_v')}) _pf_idx_v=0; "
+        "if(_pf_idx_v<0 || _pf_idx_v>=(long double)_pf_out.size()) "
+        '_PF_ARRAY_STOP("index_out_of_bounds", nullptr, '
+        f"std::string(\"In 'array.{method}()' function. Index \")+"
+        "std::to_string((int64_t)std::clamp<double>(_pf_idx_v,-2147483648.0,2147483647.0))+"
+        '" is out of bounds, array size is "+std::to_string(_pf_out.size())+"."); '
+        "auto _pf_read=_pf_out.begin()+std::min((size_t)_pf_idx_v,"
+        "(size_t)(_pf_last-_pf_out.begin()-1)); "
+        f"std::nth_element(_pf_out.begin(),_pf_read,_pf_last,std::{order}<>()); "
         "return (double)*_pf_read; }()"
     )
 
@@ -1265,68 +1150,84 @@ def _array_median(a: str, args: list[str]) -> str:
     return (
         f"[&](){{ {_array_sorted_copy(a)}"
         "int __pf_n=__pf_c.size(); "
-        "while(__pf_n && is_na(__pf_c[__pf_n-1])) --__pf_n; "
+        f"while(__pf_n && {_is_na_alone('__pf_c[__pf_n-1]')}) --__pf_n; "
         "if(!__pf_n) return na<double>(); "
-        "return __pf_n%2?__pf_c[__pf_n/2]:(__pf_c[__pf_n/2-1]+__pf_c[__pf_n/2])/2.0; }()"
+        "return __pf_n%2?__pf_c[__pf_n/2]:"
+        "((double)__pf_c[__pf_n/2-1]+(double)__pf_c[__pf_n/2])/2.0; }()"
     )
 
 
-def _array_percentile_position(a: str, percentage: str) -> str:
-    # Count the whole array. Multiply first to keep exact ranks at the missing
-    # boundary; retain the original rounding for arrays with no missing values.
+def _array_percentage(value: str, method: str) -> str:
+    # Read it before the array, which it can change. TradingView stops the run
+    # at a percentage outside 0 to 100, but not at a missing one.
     return (
-        f"{_array_sorted_copy(a)}double __pf_p=({percentage}); "
-        "double __pf_rank=is_na(__pf_c.back())?__pf_p*__pf_c.size()/100.0:"
-        "(__pf_p/100.0)*__pf_c.size(); "
+        f"const auto _pf_v=({value}); "
+        f"const double __pf_p={_is_na_alone('_pf_v')}?na<double>():(double)_pf_v; "
+        "if(__pf_p<0 || __pf_p>100) pine_runtime_error(::pineforge::run_error_bar_prefix()+"
+        "\"Invalid value of the 'percentage' argument (\"+"
+        '(std::isinf(__pf_p)?std::string("null"):pine_str_tostring(__pf_p))+'
+        f"\") in the 'array.{method}' function. It must be in the range [0..100].\"); "
     )
 
 
 def _array_percentile_linear(a: str, args: list[str]) -> str:
-    # With any missing value, endpoints and whole positions still select an
-    # element, but interpolation between any two positions gives a missing value.
+    # Find the last place at or below p. Inverting the formula can turn
+    # an exact place into an interpolation, which fails if any value is na.
     return (
-        f"[&](){{ {_array_percentile_position(a, args[0])}"
-        "double __pf_k=__pf_rank-0.5; "
-        "if(!std::isfinite(__pf_k)) return na<double>(); "
-        "size_t __pf_i=(size_t)std::clamp(__pf_k,0.0,__pf_c.size()-1.0); "
-        "if(is_na(__pf_c[__pf_i])) return na<double>(); "
-        "if(__pf_i+1==__pf_c.size()) return (double)__pf_c[__pf_i]; "
-        "double __pf_f=__pf_k-__pf_i; "
-        "if(is_na(__pf_c.back())) return __pf_f>0.0?na<double>():(double)__pf_c[__pf_i]; "
-        "return __pf_c[__pf_i]*(1-__pf_f)+__pf_c[__pf_i+1]*__pf_f; }()"
+        f"[&](){{ {_array_percentage(args[0], 'percentile_linear_interpolation')}"
+        f"{_array_sorted_copy(a)}"
+        "if(is_na(__pf_p)) return na<double>(); "
+        "const size_t _pf_n=__pf_c.size(); "
+        "for(size_t _pf_i=_pf_n;_pf_i>0;--_pf_i){ "
+        "const double _pf_place=(100.0*_pf_i-50.0)/_pf_n; "
+        "if(__pf_p<_pf_place) continue; "
+        f"if({_is_na_alone('__pf_c[_pf_i-1]')}) return na<double>(); "
+        "const double _pf_low=__pf_c[_pf_i-1]; "
+        "if(__pf_p==_pf_place || _pf_i==_pf_n) return _pf_low; "
+        f"if({_is_na_alone('__pf_c.back()')}) return na<double>(); "
+        "const double _pf_high=__pf_c[_pf_i]; "
+        "const double _pf_value=_pf_low+_pf_n*(__pf_p-_pf_place)*(_pf_high-_pf_low)/100.0; "
+        "return _pf_value>_pf_high?_pf_high:_pf_value; } "
+        f"return {_is_na_alone('__pf_c[0]')}?na<double>():(double)__pf_c[0]; }}()"
     )
 
 
 def _array_percentile_nearest(a: str, args: list[str]) -> str:
     return (
-        f"[&](){{ {_array_percentile_position(a, args[0])}"
-        "__pf_rank=is_na(__pf_p)?1.0:std::ceil(__pf_rank); "
-        "if(!std::isfinite(__pf_rank)) return na<double>(); "
-        "int __pf_r=(int)std::clamp(__pf_rank,1.0,(double)__pf_c.size()); "
-        "return is_na(__pf_c[__pf_r-1])?na<double>():(double)__pf_c[__pf_r-1]; }()"
+        f"[&](){{ {_array_percentage(args[0], 'percentile_nearest_rank')}"
+        f"{_array_sorted_copy(a)}"
+        "const double __pf_rank=is_na(__pf_p)?1.0:std::ceil(__pf_p*__pf_c.size()/100.0); "
+        "size_t _pf_pos=(size_t)std::clamp(__pf_rank,1.0,(double)__pf_c.size())-1; "
+        f"return {_is_na_alone('__pf_c[_pf_pos]')}?na<double>():(double)__pf_c[_pf_pos]; }}()"
     )
 
 
-def _array_numbers(a: str, body: str, peer: str | None = None) -> str:
+def _array_numbers(a: str, body: str, peer: str | None = None,
+                   missing=_is_na_or_infinite) -> str:
     # Count and use only present numbers, in their original order. A pair
     # contributes only when both numbers at that position are present.
     size = f"{a}.size()"
     read = f"auto _pf_value={a}[_pf_i]; "
-    missing = "is_na(_pf_value)"
+    skip = missing("_pf_value")
     if peer is not None:
         size = f"std::min({size},{peer}.size())"
         read += f"auto _pf_peer={peer}[_pf_i]; "
-        missing += "||is_na(_pf_peer)"
+        skip += f"||{missing('_pf_peer')}"
     return (
         f"for(size_t _pf_i=0;_pf_i<{size};++_pf_i){{ "
-        f"{read}if({missing}) continue; {body} }} "
+        f"{read}if({skip}) continue; {body} }} "
     )
 
 
-def _array_total(a: str) -> str:
+def _settle(total: str) -> str:
+    # TradingView sets a running total this close to zero to zero.
+    return f"if(std::fabs({total})<={PINE_FLOAT_COMPARISON_BAND!r}) {total}=0;"
+
+
+def _array_total(a: str, *also: str) -> str:
     return (
         "double _pf_sum=0.0; size_t _pf_n=0; "
-        + _array_numbers(a, "_pf_sum+=_pf_value; ++_pf_n;")
+        + _array_numbers(a, " ".join(("_pf_sum+=_pf_value;", *also, "++_pf_n;")))
     )
 
 
@@ -1346,7 +1247,7 @@ def _array_range(a: str, args: list[str]) -> str:
 def _array_mode(a: str, args: list[str]) -> str:
     return (
         "[&](){ std::unordered_map<double,int> __pf_m; "
-        f"{_array_numbers(a, '++__pf_m[_pf_value];')}"
+        f"{_array_numbers(a, '++__pf_m[_pf_value];', missing=_is_na_alone)}"
         "if(__pf_m.empty()) return na<double>(); "
         "double __pf_best=0; int __pf_bc=0; "
         "for(auto&[v,c]:__pf_m)if(c>__pf_bc||(c==__pf_bc&&v<__pf_best)){"
@@ -1354,16 +1255,18 @@ def _array_mode(a: str, args: list[str]) -> str:
     )
 
 
-def _array_deviations(a: str) -> str:
-    return (
-        "double __pf_m=_pf_sum/_pf_n; double __pf_s=0; "
-        + _array_numbers(a, "__pf_s+=(_pf_value-__pf_m)*(_pf_value-__pf_m);")
-    )
+_ARRAY_SQUARES = "__pf_s+=(double)_pf_value*_pf_value;"
+
+
+def _array_variance(divisor: str) -> str:
+    # The mean of the squares less the square of the mean, in TradingView's
+    # order. Equal decimals can leave a tiny number here, even below zero.
+    return f"__pf_s/{divisor}-_pf_sum/_pf_n*(_pf_sum/{divisor})"
 
 
 def _array_dispersion(a: str, args: list[str], operation: str) -> str:
     divisor = "__pf_d" if args else "_pf_n"
-    result = operation.format(f"__pf_s/{divisor}")
+    result = operation.format(_array_variance(divisor))
     if args:
         result = (
             f"double __pf_d=({_pine_bool_arg(args[0])})?(double)_pf_n:((double)_pf_n-1.0); "
@@ -1372,27 +1275,22 @@ def _array_dispersion(a: str, args: list[str], operation: str) -> str:
     else:
         result = f"return {result};"
     return (
-        f"[&](){{ {_array_total(a)}if(!_pf_n) return na<double>(); "
-        f"{_array_deviations(a)}{result} }}()"
+        f"[&](){{ double __pf_s=0; {_array_total(a, _ARRAY_SQUARES)}"
+        f"if(!_pf_n) return na<double>(); {result} }}()"
     )
 
 
 def _array_standardize(a: str, args: list[str]) -> str:
-    # Equal decimals can differ from their rounded mean. After dropping gaps,
-    # compare the numbers themselves before computing a deviation.
+    # The mean is that of the total of ``array.sum``. Without a deviation
+    # every score is 1, also that of a missing or an infinite element.
     return (
-        f"[&](){{ {_array_total(a)}"
+        "[&](){ double __pf_m=0,__pf_s=0; "
+        f"{_array_total(a, _ARRAY_SQUARES, '__pf_m+=_pf_value;', _settle('__pf_m'))}"
         f"if(!_pf_n) return std::vector<double>({a}.size(),na<double>()); "
-        f"if(_pf_n<{a}.size()){{ "
-        f"auto _pf_first=std::find_if({a}.begin(),{a}.end(),"
-        "[](auto _pf_value){ return !is_na(_pf_value); }); "
-        f"if(std::all_of(_pf_first,{a}.end(),[&](auto _pf_value){{ "
-        "return is_na(_pf_value)||_pf_value==*_pf_first; })) "
-        f"return std::vector<double>({a}.size(),1.0); }} "
-        f"{_array_deviations(a)}__pf_s=std::sqrt(__pf_s/_pf_n); "
+        f"__pf_m/=_pf_n; __pf_s=std::sqrt({_array_variance('_pf_n')}); "
         f"std::vector<double> __pf_r; for(auto _pf_value:{a})"
-        "__pf_r.push_back(__pf_s==0?1.0:is_na(_pf_value)?na<double>():(_pf_value-__pf_m)/__pf_s); "
-        "return __pf_r; }()"
+        f"__pf_r.push_back(__pf_s==0?1.0:{_is_na_alone('_pf_value')}?na<double>():"
+        "(_pf_value-__pf_m)/__pf_s); return __pf_r; }()"
     )
 
 
@@ -1404,7 +1302,8 @@ def _array_covariance(a: str, args: list[str]) -> str:
         result = ("double __pf_d=_pf_bool_v?__pf_n:__pf_n-1; "
                   "return __pf_d>0?__pf_c/__pf_d:na<double>();")
     totals = _array_numbers(a, "__pf_ma+=_pf_value; __pf_mb+=_pf_peer; ++__pf_n;", "__pf_b")
-    products = _array_numbers(a, "__pf_c+=(_pf_value-__pf_ma)*(_pf_peer-__pf_mb);", "__pf_b")
+    products = _array_numbers(
+        a, f"__pf_c+=(_pf_value-__pf_ma)*(_pf_peer-__pf_mb); {_settle('__pf_c')}", "__pf_b")
     return (
         f"[&](){{ auto&&__pf_b=({args[0]}); {bias}"
         f"int __pf_n=0; double __pf_ma=0,__pf_mb=0; {totals}"
@@ -1445,14 +1344,50 @@ def _array_searches(same: str) -> dict:
 
 # A drawing is compared by the number of its handle, never by its points.
 DRAWING_ARRAY_SEARCHES = _array_searches("_pf_item.id==_pf_needle.id")
+# A search among floats finds what Pine's ``==`` takes for equal.
+FLOAT_ARRAY_SEARCHES = _array_searches(
+    f"std::fabs(_pf_item-_pf_needle)<={PINE_FLOAT_COMPARISON_BAND!r}")
 
 
-def _array_join(a: str, args: list[str], write: str | None = None) -> str:
-    """The elements as one text; the C++ function ``write`` makes a float's, missing or not."""
+def _array_binary_search(a: str, args: list[str], edge: str | None = None) -> str:
+    # The search orders na with na. The walk from a match uses equality
+    # instead: even a missing integer must not equal itself.
+    found = "return (double)_pf_pos;"
+    missed = "-1.0"
+    if edge:
+        item = f"{a}[_pf_pos-1]" if edge == "left" else f"{a}[_pf_pos]"
+        same = (f"!{_is_na_alone('_pf_needle')} && !{_is_na_alone(item)} "
+                f"&& {item}==_pf_needle")
+        if edge == "left":
+            found = f"while(_pf_pos>0 && {same}) --_pf_pos; return (double)_pf_pos;"
+            missed = "(double)std::max(_pf_low-1,0)"
+        else:
+            found = f"while(_pf_pos<_pf_size && {same}) ++_pf_pos; return (double)(_pf_pos-1);"
+            missed = "(double)_pf_low"
+    return (
+        f"[&](){{ const auto _pf_needle=({args[0]}); "
+        f"const int _pf_size=(int){a}.size(); "
+        f"const auto _pf_less={_array_na_last()}; "
+        "int _pf_low=0,_pf_high=_pf_size-1; "
+        "while(_pf_low<=_pf_high){ int _pf_pos=(_pf_low+_pf_high)/2; "
+        f"const auto _pf_item={a}[_pf_pos]; "
+        "if(_pf_less(_pf_item,_pf_needle)) _pf_low=_pf_pos+1; "
+        "else if(_pf_less(_pf_needle,_pf_item)) _pf_high=_pf_pos-1; "
+        f"else {{ {found} }} }} return {missed}; }}()"
+    )
+
+
+def _array_join(
+    a: str, args: list[str], write: str | None = None, whole: bool = False,
+) -> str:
+    """The elements as one text; the C++ function ``write`` makes a float's,
+    missing or not. ``whole`` numbers are written without decimals, also when
+    the array holds them as doubles."""
     separator = args[0] if args else 'std::string(",")'
     element = f"{a}[__pf_i]"
+    number = na_preserving_int_cast(element, "int64_t") if whole else element
     text = (f"{write}({element})" if write
-            else f'_pf_missing({element})?"NaN":std::to_string({element})')
+            else f'_pf_missing({element})?"NaN":std::to_string({number})')
     return (
         f"[&](){{ {'' if write else _array_missing()}::_PFText __pf_r; "
         f"for(size_t __pf_i=0;__pf_i<{a}.size();__pf_i++){{ "
@@ -1493,7 +1428,7 @@ ARRAY_METHODS = {
     "concat":    lambda a, args: (
         f"([&]() {{ const std::vector __pf_c({list_room(f'{a}.size()', f'{args[0]}.size()')}{args[0]}.begin(), {args[0]}.end()); "
         f"{a}.insert({a}.end(), __pf_c.begin(), __pf_c.end()); }}(), {a})"),
-    "sum":       lambda a, args: f"[&](){{ {_array_total(a)}if(!_pf_n) return na<double>(); return _pf_sum; }}()",
+    "sum":       lambda a, args: f"[&](){{ {_array_total(a, _settle('_pf_sum'))}if(!_pf_n) return na<double>(); return _pf_sum; }}()",
     "avg":       lambda a, args: f"[&](){{ {_array_total(a)}if(!_pf_n) return na<double>(); return _pf_sum/_pf_n; }}()",
     "min":       lambda a, args: _array_extreme(a, args, "less"),
     "max":       lambda a, args: _array_extreme(a, args, "greater"),
@@ -1509,13 +1444,13 @@ ARRAY_METHODS = {
     "percentile_linear_interpolation": _array_percentile_linear,
     "percentile_nearest_rank": _array_percentile_nearest,
     "percentrank": _checked_array_percentrank,
-    "abs":       lambda a, args: f"[&](){{ std::vector<double> __pf_r; for(auto v:{a})__pf_r.push_back(is_na(v)?na<double>():std::abs(v)); return __pf_r; }}()",
+    "abs":       lambda a, args: f"[&](){{ std::vector<double> __pf_r; for(auto v:{a})__pf_r.push_back({_is_na_alone('v')}?na<double>():std::abs(v)); return __pf_r; }}()",
     "join":      _array_join,
     "standardize": _array_standardize,
     "covariance": _array_covariance,
-    "binary_search": lambda a, args: f"[&](){{ auto __pf_it=std::lower_bound({a}.begin(),{a}.end(),{args[0]}); return (__pf_it!={a}.end()&&*__pf_it=={args[0]})?(double)(__pf_it-{a}.begin()):-1.0; }}()",
-    "binary_search_leftmost": lambda a, args: f"[&](){{ auto __pf_it=std::lower_bound({a}.begin(),{a}.end(),{args[0]}); return (__pf_it!={a}.end()&&*__pf_it=={args[0]})?(double)(__pf_it-{a}.begin()):(double)(__pf_it-{a}.begin()-1); }}()",
-    "binary_search_rightmost": lambda a, args: f"[&](){{ auto __pf_it=std::upper_bound({a}.begin(),{a}.end(),{args[0]}); return (__pf_it!={a}.begin()&&*(__pf_it-1)=={args[0]})?(double)(__pf_it-{a}.begin()-1):(double)(__pf_it-{a}.begin()); }}()",
+    "binary_search": _array_binary_search,
+    "binary_search_leftmost": partial(_array_binary_search, edge="left"),
+    "binary_search_rightmost": partial(_array_binary_search, edge="right"),
     "sort_indices": _array_sort_indices,
 }
 
@@ -1565,9 +1500,6 @@ def journal_array_method(a: str, method: str, args: list[str], journal: str) -> 
 # a plain read. The typed string ``join`` lowering reads its separator the
 # same way.
 ARRAY_ARGS_READ_REPEATEDLY = {
-    "binary_search": (0,),
-    "binary_search_leftmost": (0,),
-    "binary_search_rightmost": (0,),
     "join": (0,),
     "concat": (0,),
 }
@@ -1606,7 +1538,7 @@ def _matrix_add_row(m: str, args: list) -> str:
 
     Pine signature accepts (id, row, [array_id]) — when ``row`` is omitted
     we append at the current row count. Two-arg form passes through as
-    ``add_row(row_index, array_id)``."""
+    ``add_row(row, array_id)``."""
     if len(args) == 1:
         return f"{m}.add_row((int)({m}.rows()), {args[0]})"
     if len(args) == 2:
@@ -1738,17 +1670,29 @@ MATRIX_METHOD_KWARGS: dict[str, list[str]] = {
     "kron": ["id2"],
 }
 
-# Keyword spellings an earlier build bound that Pine's reference does not
-# name; they keep binding to the same slot.
-MATRIX_METHOD_KWARG_ALIASES: dict[str, dict[str, str]] = {
-    "add_row": {"row_index": "row"},
-    "add_col": {"col_index": "column"},
-}
-
 # The receiver's own keyword in the namespace form (``matrix.diff(id1=m, ...)``).
 MATRIX_RECEIVER_KEYWORD: dict[str, str] = {
     "sum": "id1", "diff": "id1", "mult": "id1", "concat": "id1", "kron": "id1",
 }
+
+# The methods that take an index, a row or a column (``is_place``).
+PLACE_METHODS = frozenset(
+    method
+    for kind, methods in (("array", CHECKED_ARRAY_METHOD_KWARGS), ("matrix", MATRIX_METHOD_KWARGS))
+    for method, parameters in methods.items()
+    if any(is_place(kind, method, parameter) for parameter in parameters))
+
+# The methods of an array, a map or a matrix that give back an element, or a
+# number between two: it can be infinite when an element can.
+ELEMENT_READS = frozenset({
+    "get", "first", "last", "pop", "shift", "remove", "put", "mode", "min", "max", "median",
+    "percentile_nearest_rank", "percentile_linear_interpolation",
+})
+# The methods that put a value into one, or a number into each element of a new
+# one: ``value`` or ``id2``, their last argument, but the first of ``fill``.
+ELEMENT_WRITES = frozenset({
+    "push", "unshift", "set", "insert", "fill", "put", "sum", "diff", "mult",
+})
 
 
 def _matrix_functional_receiver(method: str, node):
@@ -1969,7 +1913,6 @@ MATH_FUNC_MAP = {
     "sin": "std::sin", "cos": "std::cos", "tan": "std::tan",
     "asin": PINE_MATH_CPP["asin"], "acos": PINE_MATH_CPP["acos"],
     "atan": PINE_MATH_CPP["atan"],
-    "atan2": "std::atan2({0}, {1})",
     "sign": _MATH_SIGN_CPP_FN,
     "avg": "(({0} + {1}) / 2.0)",
 }
@@ -2038,11 +1981,13 @@ STR_FUNC_MAP = {
     "upper":       None,  # handled by the Unicode case-mapping helper
     "trim":        lambda args, helper=TV_STRING_TRIM_NAME, fixed=True: (
         f"::{helper}({args[0]})" if fixed else f"::{helper}({args[0]}, true)"),
+    # A missing count gives a missing text.
     "repeat":      lambda args: (
-        f"[&](){{ ::_pf_text_repeat_room({', '.join((args[0], checked_int_length(args[1]), *args[2:3]))}); "
-        + (f"std::string __pf_r; for(int __pf_i=0;__pf_i<{checked_int_length(args[1])};__pf_i++) __pf_r+={args[0]}; return __pf_r; }}()"
+        f"[&](){{ const int _pf_n={checked_int_length(args[1])}; if(is_na(_pf_n)) return na<std::string>(); "
+        f"::_pf_text_repeat_room({', '.join((args[0], '_pf_n', *args[2:3]))}); "
+        + (f"std::string __pf_r; for(int __pf_i=0;__pf_i<_pf_n;__pf_i++) __pf_r+={args[0]}; return __pf_r; }}()"
            if len(args) < 3 else
-           f"std::string __pf_r; for(int __pf_i=0;__pf_i<{checked_int_length(args[1])};__pf_i++){{ if(__pf_i>0) __pf_r+={args[2]}; __pf_r+={args[0]}; }} return __pf_r; }}()")
+           f"std::string __pf_r; for(int __pf_i=0;__pf_i<_pf_n;__pf_i++){{ if(__pf_i>0) __pf_r+={args[2]}; __pf_r+={args[0]}; }} return __pf_r; }}()")
     ),
     "match":       lambda args: f'_pf_u8_match({args[0]}, {args[1]})',
     "split":       _str_split_expr,

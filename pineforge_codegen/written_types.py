@@ -21,17 +21,14 @@ from .ast_nodes import (
     Ternary, TupleAssign, TupleLiteral, TypeDecl, VarDecl, WhileStmt,
 )
 from .limits import iter_ast_nodes
+from .signatures import ELEMENT, SAME, method_result
+from .symbols import TypeSpec
 
 
 # Types whose values the function ``<type>.new`` draws.
 DRAWN_TYPES = frozenset({"table", "line", "box", "label", "linefill", "polyline"})
 NEVER_PASSED = ""
 _COLLECTIONS = frozenset({"array", "map", "matrix"})
-_ELEMENT_READS = frozenset({
-    "first", "get", "last", "pop", "put", "remove", "shift",
-})
-_SAME_COLLECTION = frozenset({"concat", "copy", "slice"})
-_ELEMENT_ARRAYS = frozenset({"col", "row", "values"})
 
 
 def compact_type(text: str | None) -> str | None:
@@ -290,11 +287,9 @@ class WrittenTypes:
         element = element_type(owner)
         if element is None:
             return None
-        if member in _ELEMENT_READS:
-            return element
-        if member in _ELEMENT_ARRAYS:
-            return f"array<{element}>"
-        return owner if member in _SAME_COLLECTION else None
+        return {
+            ELEMENT: element, TypeSpec.array(ELEMENT): f"array<{element}>", SAME: owner,
+        }.get(method_result(owner.partition("<")[0], member))
 
     def _collection_type(self, kind: str, call: FuncCall) -> str | None:
         """``array.new<T>()``, ``array.new_T()``, ``array.from(...)`` and the

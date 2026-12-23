@@ -11,7 +11,9 @@ from pineforge_codegen.codegen import CodeGen
 from pineforge_codegen.errors import CompileError
 from pineforge_codegen.intrinsic_binding import intrinsic_keyword_diagnostics
 from pineforge_codegen.lexer import Lexer
-from pineforge_codegen.library_inline import inline_libraries, require_main_script
+from pineforge_codegen.library_inline import (
+    definition_dialect, inline_libraries, require_main_script,
+)
 from pineforge_codegen.loop_types import (
     BoundEvaluation, LoopTypeSources, StepRule, counted_loop, counted_loops,
     for_counter_type,
@@ -66,16 +68,13 @@ def test_program_validators_use_entry_dialect(expr, validate, code):
 
 def test_visitor_keeps_the_defining_dialect():
     program, owner = _linked()
-    visitor = Analyzer(program)
-    entry = visitor._pine_version
-    visitor._current_top_level_stmt = owner
-    imported = visitor._pine_version
+    entry = definition_dialect(program, None)
+    imported = definition_dialect(program, owner)
     assert imported is not entry
     _edit_directive(program, "//@version=4")
     owner.annotations["pine_version"] = 6
-    assert visitor._pine_version is imported
-    visitor._current_top_level_stmt = None
-    assert visitor._pine_version is entry
+    assert definition_dialect(program, owner) is imported
+    assert definition_dialect(program, None) is entry
 
 
 # TradingView's "To Pine Script version 6", Introduction: the original

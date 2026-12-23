@@ -141,15 +141,14 @@ float held = strategy.position_size
 
 def test_a_refusal_shows_the_name_the_script_wrote():
     source = """//@version=6
-strategy("a type named line that holds a map")
+strategy("a type named line in a matrix of arrays")
 type line
-    map<string, float> prices
-grid = matrix.new<line>(1, 1)
+    float price
+grid = matrix.new<array<line>>(1, 1)
 """
     with pytest.raises(CompileError) as refused:
         transpile(source)
 
     assert refused.value.diagnostics[0].message == (
-        "matrix<line> is not supported when the UDT contains a map field; "
-        "rollback would retain live map aliases."
+        "matrix<array<line>>: nested collection element types not supported in v1."
     )

@@ -32,10 +32,6 @@ from tests._security_tapes import engine_exits, mismatches, source, tape_exits, 
 FIXTURES = Path(__file__).parent / "fixtures" / "alias_len_tv"
 NAME = "cgt_alias_len"
 TWIN = "cgt_alias_len_b6"
-# TradingView seeds ta.ema at the run's first bar with the SMA of its first
-# `length` closes (na before): the engine's chart EMA warmup of a run that
-# starts on the range's first bar, the mode the verifier's range-start rung runs.
-RANGE_START_EMA = {"chart_ema_na_warmup": 1}
 
 
 def _resets(cpp: str) -> list[str]:
@@ -75,8 +71,7 @@ def test_the_alias_length_tapes_replay_with_an_override(tmp_path):
     params = {"override": {"B": "6"}}
     for name, run in ((NAME, NAME), (TWIN, TWIN), (TWIN, "override")):
         ok(runs, run)
-        exits = engine_exits(engine, tmp_path / run, feed, params.get(run),
-                             syminfo_metadata=RANGE_START_EMA)
+        exits = engine_exits(engine, tmp_path / run, feed, params.get(run))
         tape = tape_exits(name, FIXTURES)
         assert len(tape) == 336
         missed = mismatches(tape, exits)

@@ -283,6 +283,92 @@ SHAPE_ROWS = {
         [("o0", 1005000000000), ("o1", 2010000000001)],
         1,
     ),
+    # ARITHMETIC: a float has 64 bits whoever made it. The driver's volume is 5.0e9 and its close is 100.5
+    # on both bars, so close * 1.0e10 is 1005000000000.
+    # The sum of the volume of two bars: 5000000000 + 5000000000.
+    "sum_over_the_bars": (
+        "ARITHMETIC",
+        HEAD,
+        "o0 = int(ta.cum(volume))\n",
+        [("o0", 10000000000)],
+        2,
+    ),
+    "value_of_an_earlier_bar": (
+        "ARITHMETIC",
+        HEAD,
+        "o0 = int(ta.valuewhen(bar_index >= 0, close * 1.0e10, 0))\n",
+        [("o0", 1005000000000)],
+        2,
+    ),
+    "result_of_a_function_and_of_a_method": (
+        "ARITHMETIC",
+        HEAD,
+        "scaled() => close * 1.0e10\n"
+        "method grown(float this) => this * 1.0e10\n"
+        "o0 = int(scaled())\n"
+        "o1 = int(close.grown())\n",
+        [("o0", 1005000000000), ("o1", 1005000000000)],
+        1,
+    ),
+    "parameter_with_and_without_a_type": (
+        "ARITHMETIC",
+        HEAD,
+        "whole(x) => int(x)\n"
+        "wholeFloat(float x) => int(x)\n"
+        "o0 = whole(close * 1.0e10)\n"
+        "o1 = wholeFloat(close * 1.0e10)\n",
+        [("o0", 1005000000000), ("o1", 1005000000000)],
+        1,
+    ),
+    # Half of the first bar's time: 1700000000000 / 2.
+    "history_of_a_whole_number_parameter": (
+        "ARITHMETIC",
+        HEAD,
+        "halfBefore(int t) => int(t[1] / 2)\n"
+        "o0 = halfBefore(time)\n",
+        [("o0", 850000000000)],
+        2,
+    ),
+    "element_of_an_array": (
+        "ARITHMETIC",
+        HEAD,
+        "a = array.from(close * 1.0e10, 1.0)\n"
+        "o0 = int(array.get(a, 0))\n"
+        "o1 = int(a.max())\n",
+        [("o0", 1005000000000), ("o1", 1005000000000)],
+        1,
+    ),
+    # The mean of two equal values is the value.
+    "part_of_a_tuple": (
+        "ARITHMETIC",
+        HEAD,
+        "[middle, upper, lower] = ta.bb(close * 1.0e10, 2, 1.0)\n"
+        "o0 = int(middle)\n",
+        [("o0", 1005000000000)],
+        2,
+    ),
+    # The close of a bar (100.5) is above its open (100).
+    "value_an_arm_leaves": (
+        "ARITHMETIC",
+        HEAD,
+        "x = if close > open\n"
+        "    close * 1.0e10\n"
+        "else\n"
+        "    0.0\n"
+        "o0 = int(x)\n",
+        [("o0", 1005000000000)],
+        1,
+    ),
+    # 2000000000 * 2, written as whole numbers to a float.
+    "float_written_as_a_whole_number": (
+        "ARITHMETIC",
+        HEAD,
+        "float x = 2000000000\n"
+        "x *= 2\n"
+        "o0 = int(x)\n",
+        [("o0", 4000000000)],
+        1,
+    ),
 }
 
 
@@ -311,13 +397,57 @@ def test_int_of_a_float_shape_is_a_64_bit_integer(row: str, opt: str):
     assert out == " ".join(str(value) for _, value in expected) + "\n"
 
 
+# ARITHMETIC: both bars have a volume of 5.0e9 and a close of 100.5, and a request for the chart's own
+# timeframe reads the bar itself. name -> (Pine body, [(output member, expected integer)])
+REQUEST_ROWS = {
+    "cast_of_a_requested_value": (
+        'o0 = int(request.security(syminfo.tickerid, "15", volume))\n',
+        [("o0", 5000000000)],
+    ),
+    # The cast stands in the request and names a local of the function.
+    "cast_of_a_requested_local": (
+        "scaled(_x) =>\n"
+        "    big = _x * 1.0e10\n"
+        "    int(big)\n"
+        'o0 = request.security(syminfo.tickerid, "15", scaled(close))\n',
+        [("o0", 1005000000000)],
+    ),
+}
+
+
+def _request_driver(outputs):
+    prints = " << \" \" ".join(f"<< static_cast<double>(strategy.{name})" for name, _ in outputs)
+    return rf"""
+#include <iomanip>
+#include <iostream>
+int main() {{
+    GeneratedStrategy strategy;
+    Bar series[2] = {{Bar{{100.0, 101.0, 99.0, 100.5, 5.0e9, 0}},
+                     Bar{{100.0, 101.0, 99.0, 100.5, 5.0e9, 900000LL}}}};
+    strategy.run(series, 2, "15", "15");
+    std::cout << std::fixed << std::setprecision(0) {prints} << strategy.last_error() << "\n";
+}}
+"""
+
+
+@pytest.mark.parametrize("opt", ["-O0", "-O2"])
+@pytest.mark.parametrize("row", sorted(REQUEST_ROWS))
+def test_int_of_a_float_in_a_request_is_a_64_bit_integer(row: str, opt: str):
+    body, expected = REQUEST_ROWS[row]
+    out = run_emitted_tu(transpile(HEAD + body), _request_driver(expected), opt=opt,
+                         label=f"int cast request {row}")
+    assert out == " ".join(str(value) for _, value in expected) + "\n"
+
+
 @pytest.mark.parametrize("body", [
     # An integer builtin member, an integer record field and a history read of an
     # integer series are not floating: their casts keep the 32-bit form and slot.
-    "o0 = int(strategy.opentrades * 2)\n",
+    "o0 = int(strategy.opentrades / 2)\n",
     "type Box\n    int n\nb = Box.new(7)\no0 = int(b.n * 2)\n",
     "n = input.int(7)\no0 = int(n[1] / 2)\n",
     "o0 = int(bar_index[1] / 2)\n",
+    # A parameter is what its calls give it.
+    "half(n) => int(n / 2)\no0 = half(7)\n",
 ])
 def test_integer_members_fields_and_history_keep_the_32_bit_cast(body):
     cpp = transpile(HEAD + body)

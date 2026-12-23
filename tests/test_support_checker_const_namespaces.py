@@ -1,14 +1,11 @@
-"""Loud-rejection sweep for constant-only namespaces (audit items A1-A3, A6).
+"""The namespaces that hold constants alone.
 
-Unlowered constant domains keep their existing explicit refusal, while
-inventoried string values are ordinary expressions. Shape constants now share
-their exact string values and types across value and visual-argument contexts.
-``alert.freq_*`` are also strings:
-TradingView gives them const string values ("all", "once_per_bar",
-"once_per_bar_close"; tests/test_e2e_alert_freq_values.py), so they are
-ordinary values. ``barmerge.*`` are another: a script may hold and compare
-them (on 1, off 0), and a request reads its gaps and lookahead
-as the constants written.
+A constant is a value like any other: a variable can hold it, and a visual
+call takes it as an argument. A member that the namespace does not have is an
+undeclared identifier. ``alert.freq_*`` have TradingView's own texts ("all",
+"once_per_bar", "once_per_bar_close"; tests/test_e2e_alert_freq_values.py).
+``barmerge.*`` are numbers (on 1, off 0), and a request reads its gaps and
+lookahead as the constants written.
 """
 import pytest
 
@@ -19,18 +16,18 @@ PRELUDE = '//@version=6\nstrategy("T")\n'
 
 
 # ---------------------------------------------------------------------------
-# Free-expression reads follow their value contract
+# A variable holds the constant
 # ---------------------------------------------------------------------------
 
 # TradingView accepts one constant of each family in a plain variable.
 # Strings use their option words; the distinct style types use member keys.
 @pytest.mark.parametrize("expr,expected", [
-    ("plot.style_line + 1", None),
     ("extend.both", "both"),
     ("font.family_monospace", "monospace"),
     ("hline.style_dashed", "style_dashed"),
     ("location.belowbar", "belowbar"),
     ("plot.linestyle_dotted", "linestyle_dotted"),
+    ("plot.style_line", "style_line"),
     ("scale.right", "right"),
     ("shape.triangleup", "shape_triangle_up"),
     ("text.align_left", "left"),
@@ -40,19 +37,20 @@ PRELUDE = '//@version=6\nstrategy("T")\n'
     ("yloc.price", "price"),
 ])
 def test_const_namespace_free_expression_contract(expr, expected):
-    ns = expr.split(".")[0]
-    if expected is not None:
-        cpp = transpile(PRELUDE + f"x = {expr}\n")
-        assert f'x = std::string("{expected}");' in cpp
-        return
-    with pytest.raises(CompileError, match=ns):
-        transpile(PRELUDE + f"x = {expr}\n")
+    cpp = transpile(PRELUDE + f"x = {expr}\n")
+    assert f'x = std::string("{expected}");' in cpp
+
+
+def test_no_arithmetic_takes_a_plot_style():
+    # The style is no number: it has a type of its own.
+    with pytest.raises(CompileError, match="plot_style"):
+        transpile(PRELUDE + "x = plot.style_line + 1\n")
 
 
 def test_const_namespace_reassignment():
     # TradingView accepts text.align_left as a string, including in a variable.
     src = PRELUDE + 'var s = "a"\ns := text.align_left\n'
-    assert 'std::string("left")' in transpile(src)
+    assert 's = std::string("left");' in transpile(src)
 
 
 def test_plot_style_switch_keeps_the_orders():
@@ -107,22 +105,15 @@ same = side == text.align_left
     assert 'side == std::string("left")' in cpp
 
 
-def test_visual_setter_keeps_its_argument_spelling():
-    # The visual setter already passed the full member name to pf_noop.
-    cpp = transpile(PRELUDE + """mark = label.new(bar_index, high)
-label.set_textalign(mark, text.align_left)
-""")
-    assert 'std::string("align_left")' in cpp
-
-
-def test_previously_accepted_switch_keeps_its_string_in_a_runtime_read():
-    # The old switch lowering emitted the member spelling in non-default arms.
-    cpp = transpile(PRELUDE + """side = switch
-    close > open => text.align_left
-    => "other"
-width = str.length(side)
-""")
-    assert 'std::string("align_left")' in cpp
+@pytest.mark.parametrize("lines", [
+    pytest.param("mark = label.new(bar_index, high)\nlabel.set_textalign(mark, text.align_left)\n",
+                 id="setter-that-draws"),
+    pytest.param("side = switch\n    close > open => text.align_left\n    => \"other\"\n"
+                 "width = str.length(side)\n", id="read-at-run-time"),
+])
+def test_alignment_has_the_same_value_in_every_use(lines):
+    # What reads the constant does not change what it is.
+    assert 'std::string("align_left")' not in transpile(PRELUDE + lines)
 
 
 @pytest.mark.parametrize("expr", ["text.align_sideways", "plot.style_unknown",
@@ -146,9 +137,15 @@ def test_barmerge_free_expression_has_its_value(expr, value):
     assert f"x = {value};" in cpp
 
 
-def test_barmerge_unknown_member_rejected():
-    with pytest.raises(CompileError, match="is not a barmerge constant"):
-        transpile(PRELUDE + "x = barmerge.gaps_maybe\n")
+@pytest.mark.parametrize("name", [
+    "barmerge.gaps_maybe", "alert.freq_never", "plot.style_wavy", "text.align_middle",
+])
+def test_an_unknown_member_is_an_undeclared_identifier(name):
+    with pytest.raises(CompileError) as refused:
+        transpile(PRELUDE + f"x = {name}\n")
+    diagnostic, = refused.value.diagnostics
+    assert (diagnostic.code, diagnostic.message) == (
+        "PF-E5105", f'Undeclared identifier "{name}"')
 
 
 def test_alert_freq_free_expression_has_its_value():

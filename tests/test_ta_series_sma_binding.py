@@ -3,11 +3,13 @@
 A chart ``ta.sma`` whose length the script computes on each bar is lowered
 onto the engine's series class, and a script-level ``var`` or ``varip`` among
 the names such a length reads does not change that: the call reads that
-declaration's storage, as it reads any other name. A length that reads a
-script-level ``var`` or ``varip`` and is not shown to vary by bar is not
-lowered: that binding is the stable-var path's, which sizes the constructor
-from it (an admitted literal, an input) or leaves the constructor guard's
-refusal.
+declaration's storage, as it reads any other name. So does a call whose
+length reaches a written script-level ``var`` through another declaration:
+TradingView qualifies that length series, and its recorded values follow the
+one the ``var`` holds on the same bar. A script-level ``var`` or ``varip``
+that nothing writes again holds one value for the run, so a length made of
+it is that value's constant-length class, read directly or through another
+name.
 
 The lowering puts that question to the declaration each name of the length is
 bound to. The analyzer's type visit records the declaration of a read, except
@@ -15,11 +17,10 @@ for a read spelled like a built-in namespace (``size``, ``session``,
 ``text``), which it leaves to its namespace handling; the lexical binder,
 which runs before it, binds every authored read. So a persistent declaration
 spelled like a namespace must answer as the same declaration spelled ``p``
-does: the ordinary unsupported-length refusal, at the call, or the series
-class where the length varies by bar. Each namespace
-spelling also runs where it is valid, as a per-bar length and as the literal
-the stable-var path admits, against the constant-length windows of
-``tests/_series_sma_oracle.py``.
+does: the fixed window, or the series class where the length varies by bar.
+Each namespace spelling also runs, as a per-bar length, as the literal the
+stable-var path admits and through another name, against the constant-length
+windows of ``tests/_series_sma_oracle.py``.
 """
 
 from __future__ import annotations
@@ -33,7 +34,6 @@ from pineforge_codegen import transpile
 from pineforge_codegen.analyzer import Analyzer
 from pineforge_codegen.analyzer.value_bindings import ValueBindings
 from pineforge_codegen.ast_nodes import Identifier, VarDecl
-from pineforge_codegen.errors import CompileError, Level, Phase
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.limits import iter_ast_nodes
 from pineforge_codegen.parser import Parser
@@ -42,15 +42,14 @@ from tests._compile import run_emitted_tu
 
 HEADER = '//@version=6\nstrategy("series sma binding")\n'
 FILENAME = "series-sma-binding.pine"
-HINT = "Use a literal, an input.*() value, or arithmetic over those for TA lengths."
 
 PLAIN = "p"
 # Script variables spelled like a built-in namespace.
 NAMESPACE_NAMED = ("size", "session", "text")
 
 # How a length comes to read the script-level ``var`` / ``varip`` ``{v}``, and
-# the argument the call then spells. Only a directly bound literal sizes
-# the constructor. The last length varies by bar (``bar_index``).
+# the argument the call then spells. A directly bound literal sizes the
+# constructor. The last length varies by bar (``bar_index``).
 PERSISTENT_LENGTHS = {
     "varip": (
         "varip int {v} = 5\n"
@@ -85,8 +84,14 @@ FIXED_PERSISTENT_CASES = [
     for shape in ("varip", "varip-by-keyword", "var-beside-a-function")
     for name in (PLAIN, *NAMESPACE_NAMED)
 ]
-PER_BAR_PERSISTENT_CASES = [
-    pytest.param(name, id=f"{PER_BAR_SHAPE}-{name}")
+# Nothing writes the ``var`` again: the set-up of the run works the length out.
+SET_UP_PERSISTENT_CASES = [
+    pytest.param("var-through-a-declaration", name, id=f"var-through-a-declaration-{name}")
+    for name in (PLAIN, *NAMESPACE_NAMED)
+]
+# The call is given the length each time it runs.
+PER_CALL_PERSISTENT_CASES = [
+    pytest.param(PER_BAR_SHAPE, name, id=f"{PER_BAR_SHAPE}-{name}")
     for name in (PLAIN, *NAMESPACE_NAMED)
 ]
 
@@ -119,7 +124,7 @@ def test_every_spelling_of_a_persistent_length_is_bound_to_its_declaration(
         # So does the analyzer's own first-visit record of a plain name.
         assert context.identifier_binding_nodes[id(read)] is declaration
 
-    # The call's length is the argument a refusal names.
+    # The call's length is the argument the script spells.
     [site] = [
         site for site in context.ta_call_sites if site.class_name == "ta::SMA"
     ]
@@ -137,39 +142,26 @@ def test_bare_persistent_literal_uses_its_fixed_window(
     assert "_PFSeriesSma" not in cpp
 
 
-@pytest.mark.parametrize("name", (PLAIN, *NAMESPACE_NAMED))
-def test_indirect_persistent_length_keeps_the_refusal(name: str) -> None:
-    source, argument = _persistent_source("var-through-a-declaration", name)
-    call_line = next(
-        number for number, line in enumerate(source.splitlines(), start=1)
-        if "ta.sma(" in line
-    )
-
-    with pytest.raises(CompileError) as caught:
-        transpile(source, filename=FILENAME)
-
-    assert len(caught.value.diagnostics) == 1
-    diagnostic = caught.value.diagnostics[0]
-    assert diagnostic.level is Level.ERROR
-    assert diagnostic.phase is Phase.CODEGEN
-    assert diagnostic.code == "PF-E5092"
-    assert diagnostic.message == (
-        f"Unsupported TA constructor length '{argument}' for ta.sma: it is "
-        "neither a compile-time constant nor derived from an input, so "
-        "PineForge cannot size the indicator buffer. TradingView accepts a "
-        "series length for ta.sma(); PineForge does not support it yet."
-    )
-    assert diagnostic.hint == HINT
-    assert (diagnostic.location.file, diagnostic.location.line) == (
-        FILENAME, call_line)
+@pytest.mark.parametrize("shape, name", SET_UP_PERSISTENT_CASES)
+def test_a_persistent_length_read_through_another_name_keeps_its_window(
+        shape: str, name: str) -> None:
+    # Nothing writes the ``var`` again, so ``n`` is five on every bar and the
+    # call has the class of a written five. "A length that never changes
+    # answers the fixed-length call's values"
+    # (docs/reference/support-contracts.md, the row on ta.* lengths); the
+    # values of these scripts are checked below.
+    source, _ = _persistent_source(shape, name)
+    cpp = transpile(source, filename=FILENAME)
+    assert re.search(r"^\s*pineforge::source::PineFixedSma\s+_ta_sma_\d+;$", cpp, re.M)
+    assert "_PFSeriesSma" not in cpp
 
 
-@pytest.mark.parametrize("name", PER_BAR_PERSISTENT_CASES)
+@pytest.mark.parametrize("shape, name", PER_CALL_PERSISTENT_CASES)
 def test_a_per_bar_length_that_reads_a_script_level_var_takes_the_series_class(
-        name: str) -> None:
-    source, argument = _persistent_source(PER_BAR_SHAPE, name)
-    # The length ``n`` reads ``bar_index`` beside the persistent declaration,
-    # so it varies by bar. It used to be refused for that declaration.
+        shape: str, name: str) -> None:
+    source, argument = _persistent_source(shape, name)
+    # The length ``n`` reads the persistent declaration beside ``bar_index``.
+    # It used to be refused for that declaration.
     cpp = transpile(source, filename=FILENAME)
 
     [member] = re.findall(r"^\s*_PFSeriesSma\s+(\w+);$", cpp, re.M)
@@ -261,20 +253,68 @@ PERSISTENT_PER_BAR_WINDOWS = (
     (5, 88), (6, 107), (7, 132), (8, 153), (9, 177),
     (5, 117), (6, 140), (7, 167),
 )
+PER_CALL_WINDOWS = {
+    # The ``var`` holds 5 on every bar.
+    "var-through-a-declaration": LITERAL_WINDOWS,
+    PER_BAR_SHAPE: PERSISTENT_PER_BAR_WINDOWS,
+}
 
 
-@pytest.mark.parametrize("name", PER_BAR_PERSISTENT_CASES)
+@pytest.mark.parametrize("shape, name", SET_UP_PERSISTENT_CASES + PER_CALL_PERSISTENT_CASES)
 def test_a_per_bar_length_that_reads_a_script_level_var_follows_each_bar(
-        name: str, constant_windows) -> None:
+        shape: str, name: str, constant_windows) -> None:
+    windows = PER_CALL_WINDOWS[shape]
     oracle.assert_per_bar(
-        oracle.scheduled(constant_windows, PERSISTENT_PER_BAR_WINDOWS),
-        PERSISTENT_PER_BAR_WINDOWS, "ta.sma(close, <constant length>)")
-    source, argument = _persistent_source(PER_BAR_SHAPE, name)
+        oracle.scheduled(constant_windows, windows),
+        windows, "ta.sma(close, <constant length>)")
+    source, argument = _persistent_source(shape, name)
     observed = _per_bar(
-        transpile(source), ("out",), f"persistent_per_bar_{name}")
+        transpile(source), ("out",), f"persistent_{shape}_{name}")
     oracle.assert_per_bar(
-        oracle.column(observed), PERSISTENT_PER_BAR_WINDOWS,
+        oracle.column(observed), windows,
         f"ta.sma(close, {argument})")
+
+
+# A length chosen on each bar inside an ``if``: kept in a ``var``, in a local
+# of the block, and in a local of a function, on the chart and in a request.
+# ``minute(time)`` and ``bar_index`` are both the bar's number here, so the
+# length is 2, 2, 3, repeating.
+CHOSEN_IN_AN_IF = HEADER + """\
+barMinute = minute(time)
+var int kept = 5
+if barMinute >= 0
+    kept := barMinute % 3 == 2 ? 3 : 2
+float in_a_var = ta.sma(close, kept)
+float in_a_block = na
+if barMinute >= 0
+    int chosen = barMinute % 3 == 2 ? 3 : 2
+    in_a_block := ta.sma(close, chosen)
+pick(int number) =>
+    int chosen = 5
+    if number >= 0
+        chosen := number % 3 == 2 ? 3 : 2
+    ta.sma(close, chosen)
+float in_a_function = pick(barMinute)
+float in_a_request = request.security(syminfo.tickerid, "1", pick(bar_index))
+"""
+# Bar 0 has one close. A row is (length, the sum of the last ``length`` closes).
+CHOSEN_WINDOWS = (
+    (2, None), (2, 22), (3, 33), (2, 26), (2, 29), (3, 47),
+    (2, 31), (2, 30), (3, 50), (2, 36), (2, 38), (3, 57),
+    (2, 44), (2, 46), (3, 70), (2, 52), (2, 51), (3, 78),
+)
+
+
+def test_a_length_chosen_inside_an_if_follows_each_bar(constant_windows) -> None:
+    oracle.assert_per_bar(
+        oracle.scheduled(constant_windows, CHOSEN_WINDOWS), CHOSEN_WINDOWS,
+        "ta.sma(close, <constant length>)")
+    members = ("in_a_var", "in_a_block", "in_a_function", "in_a_request")
+    # The calls that read the ``var`` and that a request runs were refused.
+    observed = _per_bar(transpile(CHOSEN_IN_AN_IF), members, "chosen_in_an_if")
+    for index, member in enumerate(members):
+        oracle.assert_per_bar(
+            oracle.column(observed, index), CHOSEN_WINDOWS, member)
 
 
 # Six invented closes. ``bar_index % 2`` is 0, 1, repeating, so the length of

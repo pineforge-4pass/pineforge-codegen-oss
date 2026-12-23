@@ -157,7 +157,7 @@ def test_source_beside_a_global_under_builtins_reads_the_requested_bar():
 
 
 def test_history_of_a_fully_overwritten_source_uses_requested_opens():
-    # Conditional, recurrent and late-write refusal twins: test_security_helper_arg_history_refusals.py.
+    # Conditional, recurrent and late writes: test_security_helper_arg_history_refusals.py.
     feeds = {"chart15": (15, _CHART_CLOSES)}
     overwritten = _run_requested(transpile(PRELUDE + (
         'var float src = input.source(close, "S")\nsrc := open\n'

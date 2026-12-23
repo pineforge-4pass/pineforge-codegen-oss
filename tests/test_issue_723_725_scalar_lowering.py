@@ -6,6 +6,7 @@ from textwrap import indent
 import pytest
 
 from pineforge_codegen import transpile
+from tests._numeric_expected import integer_arithmetic
 
 
 HEADER = """//@version=6
@@ -64,8 +65,10 @@ def test_compound_history_advances_before_lazy_operands():
     ("(f(close) > 0)[1]", r"\bf(?:_cs\d+)?\(current_bar_\.close\)"),
     ("(close > ma[2])[1]", r"\bma\[2\]"),
 ], ids=["local-state", "nested-history"])
-def test_nonpure_compound_history_stays_in_lazy_operand(expression, producer):
-    """#723: the comparison and its history write still run only on demand."""
+def test_nonpure_compound_history_advances_before_lazy_operand(expression, producer):
+    """An expression with a mark is a variable of its block, whatever it reads:
+    read off TradingView for an indicator, ``reached ? (f + 1.0)[1] : na``
+    (fixtures/call_memory)."""
     cpp = transpile(HEADER + """f(float x) =>
     var float total = 0.0
     total += x
@@ -73,16 +76,10 @@ def test_nonpure_compound_history_stays_in_lazy_operand(expression, producer):
 ma = ta.sma(close, 20)
 take = close > open
 """ + f"buy = take and {expression}\nsell = not buy\n" + ORDERS)
-    body = cpp.split("void on_source_bar(", 1)[1]
-    before, result = body.split("buy = ", 1)
-    assert not re.search(r"_hist_call_\d+\.(?:push|update)\(", before)
-    assert not re.search(producer, before)
-    rhs = result.splitlines()[0].split(" && ", 1)[1]
-    assert re.search(producer, rhs)
-    assert re.search(
-        r"(_hist_call_\d+)\.push\(_hv\); else \1\.update\(_hv\); "
-        r".*return \1\[\(int\)\(1\)\];", rhs,
-    )
+    (value,) = _samples_before(cpp, "buy")
+    assert re.search(producer, value)
+    assignment = re.search(r"^ +buy = (.+);$", cpp, re.M)
+    assert not re.search(producer, assignment[1])
 
 
 def test_both_ternary_histories_advance_before_selection():
@@ -401,9 +398,10 @@ c := {update}
     body = cpp.split("void on_source_bar(", 1)[1]
     condition, = (line for line in body.splitlines()
                   if line.lstrip().startswith("if (") and "-1073741824" in line)
-    # Check the operation before na observes it, not a cast of its result.
-    assert "auto _pf_wide_l = ((-1073741824)); auto _pf_wide_r = (c);" in condition
-    assert "static_cast<int64_t>(_pf_wide_l) - _pf_wide_r" in condition
+    # Check the operation before na observes it, not a cast of its result. A
+    # counter that never moves is known to hold a number.
+    assert (integer_arithmetic("(-1073741824)", "-", "c") if update == "c - 1"
+            else "(static_cast<int64_t>((-1073741824)) - c)") in condition
     if update == "c - 1":
         # The direct narrow update needs a check of the actual operand;
         # there is no engine limit on execution count proved by this test.

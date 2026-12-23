@@ -14,10 +14,9 @@ Why a pre-pass?
     :class:`Parser` machinery used for normal Pine expressions. This
     keeps a single source of truth for Pine syntax and ensures pragma
     expressions support the full grammar (logical operators, member
-    access, function calls, ternaries, ...). A ``ta.*`` call inside a
-    pragma is not computed, though: no TA state is allocated for it, so
-    the codegen renders it as ``na`` with an ``/* unsupported */`` marker.
-    Trace a script variable that holds the ``ta.*`` value instead.
+    access, function calls, ternaries, ...). A ``ta.*`` or ``math.sum``
+    call inside a pragma has a call site of its own. A request inside one
+    has none and is an error: trace a script variable that holds its value.
 
 Pragma syntax (kept deliberately strict so unrelated comments are
 untouched)::

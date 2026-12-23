@@ -154,7 +154,7 @@ def test_vwma_across_a_missing_source_bar_follows_the_pine_definition():
 
 # One call of each kind the object is built for: a literal length, keyword
 # arguments, an input length (rebuilt per run, precalculated), a simple
-# length (built on the first call) and a request.security copy.
+# length (worked out when the run is set up) and a request.security copy.
 _CONSUMERS = (
     '//@version=6\nstrategy("volume-weighted average consumers")\n'
     'lengthInput = input.int(5, "Length")\n'
@@ -177,13 +177,13 @@ def test_every_object_of_the_call_is_the_pine_layer_type():
     requested = [name for _kind, name in members if name.startswith("_sec")]
     assert len(chart) >= 4, members
     assert requested, members
-    assert {kind for kind, _name in members} == {
-        _TYPE, f"pineforge::source::FirstCallBound<{_TYPE}>",
-    }, members
-    # The input length's per-run reset and the simple length's first-call
-    # factory build the declared type.
+    assert {kind for kind, _name in members} == {_TYPE}, members
+    # The per-run reset builds the declared type from the input's length and
+    # from the simple one. The simple one's text moved with the rule, no value
+    # did: its number is worked out when the run is set up, no longer by a
+    # factory on the first call.
     assert re.search(rf"= {re.escape(_TYPE)}\(.*get_input_int", cpp)
-    assert f"return {_TYPE}(" in cpp
+    assert re.search(rf"= {re.escape(_TYPE)}\(_pf_ta_arg0_ta_vwma_", cpp)
     # No declaration, reset or factory names the engine class any more.
     assert _KERNEL not in cpp_code_only(cpp)
 

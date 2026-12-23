@@ -417,8 +417,16 @@ TRACED_BELOW_A_BLOCK = (
     "    observed0 := {name}\n"
     "// @pf-trace traced=hour[1]\n"
 )
-# What the trace is emitted as: it indexes the member named ``hour``.
-TRACE_OF_THE_HOUR = 'trace(std::string("traced"), (double)(hour[1]));'
+# What the trace is emitted as: it indexes the member named ``hour``. One bar
+# back of the first bar that hour is missing, and it is traced as a missing
+# number (``uctor_float`` in fixtures/array_history_tv/README.md: a whole number
+# that is na stays na where a decimal stands).
+TRACE_OF_THE_HOUR = (
+    'trace(std::string("traced"), (double)([&](){ auto _pf_w = (hour[1]); '
+    "if constexpr (std::is_floating_point_v<decltype(_pf_w)> "
+    "|| std::is_same_v<decltype(_pf_w), bool>) return (double)_pf_w; "
+    "else return is_na(_pf_w) ? na<double>() : (double)_pf_w; }()));"
+)
 TRACE_NAMES = [
     pytest.param("hour", id="block-declares-hour"),
     # The same script with the block's variable under a name no builtin has.

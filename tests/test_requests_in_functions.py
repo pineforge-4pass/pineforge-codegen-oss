@@ -1,0 +1,247 @@
+"""Every call of a function that holds a request has a request of its own.
+
+What the payload takes from the function is the caller's argument, worked out
+on the requested bar as it would be in the function's place, whatever the
+argument looks like: ``g(bar_index % 2 + 1)`` below is
+``request.security(..., ta.highest(high, bar_index % 2 + 1))``, whose
+``bar_index`` counts the requested bars
+(``tests/test_codegen_ta_dynamic_length.py``). A name that the function itself
+declares has the value there that the lines above the request give it.
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from pineforge_codegen import transpile
+from pineforge_codegen.analyzer.callable_history_names import authored_callable_text
+from tests._compile import run_emitted_tu
+
+HEAD = '//@version=6\nstrategy("Requests in functions")\n'
+NA = float("nan")
+
+# The hours close at 7, 3, 9, 4 and 10; each has one price only.
+HOURS = (7.0, 3.0, 9.0, 4.0, 10.0)
+HIGHEST = 'g(len) => request.security(syminfo.tickerid, "60", ta.highest(high, len))\n'
+# The average of the last len closes, and a hundred times the move over them.
+AVERAGE_AND_MOVE = (
+    "    [average, moved] = request.security(syminfo.tickerid, {tf}, "
+    "[ta.sma(close, len), ta.change(close, len)])\n"
+    "    average + 100.0 * moved\n")
+
+# For each row a script and what its variables show at the end of each hour.
+ROWS = {
+    # The lengths are 1, 2, 1, 2, 1 and 1, 2, 3, 1, 2.
+    "a_length_that_moves": (
+        HIGHEST + "p = g(bar_index % 2 + 1)\nq = g(bar_index % 3 + 1)\n",
+        {"p": (7, 7, 9, 9, 10), "q": (7, 7, 9, 4, 10)}),
+    # The lengths 1, 2, 1, 2, 1 again, beside a call that writes its length.
+    "a_length_that_moves_beside_a_written_one": (
+        HIGHEST + "p = g(bar_index % 2 + 1)\nq = g(1)\n",
+        {"p": (7, 7, 9, 9, 10), "q": (7, 3, 9, 4, 10)}),
+    # The highest and a hundred times the lowest over the same lengths.
+    "a_tuple": (
+        'g(len) => request.security(syminfo.tickerid, "60", '
+        "[ta.highest(high, len), ta.lowest(low, len)])\n"
+        "[a, c] = g(bar_index % 2 + 1)\n[b, d] = g(bar_index % 3 + 1)\n"
+        "p = a + 100.0 * c\nq = b + 100.0 * d\n",
+        {"p": (707, 307, 909, 409, 1010), "q": (707, 307, 309, 404, 410)}),
+    # n + 1 takes 1, 2, 1, 2, 1 and 1, 2, 3, 1, 2 again.
+    "through_two_functions": (
+        HIGHEST + "h(n) => g(n + 1)\np = h(bar_index % 2)\nq = h(bar_index % 3)\n",
+        {"p": (7, 7, 9, 9, 10), "q": (7, 7, 9, 4, 10)}),
+    # No average yet, then (7 + 3) / 2, (3 + 9) / 2, (9 + 4) / 2, (4 + 10) / 2;
+    # and one less than the close.
+    "a_value_of_the_script": (
+        "avg = ta.sma(close, 2)\n"
+        'g(v) => request.security(syminfo.tickerid, "60", nz(v, -1.0))\n'
+        "p = g(avg)\nq = g(close - 1.0)\n",
+        {"p": (-1, 5, 6, 6.5, 7), "q": (6, 2, 8, 3, 9)}),
+    "a_tuple_of_one_value": (
+        'g(v) => request.security(syminfo.tickerid, "60", [v, v * 2])\n[p, q] = g(close)\n',
+        {"p": (7, 3, 9, 4, 10), "q": (14, 6, 18, 8, 20)}),
+    # The second value is a number because the call hands one in.
+    "a_tuple_with_its_argument_in_it": (
+        'g(len, v) => request.security(syminfo.tickerid, "60", [ta.highest(high, len), v])\n'
+        "[p, q] = g(bar_index % 2 + 1, high + close)\n",
+        {"p": (7, 7, 9, 9, 10), "q": (14, 6, 18, 8, 20)}),
+    # The closes one hour and two hours before.
+    "a_tuple_of_its_arguments_past": (
+        'g(v) => request.security(syminfo.tickerid, "60", [v[1], v[2]])\n'
+        "[p, q] = g(math.abs(close))\n",
+        {"p": (NA, 7, 3, 9, 4), "q": (NA, NA, 7, 3, 9)}),
+    # back is 1, 0, 1, 0, 1: the close before, the close, and so on.
+    "an_offset_that_a_line_writes": (
+        "var int back = 0\nback := 1 - back\n"
+        'g(n) => request.security(syminfo.tickerid, "60", close[n])\np = g(back)\n',
+        {"p": (NA, 3, 3, 4, 4)}),
+    # 9 - 7, 4 - 3 and 10 - 9.
+    "a_length_of_a_single_call": (
+        'g(n) => request.security(syminfo.tickerid, "60", ta.change(close, n))\np = g(2)\n',
+        {"p": (NA, NA, 2, 1, 1)}),
+    # Over one hour 3 + 100 * (3 - 7), 9 + 100 * (9 - 3) and so on; over two
+    # (3 + 9) / 2 + 100 * (9 - 7), 6.5 + 100 * (4 - 3) and 7 + 100 * (10 - 9).
+    "a_tuple_over_written_lengths": (
+        "g(len) =>\n" + AVERAGE_AND_MOVE.format(tf='"60"') + "p = g(1)\nq = g(2)\n",
+        {"p": (NA, -397, 609, -496, 610), "q": (NA, NA, 206, 106.5, 107)}),
+    # The same over two hours. Both halves of an hour close at one price, so the
+    # second half shows that price and no move.
+    "a_tuple_on_two_timeframes": (
+        "g(tf, len) =>\n" + AVERAGE_AND_MOVE.format(tf="tf")
+        + 'p = g("60", 2)\nq = g("30", 1)\n',
+        {"p": (NA, NA, 206, 106.5, 107), "q": (7, 3, 9, 4, 10)}),
+    # The closes, and their averages over two hours as above.
+    "a_length_declared_var": (
+        'g(len) => request.security(syminfo.tickerid, "60", ta.sma(close, len))\n'
+        "var int one = 1\np = g(one)\nq = g(2)\n",
+        {"p": (7, 3, 9, 4, 10), "q": (NA, 5, 6, 6.5, 7)}),
+    # The same with 0 + 1 and 1 + 1. TradingView's tape ``xa_payload_param``
+    # has a length for each call too (``tests/test_security_payload_params.py``).
+    "a_length_that_the_function_works_out": (
+        "g(n) =>\n    len = n + 1\n"
+        '    request.security(syminfo.tickerid, "60", ta.sma(close, len))\n'
+        "p = g(0)\nq = g(1)\n",
+        {"p": (7, 3, 9, 4, 10), "q": (NA, 5, 6, 6.5, 7)}),
+    # An hour before: the average of two closes, twice the close, a number, the
+    # close of the hour before that, how far the close is from 5, and the close
+    # but at least 5.
+    "the_past_of_an_argument": (
+        "average() => ta.sma(close, 2)\nvar float twice = 0.0\ntwice := close * 2.0\n"
+        "before = close[1]\naway = math.abs(close - 5.0)\n"
+        "higher(v) =>\n    kept = v\n    if v < 5.0\n        kept := 5.0\n    kept\n"
+        'g(v) => request.security(syminfo.tickerid, "60", v[1])\n'
+        "p = g(average())\nq = g(twice)\nr = g(1.5)\ns = g(before)\nt = g(away)\n"
+        "u = g(higher(close))\n",
+        {"p": (NA, NA, 5, 6, 6.5), "q": (NA, 14, 6, 18, 8), "r": (NA, 1.5, 1.5, 1.5, 1.5),
+         "s": (NA, NA, 7, 3, 9), "t": (NA, 2, 2, 4, 1), "u": (NA, 7, 5, 9, 5)}),
+    # The first bar opens at 0.
+    "the_time_an_hour_before": (
+        'g(v) => request.security(syminfo.tickerid, "60", v[1])\np = g(time)\n',
+        {"p": (NA, 0, 3_600_000, 7_200_000, 10_800_000)}),
+    # Names that the function or a block of the script declares. Twice the
+    # close, and one more above 5, is 15, 6, 19, 8 and 21: how far it moves.
+    "the_past_of_a_name": (
+        "g() =>\n    m = close * 2\n    if close > 5.0\n        m := m + 1\n"
+        '    request.security(syminfo.tickerid, "60", m - m[1])\np = g()\n',
+        {"p": (NA, -9, 13, -11, 13)}),
+    # The first call is given close + 1, the second one twice that.
+    "a_name_written_between_two_calls": (
+        'g(v) => request.security(syminfo.tickerid, "60", v)\n'
+        "h() =>\n    m = close\n    m := m + 1\n    first = g(m)\n    m := m * 2\n"
+        "    first + 100 * g(m)\np = h()\n",
+        {"p": (1608, 804, 2010, 1005, 2211)}),
+    # Twice what the function is given above 5, and that itself below.
+    "an_if_that_gives_the_argument": (
+        'g(v) => request.security(syminfo.tickerid, "60", v)\n'
+        "h(x) =>\n    y = if x > 5.0\n        x * 2\n    else\n        x\n    g(y)\n"
+        "p = h(close)\n",
+        {"p": (14, 3, 18, 4, 20)}),
+    # Each call keeps a highest value: of the close, and of 3, 7, 1, 6 and 0.
+    "a_var_of_the_function": (
+        "g(v) =>\n    var float top = 0.0\n    top := math.max(top, v)\n"
+        '    request.security(syminfo.tickerid, "60", top)\n'
+        "p = g(close)\nq = g(10.0 - close)\n",
+        {"p": (7, 7, 9, 9, 10), "q": (3, 7, 7, 7, 7)}),
+    # 2 * close + 1 in an arm, 3 * close + 1 in each pass of a loop.
+    "a_name_of_a_block": (
+        "p = 0.0\nq = 0.0\n"
+        "if close > 0.0\n    m = close * 2\n    m := m + 1\n"
+        '    p := request.security(syminfo.tickerid, "60", m)\n'
+        "for i = 1 to 2\n    n = close * 3\n    n := n + 1\n"
+        '    q := request.security(syminfo.tickerid, "60", n)\n',
+        {"p": (15, 7, 19, 9, 21), "q": (22, 10, 28, 13, 31)}),
+    "a_name_of_a_method": (
+        "method g(float v) =>\n    m = v * 2\n    m := m + 1\n"
+        '    request.security(syminfo.tickerid, "60", m)\np = close.g()\n',
+        {"p": (15, 7, 19, 9, 21)}),
+    # The list has one close more each hour: ten times its size and that close.
+    "a_list_that_the_function_fills": (
+        "var array<float> seen = array.new<float>()\n"
+        "g(array<float> list) =>\n    list.push(close)\n"
+        '    request.security(syminfo.tickerid, "60", list.size() * 10 + list.last())\n'
+        "p = g(seen)\n",
+        {"p": (17, 23, 39, 44, 60)}),
+    # Ten times the close, and the number of the hour.
+    "an_object_of_a_name": (
+        "type Reading\n    int number\n    float tenfold\n"
+        "g() =>\n    m = close\n    m := m * 10\n"
+        '    got = request.security(syminfo.tickerid, "60", Reading.new(bar_index, m))\n'
+        "    got.tenfold + got.number\np = g()\n",
+        {"p": (70, 31, 92, 43, 104)}),
+}
+
+DRIVER = r"""
+#include <iomanip>
+#include <iostream>
+#include <vector>
+
+struct Observer : GeneratedStrategy {
+    void on_source_bar(const Bar& bar) override {
+        GeneratedStrategy::on_source_bar(bar);
+        std::cout << @NAMES@ << '\n';
+    }
+};
+
+int main() {
+    std::vector<Bar> bars;
+    for (const double price : {@CLOSES@})
+        for (int part = 0; part < @PARTS@; ++part)
+            bars.push_back(
+                {price, price, price, price, 1, 900'000 * std::int64_t(bars.size())});
+    std::cout << std::setprecision(17);
+    Observer strategy;
+    strategy.run(bars.data(), int(bars.size()), "15", "@CHART_TIMEFRAME@");
+    if (!strategy.last_error().empty()) {
+        std::cerr << strategy.last_error();
+        return 1;
+    }
+}
+"""
+
+
+def _shown(source: str, names, closes, *, parts: int, chart: str) -> list[list[float]]:
+    """What the script's variables ``names`` hold on each bar of the chart."""
+    output = run_emitted_tu(
+        transpile(HEAD + source + "".join(f"plot({name})\n" for name in names)),
+        DRIVER
+        .replace("@NAMES@", " << ' ' << ".join(names))
+        .replace("@CLOSES@", ", ".join(map(str, closes)))
+        .replace("@PARTS@", str(parts))
+        .replace("@CHART_TIMEFRAME@", chart),
+        opt="-O0", label="request in a function",
+    )
+    return [[float(value) for value in line.split()] for line in output.splitlines()]
+
+
+@pytest.mark.parametrize("name", list(ROWS))
+def test_a_call_works_out_its_own_argument_on_the_requested_bar(name):
+    source, expected = ROWS[name]
+    bars = _shown(source, list(expected), HOURS, parts=4, chart="15")
+    # The chart shows an hour's value from the hour's last quarter on.
+    shown = dict(zip(expected, map(list, zip(*bars[3::4]))))
+    assert shown == {variable: pytest.approx(list(values), nan_ok=True)
+                     for variable, values in expected.items()}
+
+
+def test_an_array_of_a_lower_timeframe_takes_its_own_calls_length():
+    # The quarters of two hours. The averages over two quarters end at
+    # (9 + 4) / 2 and (8 + 6) / 2, those over four at 23 / 4 and 26 / 4.
+    source = ('g(len) => request.security_lower_tf(syminfo.tickerid, "15", ta.sma(close, len))\n'
+              "u = g(2)\nv = g(4)\np = array.last(u)\nq = array.last(v)\n")
+    bars = _shown(source, ["p", "q"], (7.0, 3.0, 9.0, 4.0, 10.0, 2.0, 8.0, 6.0),
+                  parts=1, chart="60")
+    assert bars == [pytest.approx([6.5, 5.75]), pytest.approx([7.0, 6.5])]
+
+
+def test_calls_that_pass_one_length_share_a_request():
+    # The name two holds 2 on every bar.
+    cpp = transpile(HEAD + "two = 2\ng(len) =>\n" + AVERAGE_AND_MOVE.format(tf='"60"')
+                    + "plot(g(two) + g(2))\n")
+    assert cpp.count("register_security_eval(") == 1
+
+
+def test_a_message_names_the_function_that_was_written():
+    program = SimpleNamespace(annotations=None)
+    assert authored_callable_text(program, "'g__pfreq2' and h__pfctx1") == "'g' and h"

@@ -144,6 +144,22 @@ observed = rows.sum()
 ''') == "21"
 
 
+def test_two_methods_of_one_name_on_a_table_run():
+    # Each of the three bars notes the number 7 and the two characters of the text.
+    assert _observe('''var rows = array.new<int>()
+method row(table this, int r) =>
+    rows.push(r)
+    this.cell(0, r, "x")
+method row(table this, string words) =>
+    rows.push(str.length(words))
+    this.cell(0, 0, words)
+var panel = table.new(position.top_right, 1, 1)
+panel.row(7)
+panel.row("ab")
+observed = rows.sum()
+''') == "27"
+
+
 def test_arrays_named_like_a_namespace_keep_their_methods():
     assert _observe(NAMESAKES) == "18"
 
@@ -161,6 +177,50 @@ var book = Book.new(array.new<float>(), 0.0)
 track(book, close)
 observed = book.fills.size() * 1000 + book.last
 ''') == "3103"
+
+
+@pytest.mark.parametrize("body, expected", [
+    pytest.param("type Holder\n    map<string, int> items\n"
+                 "wipe(Holder holder) => holder.items.clear()\n"
+                 'counts = map.new<string, int>()\ncounts.put("k", 4)\n'
+                 "wipe(Holder.new(counts))\nobserved = counts.size()\n", "0",
+                 id="map in a field"),
+    pytest.param("type Holder\n    map<string, int> items\n"
+                 "fill(Holder holder, map<string, int> more) =>\n"
+                 "    holder.items.put_all(id2 = more)\n"
+                 'source = map.new<string, int>()\nsource.put("k", 7)\n'
+                 "target = map.new<string, int>()\nfill(Holder.new(target), source)\n"
+                 'observed = target.get("k")\n', "7", id="map in a field by name"),
+    pytest.param("wipe(int cache, map<string, int> items) =>\n"
+                 "    if cache > 0\n        cache = items\n        cache.clear()\n"
+                 'counts = map.new<string, int>()\ncounts.put("k", 4)\n'
+                 "wipe(1, counts)\nobserved = counts.size()\n", "0",
+                 id="local that hides a parameter"),
+    pytest.param("type Frame\n    box area\n"
+                 "move(Frame label) => label.area.set_left(bar_index - 2)\n"
+                 "area = box.new(bar_index, high, bar_index + 1, low)\n"
+                 "move(Frame.new(area))\nobserved = bar_index - box.get_left(area)\n", "2",
+                 id="setter of a field"),
+    pytest.param("move(label polyline) => polyline.set_y(7)\n"
+                 'note = label.new(bar_index, 1, "v")\n'
+                 "move(note)\nobserved = label.get_y(note)\n", "7", id="setter"),
+    pytest.param("type Tag\n    label note\n"
+                 "read(Tag line) =>\n    caption = line.note.get_text()\n    str.length(caption)\n"
+                 'observed = read(Tag.new(label.new(bar_index, high, "yes")))\n', "3",
+                 id="getter of a field"),
+    pytest.param("read(label polyline) =>\n    caption = polyline.get_text()\n"
+                 "    str.length(caption)\n"
+                 'observed = read(label.new(bar_index, high, "yes"))\n', "3", id="getter"),
+    # Recorded with the fill in a field of an object.
+    pytest.param("first(linefill band) => band.get_line1()\n"
+                 "lower = line.new(bar_index, 7, bar_index + 1, 7)\n"
+                 "upper = line.new(bar_index, 8, bar_index + 1, 8)\n"
+                 "observed = line.get_y1(first(linefill.new(lower, upper, color.red)))\n", "7",
+                 id="line of a fill"),
+])
+def test_the_type_of_a_receiver_tells_what_its_call_gives(body, expected):
+    # The values are recorded on TradingView.
+    assert _observe(body) == expected
 
 
 def test_an_array_named_like_a_namespace_draws_nothing():

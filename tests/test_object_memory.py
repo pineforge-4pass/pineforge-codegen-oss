@@ -315,6 +315,19 @@ def test_a_script_that_keeps_nothing_uses_no_more_than_before_the_first_look():
     assert slots <= 4096 + 300
 
 
+def test_a_look_frees_what_only_calculations_that_were_taken_back_made():
+    # A bar is calculated four times. A varip could hold an object of each of
+    # them, so none goes before the next look.
+    cpp = transpile(
+        HEAD.replace('"objects"', '"objects", calc_on_every_history_tick = true')
+        + LOOSE + HOLDERS["varip"][0])
+    [(error, total, slots)] = _run(cpp)
+    assert error == ""
+    assert slots <= MOST_SLOTS
+    [(error, checked_total, _)] = _run(CHECKED + cpp)
+    assert (error, checked_total) == ("", total)
+
+
 # A fill takes the calculation of its bar back and makes the bar's objects again.
 FILLS = '''//@version=6
 strategy("objects", calc_on_order_fills = true, initial_capital = 100000000)

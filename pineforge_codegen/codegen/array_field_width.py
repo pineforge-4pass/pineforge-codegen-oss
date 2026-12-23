@@ -2,12 +2,13 @@
 
 from dataclasses import dataclass, field
 
-from ..array_binding import array_from_element_type
+from ..array_binding import array_from_element_type, element_in_every_call
 from ..ast_nodes import (
     Assignment, BinOp, ExprStmt, ForInStmt, ForStmt, FuncCall, FuncDef,
     Identifier, IfStmt, MemberAccess, MethodDef, Subscript, SwitchStmt,
     Ternary, TupleAssign, UnaryOp, VarDecl, WhileStmt,
 )
+from ..collection_history import history_annotation
 from ..symbols import PineType, TypeSpec
 
 
@@ -68,16 +69,17 @@ def prepare_array_widths(gen):
     }
     for stmt in gen.ctx.ast.body:
         if not isinstance(stmt, (FuncDef, MethodDef)):
-            nodes.extend((child, None) for child in gen._walk_ast(stmt))
+            nodes.extend((child, None) for child in _nodes(gen, stmt))
     for info in gen.ctx.func_infos:
         if info.node is not None:
-            nodes.extend((child, info)
-                         for child in gen._walk_ast_list(info.node.body))
+            nodes.extend((child, info) for stmt in info.node.body
+                         for child in _nodes(gen, stmt))
     if (not fields
             and not any(_int_array(spec, include_wide=True)
                         for spec in gen._collection_types.values())
             and not any(isinstance(node, FuncCall)
-                        and (gen._resolve_callee(node.callee)[1] == "array"
+                        # A map gives its keys and its values, a matrix its rows.
+                        and (gen._resolve_callee(node.callee)[1] in ("array", "map", "matrix")
                              or _integer_lower_tf_array(node))
                         for node, _owner in nodes)):
         return result
@@ -163,7 +165,12 @@ def prepare_array_widths(gen):
                             if decl.vars and expr.name == decl.vars[0]
                             else iterable.element)
                 if iterable is not None and iterable.kind == "map" and decl.vars:
-                    return iterable.key if expr.name == decl.vars[0] else iterable.value
+                    return (iterable.key if expr.name == decl.vars[0]
+                            else gen._held_type_spec(iterable))
+                if iterable is not None and iterable.kind == "matrix":
+                    return (TypeSpec.primitive("int")
+                            if decl.vars and expr.name == decl.vars[0]
+                            else TypeSpec.array(gen._held_type_spec(iterable)))
                 return None
             if decl is not None:
                 hint = gen._type_spec_from_hint_name(decl.type_hint)
@@ -187,6 +194,8 @@ def prepare_array_widths(gen):
                     return TypeSpec.primitive("string")
             return None
         if isinstance(expr, MemberAccess):
+            if gen._expr_is_int64_builtin(expr):
+                return TypeSpec.primitive("int")
             record = spec_of(expr.object, owner, seen)
             if record is not None and record.kind == "udt":
                 return gen._udt_field_type_specs.get(record.name, {}).get(expr.member)
@@ -210,7 +219,8 @@ def prepare_array_widths(gen):
                          if (spec := spec_of(arg, owner, seen)
                              or gen._array_from_element_spec(arg)) is not None]
                 if known:
-                    return TypeSpec.array(array_from_element_type(known))
+                    return TypeSpec.array(element_in_every_call(
+                        expr, array_from_element_type(known)))
             callees = gen._wide_callable_args(expr)
             if callees:
                 info = callees[0][0]
@@ -229,7 +239,12 @@ def prepare_array_widths(gen):
                 if _int_array(receiver_spec, include_wide=True):
                     return (receiver_spec.element if fn in gen._WIDE_ARRAY_ELEMENT_READS
                             else receiver_spec)
-        return gen._type_spec_from_expr(expr) if expr is not None else None
+        spec = gen._type_spec_from_expr(expr) if expr is not None else None
+        if spec is None and isinstance(expr, (Ternary, IfStmt, SwitchStmt)):
+            # Every value of a selection is an array when one is.
+            arm = spec_of(_first_value(gen, expr), owner, seen)
+            return arm if _int_array(arm, include_wide=True) else None
+        return spec
 
     def slots(expr, owner):
         if isinstance(expr, ExprStmt):
@@ -290,7 +305,7 @@ def prepare_array_widths(gen):
                     storage.add(adjacent)
                     pending.append(adjacent)
 
-    with gen._int_width_scan(epoch_only=True):
+    with gen._int_width_scan():
         for node, owner in nodes:
             node_slots = slots(node, owner)
             result.nodes[id(node)] = node_slots
@@ -300,6 +315,11 @@ def prepare_array_widths(gen):
                         if isinstance(node, VarDecl) else spec_of(node, owner))
                 if _int_array(spec, include_wide=True):
                     result.specs[id(node)] = spec
+                    if not _int_array(spec):
+                        # The keys and the values of a map and the rows of a
+                        # matrix have 64 bits, whatever is in them.
+                        wide.update(node_slots)
+                        integer_targets.update(node_slots)
             if isinstance(node, VarDecl):
                 if node.type_hint:
                     integer_targets.update(node_slots)
@@ -317,6 +337,10 @@ def prepare_array_widths(gen):
                     result.names.setdefault(("", meta[1]), set()).update(node_slots)
                     if id(node) in result.specs:
                         result.name_specs[("", meta[1])] = result.specs[id(node)]
+            if history_annotation(node) is not None or isinstance(node, Ternary):
+                # What a marked choice can give is one variable, and C++ gives
+                # both values of ``c ? a : b`` one type.
+                connect(node_slots, node_slots)
             if isinstance(node, (VarDecl, Assignment)):
                 connect(slots(node, owner), slots(node.value, owner))
             elif isinstance(node, TupleAssign):
@@ -401,34 +425,27 @@ def prepare_array_widths(gen):
 
     # An element needs the same width as a scalar receiving that value.
     # Copies and parameters share the element type through the graph.
-    with gen._int_width_scan(epoch_only=False):
-        while True:
+    with gen._int_width_scan():
+        before = None
+        while len(wide) != before:
+            # Scalar reads and returns obtain their width from an array's
+            # element, whose own can be known only now.
+            gen._forget_int_widths()
             before = len(wide)
             for storage, value, owner in seeds:
                 if storage and gen._widen_int_slot("int", value, owner) == "int64_t":
                     wide.update(storage)
-            if requested:
-                # As for request tuples, preserve epoch width without changing
-                # the result family of arithmetic on floating point inputs.
-                with gen._int_width_scan(epoch_only=True, float_origins=False):
-                    for _call, payload, owner in requested:
-                        if gen._expr_returns_wide_int(payload, owner, set()):
-                            wide.add(("lower_tf", id(payload)))
+            for _call, payload, owner in requested:
+                if gen._requested_in_64_bits(payload, owner):
+                    wide.add(("lower_tf", id(payload)))
             propagate(wide)
-            if len(wide) == before:
-                break
-            # Scalar reads/returns can now obtain width from an array element.
-            for attr in ("_wide_int_provenance_cache",
-                         "_wide_int_epoch_provenance_cache",
-                         "_wide_int_epoch_arith_provenance_cache",
-                         "_wide_udt_int_field_cache"):
-                gen.__dict__.pop(attr, None)
 
-    # Pine integer arithmetic can feed a double accumulator. Once epoch
+    # Pine integer arithmetic can feed a double accumulator. Once the
     # widths are known, let inferred arrays and their aliases use its type.
-    for _call, payload, _owner in requested:
+    for call, payload, _owner in requested:
         slot = ("lower_tf", id(payload))
-        if gen._lower_tf_element_cpp_type(payload) == "double":
+        kind = (call.annotations or {}).get("lower_tf_element_pine_type")
+        if gen._lower_tf_element_cpp_type(payload, kind) == "double":
             result.floating.add(slot)
         else:
             integer_targets.add(slot)
@@ -479,11 +496,7 @@ def prepare_array_widths(gen):
         if result.element_type(storage):
             gen._block_collection_types.setdefault(block_id, {})[name] = result.widen(
                 result.specs[id(decl)], storage)
-    for attr in ("_wide_int_provenance_cache",
-                 "_wide_int_epoch_provenance_cache",
-                 "_wide_int_epoch_arith_provenance_cache",
-                 "_wide_udt_int_field_cache"):
-        gen.__dict__.pop(attr, None)
+    gen._forget_int_widths()
     return result
 
 
@@ -498,6 +511,31 @@ def _int_array(spec, include_wide=False):
             and spec.element is not None and spec.element.kind == "primitive"
             and (spec.element.name == "int"
                  or (include_wide and spec.element.name == "int64")))
+
+
+def _nodes(gen, stmt):
+    """Every node of ``stmt`` in source order, with those of a loop's header."""
+    for node in gen._walk_ast(stmt):
+        yield node
+        if isinstance(node, (ForStmt, ForInStmt)):
+            for name in ("iterable", "start", "end", "step"):
+                if (header := getattr(node, name, None)) is not None:
+                    yield from gen._walk_ast(header)
+
+
+def _first_value(gen, node):
+    """The first value but ``na`` that a ``?:``, an ``if`` or a ``switch`` can give."""
+    pending = [node]
+    while pending:
+        current = pending.pop()
+        if isinstance(current, Ternary):
+            pending.extend((current.false_val, current.true_val))
+        elif isinstance(current, (IfStmt, SwitchStmt)):
+            pending.extend(
+                arm for arm, _kind in reversed(gen._selection_leaf_arms(current)))
+        elif not gen._selection_node_is_na(current):
+            return current
+    return None
 
 
 def _integer_lower_tf_array(call):

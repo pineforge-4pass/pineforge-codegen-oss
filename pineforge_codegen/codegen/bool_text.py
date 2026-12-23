@@ -219,7 +219,7 @@ class BoolTextTypes:
             if namespace == "array" and member == "from":
                 return TypeSpec.array(join(spec(arg, env) for arg in value.args) or _FLOAT)
             if namespace == "map" and member == "new" and len(template) == 2:
-                return TypeSpec.map(*(self.hint_spec(str(t)) for t in template))
+                return self.hint_spec(f"map<{template[0]},{template[1]}>")
             if namespace == "request" and member == "security_lower_tf":
                 payload = value.args[2] if len(value.args) > 2 else value.kwargs.get("expression")
                 return TypeSpec.array(spec(payload, env) or _FLOAT)

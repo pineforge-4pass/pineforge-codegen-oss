@@ -98,7 +98,9 @@ CALL_NAMESPACES = {}
 for _table in CALL_INVENTORIES.values():
     for _function in _table.values():
         _namespace, _separator, _member = _function.name.rpartition(".")
-        if _separator and _call_is_per_bar(_function.name):
+        # A call that gives no value can't stand in a condition.
+        if (_separator and _call_is_per_bar(_function.name)
+                and _function.primary.return_type is not PineType.VOID):
             CALL_NAMESPACES.setdefault(_namespace, {})[_function.name] = _function
 
 
@@ -107,7 +109,7 @@ def _argument(namespace, parameter):
         return "source_map"
     if namespace == "matrix" and parameter.name == "id":
         return "source_matrix"
-    if parameter.default is not None:
+    if parameter.default not in (None, PineType.NA):
         return json.dumps(parameter.default)
     if parameter.pine_type == PineType.BOOL:
         return "true"
@@ -464,3 +466,15 @@ def test_nested_local_shadow_of_iterator_stays_fixed():
     assert isinstance(declaration, VarDecl)
     # The inner declaration, rather than the outer loop, binds this read.
     assert not generator._security_tf_expr_is_per_bar(declaration.value)
+
+
+def test_a_call_that_changes_an_array_keeps_a_timeframe_out_of_it_fixed():
+    pine = ('//@version=6\nstrategy("Timeframe out of an array")\n'
+            'var array<string> frames = array.new<string>()\n'
+            'array.push(frames, "60")\n'
+            'frame = array.get(frames, 0)\n')
+    ast = _parse(pine)
+    generator = CodeGen(Analyzer(ast).analyze())
+    # A request of another symbol would be refused with a changing timeframe.
+    assert not generator._security_tf_expr_is_per_bar(
+        ast.body[-1].value, implicit_calls=False)

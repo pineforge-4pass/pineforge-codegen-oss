@@ -42,15 +42,8 @@ _TYPES = {
     "wvad": "pineforge::source::PineWvad",
 }
 _KERNEL = {"iii": "ta::III", "wvad": "ta::WVAD"}
-# The objects' header, then the guard for the feature macro that header
-# defines beside them.
-_HEADER_AND_GUARD = (
-    "#include <pineforge/source/pine_ta_flat_range.hpp>\n"
-    "#ifndef PINEFORGE_HAS_PINE_FLAT_RANGE\n"
-    '#error "ta.iii and ta.wvad require the paired pineforge-engine flat-range'
-    ' adapters (PINEFORGE_HAS_PINE_FLAT_RANGE)"\n'
-    "#endif\n"
-)
+# The objects' header.
+_HEADER = "#include <pineforge/source/pine_ta_flat_range.hpp>\n"
 _PRECALCULATE = "void precalculate(const Bar* bars, int n)"
 
 
@@ -182,7 +175,7 @@ def _consumers(name):
 @pytest.mark.parametrize("name", sorted(_TYPES))
 def test_every_object_of_the_variable_is_the_pine_layer_type(name):
     cpp = _consumers(name)
-    assert _HEADER_AND_GUARD in cpp
+    assert _HEADER in cpp
     members = _members(cpp, name)
     chart = [member for _kind, member in members if not member.startswith("_sec")]
     requested = [member for _kind, member in members if member.startswith("_sec")]
@@ -196,7 +189,7 @@ def test_every_object_of_the_variable_is_the_pine_layer_type(name):
 @pytest.mark.parametrize("name", sorted(_TYPES))
 def test_consumers_compile_against_the_paired_engine(name):
     # The engine must ship the objects' header and define them in it: an
-    # engine without them fails here, at the include or at its guard.
+    # engine without them fails here.
     compile_cpp(_consumers(name), label=f"flat_range_{name}")
 
 

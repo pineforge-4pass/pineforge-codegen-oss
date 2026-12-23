@@ -1,0 +1,41 @@
+name: Something is wrong
+description: A script is refused that TradingView accepts, or the C++ doesn't compile or behaves differently.
+title: "[Bug]: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Everything you write here is public. Leave out passwords and keys, and any script
+        that you don't want to show. If your script is refused, look at
+        [Why a script is refused](https://github.com/pineforge-4pass/pineforge-codegen-oss/blob/main/docs/refusals.md)
+        first: it says what each message means and what to do.
+  - type: textarea
+    id: script
+    attributes:
+      label: The smallest script that shows it
+      description: Ten lines are often enough.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What did you expect, and what happened?
+      description: Paste the whole message.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The number that `pip show pineforge-codegen` prints, or the tag of the image.
+      placeholder: 2.0.0
+    validations:
+      required: true
+  - type: input
+    id: market
+    attributes:
+      label: Market, timeframe and period
+      description: Only if a result differs from TradingView.
+      placeholder: BINANCE:BTCUSDT, 15 minutes, 1 to 7 May 2026

@@ -1,4 +1,4 @@
-"""Read built-in members from the generated strategy on three historical bars."""
+"""Read built-in members from the generated strategy on three historical bars, and on two live ones after them."""
 
 from pineforge_codegen import transpile
 from tests._compile import run_emitted_tu
@@ -15,11 +15,11 @@ struct Readings : GeneratedStrategy {
 };
 
 int main() {
-    pineforge::Bar bars[3];
-    for (int i = 0; i < 3; ++i)
+    pineforge::Bar bars[5];
+    for (int i = 0; i < 5; ++i)
         bars[i] = {10, 11, 9, 10, 1, 1704067200000LL + i * 60000LL};
     Readings strategy;
-    strategy.run(bars, 3, "1", "1");
+    @RUN@
     if (strategy.last_run_status() != 0 || !strategy.last_error().empty()) {
         std::cerr << "NOT COMPARED: expected status=0 and no error, got status="
                   << strategy.last_run_status() << " error=" << strategy.last_error() << '\n';
@@ -29,18 +29,25 @@ int main() {
 """
 
 
-def _rows(expressions, *, plots=""):
+_HISTORY = 'strategy.run(bars, 3, "1", "1");'
+_LIVE = """strategy.stream_begin(bars, 3, "1", "1");
+    strategy.stream_push_bar(bars[3]);
+    strategy.stream_push_bar(bars[4]);
+    strategy.stream_end();"""
+
+
+def _rows(expressions, *, plots="", live=False):
     source = '//@version=6\nstrategy("Member values")\n'
     names = []
     for i, expr in enumerate(expressions):
         name = f"observed{i}"
         names.append(name)
         source += f"{name} = {expr}\n"
-    driver = _DRIVER.replace("@MEMBERS@", " << '|' << ".join(names))
+    driver = _DRIVER.replace("@MEMBERS@", " << '|' << ".join(names)).replace("@RUN@", _LIVE if live else _HISTORY)
     output = run_emitted_tu(transpile(source + plots), driver, opt="-O0", label=expressions[0])
     rows = [tuple(line.split("|")) for line in output.splitlines()]
     widths = [len(row) for row in rows]
-    expected = [len(expressions)] * 3
+    expected = [len(expressions)] * (5 if live else 3)
     assert widths == expected, f"NOT COMPARED: expected fields per bar {expected}, got {widths}"
     return rows
 
@@ -59,6 +66,23 @@ def test_historical_bar_states():
     assert first == (1, 1, 1, 0, 1, 0)
     assert middle == (1, 1, 1, 0, 0, 0)
     assert last[:5] == (1, 1, 1, 0, 0)
+
+
+def test_bar_states_of_a_live_run():
+    rows = _rows((
+        "barstate.ishistory", "barstate.isrealtime", "barstate.islast", "barstate.islastconfirmedhistory",
+        "barstate.isfirst", "barstate.isnew", "barstate.isconfirmed",
+    ), live=True)
+    # By the Pine reference. The warmup is history, and its last bar is the one before the first
+    # realtime bar. Each new bar is realtime and the chart's last one. On closed bars the script runs
+    # once on a bar, so that run is the first and the last.
+    assert [tuple(map(int, row)) for row in rows] == [
+        (1, 0, 0, 0, 1, 1, 1),
+        (1, 0, 0, 0, 0, 1, 1),
+        (1, 0, 0, 1, 0, 1, 1),
+        (0, 1, 1, 0, 0, 1, 1),
+        (0, 1, 1, 0, 0, 1, 1),
+    ]
 
 
 def test_weekday_numbers():

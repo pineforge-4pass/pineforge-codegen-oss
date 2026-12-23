@@ -47,16 +47,16 @@ def test_comparison_reads_the_integer_operand_directly(extra):
     assert "auto _pna_l = (vShares);" in cpp
 
 
-# Report a persistent name conflict where the second declaration appears.
+# TradingView refuses the second of two declarations in one scope (CE10095).
+# One in a block has a value of its own.
 def test_persistent_shadow_reports_the_conflicting_declaration():
     with pytest.raises(CompileError) as error:
-        _comparison_cpp("if close > open\n    var int vShares = 3\n    vShares += 1\n")
+        _comparison_cpp("var int vShares = 3\nvShares += 1\n")
     diagnostic, = error.value.diagnostics
-    assert (diagnostic.location.line, diagnostic.location.col) == (8, 5)
+    assert (diagnostic.location.line, diagnostic.location.col) == (7, 1)
     assert diagnostic.message == (
-        "Persistent bindings named 'vShares' still share generated storage across "
-        "distinct lexical declarations; this declaration shape is not supported yet."
-    )
+        '"vShares" is already defined in this scope. Use another name, '
+        "or write := to change the value of an existing variable.")
 
 
 def test_parameter_comparison_keeps_the_other_global_integral():

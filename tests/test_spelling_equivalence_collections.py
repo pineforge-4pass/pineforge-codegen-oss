@@ -56,12 +56,10 @@ def test_element_copy_as_argument_or_receiver():
 
 
 def test_string_element_is_not_the_array():
-    def read(expr):
-        return _refusal(STRINGS + f"readIt() => {expr}\nobserved = readIt()\n")
-
-    namespace = read("array.size(a[1])")
-    assert namespace == read("(a[1]).size()")
-    assert namespace[0] == "PF-E6074"
+    # Both spellings count the kept copy of the array
+    # (fixtures/array_history_tv/README.md, ahist_ref).
+    namespace = _global_read(STRINGS, " array.size(a[1])")
+    assert namespace == _global_read(STRINGS, " (a[1]).size()") == ["at"]
 
 
 @pytest.mark.parametrize("access", ["array.get(a[1], 0)", "array.join(a[1])"])
@@ -94,13 +92,12 @@ def test_string_parameter_direct_and_bound_element():
 
 
 def test_matrix_receiver_argument_and_method():
+    # The matrix of the call before (fixtures/array_history_tv/README.md, ahist_fn).
     def read(body):
-        return _refusal(f"method previousRows(matrix<float> x) => {body}\n"
-                        + MATRIX + "observed = m.previousRows()\n")
+        return _snapshot(f"method previousRows(matrix<float> x) => {body}\n"
+                         + MATRIX + "observed = m.previousRows()\n")
 
-    namespace = read("matrix.rows(x[1])")
-    assert namespace == read("(x[1]).rows()")
-    assert namespace[0] == "PF-E6068"
+    assert read("matrix.rows(x[1])") == read("(x[1]).rows()") == ["at"]
 
 
 @pytest.mark.parametrize("selection", [
@@ -125,12 +122,12 @@ def test_unused_matrix_history_alias():
 
 
 def test_matrix_parameter_and_method_receiver():
-    method = _refusal("method previousRows(matrix<float> x) => matrix.rows(x[1])\n"
-                      + MATRIX + "observed = m.previousRows()\n")
-    function = _refusal("previousRows(matrix<float> x) => matrix.rows(x[1])\n"
-                        + MATRIX + "observed = previousRows(m)\n")
-    assert method == function
-    assert method[0] == "PF-E6068"
+    # The matrix of the call before (fixtures/array_history_tv/README.md, ahist_fn).
+    method = _snapshot("method previousRows(matrix<float> x) => matrix.rows(x[1])\n"
+                       + MATRIX + "observed = m.previousRows()\n")
+    function = _snapshot("previousRows(matrix<float> x) => matrix.rows(x[1])\n"
+                         + MATRIX + "observed = previousRows(m)\n")
+    assert method == function == ["at"]
 
 
 def test_selection_of_one_history_binding():
@@ -193,20 +190,6 @@ def test_table_array_switch_arm():
     selected = _cpp("items = switch 0\n    0 => array.new_table()\nobserved = items.size()\n")
     assert "std::vector<double> items;" in ordinary
     assert "std::vector<double> items;" in selected
-
-
-def test_bound_array_constructor_name_is_not_fresh():
-    def pass_alias(receiver):
-        return _refusal("saved = array.from(close)\n"
-                        "method new_float(float self) =>\n"
-                        "    saved.push(self)\n    saved\n"
-                        "touch(array<float> xs) =>\n    xs.push(open)\n    xs.size()\n"
-                        f"readIt(float {receiver}) => touch({receiver}.new_float())\n"
-                        "observed = readIt(close)\n")
-
-    ordinary = pass_alias("price")
-    assert ordinary == pass_alias("array")
-    assert "would pass a copy" in ordinary[1]
 
 
 def test_bound_untyped_concat_receiver():

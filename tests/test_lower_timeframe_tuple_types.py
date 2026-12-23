@@ -54,6 +54,20 @@ plot(readSize())
     compile_cpp(transpile(source, check_support=True), label="lower-tuple-lexical-array-dispatch")
 
 
+def test_lower_timeframe_tuple_arrays_are_handed_on():
+    """To a parameter without a type, to a kept variable and to a new name."""
+    source = """//@version=6
+strategy("lower tuple under other names")
+total(xs) => xs.sum()
+[closes, lows] = request.security_lower_tf(syminfo.tickerid, "15", [close, low])
+var array<float> kept = array.new<float>()
+kept := lows
+b = closes
+plot(total(closes) + kept.size() + b.size())
+"""
+    compile_cpp(transpile(source, check_support=True), label="lower-tuple-arrays-handed-on")
+
+
 def test_a_requested_function_reads_the_arrays_of_a_tuple():
     """The test puts the arrays in place itself, one set for each requested hour.
 

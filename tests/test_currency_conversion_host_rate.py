@@ -21,7 +21,6 @@ _LATE_SERIES = """
         if (!strategy.set_account_currency_fx_series(&start, &rate, 1)) return 1;
 """
 _CODE = "currency_conversion_rate_unavailable"
-_MESSAGE = "request.currency_rate needs currency conversion data that PineForge does not have."
 
 
 def _run(body, fields, *, install="", quote="USD", currency="EUR"):
@@ -113,6 +112,17 @@ def test_request_reads_the_pair_in_either_order(install, quote, rates):
         assert _success(row) == ([rate, 1 / rate], [])
 
 
+def test_request_reads_a_pair_that_was_handed_in_by_name():
+    # Neither currency is the symbol's or the account's. The rate is made up.
+    rows = _run('rate = request.currency_rate("GBP", "JPY")', "rate", install="""
+        const int64_t start = bars[0].timestamp;
+        const double rate = 190.0;
+        strategy_set_currency_rate_series(&strategy, "GBP", "JPY", &start, &rate, 1);
+""")
+    for row in rows:
+        assert _success(row) == ([190.0], [])
+
+
 def test_request_evaluates_dynamic_pair_and_flag_once_only_in_taken_branch():
     body = """var digits = array.new_int(1, 0)
 markCode(int digit, string code) =>
@@ -173,11 +183,10 @@ def test_request_equal_codes_outside_the_chart_pair(flag):
                  id="missing-rate-ignored"),
     pytest.param(_PAIR, _SCALAR, "?", _CODE, id="invalid-code-with-rate-stops"),
     pytest.param(_PAIR + ", true", _SCALAR, "?", "na", id="invalid-code-with-rate-ignored"),
-    # Recorded on TradingView: with ignore_invalid_currency a pair without a rate is na.
-    pytest.param('"GBP", "JPY", true', _SCALAR, "USD", "na",
-                 id="unrelated-pair-ignored"),
-    pytest.param('"GBP", "JPY"', _SCALAR, "USD", "no_data_request",
-                 id="unrelated-pair-stop"),
+    # TradingView's reference manual says of ignore_invalid_currency, for a rate that
+    # cannot be calculated: true returns na and the script goes on, false halts it.
+    pytest.param('"GBP", "JPY", true', _SCALAR, "USD", "na", id="unrelated-pair-ignored"),
+    pytest.param('"GBP", "JPY"', _SCALAR, "USD", _CODE, id="unrelated-pair-stops"),
 ])
 def test_request_refusal(call, install, quote, outcome):
     body = f"rate = request.currency_rate({call})\nreached = bar_index + 1"
@@ -190,8 +199,6 @@ def test_request_refusal(call, install, quote, outcome):
             assert [w["code"] for w in warnings] == [_CODE]
         else:
             assert row[:2] == ["stop", outcome], row
-            if outcome == "no_data_request":
-                assert row[2] == _MESSAGE
 
 
 # The five tests below cover the cases that the review listed as not verified.
@@ -246,3 +253,59 @@ def test_conversion_inside_a_security_expression_builds_and_runs():
 def test_currency_constants_are_accepted_as_request_arguments():
     for row in _run("rate = request.currency_rate(currency.USD, currency.EUR)", "rate", install=_SCALAR):
         assert _success(row) == ([0.5], [])
+
+
+_IN_CODE = 'request.security(syminfo.tickerid, "1", close, currency = code)'
+_IN_CODE_METHOD = f"method inCode(float self, string code) => {_IN_CODE} + self * 0.0\n"
+
+
+@pytest.mark.parametrize("body", [
+    pytest.param(_IN_CODE_METHOD + 'price = close.inCode("USD")', id="method"),
+    pytest.param(f'inCode(string code) => {_IN_CODE}\nprice = inCode("USD")', id="function"),
+    pytest.param('price = request.security(syminfo.tickerid, "1", close, '
+                 "currency = syminfo.currency)", id="written-out"),
+    pytest.param('price = request.security(syminfo.tickerid, "1", close, barmerge.gaps_off, '
+                 "barmerge.lookahead_off, false, currency.USD)", id="seventh-argument"),
+    pytest.param('[price, top] = request.security(syminfo.tickerid, "1", [close, high], '
+                 'currency = "USD")', id="tuple"),
+])
+def test_a_request_in_the_symbols_own_currency_gives_its_value(body):
+    # Derived: the symbol is quoted in USD, so nothing is converted, and every close is 100.
+    values, _ = _success(_run(body, "price")[-1])
+    assert values == [100.0]
+
+
+_ORDER = '\nif price > 0\n    strategy.entry("Long", strategy.long)'
+
+
+def _no_rate(row):
+    """The request that the order reads has no price: the run has no rate to JPY."""
+    assert row[:2] == ["stop", _CODE] and row[2].startswith("request.security"), row
+
+
+def test_a_request_in_another_currency_stops_the_run_where_it_is_evaluated():
+    # Derived: runs of one and two bars never evaluate the request. Runs of
+    # three and four bars do on their third, and the run has no rate.
+    rows = _run(_IN_CODE_METHOD + 'price = bar_index == 2 ? close.inCode("JPY") : 1.0' + _ORDER,
+                "price")
+    assert [_success(row)[0] for row in rows[:2]] == [[1.0], [1.0]]
+    for row in rows[2:]:
+        _no_rate(row)
+
+
+def test_a_request_in_another_currency_stops_the_run_in_an_arm_of_a_switch():
+    # Derived: the arm is taken on the third bar, as the choice above.
+    rows = _run('price = switch bar_index\n'
+                '    2 => request.security(syminfo.tickerid, "1", close, currency = "JPY")\n'
+                '    => 1.0' + _ORDER, "price")
+    assert [_success(row)[0] for row in rows[:2]] == [[1.0], [1.0]]
+    for row in rows[2:]:
+        _no_rate(row)
+
+
+def test_a_request_in_another_currency_stops_the_run_inside_a_request():
+    # The outer timeframe differs from bar to bar, so the inner request has a context of its own.
+    body = (f"inCode(string code) => {_IN_CODE}\n"
+            "frame = str.tostring(1 + bar_index)\n"
+            'price = request.security(syminfo.tickerid, frame, inCode("JPY"))' + _ORDER)
+    _no_rate(_run(body, "price")[-1])

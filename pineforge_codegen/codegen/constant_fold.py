@@ -22,7 +22,8 @@ from ..limits import MAX_NESTING_DEPTH
 from ..operator_chains import chain_operands, is_long_chain
 from ..signatures import get_intrinsic, get_param_names
 from .helpers import (
-    NA_PRESERVING_INT_TYPES, NUMERIC_OPERATOR_CPP_TYPE, operator_cpp_type, ternary_cpp_type,
+    NA_PRESERVING_INT_TYPES, NUMERIC_OPERATOR_CPP_TYPE, PINE_FLOAT_COMPARISON_BAND,
+    operator_cpp_type, ternary_cpp_type,
 )
 from .types import (
     comparison_has_double_operand, emitted_operator_is_double, intrinsic_cpp_types, known_scalar_cpp_type,
@@ -251,7 +252,6 @@ _COMPARISONS = {
     "<=": operator.le, ">": operator.gt, ">=": operator.ge,
 }
 _FLOAT_ARITHMETIC = {"+": operator.add, "-": operator.sub, "*": operator.mul}
-PINE_FLOAT_COMPARISON_BAND = 1e-10
 # A proved missing value from the wide narrowing cast, distinct from an
 # ordinary integer with the same magnitude or an unproved expression.
 MISSING_INT64 = object()
@@ -323,7 +323,6 @@ _DECLARATION_FUNCTIONS = {
     "math.sqrt": math.sqrt,
     "math.sign": lambda value: (value > 0) - (value < 0),
     "math.avg": lambda values: sum(values) / len(values),
-    "math.atan2": math.atan2,
     "math.todegrees": math.degrees, "math.toradians": math.radians,
 }
 _CONSTANT_CALLS = _FUNCTIONS.keys() | _DECLARATION_FUNCTIONS.keys() | _ROUNDING_FUNCTIONS.keys()

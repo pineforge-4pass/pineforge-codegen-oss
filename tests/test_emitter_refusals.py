@@ -18,16 +18,16 @@ def _script(*body: str) -> str:
 
 
 def _in_switch_arm(statement: str) -> str:
-    """``statement`` as the body of a switch arm, on line 4 from column 21.
-
-    The support checker only warns about what it finds in a switch's
-    non-default arm, so a call it refuses elsewhere reaches the emitter."""
+    """``statement`` as the body of a switch arm, on line 4 from column 21."""
     return _script("switch", f"    close > open => {statement}")
 
 
-def _assert_refused(source: str, code: str, args: dict, line: int, col: int) -> None:
+def _assert_refused(source: str, code: str, args: dict, line: int, col: int,
+                    *, check_support: bool = True) -> None:
+    """The emitter's own refusal. A call the support checker refuses first
+    reaches the emitter only with ``check_support=False``."""
     with pytest.raises(CompileError) as caught:
-        transpile(source, filename=FILENAME)
+        transpile(source, filename=FILENAME, check_support=check_support)
     diagnostic, = caught.value.diagnostics
     assert diagnostic.level is Level.ERROR
     assert diagnostic.phase is Phase.CODEGEN
@@ -91,22 +91,29 @@ def test_unknown_style_is_refused_at_the_string_argument(argument: str) -> None:
                     "PF-E5105", {"name": "box.style_dashed"}, 4, call.index("box.") + 1)
 
 
+def test_the_declaration_statement_has_no_value() -> None:
+    """strategy() declares the script and is no function a value can come from.
+    Its use as one was written as a comment, which C++ does not compile."""
+    _assert_refused(_script('x = strategy("again")'), "PF-E5034",
+                    {"func_name": "strategy"}, 3, 13)
+
+
 def test_unknown_color_function_is_refused() -> None:
     """An unknown color.* function in a switch arm was lowered to 0."""
     _assert_refused(_in_switch_arm("color.nonexistent()"), "PF-E1053",
-                    {"name": "nonexistent"}, 4, 21)
+                    {"name": "nonexistent"}, 4, 21, check_support=False)
 
 
 def test_unknown_map_function_is_refused() -> None:
     """An unknown map.* function in a switch arm was lowered to 0."""
     _assert_refused(_in_switch_arm("map.nonexistent()"), "PF-E1057",
-                    {"name": "nonexistent"}, 4, 21)
+                    {"name": "nonexistent"}, 4, 21, check_support=False)
 
 
 def test_unknown_array_function_is_refused() -> None:
     """An unknown array.* function in a switch arm was lowered to 0."""
     _assert_refused(_in_switch_arm("array.nonexistent()"), "PF-E1056",
-                    {"name": "nonexistent"}, 4, 21)
+                    {"name": "nonexistent"}, 4, 21, check_support=False)
 
 
 @pytest.mark.parametrize("name", ["nonexistent"])
@@ -115,7 +122,7 @@ def test_matrix_function_without_a_lowering_is_refused(name: str) -> None:
     arm never takes 0.0 in its place."""
     source = _script("m = matrix.new<float>(2, 2, 1.0)", "x = switch",
                      f"    close > open => matrix.{name}(m)", "    => 0.0", "plot(x)")
-    _assert_refused(source, "PF-E1063", {"name": name}, 5, 21)
+    _assert_refused(source, "PF-E1063", {"name": name}, 5, 21, check_support=False)
 
 
 @pytest.mark.parametrize("element, value", [("bool", "true"), ("string", '"a"')])
@@ -144,14 +151,21 @@ def test_unknown_timeframe_function_is_refused() -> None:
     """An unknown timeframe.* function in a switch arm raised a bare
     ValueError."""
     _assert_refused(_in_switch_arm("timeframe.nonexistent()"), "PF-E5108",
-                    {"name": "timeframe.nonexistent"}, 4, 21)
+                    {"name": "timeframe.nonexistent"}, 4, 21, check_support=False)
+
+
+def test_unknown_ticker_function_is_refused() -> None:
+    """An unknown ticker.* function was lowered to an empty symbol, which a
+    request reads as the chart's own."""
+    _assert_refused(_script("x = ticker.nonexistent(syminfo.tickerid)"), "PF-E5108",
+                    {"name": "ticker.nonexistent"}, 3, 5)
 
 
 @pytest.mark.parametrize("side", ["closedtrades", "opentrades"])
 def test_unknown_trade_accessor_is_refused(side: str) -> None:
     """An unknown trade accessor in a switch arm read the trade's profit."""
     _assert_refused(_in_switch_arm(f"strategy.{side}.nonexistent(0)"),
-                    "PF-E1045", {"name": f"{side}.nonexistent"}, 4, 21)
+                    "PF-E1045", {"name": f"{side}.nonexistent"}, 4, 21, check_support=False)
 
 
 @pytest.mark.parametrize("accessor, suffix", [
@@ -162,7 +176,7 @@ def test_unknown_trade_accessor_is_refused(side: str) -> None:
 def test_trade_accessor_requires_its_trade_number(accessor: str, suffix: str) -> None:
     """A getter and a direct text comparison both need a trade number."""
     _assert_refused(_script(f"x = {accessor}(){suffix}"), "PF-E5107",
-                    {"key": accessor, "name": "trade_num"}, 3, 5)
+                    {"key": accessor, "name": "trade_num"}, 3, 5, check_support=False)
 
 
 def test_unknown_strategy_risk_function_is_refused() -> None:
@@ -176,28 +190,36 @@ def test_unknown_strategy_risk_function_is_refused() -> None:
 def test_a_call_of_the_risk_namespace_itself_is_refused() -> None:
     """strategy.risk holds functions and is no function itself."""
     _assert_refused(_in_switch_arm("strategy.risk(5)"),
-                    "PF-E1045", {"name": "risk"}, 4, 21)
+                    "PF-E1045", {"name": "risk"}, 4, 21, check_support=False)
 
 
 def test_a_constant_called_in_a_requested_expression_is_refused() -> None:
     """The expression of a request has a lowering of its own for math calls. It
     refuses the call of a constant as the chart's lowering does."""
     call = 'x = request.security(syminfo.tickerid, "60", close * math.pi())'
+    # The support check now catches the call before the request is lowered.
     _assert_refused(_script(call), "PF-E5108", {"name": "math.pi"},
-                    3, call.index("math.") + 1)
+                    3, call.index("math.") + 1, check_support=False)
+
+
+def test_an_unknown_function_in_a_requested_expression_is_refused() -> None:
+    """A request's own lowering of math calls knows the names Pine has, too."""
+    call = 'x = request.security(syminfo.tickerid, "60", math.nonexistent(close))'
+    _assert_refused(_script(call), "PF-E5108", {"name": "math.nonexistent"},
+                    3, call.index("math.") + 1, check_support=False)
 
 
 @pytest.mark.parametrize("name", [
     "exit_price", "exit_time", "exit_bar_index", "exit_comment", "exit_id",
 ])
 def test_open_trade_exit_accessor_is_refused(name: str) -> None:
-    """The switch-arm diagnostic names the accessor and points to closedtrades."""
+    """The emitter's diagnostic names the accessor and points to closedtrades."""
     hint = (f"strategy.opentrades has no '{name}' accessor in Pine v6 "
             "(it only exists on strategy.closedtrades).")
     _assert_refused(_in_switch_arm(f"strategy.opentrades.{name}(0)"),
                     "PF-E1044",
                     {"full": f"strategy.opentrades.{name}", "hint": hint},
-                    4, 21)
+                    4, 21, check_support=False)
 
 
 @pytest.mark.parametrize("call, key, parameter", [

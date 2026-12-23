@@ -196,11 +196,10 @@ h = math.round(ta.sma(close, 20))
 ts = timestamp(2024, 1, 1, h, 0, 0)
 plot(ts > 0 ? 1 : 0)
 """,
-    # A 64-bit product over an int that can be na is a double
-    # (``_wide_int_arith_cpp``); every integer store of it narrows
-    # na-preserving: an epoch array's elements (a braced array.from does not
-    # narrow implicitly at all), a map or matrix int value, and a function's,
-    # method's or history parameter's int.
+    # A 64-bit product over an int that can be na is na where that is; every
+    # integer store of it keeps the na: an epoch array's elements (a braced
+    # array.from does not narrow implicitly at all), a map or matrix int
+    # value, and a function's, method's or history parameter's int.
     "wide_product_epoch_array": """//@version=6
 strategy("s", overlay=true)
 var int n = na

@@ -70,7 +70,6 @@ def test_every_checkpoint_member_has_a_cold_reset_action(source):
         assert re.search(r"\b" + re.escape(member) + r"(?: = |\.reset_for_run\(\))", preparation)
     assert preparation.index("_pf_script_state_checkpoint_.reset();") < preparation.index(" = ")
     assert "void run(const Bar*" not in cpp
-    assert "PINEFORGE_HAS_SCRIPT_RUN_PREPARE_V1" in cpp
 
 
 def test_constructor_values_caps_and_cache_invalidation_are_preserved():

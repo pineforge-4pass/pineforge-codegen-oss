@@ -389,21 +389,22 @@ _REFERENCE_SPELLING = {
 # The currency conversion case (#376). Its script declares no
 # account currency, so exactly two lines of its C++ differ from the reference:
 # the assignment `x = (current_bar_.close);` becomes the _NEW_TO_ACCOUNT call
-# of the warning host helper, whose account currency operand is
-# syminfo_.currency; and the one receipt line that lists host_reads gains
-# strategy_convert_identity_or_warn, plus syminfo_ (read by that operand) if
-# and only if the reference does not already list it, each in sorted position.
+# of the warning host helper, whose account currency operand is the host's
+# chart_currency(); and the one receipt line that lists host_reads gains
+# strategy_convert_identity_or_warn, plus chart_currency (called by that operand)
+# if and only if the reference does not already list it, each in sorted position.
 # Everything else, the other three receipts included, is held to the reference.
 _CONVERSION_BODY = (
     "strategy.cancel(\"L\")\nstrategy.cancel_all()\nx = strategy.convert_to_account(close)\n"
 )
 _CONVERSION_HELPER = "strategy_convert_identity_or_warn"
-_CONVERSION_OPERAND_HOST = "syminfo_"
+_CONVERSION_OPERAND_HOST = "chart_currency"
 _OLD_TO_ACCOUNT = re.compile(r"^([ \t]*)x = \(current_bar_\.close\);$", re.M)
 _NEW_TO_ACCOUNT = (
     "x = strategy_convert_identity_or_warn((current_bar_.close), "
     "pineforge::source::PineStrategyHost::CurrencyConversionDirection::to_account, "
-    "/*call_site=*/0, syminfo_.currency, current_bar_.timestamp);"
+    "/*call_site=*/0, pineforge::source::PineStrategyHost::chart_currency(), "
+    "current_bar_.timestamp);"
 )
 # The emission makes four checked-settings receipt calls whose first argument
 # is a JSON document in a C++ string literal. Exactly one of them lists
@@ -485,13 +486,7 @@ def _assert_matches_reference(body, previous, current):
     # derived from the rule; the old value had no TradingView reading
     current = dict(current, cpp=legacy_close_sites(cpp, HEADER + body))
     if body != _CONVERSION_BODY:
-        # The stop exit and both market closes now have two distinct shapes.
-        # Change only that orders field in the reference, keeping the full comparison.
-        expected_cpp = previous["cpp"].replace(
-            r'\"orders\":[\"close:market\",\"strategy.close (unproven order shape)\",\"strategy.exit (unproven order shape)\"]',
-            r'\"orders\":[\"close:market\",\"exit:stop\"]',
-        )
-        assert current == dict(previous, cpp=expected_cpp)
+        assert current == previous
         return
     expected = dict(previous, cpp=_expected_conversion_cpp(previous["cpp"]))
     assert set(current) == set(expected)

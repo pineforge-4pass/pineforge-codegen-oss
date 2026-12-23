@@ -10,7 +10,6 @@ import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.codegen.helpers import NamingHelper
 from pineforge_codegen.codegen.security import SecurityEmitter
-from pineforge_codegen.codegen.tables import tz_time_field_lambda
 from pineforge_codegen.codegen.visit_call import _timestamp_calendar_lambda
 from tests._numeric_expected import integer_arithmetic, integer_to_double
 
@@ -50,23 +49,6 @@ CALENDAR_BODY = (
     "_last_res = _res; return _res; }()"
 )
 
-# The hour suffix uses the decomposed tm's hour, with the original TZ restore.
-FIELD_BODY = (
-    "struct tm tm_buf; "
-    'if (_tz.empty() || _tz == "UTC" || _tz == "Etc/UTC" || '
-    '!pineforge::native_calendar::timezone_accepted(_tz)) { '
-    "gmtime_r(&_secs, &tm_buf); } else { "
-    "static std::mutex _pf_tz_mu; "
-    "std::lock_guard<std::mutex> _pf_tz_lock(_pf_tz_mu); "
-    'const char* _old = std::getenv("TZ"); '
-    'std::string _old_tz = _old ? _old : ""; bool _had_old = (_old != nullptr); '
-    '::setenv("TZ", _tz.c_str(), 1); ::tzset(); '
-    "localtime_r(&_secs, &tm_buf); "
-    'if (_had_old) { ::setenv("TZ", _old_tz.c_str(), 1); } '
-    'else { ::unsetenv("TZ"); } ::tzset(); } '
-    "return tm_buf.tm_hour; }()"
-)
-
 
 def _source(name: str, read: str, calendar: str) -> str:
     return (
@@ -85,8 +67,7 @@ def _evaluator(cpp: str) -> str:
 def _assert_intact_lambda_bodies(cpp: str) -> None:
     # Match the suffix boundaries so a substituted member or type is still inspected.
     bodies = re.findall(
-        r"(?:static thread_local std::string _last_tz; |struct tm tm_buf; )"
-        r".*?\}\(\)", cpp, re.DOTALL,
+        r"static thread_local std::string _last_tz; .*?\}\(\)", cpp, re.DOTALL,
     )
     assert bodies  # Every caller supplies at least one timezone lambda.
     for body in bodies:
@@ -289,9 +270,11 @@ out = request.security(syminfo.tickerid, "60", calendar())
     assert re.search(
         r"auto _sec0_calendar_\d+_t = std::get<0>\(_sec0_calendar_\d+_tuple\);", body,
     )
-    # The explicit seconds cast reads the requested tuple element once.
+    # The explicit seconds cast reads the requested tuple element once. It holds
+    # int(close), a 64-bit int (recorded on TradingView: test_int_cast_wide.py),
+    # so a second cast fits it into the calendar's int.
     assert re.search(
-        r"int _sc = \(\[&\]\(\)\{ auto _pf_v = \(_sec0_calendar_\d+_t\); ", body,
+        r"int _sc = \((?:\[&\]\(\)\{ auto _pf_v = \(){2}_sec0_calendar_\d+_t\); ", body,
     )
 
 
@@ -331,6 +314,9 @@ class _RewriteHost(SecurityEmitter, NamingHelper):
         }
         self._security_series_types = {}
         self._security_color_series = set()
+
+    def _resolved_history_capacity(self):
+        return None
 
 
 @pytest.mark.parametrize("return_type", [
@@ -455,27 +441,6 @@ def test_nested_calendar_arguments_rewrite_without_capturing_either_lambda():
     _assert_intact_lambda_bodies(repeated)
     assert repeated.count(CALENDAR_BODY) == 2  # Neither pass changes either local scope.
     assert "int _sc = (_sec0_t[1]); " in repeated  # Rebinding does not add another request prefix.
-
-
-@pytest.mark.parametrize("name, seconds", [
-    # The decomposed tm and the requested history named tm_buf occupy different scopes.
-    ("tm_buf", "time_t _secs = (time_t)((_sec0_tm_buf[1] + bar.timestamp) / 1000); "),
-    # Only the timestamp argument reads the requested mutex-shaped user name.
-    ("_pf_tz_mu", "time_t _secs = (time_t)((_sec0__pf_tz_mu[1] + bar.timestamp) / 1000); "),
-    # The lock name likewise remains local while its user namesake is rebound.
-    ("_pf_tz_lock", "time_t _secs = (time_t)((_sec0__pf_tz_lock[1] + bar.timestamp) / 1000); "),
-])
-def test_time_field_template_locals_survive_request_rewriting(name, seconds):
-    # This retained template has no live time-field call sites.
-    host = _RewriteHost(name)
-    rendered = host._rewrite_security_cpp(
-        tz_time_field_lambda("tm_buf.tm_hour", f"{name}[1] + current_bar_.timestamp",
-                             'std::string("Asia/Taipei")'),
-        0, {name},
-    )
-    _assert_intact_lambda_bodies(rendered)
-    assert FIELD_BODY in rendered
-    assert seconds in rendered
 
 
 @pytest.mark.parametrize("calendar, expected", [

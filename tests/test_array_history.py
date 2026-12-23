@@ -2,9 +2,9 @@
 
 TradingView (``fixtures/array_history_tv``; Pine v6 User Manual, "Arrays":
 history referencing): ``a[k]`` on an array or a matrix is a copy of the
-collection as the variable left it at the end of its scope's execution k
-executions back (the bar k bars back, for a variable of the script's top
-level), not the array the variable holds now. The copy is read-only: a change
+collection as the variable left it k bars back (a bar that skipped the
+declaration, in a block or a function, shows the copy left last), not the
+array the variable holds now. The copy is read-only: a change
 to it stops the run (RE10051), and a method on it before the variable has a
 history stops the run (RE10052 for an array, RE10053 for a matrix). A
 ``for...in`` loop over ``a[k]`` iterates the array the variable holds now.
@@ -226,6 +226,28 @@ SHAPES = {
         "    r := na(bm[1]) ? 0.0 : (bm[1]).get(0, 0)\n"
         "m = matrix.new<float>(1, 1, close)\n"
         "if bar_index > 0\n    pm = m[1]\n    r += pm.get(0, 0) + (na(m[2]) ? 0 : 1)\n"),
+    # --- maps: what they give is in test_map_history.py. TradingView took
+    # ``(m[1]).get("k")`` on 23 December 2026; the rest follows from a map's past being
+    # a map ---
+    "map_reads": (
+        "m = map.new<string, float>()\nm.put(\"k\", close)\n"
+        "float r = 0.0\nif bar_index > 0\n"
+        "    r := (m[1]).get(\"k\") + map.get(m[1], \"k\") + (m[1]).size() + map.size(m[1])"
+        " + ((m[1]).contains(\"k\") ? 1 : 0) + (map.contains(m[1], \"k\") ? 1 : 0)\n"
+        "    ks = (m[1]).keys()\n    vs = map.values(m[1])\n"
+        "    c = (m[1]).copy()\n    c.put_all(m[1])\n    map.put_all(c, m[1])\n"
+        "    r += ks.size() + vs.sum() + c.size()\n"),
+    "map_key_and_value_types": (
+        "type Cell\n    float v\n"
+        "mi = map.new<int, Cell>()\nmi.put(1, Cell.new(close))\n"
+        "mf = map.new<float, string>()\nmf.put(0.5, \"x\")\n"
+        "mb = map.new<string, bool>()\nmb.put(\"k\", true)\n"
+        "float r = 0.0\nif bar_index > 0\n"
+        "    r := (mi[1]).get(1).v + str.length((mf[1]).get(0.5))"
+        " + ((mb[1]).get(\"k\") ? 1 : 0)\n"),
+    "map_for_in": (
+        "m = map.new<string, float>()\nm.put(\"k\", close)\nfloat r = 0.0\n"
+        "for [k, v] in m[1]\n    r += v\n"),
     # --- an object's array or matrix field, through the object's history ---
     "object_fields": (
         "type H\n    array<float> xs\n    matrix<float> m\n"
@@ -251,12 +273,51 @@ SHAPES = {
         "    (m[1]).swap_columns(0, 1)\n    (m[1]).reshape(1, 4)\n    (m[1]).reverse()\n"
         "    (m[1]).sort(0)\n    (m[1]).concat(m)\n"
         "    r := (m[1]).get(0, 0)\n"),
+    "map_changes": (
+        "m = map.new<string, float>()\nfloat r = 0.0\n"
+        "if bar_index > 5\n"
+        "    (m[1]).put(\"k\", 1.0)\n    map.put(m[1], \"k\", 2.0)\n    (m[1]).put_all(m)\n"
+        "    (m[1]).clear()\n    r := (m[1]).remove(\"k\")\n"),
     "dynamic_offset_change": (
         "a = array.from(close)\nint k = bar_index % 2\n"
         "(a[k]).push(open)\nr = a.size()\n"),
     "matrix_parameter": (
         "f(matrix<float> x) =>\n    na(x[1]) ? -1.0 : (x[1]).get(0, 0)\n"
         "m = matrix.new<float>(1, 1, close)\nr = f(m)\n"),
+    # On the first call the parameter has no previous array, even when
+    # the current array contains elements (README, ahist_fn and ahist_method).
+    "function_parameter": (
+        "f(array<float> x) =>\n    na(x[1]) ? -1 : (x[1]).size()\n"
+        "a = array.from(close)\nr = f(a)\n"),
+    "untyped_parameter": (
+        "f(x) =>\n    na(x[1]) ? -1 : (x[1]).size()\n"
+        "a = array.from(close)\nr = f(a)\n"),
+    "method_receiver": (
+        "method prevSize(array<float> this) =>\n"
+        "    na(this[1]) ? -1 : (this[1]).size()\n"
+        "a = array.from(close)\nr = a.prevSize()\n"),
+    # In a function, too, the array as it stood at the end of the bar before
+    # (README, ahist_ref).
+    "global_read_in_a_function": (
+        "a = array.from(close)\n"
+        "f() =>\n    na(a[1]) ? -1 : (a[1]).size()\nr = f()\n"),
+    "global_count_or_a_missing_int_in_a_function": (
+        "var xs = array.new<int>()\nxs.push(bar_index)\n"
+        "before() => na(xs[1]) ? int(na) : array.size(xs[1])\nr = before()\n"),
+    # No call reaches these bodies.
+    "global_read_in_an_uncalled_method": (
+        "a = array.from(close)\ntype T\n    float f\n"
+        "method m(T this) => (a[1]).size() + this.f\nr = a.size()\n"),
+    "global_read_called_only_from_an_uncalled_function": (
+        "a = array.from(close)\ng() => (a[1]).size()\nf() => g()\nr = a.size()\n"),
+    # README, ahist_ref: a copy as the array stood at the end of the bar.
+    "tuple_name": (
+        "pair() => [array.new<int>(1, 0), array.new<int>(11, 0)]\n[left, right] = pair()\n"
+        "r = na(left[1]) ? int(na) : array.size(left[1])\n"),
+    # One place for each bar, as for a number (test_e2e_loop_local_history.py).
+    "loop_local": (
+        "float r = 0.0\nfor i = 0 to 2\n    la = array.from(close + i)\n"
+        "    r += na(la[1]) ? 0.0 : (la[1]).get(0)\n"),
     "element_namespace_read_in_a_function": (
         "a = array.from(close, open)\nf() => array.sum(a[1])\nr = f()\n"),
     "copy_receiver_in_a_function": (
@@ -288,6 +349,40 @@ SHAPES = {
     "copy_in_a_request": (
         "a = array.from(close, open)\n"
         'r = request.security(syminfo.tickerid, "60", array.sum(array.copy(a[1])))\n'),
+    # --- an expression with a history mark: what it gave a bar before ---
+    "call_result": (
+        "mk(float k) =>\n    array.from(k)\n"
+        "float r = 0.0\nif bar_index > 0\n    r := (mk(close)[1]).get(0)\n"),
+    "selection": (
+        "a = array.from(close)\nb = array.from(open)\n"
+        "float r = 0.0\nif bar_index > 0\n    r := ((close > open ? a : b)[1]).get(0)\n"),
+    # --- the history handed on ---
+    "ternary_arm": (
+        "a = array.from(close)\nb = array.from(open)\n"
+        "c = close > open ? a[1] : b\nr = c.size()\n"),
+    "switch_arm": (
+        "a = array.from(close)\nb = array.from(open)\n"
+        "c = switch\n    close > open => a[1]\n    => b\nr = c.size()\n"),
+    "object_field_value": (
+        "type H\n    array<float> xs\n"
+        "a = array.from(close)\nh = H.new(a[1])\nr = h.xs.size()\n"),
+    "selection_arm_into_a_namespace_call": (
+        "a = array.from(close, open)\nb = array.from(high)\n"
+        "r = array.sum(close > open ? a[1] : b)\n"),
+    "if_value_into_a_namespace_call": (
+        "a = array.from(close, open)\nb = array.from(high)\n"
+        "c = if close > open\n    a[1]\nelse\n    b\nr = array.sum(c)\n"),
+    "function_result_into_a_namespace_call": (
+        "a = array.from(close, open)\ng() => a[1]\nr = array.sum(g())\n"),
+    "tuple_element_method": (
+        "a = array.from(close, open)\nf() => [a[1], 1]\n[x, y] = f()\nr = x.size()\n"),
+    # Two types have a method of that name: the receiver tells which is meant.
+    "argument_of_one_of_two_types_methods": (
+        "type Cell\n    float v\ntype Wall\n    float w\n"
+        "method add(Cell this, array<float> xs) => this.v + xs.size()\n"
+        "method add(Wall this, float z) => this.w + z\n"
+        "a = array.from(close, open)\nt = Cell.new(1.0)\nq = Wall.new(2.0)\n"
+        "r = t.add(a[1]) + q.add(1.0)\n"),
 }
 
 
@@ -436,43 +531,9 @@ def test_a_bare_history_statement_is_refused():
 
 # Forms TradingView accepts whose collection value PineForge does not keep.
 NOT_SUPPORTED = {
-    # On the first call the parameter has no previous array, even when
-    # the current array contains elements.
-    "function_parameter": (
-        "f(array<float> x) =>\n    na(x[1]) ? -1 : (x[1]).size()\n"
-        "a = array.from(close)\nr = f(a)\n", "parameter"),
-    "untyped_parameter": (
-        "f(x) =>\n    na(x[1]) ? -1 : (x[1]).size()\n"
-        "a = array.from(close)\nr = f(a)\n", "parameter"),
-    "method_receiver": (
-        "method prevSize(array<float> this) =>\n"
-        "    na(this[1]) ? -1 : (this[1]).size()\n"
-        "a = array.from(close)\nr = a.prevSize()\n", "parameter"),
-    "global_read_in_a_function": (
-        "a = array.from(close)\n"
-        "f() =>\n    na(a[1]) ? -1 : (a[1]).size()\nr = f()\n", "function"),
-    "request_security_size": (
-        "a = array.from(close)\n"
-        'r = request.security(syminfo.tickerid, "60", (a[1]).size())\n', "request.security"),
-    "call_result": (
-        "mk(float k) =>\n    array.from(k)\n"
-        "float r = 0.0\nif bar_index > 0\n    r := (mk(close)[1]).get(0)\n", "call"),
-    "selection": (
-        "a = array.from(close)\nb = array.from(open)\n"
-        "float r = 0.0\nif bar_index > 0\n    r := ((close > open ? a : b)[1]).get(0)\n",
-        "selection"),
     "history_of_history": (
         "a = array.from(close)\n"
         "float r = 0.0\nif bar_index > 1\n    r := ((a[1])[1]).size()\n", "array's history"),
-    "ternary_arm": (
-        "a = array.from(close)\nb = array.from(open)\n"
-        "c = close > open ? a[1] : b\nr = c.size()\n", "a[1]"),
-    "switch_arm": (
-        "a = array.from(close)\nb = array.from(open)\n"
-        "c = switch\n    close > open => a[1]\n    => b\nr = c.size()\n", "a[1]"),
-    "object_field_value": (
-        "type H\n    array<float> xs\n"
-        "a = array.from(close)\nh = H.new(a[1])\nr = h.xs.size()\n", "a[1]"),
     "string_tostring": (
         "a = array.from(\"x\")\n"
         "s = str.tostring(a[1])\nr = str.length(s)\n", "a[1]"),
@@ -484,23 +545,9 @@ NOT_SUPPORTED = {
         "a = array.from(close, open)\nfloat r = 0.0\n"
         "if bar_index > 0\n    s = array.slice(a[1], 0, 1)\n    s.set(0, 5.0)\n"
         "    r := s.get(0)\n", "RE10051"),
-    "selection_arm_into_a_namespace_call": (
-        "a = array.from(close, open)\nb = array.from(high)\n"
-        "r = array.sum(close > open ? a[1] : b)\n", "a[1]"),
-    "if_value_into_a_namespace_call": (
-        "a = array.from(close, open)\nb = array.from(high)\n"
-        "c = if close > open\n    a[1]\nelse\n    b\nr = array.sum(c)\n", "a[1]"),
-    "function_result_into_a_namespace_call": (
-        "a = array.from(close, open)\ng() => a[1]\nr = array.sum(g())\n", "function"),
-    "tuple_element_method": (
-        "a = array.from(close, open)\nf() => [a[1], 1]\n[x, y] = f()\nr = x.size()\n",
-        "function"),
     "copy_rendered": (
         "a = array.from(close, open)\nf() => str.length(str.tostring(array.copy(a[1])))\n"
         "r = f()\n", "array.copy"),
-    "loop_local": (
-        "float r = 0.0\nfor i = 0 to 2\n    la = array.from(close + i)\n"
-        "    r += na(la[1]) ? 0.0 : (la[1]).get(0)\n", "loop"),
     # A variable bound to the history, or a function's parameter given it,
     # that the script changes: TradingView stops the run there (RE10051,
     # fixtures ahist_bound_push / ahist_param_push), which PineForge does not
@@ -538,9 +585,10 @@ def test_a_collection_history_pineforge_does_not_lower_is_refused(name):
                                   "ahist_param_push"])
 def test_function_scope_probe_history(name):
     source = (FIXTURES / f"{name}.pine").read_text(encoding="utf-8")
-    if name == "ahist_method":
+    if name in ("ahist_fn", "ahist_method"):
         cpp = transpile(source)
-        assert cpp.count(".enter(") >= 2  # dense and sparse written receivers
+        # Dense and sparse calls; for the methods, of written receivers.
+        assert cpp.count(".enter(") >= 2
         compile_cpp(cpp, label=name)
         return
     error = _refusal(source)
@@ -572,16 +620,19 @@ HISTORY_LOWERING = {
     "function_local_tostring": (
         "f(float y) =>\n    la = array.from(y)\n    str.length(str.tostring(la[1]))\n"
         "r = f(close)\n", CURRENT_ELEMENT),
+    # The loop's variable of the bar before, not the current array
+    # (test_e2e_loop_local_history.py).
     "loop_local_na": (
         "float r = 0.0\nfor i = 0 to 2\n    la = array.from(close + i)\n"
-        "    r += na(la[1]) ? 0.0 : 1.0\n", CURRENT_ELEMENT),
+        "    r += na(la[1]) ? 0.0 : 1.0\n", None),
+    # The array that the choice gave on the bar before, not an element of the
+    # one it gives now (test_local_array_history.py plays the values).
     "selection_na": (
         "a = array.from(close)\nb = array.from(open)\n"
-        "r = na((close > open ? a : b)[1]) ? 0 : 1\n",
-        "element of the selected current array"),
+        "r = na((close > open ? a : b)[1]) ? 0 : 1\n", None),
+    # The call before's array, not the current one (README, ahist_fn a2).
     "parameter_namespace_size": (
-        "f(array<float> x) => array.size(x[1])\na = array.from(close)\nr = f(a)\n",
-        "reads the current array in PineForge"),
+        "f(array<float> x) => array.size(x[1])\na = array.from(close)\nr = f(a)\n", None),
     "receiver_namespace_get": (
         "method prev(array<float> this) => array.get(this[1], 0)\n"
         "a = array.from(close)\nr = a.prev()\n", None),
@@ -621,7 +672,10 @@ def test_history_storage_and_warnings(name):
     messages = [d.message for d in result["diagnostics"]]
     if warning is None:
         assert "_PFLocalArrayHistory<" in result["cpp"]
-        assert ".enter(" in result["cpp"]
+        # A parameter or a local enters its slot, a script variable opens it
+        # and an expression gives it what it chose.
+        assert any(call in result["cpp"]
+                   for call in (".enter(", ".open_slot_at(this->", ".choose("))
         assert not any(CURRENT_ELEMENT in m or "reads the current array" in m for m in messages)
     else:
         assert any(warning in m for m in messages), messages
@@ -641,29 +695,14 @@ def test_a_function_nothing_calls_keeps_any_history_read():
     compile_cpp(cpp, label="dead function")
 
 
-# Registered but unreachable callables still need a type-correct body if emitted.
-EMITTED_UNCALLED = {
-    "uncalled_method": (
-        "type T\n    float f\n"
-        "method m(T this) => (a[1]).size() + this.f\n"),
-    "called_only_from_an_uncalled_function": (
-        "g() => (a[1]).size()\nf() => g()\n"),
+def test_an_uncalled_function_s_argument_to_a_called_helper_is_decided_as_emitted():
     # The read sits in the uncalled f, but its call types the emitted
     # helper's untyped parameter with the element: v.size() on a number.
-    "an_uncalled_function_s_argument_to_a_called_helper": (
-        "sizeOf(v) => v.size()\nf() => sizeOf(a[1])\n"),
-}
-
-
-@pytest.mark.parametrize("name", sorted(EMITTED_UNCALLED))
-def test_a_read_in_an_emitted_uncalled_body_is_decided_as_emitted(name):
-    source = _script("a = array.from(close)\n" + EMITTED_UNCALLED[name] + "r = a.size()\n")
-    error = _refusal(source)
+    error = _refusal(_script(
+        "a = array.from(close)\nsizeOf(v) => v.size()\nf() => sizeOf(a[1])\nr = a.size()\n"))
     diag = _diag(error, "not supported in PineForge")
     assert diag.location is not None
-    assert diag.location.line == {"uncalled_method": 6,
-                                  "called_only_from_an_uncalled_function": 4,
-                                  "an_uncalled_function_s_argument_to_a_called_helper": 5}[name]
+    assert diag.location.line == 5
 
 
 # Uses TradingView refuses (checked 2026-10-01), each with its code: an
@@ -711,8 +750,10 @@ def test_sibling_blocks_keep_a_history_each():
         "    r += na(x[1]) ? -1 : (x[1]).size()\n"))
     assert "_pf_collection_hist_x{2};" in cpp
     assert "_pf_collection_hist_1_x{2};" in cpp
-    first = cpp.index("_pf_collection_hist_x.open_slot(x,")
-    second = cpp.index("_pf_collection_hist_1_x.open_slot(x,")
+    # A block's history opens the bars that skipped the block too
+    # (fixtures/call_memory; test_variable_history_by_bars plays it).
+    first = cpp.index("_pf_collection_hist_x.open_slot_at(x,")
+    second = cpp.index("_pf_collection_hist_1_x.open_slot_at(x,")
     # Each declaration first closes the other's history.
     assert cpp.rindex("_pf_collection_hist_1_x.close(x);", 0, first) >= 0
     assert cpp.rindex("_pf_collection_hist_x.close(x);", 0, second) > first
@@ -909,13 +950,14 @@ def test_many_bindings_work_count_rejects_quadratic_walk(monkeypatch):
 def test_the_changing_methods_are_the_codegen_s_mutating_ones():
     # The checker's change tables follow the codegen's own list of the
     # built-ins that mutate a collection.
-    from pineforge_codegen.codegen.tables import ARRAY_METHODS, MATRIX_METHODS
+    from pineforge_codegen.codegen.tables import ARRAY_METHODS, MAP_METHODS, MATRIX_METHODS
     from pineforge_codegen.codegen.types import COLLECTION_MUTATING_METHODS
     from pineforge_codegen.collection_history import (
-        ARRAY_CHANGING_METHODS, MATRIX_CHANGING_METHODS,
+        ARRAY_CHANGING_METHODS, MAP_CHANGING_METHODS, MATRIX_CHANGING_METHODS,
     )
     assert ARRAY_CHANGING_METHODS == COLLECTION_MUTATING_METHODS & set(ARRAY_METHODS)
     assert MATRIX_CHANGING_METHODS == COLLECTION_MUTATING_METHODS & set(MATRIX_METHODS)
+    assert MAP_CHANGING_METHODS == COLLECTION_MUTATING_METHODS & set(MAP_METHODS)
 
 
 def test_the_runtime_stops_spell_the_message_constants():

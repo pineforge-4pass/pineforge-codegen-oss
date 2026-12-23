@@ -12,7 +12,7 @@ import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.analyzer import TA_CLASS_MAP
 from pineforge_codegen.codegen import CodeGen
-from pineforge_codegen.errors import CompileError
+from pineforge_codegen.errors import CompileError, Phase
 from tests._compile import compile_cpp
 from tests.test_runtime_var_initialization import _compile_and_run
 
@@ -323,6 +323,23 @@ plot(noise + first + second)
     assert _ctor_periods(cpp, "sma") == ["4", "9"]
 
 
+def _assert_series_length(source: str, function: str, parameter: str) -> None:
+    # TradingView requires a simple length even inside a function. The caller
+    # supplies the series, but the indicator reads the parameter in the body.
+    with pytest.raises(CompileError) as caught:
+        transpile(source)
+    diagnostic, = caught.value.diagnostics
+    assert diagnostic.code == "PF-E2080"
+    assert diagnostic.phase is Phase.ANALYZER
+    assert diagnostic.hint is None
+    assert diagnostic.message == (
+        f"Cannot call '{function}' with a series argument for simple parameter 'length'.")
+    assert "requested-context" not in str(caught.value)
+    line, call = next((i, text) for i, text in enumerate(source.splitlines(), 1)
+                      if f"{function}(" in text)
+    assert (diagnostic.location.line, diagnostic.location.col) == (line, call.rindex(parameter) + 1)
+
+
 def test_security_nested_dynamic_length_keeps_requested_context_diagnostic() -> None:
     source = '''//@version=6
 strategy("requested nested mixed length")
@@ -333,28 +350,20 @@ outer(float src, int outerLen) =>
 [a, b] = request.security(syminfo.tickerid, "1", outer(close, length))
 plot(a + b)
 '''
-    with pytest.raises(CompileError) as exc_info:
-        transpile(source)
-    message = str(exc_info.value)
-    assert "requested-context TA constructor length" in message
-    assert "not a stable per-run scalar" in message
+    _assert_series_length(source, "ta.ema", "innerLen")
 
 
 def test_earlier_unrelated_ordinary_ta_length_error_keeps_precedence() -> None:
     source = '''//@version=6
 strategy("two length errors")
-bad(int n) => ta.sma(close, n)
+bad(int n) => ta.rma(close, n)
 ordinary = bad(int(close))
 e(float src, int len) => ta.ema(src, len)
 four(float src, int p) => [e(src, p), e(src, p + int(close))]
 [a, b] = request.security(syminfo.tickerid, "1", four(close, input.int(2, "L")))
 plot(ordinary + a + b)
 '''
-    with pytest.raises(CompileError) as exc_info:
-        transpile(source)
-    message = str(exc_info.value)
-    assert "Unsupported TA constructor length 'int(close)'" in message
-    assert "requested-context" not in message
+    _assert_series_length(source, "ta.rma", "n")
 
 
 def test_same_ta_source_with_safe_requested_variant_keeps_ordinary_error() -> None:
@@ -366,11 +375,7 @@ requested = request.security(
     syminfo.tickerid, "1", e(close, input.int(2, "L")))
 plot(ordinary + requested)
 '''
-    with pytest.raises(CompileError) as exc_info:
-        transpile(source)
-    message = str(exc_info.value)
-    assert "Unsupported TA constructor length 'int(close)'" in message
-    assert "requested-context" not in message
+    _assert_series_length(source, "ta.ema", "len")
 
 
 @pytest.mark.parametrize("forward_defined", [False, True])
@@ -404,19 +409,18 @@ plot(a + b)
 
 
 def test_series_dynamic_length_remains_rejected_through_method_wrapper() -> None:
+    # TradingView refuses a length that changes by bar for ta.rma.
     source = '''//@version=6
 strategy("dynamic method length guard")
 type Holder
     float seed
-method inner(Holder self, int len) => self, ta.sma(close, len)
+method inner(Holder self, int len) => self, ta.rma(close, len)
 method outer(Holder self, int len) => self.inner(len)
 var Holder holder = Holder.new(0.0)
 out = holder.outer(int(ta.atr(14)))
 plot(out)
 '''
-    with pytest.raises(CompileError) as exc:
-        transpile(source)
-    assert "Unsupported TA constructor length" in str(exc.value)
+    _assert_series_length(source, "ta.rma", "len")
 
 
 def test_two_method_callsites_run_with_distinct_forwarded_lengths() -> None:
@@ -663,19 +667,25 @@ int main() {
 
 
 def test_recursive_stateful_callable_is_rejected_before_instance_expansion() -> None:
-    source = '''//@version=6
-strategy("recursive stateful callable")
+    # Two functions of a script cannot call each other, but a version 5
+    # library can hold two that do.
+    library = '''//@version=5
+library("Cycles")
 rec(float src, int n) =>
     var float total = 0.0
     total += src
     n <= 0 ? total : rec_next(src, n - 1)
-rec_next(float src, int n) => rec(src, n)
-out = rec_next(close, 1)
+export rec_next(float src, int n) => rec(src, n)
+'''
+    source = '''//@version=6
+strategy("recursive stateful callable")
+import examples/Cycles/1 as cycles
+out = cycles.rec_next(close, 1)
 '''
     with pytest.raises(
         CompileError, match="Recursive stateful callable cycle"
     ):
-        transpile(source)
+        transpile(source, libraries={"examples/Cycles/1": library})
 
 
 @pytest.mark.parametrize("average", ["rma", "ema", "sma"])

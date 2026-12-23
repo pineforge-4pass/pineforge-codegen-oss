@@ -311,6 +311,8 @@ def _signs(number):
                  id="method-as-a-function"),
     pytest.param(f"n = close > 0 ? {SIZE} : 0\nseen = {_signs('n')}\n", id="selected-arm"),
     pytest.param(f"shares = {SIZE}\nn = shares\nseen = {_signs('n')}\n", id="copy"),
+    pytest.param(f"seen = 0\nfor i = {SIZE} to 5\n    seen := {_signs('i')}\n    break\n",
+                 id="loop-counter"),
 ])
 def test_every_place_keeps_the_infinity(body):
     assert _answers(body, ("seen",)) == [(100111,), (1100000,), (100000,)]
@@ -353,6 +355,17 @@ def test_a_calculation_reads_the_infinity(number, expected, stored):
     pytest.param(f"n = {SIZE}\nseen = {_signs('(close > 0 ? n : 0)[1]')}\n", id="selection"),
     pytest.param(f"n = {SIZE}\nf() => [n, 1]\n[part, one] = f()\nseen = {_signs('part[1]')}\n",
                  id="tuple-part"),
+    # A float reads the same (recorded). Here a requested function reads the
+    # history of its parameter.
+    pytest.param("ratio = 100 / (close - 10)\nearlier(float v) => v[1]\n"
+                 "n = request.security(syminfo.tickerid, timeframe.period, earlier(ratio))\n"
+                 f"seen = {_signs('n')}\n", id="float-parameter-in-a-request"),
+    # A ``var`` array keeps it for the next bar (recorded), and so does the past
+    # of an array (derived).
+    pytest.param(f"var sizes = array.new<int>(1)\nn = sizes.get(0)\nsizes.set(0, {SIZE})\n"
+                 f"seen = {_signs('n')}\n", id="var-array"),
+    pytest.param(f"sizes = array.from({SIZE})\nn = bar_index > 0 ? (sizes[1]).get(0) : int(na)\n"
+                 f"seen = {_signs('n')}\n", id="array"),
 ])
 def test_a_history_keeps_the_infinity(body):
     assert _answers(body, ("seen",)) == [(111,), (100111,), (1100000,)]
@@ -402,13 +415,103 @@ def test_a_part_of_each_tuple_keeps_the_infinity(body):
         (100111,), (1100000,), (100000,)]
 
 
+# Recorded on TradingView: an element of an array, a map or a matrix keeps the
+# infinity, the key of a map too, and so does the name that ``for ... in``
+# gives it.
+@pytest.mark.parametrize("body", [
+    pytest.param(f"sizes = array.from({SIZE})\nseen = {_signs('array.get(sizes, 0)')}\n", id="array-from"),
+    pytest.param(f"sizes = array.new<int>(2, 0)\narray.set(sizes, 1, {SIZE})\n"
+                 f"seen = {_signs('array.get(sizes, 1)')}\n", id="array-set"),
+    pytest.param(f'sizes = map.new<string, int>()\nmap.put(sizes, "a", {SIZE})\nseen = '
+                 + _signs('map.get(sizes, "a")') + "\n", id="map"),
+    pytest.param(f"sizes = matrix.new<int>(1, 1, {SIZE})\nseen = {_signs('matrix.get(sizes, 0, 0)')}\n",
+                 id="matrix"),
+    pytest.param(f"sizes = array.from({SIZE})\nn = 0\nfor size in sizes\n    n := size\n"
+                 f"seen = {_signs('n')}\n", id="for-in"),
+    pytest.param(f"counts = map.new<int, int>()\nmap.put(counts, {SIZE}, 7)\nn = 0\n"
+                 f"for size in map.keys(counts)\n    n := size\nseen = {_signs('n')}\n", id="map-keys"),
+    pytest.param(f"counts = map.new<int, int>()\nmap.put(counts, {SIZE}, 7)\nn = 0\n"
+                 f"for [size, count] in counts\n    n := size\nseen = {_signs('n')}\n", id="map-pairs"),
+    # Recorded for the function itself: the most frequent number can be infinite.
+    pytest.param(f"sizes = array.from({SIZE})\nint n = sizes.mode()\nseen = {_signs('n')}\n", id="mode"),
+    # Derived from these: an array in an object, one that a request makes, and
+    # a function that takes an array of whole numbers and one of prices.
+    pytest.param(f"type Plan\n    array<int> sizes\nplan = Plan.new(array.from({SIZE}))\n"
+                 f"seen = {_signs('plan.sizes.get(0)')}\n", id="array-in-an-object"),
+    pytest.param(f"sizeOf() =>\n    sizes = array.from({SIZE}, 1)\n    sizes.get(0)\n"
+                 "n = request.security(syminfo.tickerid, timeframe.period, sizeOf())\n"
+                 f"seen = {_signs('n')}\n", id="array-in-a-request"),
+    pytest.param("lastOf(values) =>\n    kept = values.get(0)\n    for value in values\n"
+                 f"        kept := value\n    kept\nsizes = array.from({SIZE})\n"
+                 "prices = array.from(close + 0.25)\nn = lastOf(sizes)\nprice = lastOf(prices)\n"
+                 f"seen = {_signs('n')} + (price == close + 0.25 ? 0 : 5)\n", id="arrays-of-two-types"),
+])
+def test_an_element_keeps_the_infinity(body):
+    assert _answers(body, ("seen",)) == [(100111,), (1100000,), (100000,)]
+
+
+def test_an_infinite_key_of_a_map_is_not_the_key_of_na():
+    # Recorded on TradingView: two entries, 7 under the infinity and 8 under na.
+    body = (f"n = {SIZE}\nint missing = na\ncounts = map.new<int, int>()\nmap.put(counts, n, 7)\n"
+            "map.put(counts, missing, 8)\nseen = map.size(counts) * 100"
+            " + map.get(counts, n) * 10 + map.get(counts, missing)\n")
+    assert _answers(body, ("seen",)) == [(278,)] * 3
+
+
+def test_a_lower_timeframe_fills_its_arrays_with_the_infinity():
+    # Derived from the recorded elements: 100 / (10 - 10) is infinite and
+    # 100 / (12 - 10) = 50, alone and as the first part of a tuple.
+    cpp = transpile(HEAD + (
+        f'sizes = request.security_lower_tf(syminfo.tickerid, "1", {SIZE})\n'
+        f'[parts, ones] = request.security_lower_tf(syminfo.tickerid, "1", [{SIZE}, 1])\n'
+        "plot(sizes.size() + parts.size())\n"))
+    driver = r"""
+#include <iostream>
+int main() {
+    GeneratedStrategy strategy;
+    strategy.configure_security_evaluators();
+    for (double price : {10.0, 12.0}) {
+        const pineforge::Bar bar{price, price, price, price, 1.0, 1704067200000LL};
+        for (int request : {0, 1}) strategy.evaluate_security(request, bar, true);
+        std::cout << strategy._req_sec_lower_tf_0.back() << ' '
+                  << std::get<0>(strategy._req_sec_lower_tf_1).back() << ' ';
+    }
+}
+"""
+    assert run_emitted_tu(cpp, driver, opt="-O2", label="lower timeframe").split() == [
+        "inf", "inf", "50", "50"]
+
+
+def test_a_color_is_no_whole_number_of_an_array():
+    # The whole numbers stand in an array of doubles, the color does not.
+    cpp = transpile(HEAD + "sizes = array.from(math.floor(100 / z))\nshades = array.from(color.red)\n"
+                           "plot(sizes.get(0), color = shades.get(0))\n")
+    assert "std::vector<double> sizes" in cpp
+    assert "std::vector<int64_t> shades" in cpp
+
+
 # A float takes the infinity of a whole number, and a request keeps it in a
-# local of the function it calls (recorded on TradingView). Both are above 0.
+# local of the function it calls (recorded on TradingView) and in the counter of
+# a loop there. All are above 0.
 @pytest.mark.parametrize("body", [
     pytest.param("shares = math.floor(100 / (close - close))\nfloat copied = shares\n"
                  "seen = copied > 0 ? 1 : 0\n", id="float"),
+    # The same for an ``int(...)`` written straight to a float: to a variable, a
+    # field and a parameter, and as a result of a function that gives floats.
+    pytest.param("float copied = int(100 / (close - close))\nseen = copied > 0 and na(copied) ? 1 : 0\n",
+                 id="int-to-a-float"),
+    pytest.param("type Plan\n    float size\nplan = Plan.new(int(100 / (close - close)))\n"
+                 "seen = plan.size > 0 and na(plan.size) ? 1 : 0\n", id="int-to-a-float-field"),
+    pytest.param("judge(float v) => v > 0 and na(v) ? 1 : 0\nseen = judge(int(100 / (close - close)))\n",
+                 id="int-to-a-float-parameter"),
+    pytest.param("pick(float v) =>\n    if v < 0\n        v\n    else\n        int(100 / (close - close))\n"
+                 "n = pick(close)\nseen = n > 0 and na(n) ? 1 : 0\n", id="int-to-a-float-result"),
     pytest.param("f() =>\n    n = math.floor(100 / (close - close))\n    n > 0 and na(n) ? 1 : 0\n"
                  "seen = request.security(syminfo.tickerid, timeframe.period, f())\n", id="request"),
+    pytest.param("f() =>\n    kept = 0\n    for i = math.floor(100 / (close - close)) to 5\n"
+                 "        kept := i > 0 and na(i) ? 1 : 0\n        break\n    kept\n"
+                 "seen = request.security(syminfo.tickerid, timeframe.period, f())\n",
+                 id="loop-in-a-request"),
 ])
 def test_the_infinity_is_handed_on(body):
     assert _answers(body, ("seen",)) == [(1,)] * 3
@@ -431,6 +534,10 @@ def test_an_update_of_a_field_reads_the_number_like_a_difference():
     pytest.param("twice(x) => x * 2\nwhole = twice(math.floor(100 / close))\n"
                  "price = twice(close + 0.25)\n", ("whole", "price"),
                  [(20, 20.5), (16, 24.5), (18, 22.5)], id="whole-number-and-price"),
+    # int(100 / 10) = 10, int(100 / 12 = 8.33) = 8 and int(100 / 11 = 9.09) = 9.
+    # The float that takes them has a fraction again after a division.
+    pytest.param("float whole = int(100 / close)\nquarter = whole / 4\n", ("whole", "quarter"),
+                 [(10, 2.5), (8, 2), (9, 2.25)], id="int-to-a-float"),
     # 9000000, 4500000 and 3000000 times 1000: each passes 2147483647.
     pytest.param("n = int(9000000 / (bar_index + 1))\nproduct = n * 1000\n", ("product",),
                  [(9000000000,), (4500000000,), (3000000000,)], id="product-past-32-bits"),
@@ -439,6 +546,45 @@ def test_an_update_of_a_field_reads_the_number_like_a_difference():
     pytest.param("f() => [math.floor(100 / close), 1]\n[part, one] = if bar_index == 0\n    f()\n"
                  "else\n    [close + 0.25, 1]\ncopied = part\n", ("copied",),
                  [(10,), (12.25,), (11.25,)], id="tuple-of-a-whole-number-or-a-price"),
+    # A collection beside an infinite one. 3 1 2 becomes 7 9 3 1 2 5; 5, 7 and 9
+    # go again. The smallest of 3 1 2 stands at 1, then 2, then 0. Sorted, place
+    # times number is 0, 2 and 6. Two eights are 16.
+    pytest.param(f"kept = array.from({SIZE})\ncounts = array.from(3, 1, 2)\ncounts.push(5)\n"
+                 "counts.unshift(4)\ncounts.insert(1, 9)\ncounts.set(0, 7)\ntail = counts.pop()\n"
+                 "head = counts.shift()\ngone = counts.remove(0)\nplaces = counts.sort_indices()\n"
+                 "ranks = places.get(0) * 100 + places.get(1) * 10 + places.get(2)\ncounts.sort()\n"
+                 "total = 0\nfor [place, count] in counts\n    total := total * 10 + place * count\n"
+                 'isText = counts.join("/") == "1/2/3" ? 1 : 0\nblank = array.new<int>(2)\n'
+                 "isBlank = na(blank.get(1)) ? 1 : 0\nblank.fill(8)\nfilled = blank.sum()\n",
+                 ("tail", "head", "gone", "ranks", "total", "isText", "isBlank", "filled"),
+                 [(5, 7, 9, 120, 26, 1, 1, 16)] * 3, id="array"),
+    # 41 takes the place of 40: 7 * 41 + 8 * 50 = 687. The keys are 7 and 8.
+    pytest.param(f"kept = map.new<int, int>()\nkept.put(0, {SIZE})\nages = map.new<int, int>()\n"
+                 "isNew = na(ages.put(7, 40)) ? 1 : 0\nearlier = ages.put(7, 41)\nages.put(8, 50)\n"
+                 "total = 0\nfor [key, age] in ages\n    total += key * age\nnames = ages.keys()\n"
+                 "both = names.get(0) * 10 + names.get(1)\ngone = ages.remove(8)\n"
+                 "rest = array.sum(ages.values())\n",
+                 ("isNew", "earlier", "total", "both", "gone", "rest"),
+                 [(1, 40, 687, 78, 50, 41)] * 3, id="map"),
+    # 1 5, 1 1 and 6 7: twice the 7 is 14, 6 * 1 + 7 * 10 = 76, and the first
+    # numbers of the rows add up to 8.
+    pytest.param(f"kept = matrix.new<int>(1, 1, {SIZE})\ngrid = matrix.new<int>(2, 2, 1)\n"
+                 "grid.set(0, 1, 5)\ngrid.add_row(2, array.from(6, 7))\ncells = grid.row(2)\n"
+                 "corner = cells.get(1)\ntwice = matrix.mult(grid, 2)\ndoubled = twice.get(2, 1)\n"
+                 "products = matrix.mult(grid, array.from(1, 10))\nproduct = products.get(2)\n"
+                 "heads = 0\nfor numbers in grid\n    heads += numbers.get(0)\n",
+                 ("corner", "doubled", "product", "heads"), [(7, 14, 76, 8)] * 3, id="matrix"),
+    # Up from floor(100 / close) = 10, 8 and 9 to 12: 10 + 11 + 12 = 33, then 50
+    # and 42. Down from 12 by floor(50 / close) = 5, 4 and 4: 12 + 7 + 2 = 21,
+    # then 12 + 8 + 4 + 0 = 24. Down from 5, 3 and 4 to 2.5, which counts as 2
+    # like in every loop of whole numbers: 5 + 4 + 3 + 2 = 14, then 5 and 9.
+    # The numbers of an array from place 2, 1 and 1 down.
+    pytest.param("numbers = array.from(1, 2, 3)\nup = 0\nfor i = math.floor(100 / close) to 12\n"
+                 "    up += i\ndown = 0\nfor i = 12 to 0 by math.floor(50 / close)\n    down += i\n"
+                 "cut = 0\nfor i = math.floor(100 / close) - 5 to 2.5\n    cut += i\n"
+                 "digits = 0\nfor i = math.floor(30 / close) - 1 to 0\n"
+                 "    digits := digits * 10 + numbers.get(i)\n", ("up", "down", "cut", "digits"),
+                 [(33, 21, 14, 321), (50, 24, 5, 21), (42, 24, 9, 21)], id="loop"),
 ])
 def test_finite_numbers_keep_their_values(body, members, expected):
     assert _answers(body, members) == expected
@@ -450,5 +596,10 @@ def test_a_fixed_divisor_leaves_every_place_as_it_is():
         "type Plan\n    int size = 0\nfifth(v) =>\n    n = math.floor(v / 5)\n    n\n"
         "var int kept = 0\nkept := math.floor(close / 5)\nplan = Plan.new(int(close / 5))\n"
         "plan.size := fifth(close)\nshares = close > open ? math.ceil(close / 5) : kept\n"
+        "sizes = array.from(math.floor(close / 5))\nages = map.new<string, int>()\n"
+        'ages.put("a", math.floor(close / 5))\ngrid = matrix.new<int>(1, 1, math.floor(close / 5))\n'
+        "counts = map.new<int, int>()\ncounts.put(math.floor(close / 5), 1)\n"
+        'for size in sizes\n    kept := size + ages.get("a") + grid.get(0, 0) + counts.get(size)\n'
+        "for i = math.floor(close / 5) to 9 by int(close / 5)\n    kept += i\n"
         "isUp = shares[1] > plan.size\n"))
     assert "std::trunc(_pf_v)" not in cpp

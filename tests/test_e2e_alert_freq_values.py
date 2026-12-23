@@ -82,5 +82,5 @@ def test_alert_freq_constants_lower_to_their_strings():
 
 
 def test_other_alert_members_are_still_refused():
-    with pytest.raises(CompileError, match="alert.freq_hourly is not a Pine alert constant"):
+    with pytest.raises(CompileError, match='Undeclared identifier "alert.freq_hourly"'):
         transpile('//@version=6\nstrategy("T")\nx = alert.freq_hourly\n')

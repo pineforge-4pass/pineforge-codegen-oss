@@ -72,6 +72,42 @@ REFUSALS = [
         4, 5,
         id="parameter-reassignment",
     ),
+    # TradingView refuses a write to a variable of the script in any function,
+    # with these words (CE10088). Each row's write follows its indentation.
+    pytest.param(
+        "float total = 0.0\nadd() =>\n    total := total + close\n    total\n"
+        "result = add()\n",
+        "PF-E2110",
+        "Cannot modify global variable 'total' in function",
+        5, 5,
+        id="function-writes-a-script-variable",
+    ),
+    # A compound write in a block of a function that nothing calls.
+    pytest.param(
+        "var int count = 0\nstep() =>\n    if close > open\n        count += 1\n"
+        "    count\n",
+        "PF-E2110",
+        "Cannot modify global variable 'count' in function",
+        6, 9,
+        id="uncalled-function-writes-in-a-block",
+    ),
+    pytest.param(
+        "var float last = na\nmethod keep(float self) =>\n    for i = 0 to 1\n"
+        "        last := self\n    self\nresult = close.keep()\n",
+        "PF-E2110",
+        "Cannot modify global variable 'last' in function",
+        6, 9,
+        id="method-writes-in-a-loop",
+    ),
+    # The local below the write takes nothing above it.
+    pytest.param(
+        "level = close\nshift() =>\n    level := level + 1.0\n    level = 2.0\n    level\n"
+        "result = shift()\n",
+        "PF-E2110",
+        "Cannot modify global variable 'level' in function",
+        5, 5,
+        id="write-above-a-local-of-its-name",
+    ),
     # "result = close." occupies 15 columns before the method name.
     pytest.param(
         "result = close.adjust()\nmethod adjust(float self) => self + 0.25\n",
@@ -79,6 +115,49 @@ REFUSALS = [
         "Method 'adjust' is called before its definition.",
         3, 16,
         id="method-called-before-definition",
+    ),
+    # TradingView refuses these three lines with these words (CE10271) at the
+    # called name, after the 23 columns of "reader() => array.from(". The rows
+    # behind it are derived from this answer.
+    pytest.param(
+        "reader() => array.from(later()).get(0)\nlater() => 2.0\nfloat got = reader()\n",
+        "PF-E5108",
+        "Could not find function or function reference 'later'",
+        3, 24,
+        id="function-called-before-definition",
+    ),
+    # The call is an operand: "reader() => 1.0 + " is 18 columns.
+    pytest.param(
+        "reader() => 1.0 + later()\nlater() => 2.0\nresult = reader()\n",
+        "PF-E5108",
+        "Could not find function or function reference 'later'",
+        3, 19,
+        id="early-call-as-an-operand",
+    ),
+    # The call stands under a built-in: "reader() => math.abs(" is 21 columns.
+    pytest.param(
+        "reader() => math.abs(later())\nlater() => 2.0\nresult = reader()\n",
+        "PF-E5108",
+        "Could not find function or function reference 'later'",
+        3, 22,
+        id="early-call-under-a-built-in",
+    ),
+    # The call is an element of a tuple: "reader() => [" is 13 columns.
+    pytest.param(
+        "reader() => [later(), 1.0]\nlater() => 2.0\n[left, right] = reader()\n",
+        "PF-E5108",
+        "Could not find function or function reference 'later'",
+        3, 14,
+        id="early-call-in-a-tuple",
+    ),
+    # The call is an argument on line 4: "reader() => twice(" is 18 columns.
+    pytest.param(
+        "twice(float value) => value * 2.0\nreader() => twice(later())\n"
+        "later() => 2.0\nresult = reader()\n",
+        "PF-E5108",
+        "Could not find function or function reference 'later'",
+        4, 19,
+        id="early-call-as-an-argument",
     ),
 ]
 
@@ -144,6 +223,12 @@ def test_later_global_passed_to_payload_call_is_accepted() -> None:
             "scope.recur(2)",
             id="v5-library-direct-recursion",
         ),
+        # reader calls the function below it: 1.0 + 2.0, and the script adds 2.0.
+        pytest.param(
+            "export reader() => 1.0 + later()\nexport later() => 2.0\n",
+            "scope.reader() + scope.later()",
+            id="v5-library-function-called-before-definition",
+        ),
     ],
 )
 def test_imported_v5_function_scope_keeps_its_lowering(
@@ -207,6 +292,19 @@ ACCEPTED = [
         "result = adjust(2.5)\n",
         id="local-reassignment",
     ),
+    # The function declares a total of its own, so its writes are local.
+    pytest.param(
+        "float total = 40.0\nadd(float value) =>\n    float total = value\n"
+        "    total += 1.0\n    total\nresult = add(2.5)\n",
+        id="local-shadow-of-global-reassigned",
+    ),
+    # A function may change what a script variable holds: a field, an element.
+    pytest.param(
+        "type Tally\n    int count = 0\nvar tally = Tally.new()\n"
+        "var levels = array.from(0.0)\nadd() =>\n    tally.count += 1\n"
+        "    levels.set(0, close)\n    levels.push(open)\n    tally.count\nresult = add()\n",
+        id="function-changes-a-field-and-an-array",
+    ),
     # The parameter shadows the earlier global, so adjust(2.5) is 3.5.
     pytest.param(
         "float value = 40.0\nadjust(float value) => value + 1.0\n"
@@ -223,12 +321,13 @@ ACCEPTED = [
         "float str = close - open\nresult = str + 1.0\n",
         id="namespace-variable-name",
     ),
-    # first(2) reaches second(1), then first(0), which returns 0.25.
+    # Above the script's own second the name is the built-in function, so first
+    # calls that one and not the function below it.
     pytest.param(
         "first(int n) => n <= 0 ? 0.25 : second(n - 1)\n"
         "second(int n) => n <= 0 ? close - open : first(n - 1)\n"
         "signalValue = first(2)\n",
-        id="mutual-recursion",
+        id="builtin-function-above-its-namesake",
     ),
     # The distinct explicit types form overloads rather than duplicate signatures.
     pytest.param(
@@ -236,7 +335,7 @@ ACCEPTED = [
         "result = adjust(close)\n",
         id="distinct-declared-types",
     ),
-    # Distinct qualifiers tell the two definitions apart even with equal base types.
+    # Distinct qualifiers form overloads too, even with equal base types.
     pytest.param(
         "pick(simple int value) => value + 100\n"
         "pick(series int value) => value + 900\nresult = pick(7)\n",

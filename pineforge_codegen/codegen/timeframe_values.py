@@ -591,7 +591,7 @@ class TimeframeValues:
     def _builtin(self, namespace, name, args):
         self._tick()
         if (namespace == "timeframe" and name == "from_seconds"
-                and len(args) == 1 and type(args[0]) is int):
+                and len(args) == 1 and type(args[0]) in (int, float)):
             return timeframe_from_seconds(args[0])
         if namespace == "str" and name == "tostring" and len(args) == 1:
             return self._text(args[0])

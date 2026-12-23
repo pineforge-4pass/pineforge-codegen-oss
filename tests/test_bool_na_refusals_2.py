@@ -613,54 +613,56 @@ def test_imported_v5_definitions_keep_their_lowering(
     assert transpile(source, libraries={"local/Legacy/1": library})
 
 
+# A bool parameter keeps version 5's missing value (tests/test_library_v5_values.py).
+# An element of a collection holds true or false alone.
 LEGACY_REFUSALS = [
     pytest.param(
-        # Hand-derived: the existing v5 fixnan observer gate is PF-E5046 at 3:34.
-        "export check(bool flag) => fixnan(flag)\n",
-        "value = legacy.check(true)\nplot(value ? 1 : 0)\n",
+        # Hand-derived: the v5 fixnan observer gate is PF-E5046 at 3:42.
+        "export check(array<bool> flags) => fixnan(array.get(flags, 0))\n",
+        "value = legacy.check(array.from(true))\nplot(value ? 1 : 0)\n",
         "fixnan",
         "library 'local/Legacy/1' is //@version=5: fixnan() of a bool reads "
         "v5's third bool state (na), which PineForge's two-state bool does not keep",
         3,
-        34,
-        35,  # The call's opening parenthesis is column 34.
+        42,
+        43,  # The call's opening parenthesis is column 42.
         id="fixnan-bool-legacy",
     ),
     pytest.param(
-        # Hand-derived: the existing v5 na observer gate is PF-E5046 at 3:30.
-        "export check(bool flag) => na(flag)\n",
-        "value = legacy.check(true)\nplot(value ? 1 : 0)\n",
+        # Hand-derived: the v5 na observer gate is PF-E5046 at 3:38.
+        "export check(array<bool> flags) => na(array.get(flags, 0))\n",
+        "value = legacy.check(array.from(true))\nplot(value ? 1 : 0)\n",
         "na",
         "library 'local/Legacy/1' is //@version=5: na() of a bool reads "
         "v5's third bool state (na), which PineForge's two-state bool does not keep",
         3,
-        30,
-        31,  # The na call's opening parenthesis is column 30.
+        38,
+        39,  # The na call's opening parenthesis is column 38.
         id="na-bool-legacy",
     ),
     pytest.param(
-        # Hand-derived: the existing v5 nz observer gate is PF-E5046 at 3:30.
-        "export check(bool flag) => nz(flag)\n",
-        "value = legacy.check(true)\nplot(value ? 1 : 0)\n",
+        # Hand-derived: the v5 nz observer gate is PF-E5046 at 3:38.
+        "export check(array<bool> flags) => nz(array.get(flags, 0))\n",
+        "value = legacy.check(array.from(true))\nplot(value ? 1 : 0)\n",
         "nz",
         "library 'local/Legacy/1' is //@version=5: nz() of a bool reads "
         "v5's third bool state (na), which PineForge's two-state bool does not keep",
         3,
-        30,
-        31,  # The nz call's opening parenthesis is column 30.
+        38,
+        39,  # The nz call's opening parenthesis is column 38.
         id="nz-bool-legacy",
     ),
     pytest.param(
-        # Hand-derived: this second na observer row has the same PF-E5046 span.
-        "export check(bool flag) => na(flag)\n",
-        "value = legacy.check(true)\nplot(value ? 1 : 0)\n",
+        # Hand-derived: the method form has the same PF-E5046 span.
+        "export check(array<bool> flags) => na(flags.get(0))\n",
+        "value = legacy.check(array.from(true))\nplot(value ? 1 : 0)\n",
         "na",
         "library 'local/Legacy/1' is //@version=5: na() of a bool reads "
         "v5's third bool state (na), which PineForge's two-state bool does not keep",
         3,
-        30,
-        31,  # The selection row uses the same observer call location.
-        id="na-bool-selection-legacy",
+        38,
+        39,  # The na call's opening parenthesis is column 38.
+        id="na-bool-method-legacy",
     ),
 ]
 

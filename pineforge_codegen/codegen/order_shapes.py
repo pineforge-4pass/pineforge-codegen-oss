@@ -17,6 +17,7 @@ from .capabilities import READ_ONLY_STRATEGY_CALLS, _expression
 from .constant_values import ConstantResolver
 from .helpers import SECURITY_SERIES_MARK
 from .host_members import HOST_MEMBER_NAMES
+from .tables import PINE_V6_STRATEGY_DEFAULTS
 
 
 NUMERIC_PARAMETERS = frozenset((
@@ -29,7 +30,9 @@ ENUM_VALUES = {
     **{name: item.host_value for name, item in STRATEGY_SIZING_CONSTANTS.items()},
 }
 SETTING_DEFAULTS = {
-    "initial_capital": 10000.0, "default_qty_type": "fixed", "default_qty_value": 1.0,
+    "initial_capital": PINE_V6_STRATEGY_DEFAULTS["initial_capital"],
+    "default_qty_type": PINE_V6_STRATEGY_DEFAULTS["default_qty_type"].removeprefix("strategy."),
+    "default_qty_value": PINE_V6_STRATEGY_DEFAULTS["default_qty_value"],
     "pyramiding": 1, "commission_type": "percent", "commission_value": 0.0,
     "slippage": 0, "margin_long": 100.0, "margin_short": 100.0,
     "close_entries_rule": "FIFO",

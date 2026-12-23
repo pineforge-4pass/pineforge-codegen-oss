@@ -129,13 +129,20 @@ def test_every_consumer_uses_the_checked_type_and_matching_factory(family, quali
     assert len(set(chart)) == len(chart), members
     assert requested, members
     for kind, name in members:
-        assert kind in (expected, f"pineforge::source::FirstCallBound<{expected}>"), (kind, name)
+        # In a request the symbol is the requested one
+        # (docs/reference/support-contracts.md, "Requests of other symbols"),
+        # so a copy's length made of it is taken by the copy's first call.
+        first_call = qualifier == "simple" and name in requested
+        assert kind == (f"pineforge::source::FirstCallBound<{expected}>"
+                        if first_call else expected), (kind, name)
     if qualifier == "simple":
-        assert any("FirstCallBound<" in kind for kind, _name in members)
-        assert f"return {expected}(" in cpp
-    else:
-        # Input-stable sites retain their constructor, resets and precalc.
-        assert any(f"_precalc_{name}" in cpp for name in chart)
+        # The text moved with the rule, no value did: on the chart a length
+        # from the symbol is worked out when the run is set up, no longer on
+        # the first call.
+        assert re.search(rf"= {re.escape(expected)}\(_pf_ta_arg0_ta_{family}_", cpp)
+    # Every length that is fixed for the run keeps its constructor, resets
+    # and precalc.
+    assert any(f"_precalc_{name}" in cpp for name in chart)
     if family in ("kc", "kcw"):
         adapter = "PineKc" if family == "kc" else "PineKcw"
         assert f"pineforge::source::{adapter} impl_;" in cpp
@@ -546,10 +553,18 @@ int main() {
         # (ta.sma's does: tests/test_ta_fixed_length_checks.py).
         ("value = ta.wma(close, 3)\n", False),
         ("unused(float sample) => ta.ema(sample, 3)\nvalue = ta.wma(close, 3)\n", False),
+        # A length read between two writes of its name, on the first call.
+        (
+            "int span = 5\nspan := 3\nearly = ta.ema(close, span)\nspan := 4\n"
+            "value = early + ta.wma(close, 3)\n",
+            False,
+        ),
+        # The text moved with the rule, no value did: a length from the symbol
+        # is worked out when the run is set up, so its call is replayed too.
         (
             'simple int span = syminfo.type == "crypto" ? 3 : 5\n'
             "value = ta.ema(close, span) + ta.wma(close, 3)\n",
-            False,
+            True,
         ),
     ),
 )

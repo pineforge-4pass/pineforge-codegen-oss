@@ -3,7 +3,7 @@
 scalar-math "unsupported" ``0.0`` fallback.
 
 ``request.security(tickerid, "D", math.sum(high[1] - low[1], 10) / 10, ...)``
-precomputes ``math.sum`` as a ``math::Sum`` TA site into ``_secval_N`` (exactly
+precomputes ``math.sum`` as a rolling TA site into ``_secval_N`` (exactly
 like a ``ta.*`` reducer). But ``_build_security_expr`` routed the ``math.*`` node
 to the scalar-math lowering (``_build_security_math_call``, which can only emit
 inline scalar ops) BEFORE the TA-site lookup — so it emitted
@@ -29,8 +29,8 @@ if not na(adr) and adr > 0
 plot(close)
 """
     cpp = transpile(src)
-    # The reducer must be precomputed as a rolling math::Sum helper...
-    assert "math::Sum" in cpp
+    # The reducer must be precomputed as a rolling sum...
+    assert "pineforge::source::PineFixedMathSum" in cpp
     # ...and it must NOT degrade to the scalar-math unsupported fallback.
     assert "/* unsupported: math.sum */" not in cpp
     # The request.security committed value must reference the _secval_ helper

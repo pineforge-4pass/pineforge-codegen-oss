@@ -23,7 +23,6 @@ def test_scripts_without_closed_trade_rows_opt_into_streaming() -> None:
     constructor = _constructor(cpp)
 
     assert constructor.count("set_trade_history_streamable(true);") == 1
-    assert "#if defined(PINEFORGE_HAS_TRADE_HISTORY_POLICY_V1)" in constructor
     assert "strategy_reads_trade_history" in cpp
     assert "int strategy_reads_trade_history(void) {\n        return 0;\n" in cpp
 
@@ -107,6 +106,21 @@ def test_closed_trade_loop_over_a_runtime_bound_keeps_rows() -> None:
     assert "closed_trade_profit(i)" in cpp
     # Each iteration reads row i of 0..closedtrades - 1, the oldest rows included.
     _assert_export(cpp, 1)
+
+
+def test_loop_that_only_counts_closed_trades_keeps_streaming() -> None:
+    cpp = transpile(
+        _PRELUDE
+        + "rows = 0\n"
+        + "if strategy.closedtrades > 0\n"
+        + "    for i = 0 to strategy.closedtrades - 1\n"
+        + "        rows += 1\n"
+        + "plot(rows)\n"
+    )
+
+    # The loop runs once per closed trade but reads none of their rows. The count
+    # alone does not require them (docs/PUBLIC_CONTRACT.md).
+    _assert_export(cpp, 0)
 
 
 def test_closed_trade_read_of_a_constant_old_index_keeps_rows() -> None:

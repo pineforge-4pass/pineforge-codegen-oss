@@ -10,10 +10,11 @@ refused as an unknown variable, and ``f(3)`` and ``f(6)`` with
 ``ta.sma(close, len)`` shared one evaluator built from the first call's
 length. ``security_contexts`` resolves each such parameter on every call
 path, copies the requests once per distinct value and puts the value in the
-parameter's place. What the analyzer's call-site clones already bind exactly
-keeps its lowering, and so does a value the requested bars do not recompute
-(a user call, a ``var`` global, a name the helper shadows), with a warning
-where it reads ``na``. An ``input.source`` value is put in
+parameter's place. Calls that pass the same values share a request.
+A value that cannot stand in the parameter's place (a user
+call's history, a ``var`` global, a name the helper shadows) is worked out by a
+line of the request's own (``pineforge_codegen/requested_lines.py``); it read
+``na``, with a warning. An ``input.source`` value is put in
 (``tests/test_security_input_source.py``), and so are ``hl2`` and its family
 and a global declared after the helper
 (``tests/test_security_price_history_and_later_globals.py``).
@@ -31,7 +32,6 @@ from pathlib import Path
 import pytest
 
 from pineforge_codegen import transpile, transpile_full
-from pineforge_codegen.errors import CompileError
 from tests import _series_sma_oracle as oracle
 from tests._compile import compile_cpp, run_emitted_tu
 from tests._e2e import Build, skip_unless_e2e_env
@@ -42,6 +42,9 @@ XSYM_TV = Path(__file__).parent / "fixtures" / "xsym_tv"
 PRELUDE = '//@version=6\nstrategy("T")\n'
 TRADE = 'if x > close\n    strategy.entry("L", strategy.long)\n'
 UNBOUND = "whose argument PineForge does not recompute on the requested bars: it reads na"
+# A request that reads the value of another one, here ``other``, has no lines of
+# its own, so it keeps the warning.
+OTHER = 'other = request.security(syminfo.tickerid, "240", close)\n'
 
 
 def _evaluators(cpp: str) -> list[str]:
@@ -107,6 +110,11 @@ def test_bare_reads_used_to_be_unknown_variables(payload, lowered):
     pytest.param(
         'fetch(sym, tf, expr) => request.security_lower_tf(sym, tf, expression = expr)',
         'syminfo.tickerid, "15", ', "high - low", "close", id="passed-context"),
+    # Written again after its declaration: on each quarter it is the quarter's close.
+    pytest.param(
+        "var float level = 0.0\nlevel := close\n"
+        'fetch(float expr) => request.security_lower_tf(syminfo.tickerid, "15", expr)',
+        "", "level", "open", id="value-that-changes"),
 ])
 def test_lower_timeframe_arguments_match_each_inline_list(definition, arguments, first, second):
     cpp = transpile(PRELUDE + f"""\
@@ -152,7 +160,8 @@ int main() {
     output = run_emitted_tu(cpp, driver, opt="-O0", label="lower timeframe arguments")
     rows = [list(map(float, line.split())) for line in output.splitlines()]
     # Four quarters in the hour above, in order. The ranges are 12-9, 15-10, 14-12, 17-11.
-    expected = {"close": [11, 13, 12, 16], "open": [10, 11, 13, 12], "high - low": [3, 5, 2, 6]}
+    expected = {"close": [11, 13, 12, 16], "open": [10, 11, 13, 12], "high - low": [3, 5, 2, 6],
+                "level": [11, 13, 12, 16]}
     assert rows[2:] == [expected[first], expected[second]], (
         f"NOT COMPARED: expected inline lists {[expected[first], expected[second]]}, got {rows[2:]}")
     assert rows[:2] == rows[2:]
@@ -230,11 +239,12 @@ def test_only_the_fixed_argument_selects_the_simple_request():
     + "".join(f'h{i}(x) => {"g" if i == 1 else f"h{i - 1}"}(x + x)\n' for i in range(1, 21))
     + 'x = h20(close)\n',
 ])
-def test_value_not_recomputed_keeps_its_lowering_and_warns(body):
+def test_a_value_that_cannot_stand_in_the_place_has_a_line_of_its_own(body):
+    # tests/test_requests_in_functions.py shows the values.
     result = transpile_full(PRELUDE + body + TRADE)
-    assert _evaluators(result["cpp"]) == ["_req_sec_0 = _e[1];"]
-    assert "__pfctx" not in result["cpp"]
-    assert any(d.message.endswith(UNBOUND) for d in result["diagnostics"])
+    evaluator, = _evaluators(result["cpp"])
+    assert "_pf_requested_lines_0_();" in evaluator
+    assert not any(d.message.endswith(UNBOUND) for d in result["diagnostics"])
 
 
 @pytest.mark.parametrize("body", [
@@ -300,32 +310,6 @@ def test_heikin_ashi_alias_declared_after_the_helper(body):
     assert registrations and all(r.endswith(", true") for r in registrations)
 
 
-@pytest.mark.parametrize("helper, request_name, body", [
-    # A global under a builtin the builder renders on the chart's terms.
-    ("h", "security", 'gs1 = ta.sma(close, 3)\n'
-     'h(_v) => request.security(syminfo.tickerid, "60", nz(_v))\nx = h(gs1)\n'),
-    # A tuple payload: a helper returning one does not compile.
-    ("h", "security", 'h(_v) => request.security(syminfo.tickerid, "D", [_v, _v * 2])\n'
-     '[p, q] = h(close)\nx = p - q\n'),
-    # A caller's local holding an if expression.
-    ("g", "security", 'g(_v) => request.security(syminfo.tickerid, "60", _v)\n'
-     'h(x) =>\n    y = if x > 0\n        close\n    else\n        open\n    g(y)\n'
-     'x = h(close - open)\n'),
-    # A value that changes after its declaration cannot be substituted.
-    ("pull", "security_lower_tf", 'var float level = 0.0\nlevel := close\n'
-     'pull(float _v) => request.security_lower_tf(syminfo.tickerid, "15", _v)\n'
-     'parts = pull(level)\nx = array.size(parts)\n'),
-])
-def test_unbound_request_argument_names_its_parameter_and_helper(helper, request_name, body):
-    with pytest.raises(CompileError) as caught:
-        transpile(PRELUDE + body + TRADE)
-    # The helper declares _v. Only its argument is unavailable on the requested bars.
-    diagnostic = caught.value.diagnostics[0]
-    assert diagnostic.code == "PF-E3112"
-    assert f"parameter '_v' of '{helper}'" in diagnostic.message
-    assert f"Write the expression directly in request.{request_name}" in diagnostic.message
-
-
 def test_proven_overloaded_helper_carrying_a_context_resolves():
     cpp = transpile(PRELUDE + (
         'g(tf) => request.security(syminfo.tickerid, tf, close)\n'
@@ -354,17 +338,17 @@ def test_symbol_and_timeframe_parameters_beside_the_payload_compile(body, read):
 
 @pytest.mark.parametrize("declare", ["src = close\n", "var float src = close\nsrc := open\n"])
 def test_warning_names_a_global_of_the_parameters_name(declare):
-    result = transpile_full(PRELUDE + declare + (
+    result = transpile_full(PRELUDE + OTHER + declare + (
         'y = src[3]\n'
-        'f(src) => request.security(syminfo.tickerid, "D", src[1])\n'
+        'f(src) => request.security(syminfo.tickerid, "D", src[1] + other)\n'
         'x = f(src) + y * 0\n') + TRADE)
     assert any(d.message.endswith("it reads the global 'src' instead")
                for d in result["diagnostics"])
 
 
 def test_helper_copies_warn_once_under_the_helpers_name():
-    result = transpile_full(PRELUDE + (
-        'g(tf, _e) => request.security(syminfo.tickerid, tf, _e[1])\n'
+    result = transpile_full(PRELUDE + OTHER + (
+        'g(tf, _e) => request.security(syminfo.tickerid, tf, _e[1] + other)\n'
         'h(tf, _e) => g(tf, _e)\nx = h("60", close[1]) + h("D", close[1])\n') + TRADE)
     warned = [d.message for d in result["diagnostics"] if d.message.endswith(UNBOUND)]
     assert len(warned) == 1 and "parameter of 'g'" in warned[0]

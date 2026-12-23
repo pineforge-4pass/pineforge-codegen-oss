@@ -104,7 +104,9 @@ def test_enum_inputs_publish_their_choices_and_keep_the_member_default():
     ("currency.USD", "USD"), ("format.price", "price"),
     ("session.regular", "regular"), ("size.small", "small"),
     ("position.top_right", "top_right"), ("line.style_dashed", "dsh"),
-    ("label.style_label_up", "lup"), ("shape.circle", "shape_circle")])
+    ("label.style_label_up", "lup"), ("shape.circle", "shape_circle"),
+    # The texts of a strategy's settings, as TradingView's refusal names them.
+    ("strategy.cash", "cash_per_order"), ("strategy.commission.percent", "percent")])
 def test_builtin_string_constants_publish_their_runtime_values(literal, value):
     inputs = _inputs(f'a = input.string({literal}, "A", options=[{literal}, "other"])\n')
     assert inputs["A"]["default"] == value
@@ -122,6 +124,12 @@ def test_named_string_constants_publish_their_values():
                      'b = input.string("x", "B", options=["x", SD])\n')
     assert inputs["A"]["default"] == "abc" and inputs["A"]["supported"] is True
     assert inputs["B"]["options"] == ["x", "abc"]
+
+
+@pytest.mark.parametrize("default,value", [('"a" + "b"', "ab"), ('true ? "x" : "y"', "x")])
+def test_a_text_default_is_worked_out_as_it_is_written(default, value):
+    inputs = _inputs(f'a = input.string({default}, "A")\n')
+    assert inputs["A"]["default"] == value and inputs["A"]["supported"] is True
 
 
 def test_timeframe_and_session_choices_are_listed():

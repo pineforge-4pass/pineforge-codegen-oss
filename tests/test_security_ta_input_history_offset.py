@@ -1,8 +1,9 @@
-"""Requested-context TA history with immutable ``input.int`` offsets.
+"""Requested-context TA history with offsets made of inputs.
 
 The TA value and its history must both live on the request.security clock.  A
 runtime input offset is legal Pine v6, but it still needs the same declaration,
 completion-gated push, and reset lifecycle as a literal positive offset.
+Any other offset is worked out on the requested bar.
 """
 
 from __future__ import annotations
@@ -12,6 +13,8 @@ import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError, Level, Phase
 from tests._compile import compile_cpp
+from tests.test_history_on_requested_bars import _hours
+from tests.test_requested_loop_state import _request_run, NA
 from tests.test_security_helper_local_var import _compile_and_run
 
 
@@ -59,9 +62,9 @@ def test_input_int_ta_offset_uses_complete_htf_history_and_reset():
     assert "is_first_tick_" not in body
     assert "_hist_call" not in body
 
-    # B: a dynamic offset with no directive selects the source-level default.
-    # A source max_bars_back directive is covered separately below.
-    assert "Series<double> _sec0__ta_ema_1_hist{5000};" in cpp
+    # B: a dynamic offset keeps TradingView's limit, 5000 bars back and the
+    # current one. A source max_bars_back directive is covered separately below.
+    assert "Series<double> _sec0__ta_ema_1_hist{5001};" in cpp
     # Derived from the one history rule: a gap clears the published value, not the requested history,
     # as main already does for a foreign symbol; no TradingView reading (probe row :2).
     _assert_requested_history_lifetime(cpp)
@@ -132,12 +135,17 @@ int main() {
     assert values[4] == values[5]
 
 
-def test_input_int_ta_offset_honors_explicit_max_bars_back_over_500():
+@pytest.mark.parametrize("offset, slots", [
+    # A directive adds bars to a written offset and takes none from a dynamic one.
+    ("2", 2048),
+    ("k", 5001),
+])
+def test_ta_offset_beside_an_explicit_max_bars_back_over_500(offset, slots):
     cpp = transpile(SOURCE.replace(
         'strategy("security dynamic TA offset")',
         'strategy("security dynamic TA offset", max_bars_back=2048)',
-    ))
-    assert "Series<double> _sec0__ta_ema_1_hist{2048};" in cpp
+    ).replace("[k]", f"[{offset}]"))
+    assert f"Series<double> _sec0__ta_ema_1_hist{{{slots}}};" in cpp
 
 
 def test_input_int_ta_offset_follows_immutable_alias_chain():
@@ -163,7 +171,7 @@ plot(x)
 """
     cpp = transpile(src)
     body = _eval_body(cpp)
-    assert "Series<double> _sec0__ta_ema_1_hist{5000};" in cpp
+    assert "Series<double> _sec0__ta_ema_1_hist{5001};" in cpp
     assert 'int _hidx = get_input_int("Offset", 2);' in body
     assert "_sec0__ta_ema_1_hist.push(_secval_0);" in body
     # Derived from the one history rule: a gap clears the published value, not the requested history,
@@ -203,7 +211,7 @@ plot(x)
 """
     cpp = transpile(src)
     body = _eval_body(cpp)
-    assert "Series<double> _sec0__ta_ema_1_hist{5000};" in cpp
+    assert "Series<double> _sec0__ta_ema_1_hist{5001};" in cpp
     assert "_sec0__ta_ema_1_hist[_hidx - 1]" in body
     assert "_sec0__ta_ema_1_hist.push(_secval_0);" in body
 
@@ -331,19 +339,17 @@ plot(x)
 
 
 def test_containing_udf_parameter_cannot_capture_same_named_global_input():
+    # The offset is the number of the hour, so each hour reads the first
+    # one's close. The script's k would read two hours back: na, na, 7, 3, 9.
     src = """//@version=6
 strategy("containing helper parameter shadow")
 k = input.int(2, "Global offset")
 requested(int k) =>
-    request.security(syminfo.tickerid, "60", ta.ema(close, 5)[k])
+    request.security(syminfo.tickerid, "60", ta.sma(close, 1)[k])
 x = requested(bar_index)
 plot(x)
 """
-    with pytest.raises(
-        CompileError,
-        match=r"TA history index must be a literal integer",
-    ):
-        transpile(src)
+    assert _hours(src, "security_containing_udf_offset_beside_a_global") == [7, 7, 7, 7, 7]
 
 
 def test_containing_udf_parameter_resolves_unique_input_callsite():
@@ -391,6 +397,29 @@ plot(x)
     cpp = transpile(src)
     assert 'int _hidx = get_input_int("Offset", 2);' in _eval_body(cpp)
     compile_cpp(cpp, label="security_keyword_udf_input_history_offset")
+
+
+@pytest.mark.parametrize("calls", [
+    "x = requested(k + 1)\n",
+    "n = math.round(k * 1.5)\nx = requested(n)\n",
+    "x = requested(k + 1)\ny = requested(k + 1)\n",
+], ids=["sum", "named-rounded-product", "one-sum-at-two-calls"])
+def test_containing_udf_parameter_takes_any_int_made_of_inputs(calls: str):
+    # k is 1, so each call passes 2. An average of one close is that close:
+    # the hours end at 7, 3, 9, 4 and 10.
+    src = f'''//@version=6
+strategy("containing helper computed offset")
+requested(int idx) =>
+    request.security(syminfo.tickerid, "60", ta.sma(close, 1)[idx])
+k = input.int(1, "Offset")
+{calls}plot(x)
+'''
+    output = _request_run(src, "closed", "security_containing_udf_computed_history_offset")
+    evaluations = [line.split() for line in output.splitlines()]
+    assert [
+        float(value) for run, _time, complete, _close, value in evaluations
+        if (run, complete) == ("closed", "1")
+    ] == pytest.approx([NA, NA, 7.0, 3.0, 9.0], nan_ok=True)
 
 
 def test_containing_udf_mixed_callsites_get_a_request_each():
@@ -475,43 +504,48 @@ plot(x)
     ],
     ids=["block-local", "tuple-local"],
 )
-def test_containing_udf_parameter_local_shadow_fails_closed(shadow: str):
+def test_containing_udf_parameter_cannot_capture_a_name_of_the_block(shadow: str):
+    # The block's own name reads one hour back, the argument would read two. An
+    # average of one close is that close: 7, 3, 9, 4 and 10.
     src = f'''//@version=6
 strategy("shadowed containing helper offset")
 requested(int idx) =>
     float out = na
     if close > open
         {shadow}
-        out := request.security(syminfo.tickerid, "60", ta.ema(close, 5)[idx])
+        out := request.security(syminfo.tickerid, "60", ta.sma(close, 1)[idx])
     out
 k = input.int(2, "Offset")
 x = requested(k)
 plot(x)
 '''
-    with pytest.raises(
-        CompileError,
-        match=r"TA history index must be a literal integer",
-    ):
-        transpile(src)
+    assert _hours(src, "security_shadowed_udf_offset") == pytest.approx(
+        [NA, 7, 3, 9, 4], nan_ok=True)
 
 
-@pytest.mark.parametrize(
-    "body",
-    [
-        '''if close > open
-    k = bar_index
-    x = request.security(syminfo.tickerid, "60", ta.ema(close, 5)[k])''',
-        '''for k = 0 to 1
-    x = request.security(syminfo.tickerid, "60", ta.ema(close, 5)[k])''',
-    ],
-    ids=["block-local", "loop-iterator"],
-)
-def test_local_shadow_cannot_capture_same_named_global_input(body: str):
-    src = f'''//@version=6
+def test_a_name_of_a_block_cannot_capture_same_named_global_input():
+    # The number of the hour reads the first hour's close, the input would read
+    # two hours back.
+    src = """//@version=6
 strategy("local offset shadow")
 k = input.int(2, "Global offset")
-{body}
-'''
+float x = na
+if close > open
+    k = bar_index
+    x := request.security(syminfo.tickerid, "60", ta.sma(close, 1)[k])
+plot(x)
+"""
+    assert _hours(src, "security_block_offset_beside_a_global") == [7, 7, 7, 7, 7]
+
+
+def test_a_loop_counter_cannot_capture_same_named_global_input():
+    # One request serves every pass, and each pass has another counter.
+    src = """//@version=6
+strategy("local offset shadow")
+k = input.int(2, "Global offset")
+for k = 0 to 1
+    x = request.security(syminfo.tickerid, "60", ta.ema(close, 5)[k])
+"""
     with pytest.raises(
         CompileError,
         match=r"TA history index must be a literal integer",
@@ -519,45 +553,47 @@ k = input.int(2, "Global offset")
         transpile(src)
 
 
-@pytest.mark.parametrize("index", ["idx", "1"], ids=["dynamic", "literal"])
-def test_multistatement_helper_ta_history_remains_loudly_fail_closed(index: str):
+@pytest.mark.parametrize("index, values", [
+    ("idx", [NA, NA, 7, 3, 9]), ("1", [NA, 7, 3, 9, 4]),
+], ids=["dynamic", "literal"])
+def test_multistatement_helper_keeps_its_ta_history(index: str, values: list[float]):
+    # An average of one close is that close: 7, 3, 9, 4 and 10.
     src = f'''//@version=6
 strategy("linear helper TA history")
-requestedEma(int idx) =>
+requestedSma(int idx) =>
     unrelated = 1
-    ta.ema(close, 5)[{index}]
+    ta.sma(close, 1)[{index}]
 k = input.int(2, "Offset")
-x = request.security(syminfo.tickerid, "60", requestedEma(k))
+x = request.security(syminfo.tickerid, "60", requestedSma(k))
 plot(x)
 '''
-    with pytest.raises(
-        CompileError,
-        match=r"multi-statement helper TA history is not supported",
-    ):
-        transpile(src)
+    assert _hours(src, "security_linear_helper_ta_history") == pytest.approx(values, nan_ok=True)
 
 
 @pytest.mark.parametrize(
-    "declaration,index",
+    "declaration,index,values",
     [
-        ("", "bar_index"),
-        ('k = input.float(2.0, "Offset")', "k"),
-        ('var int k = input.int(2, "Offset")', "k"),
-        ('k = input.int(2, "Offset")\nk := 3', "k"),
+        # The number of the hour: always the first one.
+        ("", "bar_index", [7, 7, 7, 7, 7]),
+        # The fraction of an offset is cut off, as TradingView's recorded
+        # trades show (tests/fixtures/open_items_tv/README.md, "A history
+        # read at a fractional index").
+        ('k = input.float(2.9, "Offset")', "k", [NA, NA, 7, 3, 9]),
+        ('var int k = input.int(2, "Offset")', "k", [NA, NA, 7, 3, 9]),
+        ('k = input.int(2, "Offset")\nk := 3', "k", [NA, NA, NA, 7, 3]),
     ],
 )
-def test_nonliteral_ta_offset_remains_fail_closed(declaration: str, index: str):
+def test_nonliteral_ta_offset_is_worked_out_on_the_requested_bar(
+    declaration: str, index: str, values: list[float],
+):
+    # An average of one close is that close: 7, 3, 9, 4 and 10.
     src = f'''//@version=6
-strategy("unsupported dynamic TA offset")
+strategy("dynamic TA offset")
 {declaration}
-x = request.security(syminfo.tickerid, "60", ta.ema(close, 5)[{index}])
+x = request.security(syminfo.tickerid, "60", ta.sma(close, 1)[{index}])
 plot(x)
 '''
-    with pytest.raises(
-        CompileError,
-        match=r"TA history index must be a literal integer",
-    ):
-        transpile(src)
+    assert _hours(src, "security_nonliteral_ta_offset") == pytest.approx(values, nan_ok=True)
 
 
 def test_input_arithmetic_ta_offset_is_lowered_in_the_requested_context():
@@ -571,7 +607,9 @@ plot(x)
 """
     cpp = transpile(src)
     body = _eval_body(cpp)
-    assert 'get_input_int("Offset", 2) + 1' in body
+    # 32 bits may not hold a setting plus 1. Recorded on TradingView: a whole
+    # number has 64 bits, in a request too.
+    assert '(static_cast<int64_t>(get_input_int("Offset", 2)) + 1)' in body
     assert "_sec0__ta_ema_1_hist[_hidx - 1]" in body
     assert "_sec0__ta_ema_1_hist.push(_secval_0);" in body
     compile_cpp(cpp, label="security_input_arithmetic_history_offset")

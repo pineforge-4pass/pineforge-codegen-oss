@@ -123,15 +123,20 @@ plot(readings.size())
     assert "readings = std::vector<double>{" in cpp
 
 
-def test_equal_decimals_with_a_gap_standardize_to_ones():
-    # The sum of three copies divided by three need not equal the original.
+def test_equal_decimals_with_a_gap_have_no_scores():
+    # Recorded on TradingView: the variance of three times 0.1 comes out a little
+    # below zero, and it has no root.
     actual = _observe("float", """
 values = array.from(gap, 0.1, 0.1, 0.1)
 scores = values.standardize()
 """, "for (auto x : s.scores) show(x);")
-    assert actual == ["1", "1", "1", "1"]
+    assert actual == ["na", "na", "na", "na"]
 
 
+# TradingView's recording: ``math.round(250.12499999, 2)`` gives 250.13 written
+# out and where the constant is handed through a function, and 250.12 where the
+# number is an input's or a bar's. The rows with a ``var`` are derived: written
+# once, it holds the constant.
 @pytest.mark.parametrize("prefix,expression", [
     ("var float amount = 250.12499999", "math.round(amount, 2)"),
     ("var places = 2", "math.round(250.12499999, places)"),

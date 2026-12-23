@@ -13,6 +13,7 @@ import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
 from tests._compile import compile_cpp
+from tests.test_security_helper_arg_history import _assert_completed, _run_requested
 
 HEADER = '//@version=6\nstrategy("builtin name shadow", initial_capital = 100000)\n'
 
@@ -130,19 +131,14 @@ def test_requested_string_local_by_binding():
     _compare_emission(source, "close", history, ".push(", "[1]")
 
 
-def test_requested_string_parameter_by_binding():
-    source = _requested(
+@pytest.mark.parametrize("name", ["close", "plain"])
+def test_requested_string_parameter_by_binding(name):
+    # The hours open at 1, 3, 5, 7 and 9: one digit an hour later, and no text
+    # on the first one.
+    cpp = transpile(_requested(
         "lag(string {name}) => str.length({name}[1])\n", "lag(str.tostring(open))",
-    )
-    refusals = []
-    for name in ("close", "plain"):
-        with pytest.raises(CompileError) as caught:
-            transpile(source.format(name=name))
-        diagnostic, = caught.value.diagnostics
-        refusals.append((diagnostic.code, diagnostic.message, diagnostic.hint,
-                         diagnostic.location.line, diagnostic.location.col))
-    assert refusals[0] == refusals[1]
-    assert refusals[0][0] == "PF-E3100"
+    ).format(name=name))
+    _assert_completed(_run_requested(cpp)["chart15"], [0, 1, 1, 1, 1])
 
 
 def _member_types(cpp, binding):

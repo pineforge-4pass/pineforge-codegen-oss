@@ -1,6 +1,6 @@
 """Lexer for PineScript v6 source code.
 
-Improvements over tokens.py:
+Points to know:
 - Token carries end_col for span tracking
 - Scientific notation support (1.5e-3)
 - Leading-dot float support (.5 -> 0.5)

@@ -15,10 +15,9 @@ you delete or weaken the special case, the test will tell you.
    timestamp uses epoch zero; `weekofyear(na)` returns 1, as covered
    TradingView UTC and New York tapes show. The two-arg form uses the explicit tz; the
    one-arg form defaults to `syminfo_.timezone` (engine
-   `SymInfo::timezone`, "UTC" by default). The old inline
-   `setenv("TZ")+localtime_r` lambda (`tz_time_field_lambda`,
-   codegen/tables.py) is no longer emitted — per-call tzset churn
-   caused a macOS notifyd IPC storm (KI-35) — and has zero call sites.
+   `SymInfo::timezone`, "UTC" by default). No inline
+   `setenv("TZ")+localtime_r` lambda is emitted: per-call tzset churn
+   caused a macOS notifyd IPC storm (KI-35).
    Chart display TZ is a separate engine slot (`chart_timezone_`,
    `strategy_set_chart_timezone`) intentionally NOT consulted by these
    builtins; harnesses validating metrics against TV exports for
@@ -121,12 +120,16 @@ you delete or weaken the special case, the test will tell you.
    PREVIOUS bar's HLC (`_s_high[1]`, `_s_low[1]`, `_s_close[1]`) on the
    free-function `anchor=true, developing=false` route. Other forms use the
    TA1 anchored-period class.
-6. **`request.security` is strict.** Only `symbol`, `timeframe`,
-  `expression`, `gaps`, `lookahead`, `ignore_invalid_symbol`, and
-   `calc_bars_count` (by name) are allowed. With `calc_bars_count` a request
-   reads only the last bars of its series; the count is a literal, an input
-   or another value fixed before the first bar, and `request.security_lower_tf`
-   takes it, too. Another symbol reads its pinned feed, `ignore_invalid_symbol`
+6. **`request.security` is strict.** It takes TradingView's eight
+   arguments, and its `currency` converts the bars of any symbol.
+   With `calc_bars_count` a request reads only the last bars of its series.
+   The count is a literal, an input or another value fixed before the first
+   bar, and `request.security_lower_tf` takes it, too. In a request of the
+   chart's own symbol and timeframe, however that timeframe is written, it
+   holds for the whole script. Only the run knows the chart's timeframe, so
+   the emitted class lists what each request says (`last_chart_bars`) and the
+   engine decides. A number of zero or less stops the run.
+   Another symbol reads its pinned feed, `ignore_invalid_symbol`
    honoured ("Requests of other symbols" above), or lowers to na or a
    deferred refusal ("Requests with no data").
    Chart-symbol aliases resolve by lexical
@@ -135,16 +138,19 @@ you delete or weaken the special case, the test will tell you.
    to it, through further helpers' parameters too (a method's or an
    overloaded helper's parameter stays refused), and each call path's
    symbol, Heikin-Ashi or plain, is part of its request's context
-   (`tests/test_security_symbol_helper_param.py`). A ternary
-   symbol that can select another symbol registers, when its value can
-   reach a trade, by the string the run computes: the chart's arm reads
-   the chart and another's its pinned feed, or stops the run where read
+   (`tests/test_security_symbol_helper_param.py`). A symbol
+   that can select another symbol is the string the run computes, before
+   the first bar or where the line is reached: the chart's own reads the
+   chart and another one its pinned feed, or stops the run where read
    (never the chart's bars in its place); one reaching display sinks only
-   warns and keeps its chart-symbol lowering. Safe
+   warns, and is `na` for another symbol. Safe
    forms include `syminfo.tickerid`, `syminfo.ticker`, the empty string
    `""` and `ticker.inherit/standard/heikinashi(<chart sym>)`
-   (`ticker.inherit`'s symbol is its second argument). An input that starts
-   empty can select the chart's or another symbol, as a ternary does.
+   (`ticker.inherit`'s symbol is its second argument), and a `?:`, an `if`
+   or a `switch` with such a form in every arm. An input that starts
+   empty can select the chart's or another symbol, as a ternary does. The
+   id names the candles as well, plain or Heikin-Ashi, on each bar anew
+   ("Candles of a request" in the support contracts).
    `gaps` and
    `lookahead` must be the literal `barmerge.gaps_*` /
    `barmerge.lookahead_*` member access (codegen does not parse other
@@ -154,15 +160,15 @@ you delete or weaken the special case, the test will tell you.
    branch and `test_request_security_lookahead_on_kwarg_warns`. The old
    "hard-rejected" wording here was verified stale against the code on
    2026-07-07 — do not restore it. The `timeframe` argument, when a string
-   literal, is validated against the Pine v6 TF format at parse time (PR #3).
+   literal, is refused at translation when it is no Pine timeframe (`"4H"` is
+   none, four hours are `"240"`): "TF literal validation" in
+   [support contracts](support-contracts.md).
 7. `**SUPPORTED_LOG`** gates `log.{info,warning,error}`. Without it,
   typos like `log.foo("x")` previously emitted a dead empty-string
    statement. Don't remove the gate.
 8. `**CLOSED_TRADE_ACCESSOR_METHODS` vs `OPEN_TRADE_ACCESSOR_METHODS`**
   are intentionally asymmetric. `opentrades` has no `exit_*` fields
-   in Pine v6; both lack `direction`. `TRADE_ACCESSOR_METHODS` is kept
-   as the union for back-compat but new code should prefer the side-
-   specific constant.
+   in Pine v6; both lack `direction`.
 9. **Preserve `na` at numeric boundaries.** A `double`
   expression reaching an `int` / `int64_t` slot, or an integer crossing
    between those widths, must go through
@@ -178,7 +184,7 @@ you delete or weaken the special case, the test will tell you.
    `double` outside the range of `int` or `int64_t` stops at the largest whole
    number of that type, or at its negative, and so does an infinity; only a
    NaN narrows to `na`. Dynamic
-   history, matrix and lazy TA indices use `pine_index_int_cast` for the same
+   history and matrix indices use `pine_index_int_cast` for the same
    reason. One bench slot booked 2412 trades built at `-O3` and 2411
    (TradingView's count) at `-O1` from the same source. A plain
    `(int)x` cast does NOT fix this — it only silences the warning; the
@@ -204,14 +210,22 @@ you delete or weaken the special case, the test will tell you.
    it keeps the +Infinity of a division by zero wherever it is stored. One
    question decides the storage of a variable of the script, a function or a
    block, of a `var`, a history, a field, a parameter, a script function's
-   result and a part of a tuple: can an infinity be written there
+   result, a part of a tuple and the counter of a loop, to which its start and
+   its step are written: can an infinity be written there
    (`types._plan_index_int_reads`)? Then it is a `double`, and so is every
    other place that has one type with it: the same part in the tuples of the
-   other arms. An infinity can be written when a written value
-   contains a division by anything but a fixed number other than zero, or
-   `math.exp` / `log` / `log10` / `pow` of something not fixed, followed
-   through names, fields, signs, sums, products, selected values, parameters
-   and script functions (`types._may_be_infinite`). Who reads the number does
+   other arms. Such a counter counts like a float (`types._counted_loop`).
+   The whole numbers in all arrays, matrices and maps of a
+   script, the keys of maps too, are one place, with the variables of
+   `for ... in` over them: an array has many names, and each can write to it.
+   So one infinity that can be written there makes all these containers hold
+   doubles (`types._element_cpp_type`), which are exact up to 2^53. As a key
+   of a map an infinity is an entry apart from that of na. An infinity can be
+   written when a written value contains a division by anything but a fixed
+   number other than zero, or `math.exp` / `log` / `log10` / `pow` of
+   something not fixed, followed through names, fields, elements, signs, sums,
+   products, selected values, parameters and script functions
+   (`types._may_be_infinite`). Who reads the number does
    not matter, and every read takes it as it is: it compares and calculates
    like a float, as recorded on TradingView. +Infinity is above every number,
    and `==` / `!=` with it are false. Adding a number, multiplying or dividing
@@ -221,13 +235,22 @@ you delete or weaken the special case, the test will tell you.
    entry quantity of it trades the default quantity (the engine's rule;
    `tests/test_e2e_nonfinite_int.py`, `fixtures/nonfinite_int_tv`). As an
    index, a row or a column of an array's or a matrix's call it stops the
-   script; a loop's bound takes the cast above, and the size of a new array
-   and the count of `str.repeat` read na. It is also na where C++ still keeps
-   a whole number (`types._index_int_in_slot`): an element of an array, a map
-   or a matrix, the variable of `for ... in`, a parameter whose history its
-   function reads, a number whose history a method reads, and the parameters
-   and the result of a method when one call can reach more than one. A number
-   that can never be infinite is an ordinary whole number, whoever reads it.
+   script. As the end of a loop whose start and step are finite it takes the
+   cast above, and the size of a new array and the count of `str.repeat` read
+   na. Among the elements of an array,
+   `array.sort`, `array.sort_indices`, `array.mode`, `array.median`, the two
+   percentiles, `array.min` and `array.max` with a rank, the binary searches and
+   `array.abs` take an infinity as a number: minus infinity is the first and
+   +Infinity the last of all numbers, and na comes behind it. A sum, a mean, an
+   extreme without a rank, `array.indexof` and `array.includes` skip it like na,
+   and `array.standardize` leaves it infinite (`tables._is_na_alone`,
+   `tables._is_na_or_infinite`, `tests/test_array_missing_elements.py`,
+   `tests/test_array_recorded_values.py`).
+   It is also na where C++ still keeps a whole number
+   (`types._index_int_in_slot`): a parameter whose history its function
+   reads, a number whose history a method reads, and the parameters and the
+   result of a method when one call can reach more than one. A number that
+   can never be infinite is an ordinary whole number, whoever reads it.
    The other direction: a non-constant integer reaching a user-defined
    record's `float` field (`Cell.new(v = bar_index)`, an epoch) is
    converted where the designated initializer would narrow it, an
@@ -280,9 +303,8 @@ you delete or weaken the special case, the test will tell you.
    `occurrence >= 2` read `na`). `ta.vwap`'s default anchor keeps the
    historical VWAP route; every other anchor is carried in the anchored
    shim's per-bar compute arguments. `ta.alma`'s `floor` and `ta.kc` /
-   `ta.kcw`'s `useTrueRange` are constructor arguments in the TA1 shims.
-   Feature macros select the exact TA1 classes and the shim branches preserve
-   the old lowering when a macro is absent. The routing table is the
+   `ta.kcw`'s `useTrueRange` are constructor arguments.
+   The routing table is the
    ANALYZER's `TA_COMPUTE_ARGS` (analyzer/tables.py):
    without an entry every non-constructor argument goes to `compute()`, so a
    new TA whose `compute()` in `ta.hpp` does not take every such Pine
@@ -327,11 +349,12 @@ you delete or weaken the special case, the test will tell you.
    `prepare_script_run()` calls `precalculate()` when the engine allows it
    (no magnifier, empty timeframes), and a call nested in an expression
    then reads `_precalc_<member>[bar_index_]` (a direct `x = ta.foo(...)`
-   assignment does not). A call below a lazy edge (a `?:` arm, the right
-   of `and` / `or`) that quirk 15 does not hoist is never precalculated,
-   whatever its family: it is stepped only on the bars that reach it, in a
-   batch run as in an inline one
-   (`tests/test_lazy_edge_ta_batch_clock.py`).
+   assignment does not). Only a call that every bar reaches is precalculated:
+   one that a bar can skip (in a `?:` arm, on the right of `and` / `or`) is
+   stepped on the bars that reach it, in a batch run as in an inline one
+   (`_ta_site_uses_precalc`, `tests/test_lazy_edge_ta_batch_clock.py`). So is
+   one whose argument reads an expression's history
+   (`ta.sma((close + open)[1], 3)`), which is written as the bars run.
    `precalculate()` builds each site from `_ta_run_ctor_args`, the same
    override-aware arguments as the `_ta_initialized_` reset, never from
    compile-time values — those are the input's default (or the placeholder
@@ -364,118 +387,47 @@ you delete or weaken the special case, the test will tell you.
    and `tests/test_e2e_multiline_strings.py` pin each escape and the
    manual's multiline examples through the manifest, an override and
    per-bar `str.*` traces.
-15. **Top-level lazy-edge `ta.*` sites whose history is read are hoisted to
-    every-bar evaluation.** TradingView (pinned on a daily US-stock probe,
-    tapes kept outside this repository) advances a stateful `ta.*` call on EVERY bar when it sits below
-    a Pine-v6 lazy `and`/`or` RHS or a ternary arm of a top-level statement
-    AND the call's own history is referenced (`ta.sma(close, 5)[1]`; the
-    bare twins of every tape are per-execution);
-    short-circuiting gates only the value, and `[1]` on it is the previous
-    BAR. Without a `[k]` read the reached-only inline compute is TV's clock
-    (oliver1002 / louislapis9 / ycelestine77 / quantbyboji / miemomo3 exact at
-    100% on it, 2026-09-04). For a `[k]`-read site codegen emits
-    `const auto _pf_every_bar_ta_N = <site>;` (plus the site's `_hist_call_*`
-    push for a direct `[k]`) BEFORE the statement, in dynamic mode too
-    (`codegen/ta.py::_lazy_edge_ta_hoist_plan`, `_emit_lazy_edge_ta_hoists`;
-    `tests/test_lazy_edge_ta_every_bar.py`). The rule is per family
-    (cadence-7 ternary/lazy-and probes, same tapes) and the hoist is an
-    ALLOW-LIST (`LAZY_EVERY_BAR_TA` = highest/lowest/sma/ema) gated on the
-    `[k]` read: a broad hoist of every family cost 170 tiers / 30 hard lanes
-    on Cloud Run (2026-09-04), so an unpinned family keeps its existing
-    lowering until a tape pins it. `change`/`mom`/`roc` (`LAZY_SOURCE_CLOCK_TA`) read the
-    call's OWN held `source[length]` -- written only when the call executes,
-    held on skipped bars, na before the first execution -- through the
-    generated `_PFLazySourceClock` + `_pf_lazy_src_hist_N` members
-    (`tests/test_lazy_source_clock*.py`; this replaced the #64 roc3-only
-    clock, whose eager chart `source[length]` fallbacks the tapes refute:
-    before the first execution, and between executions closer than `length`
-    bars, where a US-stock tape kept in a private repository reads the held
-    `close[4]` for `ta.mom(close, 3)`, `tests/test_e2e_lazy_held_source.py`);
-    `cum`/`barssince`/`valuewhen`/`cross*`/`rising`/`falling`/`math.sum`
-    (`LAZY_PER_EXECUTION_TA`) keep the reached-only inline compute, which is
-    TradingView's per-execution clock, and never precalc.
+15. **A history mark makes a call a variable of its block.** `ready and
+    ta.sma(x, 5)[1] > t` is written as if the script said
+    `tmp = ta.sma(x, 5)` right before the statement and then
+    `ready and tmp[1] > t`, as TradingView does (`fixtures/call_memory`): the
+    call is worked out whenever the block of its statement runs, and only the
+    read is behind the condition. An `if` with its `else if` parts is one
+    statement, and so is a `switch`. The same holds for a function of the
+    script (`own(x)[1]`) and for an expression with a mark (`(a + b)[1]`), and
+    in the script's own scope, a function, a block and a loop's body alike; a
+    call in the condition of a `while` is worked out again on every pass. The
+    history goes by the chart's bars, as that of any variable of the script: a
+    bar that skips the block shows the value given last.
+    `codegen/marked_calls.py` writes such a call on a line of its own before
+    the statement; one that its statement reaches in any case keeps its place,
+    where the values are the same (`tests/test_marked_calls.py`,
+    `tests/test_variable_history_by_bars.py`). An array, a matrix or a map
+    (`(c ? a : b)[1]`, `make(x)[1]`) always goes before its statement: its
+    history takes what it holds when the block ends
+    (`tests/test_local_array_history.py`).
 
-    **Conditional extrema (#458).** When a chart `if` / `else` block decides
-    when `ta.lowest(src, length)` or `ta.highest(src, length)` runs, the
-    window counts the call's last `length` executions for literal, input,
-    simple and series lengths. A skipped block or an unchosen `?:` arm
-    inside it takes no slot. The rule covers the bodies of `if`, `else if`
-    and `else`, including nested and value-form `if`. It applies to ordinary
-    and tuple declarations, assignments and compound assignments, operands,
-    arguments and history reads (`tests/test_conditional_extreme_execution_window.py`).
+    **Without a mark a call moves when it is reached, wherever it is
+    written** (`fixtures/call_memory`): behind `and`, `or` or `?:`, in a
+    block, in a function, in a loop. Its sums, averages, counters and windows
+    take one value for each bar that reaches it. `source[i]` goes by the
+    chart's bars, and a bar that skipped the call shows the value given last:
+    `ta.mom(close, 3)` behind a condition takes away the last close it was
+    given up to three bars back. Which of the two a function works with is
+    the business of its class in the engine, so the C++ names the same class
+    and takes the same step at every place
+    (`codegen/ta.py::_ta_plan_cpp_type`, `tests/test_indicator_places.py`). The
+    place decides one thing only: a call that a bar can skip isn't worked out
+    before the run (quirk 13). TradingView's answers for single calls are in
+    `tests/test_conditional_extreme_execution_window.py`,
+    `tests/test_e2e_lazy_if_source_clock.py` and
+    `tests/test_e2e_lazy_held_source.py`.
 
-    The block rule skips `if` conditions at every depth (including `else if`)
-    and arms of `?:` outside such blocks. It also leaves the right operand of
-    `and` / `or`, `var` / `varip` initializers, loops, switches, function and
-    method bodies, and `request.security` / `request.security_lower_tf`
-    expressions to their own rules (`tests/test_issue_458_narrow_reach.py`).
-
-    `ta.highestbars` uses the execution window only for a simple or series
-    length in a direct `x := ta.highestbars(src, length)` in the then body
-    of a top-level chart `if`. The offset is the winning sample's chart bar
-    index minus the current bar index, including gaps. Literal and input
-    lengths for `ta.highestbars`, implicit-source overloads and `ta.lowestbars`
-    keep their previous lowering (`tests/test_issue_458_last_five_executions.py`,
-    `tests/test_issue_458_bar_distance_offsets.py`).
-
-    A `change`/`mom`/`roc` in a top-level
-    if block -- an else-if's or a nested if's condition and statements, and
-    a value-form if's -- runs only on the bars its block runs and reads
-    the same held source history (`_lazy_edge_ta_hoist_plan`: TradingView's
-    `te_lazy_if_source` tape reads `ta.roc(close, 3)` in a nested if from
-    the close its third bar held, where the executions' own ring read na;
-    `tests/test_e2e_lazy_if_source_clock.py`); loop and switch bodies, a
-    `var` initializer and a call read with history keep their lowering. The old "lazy SMA/EMA must not precalc" pins
-    (pf-probe-oliver-dual-vol-sma) encoded the refuted per-call clock and were
-    re-pinned in `test_codegen_validation_fixes.py`.
-    A user function's call read at an offset below such an edge
-    (`isNew(s) => inS(s) and not inS(s)[1]`) is the call's value k executions
-    of its scope ago -- k bars at the top level, k calls in a function -- as
-    TradingView's BINANCE:BTCUSDT 15 tape shows for pure calls
-    (`fixtures/lazy_call_history/tg-lazyhist-btc15`,
-    `tests/test_e2e_lazy_call_history.py`): codegen pushes its `_hist_call_*`
-    Series once per execution, before the statement, in a top-level statement
-    and in a statement of a function body (`codegen/ta.py::
-    _lazy_call_history_units`, `_emit_lazy_call_history_hoists`). A pure call
-    is a positional call, with arguments of literals, names and operators, of
-    a function whose body is one expression of its parameters, bar fields,
-    literals, `timeframe.*`/`syminfo.*`, operators and `na`/`nz`/`time`/
-    `time_close` or such functions. The same push also applies to a call of
-    a function that keeps state of its own, as in the stateful ternary
-    reported in
-    [#456](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/456),
-    when all of the following hold. The call names one script function that
-    is not a method, an overload or a library function, and supplies every
-    parameter positionally with names, `timeframe.*` or `syminfo.*` members,
-    literals and operators. The function, or a function it calls, has a
-    `var`, a history read of one of its variables or parameters, of a script
-    variable, of `bar_index` or of an expression, or a `ta.*`, `fixnan`,
-    `math.sum` or `math.random` call. The function and the functions it
-    calls assign only their own variables, do not call themselves directly
-    or through each other, and call only each other (script functions as
-    above), `ta.*`, `math.*`, `str.*`, `timeframe.change`,
-    `timeframe.in_seconds`, `na`, `nz`, `fixnan`, `timestamp`, `time`,
-    `time_close`, `year`, `month`, `weekofyear`, `dayofmonth`, `dayofweek`,
-    `hour`, `minute`, `second`, the `int`, `float`, `bool` and `string`
-    casts, the `array.new*` and `array.from` constructors, and the other
-    `array.*` functions except `array.concat` and `array.covariance` on an
-    array they created and never reassigned. Only the indexed read stays in
-    the arm or the right operand of `and` or `or`. Every other call keeps
-    the evaluation it had. These stay lazy: calls without `[]`, other
-    functions without state of their own, and functions that place or
-    cancel orders, alert, log, call `runtime.error`, use drawings, tables,
-    requests, maps, matrices, a method call or `varip`, write outside their
-    own variables, read an object field, a `strategy.*` variable or constant
-    or a `dayofweek.*` constant, read or iterate (`for ... in`) a collection
-    they did not create, or take the history of such a collection or of a
-    `?:` selection. This does not add hoists in selection bodies,
-    loops, methods, library functions or requested contexts, nor for a read
-    written in an offset, in an argument of a drawing call or one the
-    lowering discards (a plot's), or in a `var` initializer. An if whose head
-    reads such a history and whose block calls a `change`/`mom`/`roc`
-    takes both rules: the push before the if, the held source clock in
-    its block (`fixtures/cgint7_tv/cgint7_lazy`,
-    `tests/test_e2e_cgint7_compositions.py`).
+    `ta.obv`, `ta.accdist`, `ta.nvi`, `ta.pvi`, `ta.pvt`, `ta.wad`, `ta.wvad`,
+    `ta.iii` and the variable `ta.vwap` are no calls. They move on every bar,
+    wherever the script reads them: one that a bar can skip is moved at the
+    start of the bar, and the read in its place gives the same value
+    (`_emit_ta_variables`).
 16. **Every call argument is evaluated once.** Pine evaluates each argument
     of a call exactly once per execution; only `and` / `or` and the `?:` arms
     are lazy (a TradingView counting-probe tape, `fixtures/w2_trio_tv/eval_counts`,
@@ -501,18 +453,19 @@ you delete or weaken the special case, the test will tell you.
     replays a TradingView ADX tape. Keyword arguments take TradingView's
     names -- `nz(source, replacement)`, `fixnan(source)`, `str.repeat(source,
     repeat, separator)` -- and TradingView evaluates them in parameter order
-    whatever order they are written in: the support checker binds `nz` and
-    `fixnan` to their signatures (`_check_builtin_arguments`, refusing what
-    TradingView refuses) and `builtin_keywords` rewrites them positionally
-    (`tests/test_e2e_builtin_keyword_names.py`). The same holds for the other
-    built-ins whose lowering reads its arguments by position
-    (`timeframe.change`, `timeframe.in_seconds`, the trade accessors of
-    `strategy.closedtrades` and `strategy.opentrades`, `matrix.new`, and
-    `math.random`) and for those that bind by parameter slot
-    (`str.format_time`, `timestamp`, `time`, `time_close`): a keyword that
-    skips a parameter keeps the later arguments in their own slots, a skipped
-    parameter takes its declared default, and a keyword the call does not have
-    is refused with `PF-E2027` (`PF-E5090` for math). In Pine v6,
+    whatever order they are written in: the support checker binds a call to
+    its record in `signatures.py` (`_check_builtin_arguments`, refusing what
+    TradingView refuses) and `builtin_keywords` rewrites positionally each
+    built-in whose lowering reads its arguments by position: those without a
+    namespace, the casts `int`, `float`, `bool` and `string` among them,
+    `math.*`, `timeframe.*`, the trade accessors of `strategy.closedtrades`
+    and `strategy.opentrades`, and `matrix.new`
+    (`tests/test_e2e_builtin_keyword_names.py`). The others bind by parameter
+    slot (`str.format_time`, `timestamp`, `time`, `time_close`). In both, a
+    keyword that skips a parameter keeps the later arguments in their own
+    slots, a skipped parameter takes its declared default, and a keyword the
+    call does not have is refused with `PF-E2027` or `PF-E1088` (`PF-E5090`
+    for math). In Pine v6,
     `when` on the seven strategy order functions instead reports `PF-E2081`
     and explains that v6 removed the argument: wrap the call in an `if`
     statement (`tests/test_public_issue_286.py`); the rule for every other
@@ -565,22 +518,28 @@ you delete or weaken the special case, the test will tell you.
     `tests/test_tuple_literal_value.py`). `tests/test_e2e_function_tail_value.py` replays
     seven TradingView tapes (`fixtures/w2_trio_tv/tail_*`) and compiles the
     handle shapes.
-18. **A script variable read through history in a function body reads its
-    call site's history.** TradingView builds the history of a series used
-    in a function through each call of it (BINANCE:ETHUSDT.P 15,
-    `tests/fixtures/function_global_history`): in a plain UDF, `x[k]` on a
-    script variable (`var` or not) or on `bar_index` is `x` as that call site
-    saw it at its latest call at or before `k` bars ago -- one slot per chart
+18. **A variable read through history in a function or a method reads
+    its call site's history.** TradingView builds the history of a series
+    used in a function through each call of it (BINANCE:ETHUSDT.P 15,
+    `tests/fixtures/function_global_history`): there `x[k]` on a script
+    variable of any type (`var` or not) or on a built-in one is `x` as that call
+    site saw it at its latest call at or before `k` bars ago -- one slot per chart
     bar, `na` before the first call, the value at the call even when `x`
     changes later in the bar or the function runs on every bar; each call
-    site, a nested one included, has its own. Chart built-ins (`close`,
-    `time`, `hl2`, ...) keep the chart's history. The analyzer records the
+    site, a nested one included, has its own. Eleven names keep the chart's
+    history there: `open`, `high`, `low`, `close`, `volume`, `time`,
+    `time_close`, `hl2`, `hlc3`, `ohlc4` and `hlcc4` (recorded on TradingView,
+    as are `bar_index`, `hour`, `ta.tr`, `strategy.equity` and 24 other names
+    that follow the rule). On the chart every built-in name has the chart's
+    history, in a block too: a name with a dot (`ta.tr`, `timeframe.period`)
+    has one Series there that every bar writes. The analyzer records the
     reads (`func_global_history_reads` / `_nodes`) and marks the function
     stateful, so every call site gets its own body; each chart-executed body
     owns an `_fn_global_hist_N` Series on the `udf_series_arg` clock (advanced
     in the on_bar preamble, updated at the body's entry;
-    `tests/test_e2e_function_global_history.py`). UDT methods, string/color
-    variables and request.security-only bodies keep the chart's history. In a
+    `tests/test_e2e_function_global_history.py`,
+    `tests/test_history_in_every_body.py`). A body that only a request runs, and
+    a method that one call can mean among several, keep the chart's history. In a
     callable body the clone var remap lists every callable's members for
     nested-instance composition, so a read the analyzer resolved to a global,
     a loop binder or a parameter is not renamed (`_call_site_var_name`):

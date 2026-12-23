@@ -30,19 +30,35 @@ class BodyOperations:
     logical: Literal["short_circuit", "eager"] = "short_circuit"
     boolean: Literal["two_state", "nullable"] = "two_state"
     array_index: Literal["relative", "nonnegative"] = "relative"
+    # What a call does with a second keyword argument of one name.
+    repeated_argument: Literal["refused", "dropped"] = "refused"
 
 
 DEFAULT_OPERATIONS = BodyOperations()
 
 
 class PeriodFormat(Enum):
+    """How a single day, week or month reads: "1D" or "D"."""
+
     EXPLICIT = auto()
     CALENDAR_UNIT = auto()
 
 
+def unit_period_source(node: MemberAccess) -> str | None:
+    """A period that omits a single unit's number, as version 6 source; else None.
+
+    An expression kept as text is parsed again, and text carries no version.
+    """
+    if (node.annotations or {}).get("period_format") is not PeriodFormat.CALENDAR_UNIT:
+        return None
+    return ('(timeframe.multiplier == 1 and timeframe.isdwm ? (timeframe.isdaily ? "D" : '
+            f'(timeframe.isweekly ? "W" : "M")) : timeframe.{node.member})')
+
+
 def _builtins(colors, period):
     return {**{("color", name): value for name, value in colors.items()},
-            ("timeframe", "period"): period}
+            ("timeframe", "period"): period,
+            ("timeframe", "main_period"): period}
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,6 +110,7 @@ _LEGACY = Grammar(
     ),
     operations=BodyOperations(
         logical="eager", boolean="nullable", array_index="nonnegative",
+        repeated_argument="dropped",
     ),
 )
 _FRAGMENT = replace(_LEGACY, operations=DEFAULT_OPERATIONS)

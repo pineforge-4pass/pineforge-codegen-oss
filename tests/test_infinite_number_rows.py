@@ -52,6 +52,13 @@ int main() {
     pytest.param(f"3.0 to 0.0 by {INF}", '"240"', 1, id="requested-higher-down"),
     pytest.param(f"0.0 to {INF} by 1", '"240"', 7, id="requested-higher-infinite-end"),
     pytest.param("0.0 to 3.0 by 1", '"240"', 4, id="requested-higher-control"),
+    # Recorded on TradingView (2026-12-23): a counter of whole numbers does the same.
+    pytest.param(f"int({INF}) to int({INF})", None, 0, id="whole-equal-infinities"),
+    pytest.param(f"3 to 5 by int({INF})", None, 1, id="whole-infinite-step"),
+    pytest.param(f"3 to 5 by int({INF})", '"240"', 1, id="requested-higher-whole-step"),
+    pytest.param("0 to 5 by int(na)", None, 1, id="whole-missing-step"),
+    pytest.param("5 to 0 by int(na)", None, 1, id="whole-missing-step-down"),
+    pytest.param("0 to 5 by int(na)", '"240"', 1, id="requested-higher-whole-missing-step"),
 ])
 def test_float_loop_passes(header, timeframe, expected):
     pine = '//@version=6\nstrategy("Counter distance")\n'
@@ -373,6 +380,18 @@ def test_infinite_place_of_the_neighbouring_calls():
         # A missing place in these two still stops the run in the earlier words.
         ("array.fill(values, 7, int(na), 3)", MISSING_WORDS),
         ("part = array.slice(values, 0, int(na))", MISSING_WORDS),
+    ])
+
+
+# Recorded on TradingView (2026-12-23): adding one to an infinite whole number, doubling it and changing its
+# sign leave it infinite. Derived: such a value stops the call as the number itself does.
+def test_infinite_place_of_a_calculation():
+    _assert_each_call_stops([
+        ("read = matrix.get(grid, held + 1, 0)", DIVISION_WORDS.format("rows", "matrix.get")),
+        ("read = grid.get(0, held * 2)", DIVISION_WORDS.format("columns", "matrix.get")),
+        ("matrix.set(grid, -held, 0, 7)", DIVISION_WORDS.format("rows", "matrix.set")),
+        ("read = array.get(values, held + 1)", INDEX_ERROR),
+        ("array.insert(values, held * 2, 7)", BOUNDS_WORDS.format("insert", 2147483647)),
     ])
 
 

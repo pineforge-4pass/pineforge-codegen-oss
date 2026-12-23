@@ -78,6 +78,13 @@ _ADD = "add(int value) => value + 1\n"
             "cell = Cell.new(6)\n"
             "plot(add(math.abs(cell.width)))\n",
             id="record-field"),
+        pytest.param("plot(add(math.max(ta.median(bar_index, 2), 1)))\n", id="median-of-ints"),
+        pytest.param(
+            "middle = ta.median(bar_index, 2)\nplot(add(math.max(middle, 1)))\n",
+            id="variable-that-holds-a-median"),
+        pytest.param(
+            "picks = array.from(3, -8)\nplot(add(math.max(picks.avg(), 1)))\n",
+            id="average-of-an-int-array"),
     ],
 )
 def test_int_parameter_takes_a_math_result_of_whole_numbers(body: str) -> None:
@@ -102,7 +109,8 @@ def test_int_parameter_takes_a_math_result_of_whole_numbers(body: str) -> None:
             "width = input.float(1.5)\nplot(add(math.max(width, 1)))\n",
             id="float-input"),
         pytest.param(
-            "drift = 1\ndrift := close\nplot(add(math.abs(drift)))\n",
+            # A price is refused at the write itself, a call's float is not.
+            "drift = 1\ndrift := math.sqrt(close)\nplot(add(math.abs(drift)))\n",
             id="int-start-then-a-float-write"),
         pytest.param(
             "int first = 7\nplot(add(math.abs(first / 2)))\n",

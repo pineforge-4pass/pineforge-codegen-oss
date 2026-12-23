@@ -6,19 +6,21 @@ Only the earlier text is edited; the output under test is compared as it is.
 
 import re
 
-# Missing numbers: an array sum adds only present numbers.
+# An array sum adds only present numbers and clears a total close to zero.
 SUM_A = (
     "(a.empty()?na<double>():std::accumulate(a.begin(),a.end(),0.0))",
     "[&](){ double _pf_sum=0.0; size_t _pf_n=0; "
     "for(size_t _pf_i=0;_pf_i<a.size();++_pf_i){ auto _pf_value=a[_pf_i]; "
-    "if(is_na(_pf_value)) continue; _pf_sum+=_pf_value; ++_pf_n; } "
+    "if(is_na(_pf_value)) continue; _pf_sum+=_pf_value; "
+    "if(std::fabs(_pf_sum)<=1e-10) _pf_sum=0; ++_pf_n; } "
     "if(!_pf_n) return na<double>(); return _pf_sum; }()",
 )
 SUM_B = (
     "(b.empty()?na<double>():std::accumulate(b.begin(),b.end(),0.0))",
     "[&](){ double _pf_sum=0.0; size_t _pf_n=0; "
     "for(size_t _pf_i=0;_pf_i<b.size();++_pf_i){ auto _pf_value=b[_pf_i]; "
-    "if(is_na(_pf_value)) continue; _pf_sum+=_pf_value; ++_pf_n; } "
+    "if(is_na(_pf_value)) continue; _pf_sum+=_pf_value; "
+    "if(std::fabs(_pf_sum)<=1e-10) _pf_sum=0; ++_pf_n; } "
     "if(!_pf_n) return na<double>(); return _pf_sum; }()",
 )
 
@@ -35,7 +37,8 @@ INCLUDES_A_1 = (
     "} return -1.0; }((1))>=0)",
 )
 
-# Missing numbers: covariance counts only pairs with both numbers present.
+# Covariance counts only pairs with both numbers present and clears a total
+# close to zero.
 COVARIANCE_AA = (
     "int __pf_n=std::min(aa.size(),__pf_b.size()); if(__pf_n<=0) return na<double>(); "
     "double __pf_ma=0,__pf_mb=0; for(int __pf_i=0;__pf_i<__pf_n;__pf_i++){"
@@ -52,7 +55,8 @@ COVARIANCE_AA = (
     "for(size_t _pf_i=0;_pf_i<std::min(aa.size(),__pf_b.size());++_pf_i){ "
     "auto _pf_value=aa[_pf_i]; auto _pf_peer=__pf_b[_pf_i]; "
     "if(is_na(_pf_value)||is_na(_pf_peer)) continue; "
-    "__pf_c+=(_pf_value-__pf_ma)*(_pf_peer-__pf_mb); } ",
+    "__pf_c+=(_pf_value-__pf_ma)*(_pf_peer-__pf_mb); "
+    "if(std::fabs(__pf_c)<=1e-10) __pf_c=0; } ",
 )
 
 # "The scale sets the number of decimal places": pineforge/str_utils.hpp, "mintick".

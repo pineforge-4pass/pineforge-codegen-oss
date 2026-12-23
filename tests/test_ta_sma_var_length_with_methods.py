@@ -14,6 +14,7 @@ import re
 import pytest
 
 from pineforge_codegen import transpile
+from pineforge_codegen.errors import CompileError
 from tests._compile import run_emitted_tu
 
 
@@ -153,22 +154,19 @@ def test_receiver_and_method_parameter_leave_the_literal_length_bound(source_tai
     assert "_PFSeriesSma" not in cpp
 
 
-def test_length_a_method_assigns_is_read_on_each_call() -> None:
-    # The reassignment check still keeps the literal out of the constructor.
-    # The write reads ``p`` itself, so the length varies by bar and the call
-    # reads it on every call; it used to be refused at the ta.sma call.
-    cpp = transpile(
-        HEADER
-        + "var int p = 5\n"
-        + "method bump(int self) =>\n"
-        + "    p := p + 1\n"
-        + "    self\n"
-        + "x = 1\n"
-        + "y = x.bump()\n"
-        + "z = ta.sma(close, p)\n"
-    )
-
-    _assert_per_call_sma(cpp)
+def test_a_method_cannot_assign_the_length() -> None:
+    # TradingView: "Cannot modify global variable '...' in function" (CE10088).
+    with pytest.raises(CompileError, match="Cannot modify global variable 'p' in function"):
+        transpile(
+            HEADER
+            + "var int p = 5\n"
+            + "method bump(int self) =>\n"
+            + "    p := p + 1\n"
+            + "    self\n"
+            + "x = 1\n"
+            + "y = x.bump()\n"
+            + "z = ta.sma(close, p)\n"
+        )
 
 
 # A ``var`` the script reassigns from its own value on every bar: the call

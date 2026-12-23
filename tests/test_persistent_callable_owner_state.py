@@ -17,6 +17,7 @@ from pineforge_codegen import transpile, transpile_full
 from pineforge_codegen.errors import CompileError
 from tests._compile import compile_cpp
 from tests.test_runtime_var_initialization import _compile_and_run
+from tests.test_table_receiver_types import _observe
 
 
 def _leaf(name: str, *, array: bool) -> list[str]:
@@ -304,9 +305,149 @@ b = existing(false, true)
     assert observed[5] == 80.0
 
 
-def test_direct_and_block_persistent_name_ambiguity_fails_closed() -> None:
+# Pine scopes a declaration to its block or function, and each persistent
+# variable of one name keeps its own value (docs/PUBLIC_CONTRACT.md). The
+# values are worked out from that, over three bars.
+@pytest.mark.parametrize(
+    ("body", "values"),
+    [
+        # The script's 1 + 3 * 1, the blocks' 20 + 3 * 1 and 300 + 3 * 10.
+        pytest.param(
+            """var int x = 1
+x += 1
+first = 0
+second = 0
+if close > 0
+    var int x = 20
+    x += 1
+    first := x
+if close > 0
+    var int x = 300
+    x += 10
+    second := x
+observed = str.tostring(x) + " " + str.tostring(first) + " " + str.tostring(second)
+""",
+            "4 23 330",
+            id="two-persistent-blocks",
+        ),
+        # The second block starts at 10 on every bar: 10 + 5.
+        pytest.param(
+            """var int x = 1
+x += 1
+first = 0
+second = 0
+if close > 0
+    var int x = 20
+    x += 1
+    first := x
+if close > 0
+    x = 10
+    x += 5
+    second := x
+observed = str.tostring(x) + " " + str.tostring(first) + " " + str.tostring(second)
+""",
+            "4 23 15",
+            id="a-persistent-and-a-plain-block",
+        ),
+        # The script's 4, the function's 20 + 3 * 1, its block's 300 + 3 * 10.
+        pytest.param(
+            """var int x = 1
+x += 1
+both(bool on) =>
+    var int x = 20
+    x += 1
+    inner = 0
+    if on
+        var int x = 300
+        x += 10
+        inner := x
+    str.tostring(x) + " " + str.tostring(inner)
+shown = both(close > 0)
+observed = str.tostring(x) + " " + shown
+""",
+            "4 23 330",
+            id="a-function-and-its-block",
+        ),
+        # 0 + 3 * 1 and 100 - 3 * 1.
+        pytest.param(
+            """method up(float self) =>
+    var float x = 0.0
+    x += self
+    x
+method down(float self) =>
+    var float x = 100.0
+    x -= self
+    x
+step = 1.0
+rising = step.up()
+falling = step.down()
+observed = str.tostring(rising) + " " + str.tostring(falling)
+""",
+            "3 97",
+            id="two-methods",
+        ),
+        # The block's 11, 12, 13: one run back from the third is 12.
+        pytest.param(
+            """x = 1.0
+seen = 0.0
+if close > 0
+    var float x = 10.0
+    x += 1.0
+    seen := nz(x[1])
+observed = str.tostring(x) + " " + str.tostring(seen)
+""",
+            "1 12",
+            id="the-history-of-a-persistent-block",
+        ),
+        # The block's 2.5 + 2 * 2.5, with a line between it and its use.
+        pytest.param(
+            """x = 1
+seen = 0.0
+if close > 0
+    float x = 2.5
+    twice = x * 2
+    seen := x + twice
+observed = str.tostring(x) + " " + str.tostring(seen)
+""",
+            "1 7.5",
+            id="a-block-with-a-declared-type",
+        ),
+        pytest.param(
+            """x = 1
+sum() =>
+    float x = 2.5
+    twice = x * 2
+    x + twice
+seen = sum()
+observed = str.tostring(x) + " " + str.tostring(seen)
+""",
+            "1 7.5",
+            id="a-function-with-a-declared-type",
+        ),
+        # The script's array of 2, the tuple's 5 + 6.
+        pytest.param(
+            """x = array.from(1, 2)
+pair() => [5.0, 6.0]
+seen = 0.0
+if close > 0
+    [x, y] = pair()
+    seen := x + y
+observed = str.tostring(x.size()) + " " + str.tostring(seen)
+""",
+            "2 11",
+            id="a-tuple-over-an-array",
+        ),
+    ],
+)
+def test_each_declaration_of_a_name_keeps_its_own_value(
+    body: str, values: str
+) -> None:
+    assert _observe(body) == values
+
+
+def test_a_function_and_its_block_keep_a_persistent_value_each() -> None:
     source = """//@version=6
-strategy("direct and block persistent ambiguity")
+strategy("direct and block persistent state")
 left(bool arm) =>
     var float state = 1.0
     state += 1.0
@@ -321,37 +462,24 @@ right() =>
 a = left(true)
 b = right()
 """
-    with pytest.raises(
-        CompileError,
-        match=(
-            "Persistent bindings named 'state' still share generated storage "
-            "across distinct lexical declarations; this declaration shape is "
-            "not supported yet"
-        ),
-    ):
-        transpile(source)
+    # Two bars: the function's own 1 + 2 * 1, not its block's 120; 1000 + 2 * 100.
+    assert _compile_and_run(transpile(source) + _driver(["a", "b"])) == "3.0 1200.0\n"
 
 
-def test_unsupported_udt_and_plain_global_collision_fails_closed() -> None:
+def test_a_persistent_object_beside_a_global_of_its_name() -> None:
     source = """//@version=6
-strategy("unsupported UDT ordinary global collision")
+strategy("object beside an ordinary global")
 type Holder
     int value
 make() =>
     var Holder state = Holder.new(1)
     state
 result = make()
+held = result.value
 state = 7.0
 """
-    with pytest.raises(
-        CompileError,
-        match=(
-            "Persistent bindings named 'state' still share generated storage "
-            "across distinct lexical declarations; this declaration shape is "
-            "not supported yet"
-        ),
-    ):
-        transpile(source)
+    # The object's 1 and the script's 7.
+    assert _compile_and_run(transpile(source) + _driver(["held", "state"])) == "1 7.0\n"
 
 
 @pytest.mark.parametrize(
@@ -423,7 +551,8 @@ left_value = left()
 right_value = right()
 """
     cpp = transpile(source)
-    cpp_type = "PineMap<std::string, int>"
+    # Recorded on TradingView: a whole number has 64 bits, in a map too.
+    cpp_type = "PineMap<std::string, int64_t>"
     left = _qualified_member(cpp, cpp_type, "state", "left")
     right = _qualified_member(cpp, cpp_type, "state", "right")
 
@@ -450,7 +579,7 @@ right_value = right()
 """
     cpp = transpile(source)
     left = _qualified_member(cpp, "Series<double>", "state", "left")
-    right = _qualified_member(cpp, "PineMap<std::string, int>", "state", "right")
+    right = _qualified_member(cpp, "PineMap<std::string, int64_t>", "state", "right")
 
     assert left != right
     compile_cpp(cpp, label="persistent-owner-history-scalar-map")
@@ -473,7 +602,8 @@ left_value = left()
 right_value = right()
 """
     cpp = transpile(source)
-    cpp_type = "PineGenericMatrix<int>"
+    # Recorded on TradingView: a whole number has 64 bits.
+    cpp_type = "PineGenericMatrix<int64_t>"
     left = _qualified_member(cpp, cpp_type, "state", "left")
     right = _qualified_member(cpp, cpp_type, "state", "right")
 
@@ -503,10 +633,13 @@ b = beta()
 c = gamma()
 """)
 
-    for owner in ("alpha", "beta", "gamma"):
-        member = _qualified_member(cpp, "int", "dominantPeriod", owner)
-        assert f"{member} +=" in cpp
-    assert "    int dominantPeriod;" not in cpp
+    # A whole number has 64 bits on TradingView; one that counts by one fits 32.
+    for owner, cpp_type in (("alpha", "int"), ("beta", "int64_t"), ("gamma", "int64_t")):
+        member = _qualified_member(cpp, cpp_type, "dominantPeriod", owner)
+        # A missing whole number stays missing when it is added to, as under a
+        # name that only one function has (known-codegen-quirks.md, quirk 9).
+        assert re.search(rf"^ +{member} = .*\({member}\).* \+ ", cpp, re.M), cpp
+    assert not re.search(r"^    \w+ dominantPeriod;", cpp, re.M)
     compile_cpp(cpp, label="persistent-owner-three-callables")
 
 
@@ -916,7 +1049,7 @@ b = read()
     cpp = transpile(source)
     persistent = _qualified_member(cpp, "Series<double>", "state", "left")
 
-    assert "    PineMap<std::string, int> state;" in cpp
+    assert "    PineMap<std::string, int64_t> state;" in cpp
     assert "    Series<double> state;" not in cpp
     assert persistent != "state"
     compile_cpp(cpp, label="persistent-owner-map-global-history-udf")
@@ -1038,7 +1171,7 @@ b = read()
     assert _compile_and_run(cpp + _driver(["a", "b"])) == "3.0 100.0\n"
 
 
-def test_block_local_map_and_history_udf_raw_collision_fails_closed() -> None:
+def test_history_udf_beside_a_block_local_map_has_private_storage() -> None:
     source = """//@version=6
 strategy("block map versus persistent history")
 if true
@@ -1051,13 +1184,11 @@ left() =>
     state
 a = left()
 """
-    with pytest.raises(
-        CompileError,
-        match=(
-            "History references on scalar local or loop bindings that shadow a map ID"
-        ),
-    ):
-        transpile(source)
+    # Every declaration whose history is read keeps a buffer of its own
+    # (docs/PUBLIC_CONTRACT.md): 1 + 1 + 1.
+    cpp = transpile(source)
+    assert "Series<double> state__pfhist1;" in cpp
+    assert _compile_and_run(cpp + _driver(["a"])) == "3.0\n"
 
 
 @pytest.mark.parametrize(
@@ -1104,23 +1235,26 @@ state = 100.0
     "global_first", [False, True], ids=["block-first", "global-first"]
 )
 @pytest.mark.parametrize(
-    ("global_decl", "nested_decl"),
+    ("global_decl", "nested_decl", "expected"),
     (
         pytest.param(
             "state = true",
             'state = "local"',
+            "1\n",
             id="bool-global-string-local",
         ),
         pytest.param(
             'state = "global"',
             "state = false",
+            "global\n",
             id="string-global-bool-local",
         ),
     ),
 )
-def test_cross_type_primitive_block_shadow_fails_closed(
+def test_cross_type_primitive_block_shadow_keeps_the_direct_global(
     global_decl: str,
     nested_decl: str,
+    expected: str,
     global_first: bool,
 ) -> None:
     prefix = """//@version=6
@@ -1133,16 +1267,9 @@ strategy("cross-type primitive block shadow")
         source = prefix + block + global_decl + "\n"
     source += "read() => state\nvalue = read()\n"
 
-    with pytest.raises(CompileError) as caught:
-        transpile(source)
-
-    diagnostic, = caught.value.diagnostics
-    assert diagnostic.code == "PF-E2010"
-    assert diagnostic.message == (
-        "A top-level block binding named 'state' shadows a direct script binding "
-        "with history, aggregate, or incompatible typed state; declaration-exact "
-        "block storage is not supported yet."
-    )
+    # Pine scopes the block's variable to the block: the function reads the
+    # script's (docs/PUBLIC_CONTRACT.md).
+    assert _compile_and_run(transpile(source) + _driver(["value"])) == expected
 
 
 @pytest.mark.parametrize(
@@ -1160,7 +1287,7 @@ strategy("cross-type primitive block shadow")
         ),
     ),
 )
-def test_stateful_block_shadow_of_direct_global_fails_closed(
+def test_stateful_block_shadow_of_direct_global_has_private_storage(
     block: str,
     global_first: bool,
 ) -> None:
@@ -1172,11 +1299,11 @@ local_seen = 0.0
     source = prefix + (global_decl + block if global_first else block + global_decl)
     source += "read() => state\nvalue = read()\n"
 
-    with pytest.raises(
-        CompileError,
-        match="declaration-exact block storage",
-    ):
-        transpile(source)
+    # The function reads the script's 100; the block's array has one element.
+    assert (
+        _compile_and_run(transpile(source) + _driver(["value", "local_seen"]))
+        == "100.0 1.0\n"
+    )
 
 
 @pytest.mark.parametrize(
@@ -1460,28 +1587,32 @@ c = holder.read_float()
     """)
 
     assert "    int globalState;" in cpp
-    assert "    int methodState = na<int>();" in cpp
+    # A whole number has 64 bits on TradingView; one that counts by one fits 32.
+    assert "    int64_t methodState = na<int64_t>();" in cpp
     assert not re.search(r"_pfv_[0-9]+_globalState__", cpp)
     assert not re.search(r"_pfv_[0-9]+_methodState__", cpp)
     _qualified_member(cpp, "int", "state", "left")
-    _qualified_member(cpp, "int", "state", "right")
+    _qualified_member(cpp, "int64_t", "state", "right")
     compile_cpp(cpp, label="persistent-owner-scope-boundary")
 
 
-def test_cross_callable_persistent_drawing_collision_remains_fail_closed() -> None:
+def test_two_functions_keep_a_persistent_drawing_each() -> None:
     source = """//@version=6
-strategy("persistent drawing boundary")
+strategy("persistent drawings of one name")
 make_line() =>
     var line state = line.new(bar_index, close, bar_index + 1, close)
     state
 make_label() =>
-    var label state = label.new(bar_index, close, "label")
+    var label state = label.new(bar_index, close + 10, "label")
     state
 a = make_line()
 b = make_label()
+price = line.get_y1(a)
+height = label.get_y(b)
 """
-    with pytest.raises(
-        CompileError,
-        match="Persistent drawing bindings named 'state'",
-    ):
-        transpile(source)
+    # Both are drawn once, at the first bar's close of 1: the line at 1, the
+    # label at 1 + 10.
+    assert (
+        _compile_and_run(transpile(source) + _driver(["price", "height"]))
+        == "1.0 11.0\n"
+    )

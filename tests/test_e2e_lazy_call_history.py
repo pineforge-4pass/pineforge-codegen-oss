@@ -1,12 +1,12 @@
-"""A user call read at an offset below a lazy edge reads the call's every-execution history.
+"""A user call with a history mark behind a lazy edge runs whenever its block runs.
 
 ``f(...)[k]`` on a user function's call in the lazily evaluated right operand
-of ``and``/``or``, or in a ternary's arm, is the call's value ``k`` executions
-of its scope ago -- ``k`` bars at the top level, ``k`` calls inside a function:
-the call runs on every execution of its scope and the lazy edge gates only the
-read. TradingView's tape ``fixtures/lazy_call_history/tg-lazyhist-btc15``
-(BINANCE:BTCUSDT 15, see its README) reads ``t(bar_index)[1] == bar_index - 1``
-on all 95 of its every-third-bar reads, in functions and at the top level, and
+of ``and``/``or``, or in a ternary's arm, is the call's value ``k`` bars ago:
+the call is a variable of the block its statement stands in, and the lazy edge
+gates only the read. TradingView's tape
+``fixtures/lazy_call_history/tg-lazyhist-btc15`` (BINANCE:BTCUSDT 15, see its
+README) reads ``t(bar_index)[1] == bar_index - 1`` on all 95 of its
+every-third-bar reads, in functions and at the top level, and
 ``isNew(s) => inS(s) and not inS(s)[1]`` on the first bar of every session. The
 codegen used to push the call's history only where the operand ran
 (``_hist_call_*`` in the lazy lambda), so ``[1]`` read the previous time the
@@ -96,11 +96,10 @@ def test_tradingview_tape_reads_the_call_on_every_bar():
                      "2025-04-09 08:15", "2025-04-09 16:15"]
 
 
-def test_each_hoisted_read_has_one_writer():
-    # A read in an every-bar ta.* hoist's argument keeps that hoist's own
-    # push (it already runs on every bar); a read in a statement the lowering
-    # drops is not hoisted; every Series is written on one line (a ta.* call
-    # renders its argument twice there, for compute and recompute).
+def test_each_marked_call_is_written_once():
+    # A marked call in the argument of another one stays in that call's own
+    # lines, which run on every bar; one in a statement the lowering drops is
+    # not written.
     cpp = transpile(HEADER
                     + "t(int x) => x\n"
                     + "c = bar_index % 3 == 0\n"
@@ -108,11 +107,12 @@ def test_each_hoisted_read_has_one_writer():
                     + "y = c and t(bar_index)[2] > 0 ? 1 : 0\n"
                     + "plot(c and t(bar_index)[1] > 0 ? 1 : 0)\n"
                     + "plot(x + y)\n")
-    writers = Counter(member for line in cpp.splitlines()
-                      for member in set(re.findall(r"(_hist_call_\d+)\.push\(", line)))
-    assert len(writers) == 3
-    assert set(writers.values()) == {1}
-    assert cpp.count("a call read at an offset runs on every execution") == 1
+    before = re.findall(
+        r"^ +if \(history_advances_new_bar\(\)\) (_hist_call_\d+)\.push\(", cpp, re.M)
+    assert len(before) == len(set(before)) == 2
+    in_place = set(re.findall(r"(_hist_call_\d+)\.push\(_hv\)", cpp))
+    assert len(in_place) == 1 and in_place.isdisjoint(before)
+    assert set(re.findall(r"(_hist_call_\d+)\.push\(", cpp)) == in_place | set(before)
 
 
 @pytest.fixture(scope="module")

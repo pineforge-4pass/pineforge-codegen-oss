@@ -29,15 +29,23 @@ retains written argument order and source locations.
   `function_overloads.separate_builtin_types` gives a type named like a
   built-in namespace (`type line`) a private name, and with it each written
   type, `line.new(...)` and `line.copy(object)` that follow the declaration,
-  and `block_locals.rename_block_locals` names apart the block declarations a
-  previous run asked for.
+  `function_overloads.bind_scalar_overloads` gives every definition of a
+  repeated name, and the calls that mean it, a name of its own (a function
+  that v5 reads in two ways, for a const and for another argument, is written
+  twice), `library_v5.carry_missing_bools` writes a bool of v5 as 1, 0 or na
+  where the library tells a missing one from false, and
+  `block_locals.rename_block_locals` names apart the block declarations a
+  previous run asked for. `analyzer.qualifiers.write_requested_constants` then
+  writes the constant in the place of a request of one, or of a name of a
+  requested tuple of them, that an argument with one value for the whole run,
+  such as a risk rule's, is made of.
 3. `support_checker.check_support_or_raise` — rejects any Pine surface
   PineForge cannot faithfully execute (see "Support contracts" below).
   After it, `left_grouping.LeftGrouping` groups sums and products in
   parentheses on the right side from the left, as TradingView works them out
-  (`x + (y - z)` is `(x + y) - z`); two constants stay one value. If a later
-  pass refuses the changed tree, the pipeline runs once more on the tree as
-  written, so a refusal quotes the script.
+  (`x + (y - z)` is `(x + y) - z`); two constants stay one value. An operation
+  that it changes keeps the one the script wrote
+  (`operator_chains.as_written`), and a refusal quotes that one.
 4. `analyzer.value_bindings.ValueBindings` resolves authored value uses through
   scopes with declaration positions before request lowering, retaining their
   exact bindings through copies. Every block and callable owns its declarations;
@@ -50,19 +58,17 @@ retains written argument order and source locations.
   A qualifier with no visible value binding falls back to its namespace/type
   handler, including after a block-local declaration's scope ends.
   Unavailable authored declarations use PF-E2075, inaccessible block bindings
-  PF-E2054, and missing write targets PF-E2020; a later direct global in a
-  callable keeps PF-E2053. Wholly unknown reads and strategy declaration
+  PF-E2054, and missing write targets PF-E2020; a write to a script variable in
+  a callable raises PF-E2110, and a later direct global in a callable keeps
+  PF-E2053. Wholly unknown reads and strategy declaration
   constants retain their existing diagnostic handlers.
   `ValueBindings.binding_of(node)` returns the binding the walk annotated on an identifier (kind and declaring callable); it performs no resolution.
   Beside a value named like a namespace or like one of the script's types, a
   call of a function which that namespace or type has is still that function,
   as on TradingView: `math.abs(x)` beside `float math`
   (`namespace_calls.NamespaceCalls`). Any other name is a method of the value.
-  With those bindings, `analyzer.qualifiers.settle_requested_direction` puts a
-  constant in the place of the request, or of the read of a requested tuple's
-  part, that hands it to `strategy.risk.allow_entry_in`, and
-  `constant_places.ConstantPlaces` rounds
-  constants where TradingView does. What a script makes of constants alone, through names and
+  With those bindings, `constant_places.ConstantPlaces` rounds constants where
+  TradingView does. What a script makes of constants alone, through names and
   through its own functions, is worked out with all digits and reaches the
   running script with 16 places: `1.0 / 7.0` is 0.1428571428571428 and
   `(1.0 / 7.0) * 7.0` is 1. A number nearer to zero than 0.001 and the default of
@@ -96,18 +102,29 @@ retains written argument order and source locations.
 5. `Analyzer.analyze()` → `AnalyzerContext` (type inference, scope
   resolution, per-call-site TA bookkeeping, security registration). Four
   AST passes run before it: `external_requests.lower_no_data_requests`
-  (requests the support checker lowered), `security_contexts.
-  specialize_security_contexts` (helper request contexts),
-  `finite_ta_length`'s bounded extrema lengths and `builtin_keywords`
-  (keyword arguments of `nz`, `fixnan`, the math records, `timeframe.change`,
-  `timeframe.in_seconds`, the `strategy.closedtrades` / `strategy.opentrades`
-  accessors and `matrix.new` in parameter order, a skipped parameter that
-  declares a literal default taking it; the helper copies `security_contexts`
-  made included).
+  (requests the support checker lowered), `request_objects.
+  lower_requested_objects` (a request of an object, as one of its fields),
+  `security_contexts.specialize_security_contexts` (helper request contexts)
+  and `builtin_keywords`
+  (keyword arguments of the built-ins without a namespace, type casts included,
+  of `math.*`, `timeframe.*`, the `strategy.closedtrades` /
+  `strategy.opentrades` accessors and `matrix.new` in parameter order, a
+  skipped parameter that declares a literal default taking it; the helper
+  copies `security_contexts` made included. `input`, `time`, `time_close` and
+  `timestamp` keep their names, which their lowerings read).
   Where a declaration whose history is read shares its name with another one,
   `callable_history_names.separate_shared_histories` gives it, and exactly the
   uses bound to it, a private spelling (`mark__pfhist1`), and the analysis
-  runs once more on the renamed tree.
+  runs once more on the renamed tree. `separate_shared_members` does the same
+  for the other declarations that one class member cannot hold together.
+  `separate_namesakes` does it before the walk: for a variable below a
+  parameter, a local or a loop's variable of its name, for one whose own value
+  reads the one of its name further out, and where a whole number that a write
+  gives a fraction shares its name.
+  In the walk a branch of an `if`, a `while` or a `switch` that declares a name
+  declared around it too has a scope of its own, in a function as in the
+  script. A question about a read in it that comes after the branch finds the
+  variable by its declaration.
 6. `CodeGen(ctx).generate()` → C++ source string.
 
 After visiting the body, the analyzer registers indexed built-in variables in
@@ -120,4 +137,33 @@ supported), then again with the functions whose reads that C++ holds cloned
 as well (`session_clones`), until the C++ asks for no more: a clone can make
 a caller's read reach the C++. A read in an argument the codegen leaves out
 never costs a clone, which along a deep call tree grow with every path.
+
+Where the codegen would refuse a parameter that a request's evaluator cannot
+read, `_generate` runs (2)-(6) once more: each history offset a payload reads
+from a parameter then takes the caller's value (`security_contexts`,
+`offsets_by_value`).
+
+Where a request's evaluator refuses the script, takes a value from the chart's
+bar, or repeats a line that stands below the call, `_generate` runs (2)-(6) once
+more: `requested_lines.write_requested_lines` makes what those requests ask for
+lines of the script, after `builtin_keywords` and, for a request behind a method,
+once more after the analysis. Before that `security_contexts` has made a function
+for each of these payloads that takes a parameter, or a name that the function or
+the block around its request declares. `codegen/requested_run.py` takes these
+lines out of the chart's calculation and runs them on the requested bars. A
+request whose lines can't run there is left out, and what the script got first
+stands if none is left.
+
+Where the C++ writes a field of a `chart.point`, `_generate` runs (2)-(6) again,
+and everything that holds a point then holds it by its name
+(`points_have_names`, `codegen/drawing.py`).
+
+Before it writes a line, the codegen asks `codegen/array_names.py` whether the
+script changes an array that the C++ would hold as two. The copies of an array
+are names of one array in such a script (`codegen/array_slice.py`); every other
+script keeps plain vectors.
+
+Where a pass refuses a request that is opened while the bars run, `_generate`
+runs (2)-(6) again with that request lowered like one without data
+(`external_requests.OpenedRequests`).
 

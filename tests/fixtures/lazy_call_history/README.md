@@ -1,10 +1,10 @@
 # A user call's history below a lazy edge
 
-A history read `f(...)[k]` on a user function's call that sits in the lazily
-evaluated right operand of `and`/`or`, or in a ternary's arm, reads the call's
-value `k` executions of its scope ago: `k` bars at the top level, `k` calls
-inside a function. The lazy edge gates only the read; the call runs on every
-execution of its scope. So `isNew(s) => inS(s) and not inS(s)[1]` is true on
+A history mark `f(...)[k]` on a user function's call that sits in the lazily
+evaluated right operand of `and`/`or`, or in a ternary's arm, makes the call a
+variable of the block its statement stands in. The lazy edge gates only the
+read; the call runs whenever that block does, and `[k]` is its value `k` bars
+back. So `isNew(s) => inS(s) and not inS(s)[1]` is true on
 the first bar of every session.
 
 `tg-lazyhist-btc15` is one TradingView export (the export covers the whole

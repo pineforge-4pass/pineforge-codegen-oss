@@ -12,7 +12,7 @@ from functools import cache, cached_property
 
 from ..ast_nodes import (
     ASTNode, Program, StrategyDecl, VarDecl, Assignment, IfStmt, ForStmt, ForInStmt,
-    WhileStmt, SwitchStmt, BreakStmt, ContinueStmt, FuncDef, ExprStmt,
+    WhileStmt, SwitchStmt, BreakStmt, ContinueStmt, FuncDef,
     BinOp, UnaryOp, Ternary, FuncCall, Subscript, Identifier, MemberAccess,
     NumberLiteral, StringLiteral, BoolLiteral, NaLiteral, TupleAssign,
     ColorLiteral, ImportStmt, TupleLiteral,
@@ -30,18 +30,24 @@ from ..analyzer import (
     TA_LENGTH_ONLY_DEFAULT_SOURCE,
 )
 from ..analyzer.value_bindings import ValueBindings, _declared_names
+from ..collection_history import history_annotation
 from ..diagnostic_codes import render_diagnostic
 from ..symbols import PineType, TypeSpec, public_type_name
 from .. import signatures as sigs
-from ..dialects import DEFAULT_OPERATIONS
-from ..errors import CompileError, Diagnostic, Level, Phase, SourceLocation
-from ..limits import TimeBudget, iter_ast_nodes, syntax_children
+from ..dialects import DEFAULT_OPERATIONS, unit_period_source
+from ..drawing_all import drawing_all_kind
+from ..errors import CodegenInvariantError, CompileError, Diagnostic, Level, Phase, SourceLocation
+from ..limits import TimeBudget, check_function_copies, iter_ast_nodes, syntax_children
+from ..loop_types import FLOAT_REASSIGNMENT
 from ..matrix_overloads import is_number_type, matrix_right_side
-from ..operator_chains import chain_operands
+from ..operator_chains import as_written, chain_operands
 from ..reference_casts import na_reference_cast_kind
+from ..request_objects import NOT_GIVEN_ANNOTATION
 from . import graph_journal
 from .capacities import CapacityPolicy, validate_codegen_options
-from ..session_reads import emitted_session_reads
+from ..session_reads import (
+    builtin_variable, emitted_builtin_histories, emitted_session_reads, is_builtin_history,
+)
 from ..block_locals import block_declarations, decl_key
 from ..pine_spelling import (
     expr_start, input_call_spans, pine_string_literal,
@@ -71,9 +77,9 @@ from .tables import (
     BAR_BUILTINS,
     BAR_SERIES_PUSH,
     DRAWING_TYPE_TO_CPP,
+    INT64_BUILTINS,
     SECURITY_OHLC_BAR_FIELDS,
     TA_RETURNS_BOOL,
-    TA_IMPLICIT_COMPUTE,
     TA_COMPUTE_ARGS,
     TA_IMPLICIT_COMPUTE_FULL,
     TA_IMPLICIT_APPEND,
@@ -98,6 +104,7 @@ from .tables import (
     MATH_FUNC_MAP,
     PINE_MATH_CPP,
     STR_FUNC_MAP,
+    PERIOD_FROM_HELPER_CPP,
     ROUND_TO_MINTICK_HELPER_CPP,
     SYMINFO_SESSION_HELPER_CPP,
     TIME_TRADINGDAY_HELPER_CPP,
@@ -329,7 +336,7 @@ TA_TUPLE_RESULT_TYPES = {
     "vwap_anchored_bands": "ta::VWAPBandsResult",
 }
 
-# (TA_IMPLICIT_COMPUTE / TA_COMPUTE_ARGS now imported from .tables above.)
+# (TA_COMPUTE_ARGS now imported from .tables above.)
 
 # (TA_IMPLICIT_COMPUTE_FULL / TA_IMPLICIT_APPEND / PINE_TYPE_TO_CPP /
 #  SKIP_*  / SYMINFO_MEMBER_MAP / COLOR_CONST_MAP all imported from .tables.)
@@ -349,9 +356,10 @@ from .helpers import (
     checked_int_length, cpp_code_only, pine_truth_cast,
 )
 from .constant_fold import FoldedBinding, fold_numeric_expression
+from .heikinashi import MARKED_TICKER_ID_CALLS, TICKER_ID_CALLS
 from .object_memory import object_lines, object_memory, without_object_memory
-from .session_market import SESSION_MARKET_CPP, SESSION_MARKET_MEMBER
 from .for_loops import TV_FLOAT_STEP_END_CPP
+from .value_types import MAP_DRAWING_VALUE_CPP, requested_value
 
 # TypeInferer mixin owns the ~15 type-spec / C++-type inference helpers
 # previously scattered across this module; see ``codegen/types.py``.
@@ -371,6 +379,10 @@ from .input import InputHelper
 # stacks, and the per-call helper plan. Most stateful mixin in the
 # package; see its module docstring for the full host-class state contract.
 from .security import SecurityEmitter
+
+# RequestedRunEmitter runs lines of the script on the bars of a request that
+# has lines of its own. See codegen/requested_run.py.
+from .requested_run import RequestedRunEmitter
 
 # TopLevelEmitter owns the top-level C++ section emitters (includes,
 # constructor, on_bar, extern "C") plus the per-function emission helpers
@@ -392,14 +404,18 @@ from .settled_texts import settle_date_texts, settle_trimmed_texts
 # DrawingVisitor owns the drawing-objects-as-data dispatch (line/box/label/
 # linefill/chart.point lowering onto the per-type arenas) plus _uses_drawing
 # detection and arena-cap computation. See codegen/drawing.py.
-from .drawing import DrawingVisitor
+from .drawing import DrawingVisitor, lower_points
+
+# MarkedCallEmitter owns the place of a call with a history mark and the
+# history of a variable on the chart's bars. See codegen/marked_calls.py.
+from .marked_calls import MarkedCallEmitter, StatementWalk
 
 
 # ---------------------------------------------------------------------------
 # CodeGen class
 # ---------------------------------------------------------------------------
 
-class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEmitter, TaSiteHelper, TypeInferer, InputHelper, DrawingVisitor, CollectionHistoryEmitter, CapacityPolicy, NamingHelper):
+class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEmitter, RequestedRunEmitter, TaSiteHelper, TypeInferer, InputHelper, DrawingVisitor, CollectionHistoryEmitter, MarkedCallEmitter, CapacityPolicy, NamingHelper):
     """Generate C++ from an AnalyzerContext (visitor pattern).
 
     Mixin chain (Python MRO is left-to-right; method names are
@@ -420,9 +436,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
           per-function emitters used by Pine functions and UDT methods
         * ``SecurityEmitter`` -- ``request.security()`` lowering pipeline
           (evaluators, dispatch, rebind, TA variants)
+        * ``RequestedRunEmitter`` -- lines of the script on requested bars
         * ``TaSiteHelper`` -- TA call-site lookup + .compute() arg construction
         * ``TypeInferer``  -- _type_spec_*, _infer_type, _array/_map_method_expr
         * ``InputHelper``  -- Pine ``input.*`` defaults / titles / getter dispatch
+        * ``MarkedCallEmitter`` -- calls with a history mark, histories by bars
         * ``NamingHelper`` -- _safe_name / _resolve_callee / _walk_ast / ...
 
     With CallVisitor extracted (step 10/N), the host class is now a thin
@@ -442,9 +460,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                  history_capacity: int | None = None,
                  drawing_capacity: int | None = None,
                  loop_timeout_ms: int | None = None,
-                 copied_types: frozenset[str] = frozenset()) -> None:
+                 copied_types: frozenset[str] = frozenset(),
+                 points_have_names: bool = False) -> None:
         validate_codegen_options(history_capacity, drawing_capacity, loop_timeout_ms, ctx.filename)
         self.ctx = ctx
+        self._points_have_names = points_have_names
         # User types whose objects are copied with their arrays, and the types
         # a copy was met for that are not among them (codegen/retained_alias.py).
         self._copied_types = copied_types
@@ -454,8 +474,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._plain_member_types: dict[tuple[int | None, str], str] = {}
         # The places a whole number that can be infinite is written to
         # (``_plan_index_int_reads``): a variable, a parameter or a function's
-        # result by its declaration, a field by its type. Each has the C++
-        # type of its whole numbers, None while it holds a float.
+        # result by its declaration, a field by its type, and the elements of
+        # all arrays, maps and matrices together. Each has the C++ type of its
+        # whole numbers, None while it holds a float.
         self._index_int_widths: dict[tuple, str | None] = {}
         # The variables among them that are whole numbers whatever their type.
         self._index_int_whole: set[tuple] = set()
@@ -466,6 +487,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._index_int_stores: dict[int, tuple] = {}
         self._index_int_reads: dict[int, tuple] = {}
         self._index_int_calls: set[int] = set()
+        # The callees of the calls that give back an element of one.
+        self._element_reads: set[int] = set()
+        # The indexes, rows and columns that can be infinite.
+        self._infinite_indexes: set[int] = set()
         # The names of such fields, persistent variables and history buffers.
         self._index_int_fields: set[str] = set()
         self._index_int_members: dict[str, tuple] = {}
@@ -476,7 +501,13 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._loop_timeout_ms = 2000 if loop_timeout_ms is None else loop_timeout_ms
         self._loop_watchdog_count = 0
         self._max_bars_back_cap = None
-        self._inferred_history_capacity = None
+        # How many bars the script asks for of each series, and of the one it
+        # reads deepest (codegen/capacities.py).
+        self._asked_bars: dict = {}
+        self._deepest_read = 0
+        # The series a call can hand to a function as they are, each with the
+        # parameter that reads it.
+        self._handed_series: set[tuple[str, str]] = set()
         # What the program keeps in lists (codegen/memory_sites.py).
         self._list_notes = {}
         self._list_declarations: list[str] = []
@@ -487,6 +518,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._order_shape_constructor: list[str] = []
         self._budget = budget
         self._budget_visit_count = 0
+        self._init_requested_runs()
         settle_date_texts(self, ctx.ast)
         settle_trimmed_texts(self, ctx.ast)
         self._initialise_safe_names(ctx.ast)
@@ -688,6 +720,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # name or requested-bar history the visitor reaches under that node is
         # handed back to the builder (``_security_fallback_delegate``).
         self._security_fallback_frame: dict | None = None
+        # The statements that run before the arm that is being lowered is
+        # chosen (``_security_arm``).
+        self._security_arm_lines: list[str] | None = None
+        # The calls whose C++ works out the ticker id that a read leaves alone
+        # otherwise (``_unpinned_read``).
+        self._ids_worked_out: set[int] = set()
         # Whether the evaluator being emitted lowers its payload's user calls
         # under builtin calls, and its typed methods, on the requested bar;
         # whether it did, and the first thing it left on the chart's terms
@@ -695,9 +733,34 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._security_requested_calls: bool = True
         self._security_requested_used: bool = False
         self._security_chart_read: tuple | None = None
-        # Evaluators that keep every earlier build's lowering, decided while
-        # a method's TA constructor arguments were lowered: sec_id -> reason.
-        self._security_chart_evaluators: dict[int, tuple] = {}
+        # The calls this evaluator leaves on the chart, by the id of the call,
+        # with where and why their lowering was refused; and whether one was
+        # written. Methods refused before any evaluator is emitted, by request.
+        self._security_refused_calls: dict[int, tuple] = {}
+        self._security_call_on_chart: bool = False
+        self._security_refused_methods: dict[int, dict[int, tuple]] = {}
+        # Why the whole evaluator being emitted keeps its calls on the chart.
+        self._security_chart_reason: tuple | None = None
+        # The writes of a payload's functions into collections of their own,
+        # by function (``_security_own_writes``). By request that runs such a
+        # function: those with a write outside their blocks that plain calls
+        # reach. No build has left the call of one of them on the chart.
+        self._security_own_write_stmts: dict[int, dict] = {}
+        self._security_writing_requests: dict[int, set[int]] = {}
+        # By request: the functions with a ``var`` in an arm that its plain
+        # calls reach, by the id of the function, each with that ``var``, and
+        # those that read a parameter's past which only the requested bars
+        # have, each with that read. None of them is left on the chart either.
+        self._security_arm_vars: dict[int, dict[int, VarDecl | Subscript]] = {}
+        # Whether the result of a function with a collection, as written, is a
+        # double, and whether it is an integer that can be na.
+        self._security_result_storage: dict[int, tuple[bool, bool]] = {}
+        # The elements of a function's tuple that read a whole number out of an
+        # array or a map of the function, where that number can be na.
+        self._security_integer_na_elements: set[int] = set()
+        # Whether the result of a pure call is a whole number that can be na,
+        # by ``_security_shared_call_key`` and the depth of the question.
+        self._security_integer_na_calls: dict[tuple, bool] = {}
         # Helper history and the seed used on recomputation share a typed map.
         self._security_helper_stores: dict[str, str] = {}
         self._security_persistent_helper_series: set[str] = set()
@@ -708,6 +771,14 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # Each request.security evaluator local's C++ type (a string local
         # takes ``na<std::string>()``; the builder's ``/`` reads it).
         self._security_local_cpp_types: dict[str, str] = {}
+        # The type of the array, matrix or map that a request.security
+        # evaluator's local holds, by its C++ name; None for another local.
+        self._security_local_specs: dict[str, TypeSpec | None] = {}
+        # The type of each array, matrix and map that a parameter of a
+        # requested function was given (``_security_name_spec``), and whether
+        # it was given a text (``_security_holds_text``).
+        self._security_given_specs: dict[tuple[int, int], tuple] = {}
+        self._security_given_texts: dict[tuple[int, int], tuple] = {}
         # Identifier nodes inside an active top-level rebind statement that
         # resolve to block-local bindings rather than top-level globals.
         self._security_rebind_local_ident_ids: frozenset[int] = frozenset()
@@ -718,28 +789,49 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # it reads is its override-aware getter, since the evaluator can run
         # before on_bar initializes the input members.
         self._security_index_inputs: bool = False
+        # Set while a requested copy's fixed constructor argument is lowered
+        # (``_security_fixed_ctor_args``). It is worked out while no
+        # evaluation runs: it names its own request's timeframe, and each
+        # declaration it is made of is a local beside it.
+        self._security_fixed_argument: bool = False
         # A source input's selected series read at a history offset in a
         # payload (``_security_bar_history_field``): the payload-method
         # pre-pass below reads it before generate() starts the run's own.
         self._security_source_hist_fields: dict[tuple[str, str], tuple] = {}
-        # Set when a chart expression calls ``_pf_session_market_``; its type
-        # and member are emitted once the whole TU is lowered.
-        self._uses_session_market: bool = False
         # Set while lowering a closed-trade accessor. The constructor is
         # emitted before user bodies, so _generate_cpp resolves the deferred
         # policy marker after every expression (including security evaluators
         # and @pf-trace expressions) has been emitted.
         self._reads_trade_history: bool = False
-        # session.* reads inside a request.security payload already warned.
-        self._warned_security_session_sites: set[int] = set()
-        # Top-level lazy-edge TA sites hoisted to every-bar evaluation for the
-        # statement currently being lowered: FuncCall id -> local name, and
-        # Subscript id -> ``_hist_call_*`` member (see ``ta.py``).
-        self._hoisted_ta_values: dict[int, str] = {}
-        self._hoisted_hist_reads: dict[int, str] = {}
-        # ``*`` nodes a ``%`` or ``/`` reads: an int product among them is
-        # computed in 64 bits (visit_expr._lower_binop).
-        self._wide_int_products: set[int] = set()
+        # Which nodes a run of their body reaches, and which marked calls go
+        # before their statement (codegen/marked_calls.py); the open statement
+        # that takes a marked read's call; the calls live code makes, as
+        # (caller, call, called copy, whether it is the only one); the copies
+        # those lead to and the ones that run once on every bar; the histories
+        # every bar carries on; every copy of a function that keeps state, by
+        # name; and the variables such as ``ta.obv`` that the start of a bar
+        # moves, by member.
+        self._statement_walk = StatementWalk()
+        self._marked_call_statements = {}
+        # What the marked arrays of the body being written gave.
+        self._chosen_arrays = []
+        self._live_call_edges = set()
+        self._called_copies: dict[tuple[str | None, int], str] = {}  # (caller, call) -> copy
+        self._chart_copies = frozenset()
+        self._every_bar_copies = frozenset()
+        self._carried_histories: dict[str, None] = {}
+        self._func_instances: dict[str, dict] = {}
+        self._ta_variables: dict[str, TACallSite] = {}
+        # What a whole number can be, by its node and its function or by its
+        # place: a variable, a field, a parameter or a function's result. The
+        # places being worked out, those of them the current question has read,
+        # what rests on each, and the operations that count by one
+        # (TypeInferer._int_range).
+        self._int_ranges: dict = {}
+        self._open_int_ranges: set[tuple] = set()
+        self._int_range_reads: set[tuple] = set()
+        self._int_range_users: dict[tuple, list] = {}
+        self._int_counts: dict[int, BinOp] = {}
         # Names of ``var`` members that live in a callable scope (not global).
         # Their exact declaration statements own initialization; they must not
         # be initialized by the constructor or the global on_bar preamble.
@@ -896,6 +988,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # ``(enclosing_instance_name, call_node_id) -> callee emit-name`` and is the
         # authority for nested stateful-helper dispatch (see visit_call).
         self._current_instance_name: str | None = None
+        # What each place of timeframe.change has seen: (function copy or
+        # request, calls that lead there) -> (member, call).
+        self._period_members: dict[tuple, tuple[str, FuncCall]] = {}
         self._instance_dispatch: dict[tuple[str | None, int], str] = {}
         # Every copy of a function by its emitted name. ``reached_by`` in it
         # holds the calls that run it, each with the copy that the call stands in.
@@ -966,7 +1061,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._for_counter = 0
         self._uses_tv_float_step_end = False
         self._map_key_cpp_name: str | None = None
-        self._map_record_values: set[str] = set()
+        self._map_object_values: set[str] = set()
         # Request timeframe expressions can be rendered and cached in __init__,
         # before _generate_cpp runs: these flags are initialized only here.
         self._uses_enum_string_lookup = False
@@ -985,9 +1080,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._uses_tv_string_trim = False
         self._uses_case_mapping = False
         self._timeframe_from_seconds_name: str | None = None
+        self._period_text_name: str | None = None
         self._date_text_name: str | None = None
-        # Retain each loop node alongside its plan; ids are lookup keys only.
-        self._closed_trade_folds: dict[int, tuple[ForStmt, object]] = {}
         self._tuple_assign_counter = 0
         # Synthetic history buffers used by inline call-history and by scalar
         # expressions passed to UDF series parameters.  They are pre-registered
@@ -1002,6 +1096,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # slot is open). None outside any loop (emit_top._emit_history_series_write).
         self._loop_history_flags: dict[str, str] | None = None
         self._loop_history_flag_count = 0
+        # The members of the ``varip`` variables whose past is read. Nothing
+        # takes them back when a bar is calculated again, so ``_varip_bar``
+        # tells whether their slot of this bar is open.
+        self._varip_histories: set[str] = set()
         # request.security/request.security_lower_tf inline their Pine helper
         # expressions on the requested clock instead of calling the ordinary
         # emitted UDF methods.  The chart-clocked plain-UDF history factor must
@@ -1100,9 +1198,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # a live callee registers the callee's cs{N} clones in the caller's
         # TA-range slice). Keying dead-ness off the slice would drop those
         # borrowed clones' declarations, leaving the owning callee's emitted
-        # clone body referencing undeclared members. Regression:
-        # quantbyboji-nq-hma-midday (``_ta_change_*_cs1`` / ``_ta_rma_*_cs1``
-        # minted inside dead ``adx_short``'s body but owned by live ``dirmov``).
+        # clone body referencing undeclared members: for example
+        # ``_ta_change_*_cs1`` / ``_ta_rma_*_cs1``, minted inside the body of
+        # a dead ``adx_short`` but owned by a live ``dirmov``.
         self._dead_func_names: set[str] = set()
         self._dead_ta_indices: set[int] = set()
         for _fn in (ctx.func_ta_ranges or {}):
@@ -1163,9 +1261,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 self._fixnan_site_map[id(_fsite.node)] = _fsite
         # Strategy series names and the scalar reads that supply their samples.
         self._strategy_series_vars: dict[str, MemberAccess] = {}
-        # session.* flags read at an offset at the top level (their per-bar
-        # Series): _prescan_session_history.
-        self._session_history_flags: set[str] = set()
+        # The built-in variables with a dot (``session.ismarket``, ``ta.tr``)
+        # read at an offset at the top level, and the read that gives each
+        # one's per-bar Series its values: _prescan_session_history.
+        self._chart_histories: dict[str, MemberAccess] = {}
         self._session_call_flags: dict[str, set[str]] = {}
         self._session_call_owner: dict[int, str] = {}
         self._session_history_member_names: dict[str, str] = {}
@@ -1219,6 +1318,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._callable_collection_binding_owners: dict[int, str] = dict(
             getattr(ctx, "callable_collection_binding_owners", {}) or {}
         )
+        self._register_chart_local_histories()
         # id(block_node) -> {raw_var_name: unique_member} for block-scoped var
         # name collisions (see Analyzer._visit_VarDecl). Activated into
         # ``_active_var_remap`` while emitting the owning block's statements.
@@ -1240,12 +1340,30 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             self._udt_omitted_fields[type_name] = set(table_fields)
         self._udt_param_udt: dict[str, str] = {}
         self._security_calls: list[dict] = [self._normalize_security_call(item) for item in ctx.security_calls]
+        # Index the written requests before adding their alternate candle
+        # and timeframe streams. Only the primary request owns the payload.
+        self._security_by_payload: dict[int, dict] = {}
+        for item in self._security_calls:
+            payload = item["expr_node"]
+            if payload is None or id(payload) in self._security_by_payload:
+                raise CodegenInvariantError(payload)
+            self._security_by_payload[id(payload)] = item
+        # Whether ``ticker.heikinashi`` marks the ids it gives: a request reads
+        # there which candles are meant (``codegen/heikinashi.py``).
+        self._marks_candles = any(
+            item.get("candles_chosen") and not item.get("dead") for item in self._security_calls)
+        self._ticker_id_calls = MARKED_TICKER_ID_CALLS if self._marks_candles else TICKER_ID_CALLS
         # Current function parameter types (set during _emit_func_def)
         self._current_func_param_types: dict[str, str] = {}
         # The emitted C++ type of each tuple-destructuring binding, so a field
         # read can recognise a chart.point binding whose TypeSpec is a
         # deliberate tombstone.
         self._tuple_binding_cpp_types_by_name: dict[str, str] = {}
+        # The declared type of each part a request's tuple hands over, by
+        # request and position.
+        self._request_part_cpp_types: dict[tuple[int, int], str] = {}
+        # What the functions reached by one question about a call's tuple gave.
+        self._called_tuple_answers: dict[tuple, list[str]] | None = None
         self._current_func_param_specs: dict[str, "TypeSpec"] = {}
         # Copy-on-write lexical collection inventory for the function/method
         # currently being emitted.  Activated by _emit_func_def and restored
@@ -1254,13 +1372,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # Direct callable-body declarations that shadow a top-level collection.
         # Nested declarations are activated only by their block COW overlay.
         self._current_func_collection_shadows: set[str] = set()
-        # While emitting ``name = RHS`` for a declaration that shadows an
-        # already-active same-named collection, RHS identifiers are redirected
-        # through a pre-declaration alias. C++ brings the new name into scope
-        # inside its own initializer, so raw ``name`` would otherwise self-bind.
+        # The locals that stand for the script's variables where a risk rule's
+        # argument is worked out before the bar (emit_top.py).
         self._pending_decl_outer_alias: dict[str, str] = {}
-        self._collection_shadow_tmp_counter = 0
-        self._collection_shadow_tmp_names: set[str] = set()
         # Current function params that are series (const Series<double>&)
         self._current_func_series_params: set[str] = set()
         # Element types parallel to ``_current_func_series_params``.  Keeping
@@ -1339,8 +1453,16 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._security_ta_variant_names: dict[tuple[int, int, tuple], str] = {}
         self._security_ta_literals: dict[tuple[int, int, tuple], dict[int, str]] = {}
         self._requested_ctor_reads: dict[int, str] = {}
+        # The arguments of a requested copy made of a name that a line below
+        # writes again, where the evaluator keeps no value of that name from
+        # the request's line: each slot with the read.
+        self._security_later_lengths: dict[tuple[int, int, tuple], dict[int, Identifier]] = {}
         # Reassigned globals a timeframe reads (``_security_tf_replay_prologue``).
         self._security_tf_mutable_reads: set[str] = set()
+        # Payloads reached on every run (``_every_run_makes_request``).
+        self._security_every_run: set[int] | None = None
+        # Those of them a script function reads, from its members.
+        self._security_tf_function_members: set[str] = set()
         self._expand_security_series_timeframes()
         if self._security_calls and (ctx.func_series_vars or ctx.func_var_members or any(
                 site.owner_func for site in ctx.ta_call_sites)):
@@ -1352,11 +1474,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             lookahead_node = item.get("lookahead_node")
             ta_range = item.get("ta_range")
 
-            # Resolve the timeframe: a literal/const/global gives a static tf;
-            # a function-parameter tf is resolved from the call sites (the
-            # evaluator is a class method, so the param is not in scope there).
-            # A lower-timeframe request has no chart-timeframe fallback.
-            self._security_tf_lower = bool(item.get("is_lower_tf_array"))
+            self._security_tf_request = item
             if item.get("runtime_context"):
                 tf_str, tf_expr = None, "_pf_state.cursor.timeframe"
             elif item.get("series_tf_invalid") is not None:
@@ -1369,23 +1487,28 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 # never read, registered on the chart timeframe.
                 tf_str, tf_expr = None, "input_tf_"
             else:
-                tf_str, tf_expr = self._resolve_security_tf(
-                    tf_node, item.get("containing_func", ""))
+                tf_str, tf_expr = self._resolve_security_tf(tf_node)
 
             if item.get("dead"):
                 lookahead_node = gaps_node = None
             lookahead_value = self._security_merge_value(lookahead_node, "lookahead", "PF-E1085")
             gaps_value = self._security_merge_value(gaps_node, "gaps", "PF-E1084")
-            is_lookahead_on = getattr(lookahead_value, "member", None) == "lookahead_on"
-            is_gaps_on = getattr(gaps_value, "member", None) == "gaps_on"
+            # An omitted flag is off. One supplied only at the call has no
+            # registration value for discovery or the capability receipt.
+            is_lookahead_on = (None if lookahead_node is not None and lookahead_value is None
+                               else getattr(lookahead_value, "member", None) == "lookahead_on")
+            is_gaps_on = (None if gaps_node is not None and gaps_value is None
+                          else getattr(gaps_value, "member", None) == "gaps_on")
 
             # A request in an unreachable helper has no payload arguments to
             # bind and needs no requested-context TA buffers or constructors.
-            expr_node = None if item.get("dead") else item["expr_node"]
+            # Nor has one whose value lines of the script work out.
+            expr_node = (None if item.get("dead") or item.get("own_lines") is not None
+                         else item["expr_node"])
             self._security_arg_history_sec = sec_id
-            self._active_security_pre_call_globals = frozenset(
-                () if item.get("dead") else (item.get("pre_call_globals") or ())
-            )
+            self._security_refused_calls = self._security_refused_methods.setdefault(sec_id, {})
+            self._active_security_lines_above = (
+                {} if item.get("dead") else item.get("lines_above") or {})
             inline_helper_ta_indices: set[tuple] = set()
             ta_binding_stacks = self._collect_security_ta_binding_stacks(
                 expr_node,
@@ -1414,7 +1537,14 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                         else f"_secval_{idx}_v{variant_idx}"
                     )
                     binding_stack = binding_map[signature]
-                    literals = self._security_ta_ctor_literals(item, site, binding_stack)
+                    try:
+                        literals = self._security_ta_ctor_literals(item, site, binding_stack)
+                    except CompileError as error:
+                        # A method that asks for this length stays on the chart.
+                        if (getattr(error, "limit", False)
+                                or not self._security_refuse_method(sec_id, binding_stack, error)):
+                            raise
+                        literals = {}
                     if literals:
                         self._security_ta_literals[sec_id, id(site), signature] = literals
                     variants.append(
@@ -1428,11 +1558,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     )
                     self._security_ta_variant_names[(sec_id, idx, signature)] = member_name
                 ta_variants[idx] = variants
-            # A gaps selection still awaiting its input is not a fixed gaps_off.
-            chart_publication = (is_lookahead_on and not is_gaps_on
-                                 and not isinstance(gaps_value, Ternary)
-                                 and self._security_chart_publication_eligible(item))
-            item["chart_publication"] = chart_publication
             self._security_eval_info.append({
                 "sec_id": sec_id,
                 "tf": tf_str,
@@ -1446,6 +1571,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     lookahead_value, lookahead_node, "lookahead"),
                 "lookahead_value": lookahead_value or lookahead_node,
                 "heikinashi": bool(item.get("heikinashi", False)),
+                "candles_chosen": item.get("candles_chosen", False),
+                "beside_plain": item.get("beside_plain"),
                 "ta_range": ta_range,
                 "ta_indices": sorted(ta_indices),
                 "ta_binding_stacks": ta_binding_stacks,
@@ -1458,14 +1585,14 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     not item.get("dead") and item.get("depends_on_mutable_globals", False)),
                 "mutable_globals": (
                     [] if item.get("dead") else list(item.get("mutable_globals", []))),
-                "later_store_mutable_globals": (
-                    [] if item.get("dead") else list(item.get("later_store_mutable_globals", []))),
-                "pre_call_globals": (
-                    [] if item.get("dead") else list(item.get("pre_call_globals", []))),
+                "lines_above": {} if item.get("dead") else dict(item.get("lines_above") or {}),
                 "is_lower_tf_array": bool(item.get("is_lower_tf_array", False)),
-                # Another symbol's feed (``_emit_foreign_security_registration``);
-                # a helper nothing reaches keeps the chart registration.
+                # A symbol that need not be the chart's
+                # (``_emit_foreign_security_registration``), and one that reads
+                # nothing where it is not (``chart_only``); a helper nothing
+                # reaches keeps the chart registration.
                 "foreign": bool(item.get("foreign")) and not item.get("dead"),
+                "chart_only": bool(item.get("chart_only")),
                 "symbol_node": item.get("symbol_node"),
                 "currency_node": None if item.get("dead") else item.get("currency_node"),
                 "ignore_invalid_node": item.get("ignore_invalid_node"),
@@ -1473,10 +1600,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "series_tf_invalid": item.get("series_tf_invalid"),
                 "runtime_context": bool(item.get("runtime_context")),
                 "series_selected_timeframe": item.get("series_selected_timeframe", False),
-                "chart_publication": chart_publication,
             })
         self._security_arg_history_sec = None
-        self._active_security_pre_call_globals = frozenset()
+        self._security_refused_calls = {}
+        self._active_security_lines_above = {}
         self._security_selection_local_members = self._security_selection_local_member_names()
         self._global_member_vars.difference_update(self._security_selection_local_members)
         from .array_field_width import prepare_array_widths
@@ -1490,29 +1617,18 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # the per-type arenas) on this flag so non-drawing strategies stay
         # byte-identical. Caps come from the strategy() header max_*_count.
         self._uses_polyline = self._detect_drawing_usage({"polyline"})
-        self._uses_drawing = self._detect_drawing_usage(
-            set(DRAWING_TYPE_TO_CPP) - {"polyline"},
-        )
-        # Only such a script asks for its linefills when a line goes.
+        self._uses_drawing = self._uses_polyline or self._detect_drawing_usage()
+        # Only such a script counts its linefills and asks for them when it
+        # deletes a line.
         self._makes_linefills = any(
             isinstance(node, FuncCall) and self._resolve_callee(node.callee) == ("new", "linefill")
-            for node in self._walk_ast(self.ctx.ast))
+            for node in self._drawing_nodes())
         self._drawing_caps = self._compute_drawing_caps() if self._uses_drawing else {}
 
         # Pine history directives retain their existing global-maximum rule.
-        # CapacityPolicy combines that explicit depth with the operator
-        # fallback, or infers a larger default from source-visible reads.
-        # Helper-map entries keep their legacy construction without an option
-        # or an inferred increase; an explicit capacity constructs them in place.
-        #
-        # KNOWN LIMITATION (unchanged): with a max_bars_back directive and
-        # neither an option nor an inferred increase (inference runs only when
-        # there is no directive), the lazily-constructed security-helper map
-        # series (``_security_helper_series_``, the ``std::unordered_map<
-        # std::string, Series<double>>``) are still default-constructed on
-        # first ``operator[]`` access and use the engine default 500 whatever
-        # the directive says, so a directive above 500 is not honored for
-        # history reads off security-helper series.
+        # CapacityPolicy combines that depth with the operator's option, or with
+        # what the script asks of each series. A series of a requested helper
+        # lives in a map and is built there at its first use.
         self._max_bars_back_cap: int | None = self._compute_max_bars_back_cap()
 
         # Declaration-site ``var`` metadata is prepared in ``generate()``
@@ -1526,9 +1642,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
     def _discard_wide_int_constant_folds(self) -> None:
         """Read widened callable values from their emitted storage.
 
-        Stable UDF folding substitutes actuals before arithmetic, losing the
-        wide parameter's binary64 boundary: an exact integer difference can
-        disagree with the callable's result. Resolve those dependencies only
+        A callable's constant result is worked out without the wide
+        parameter's binary64 boundary: an exact integer difference can
+        disagree with what the callable returns. Resolve those dependencies only
         after the callable and collection inventories have been initialized.
         Aliases follow their declaration bindings through the same query.
         """
@@ -1625,25 +1741,16 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 return types
         return None
 
-    def _is_unstored_table_selection(self, value) -> bool:
-        """A constructor supplies a Pine arm value but no C++ result."""
-        return (isinstance(value, (IfStmt, SwitchStmt))
-                and self._observed_table_types is None
-                and self._value_lacks_result(value, {}, self._is_void_table_call))
-
     def _declares_inert_table(self, stmt: VarDecl) -> bool:
-        """An unobserved table only needs code for effects on the right side."""
-        if self._observed_table_types is not None:
+        """A table that no ``na()`` observes only needs code for effects on the
+        right side. An ``if`` or a ``switch`` there is always written out."""
+        if (self._observed_table_types is not None
+                or isinstance(stmt.value, (IfStmt, SwitchStmt))):
             return False
         if stmt.type_hint:
             declares = compact_type(stmt.type_hint) == "table"
         else:
             declares = self._is_table_call(stmt.value) and stmt.value.callee.member == "new"
-        # The expression effect check counts calls and field writes. An arm
-        # can also change a scalar, which must run at the first reach of var.
-        if (declares and self._is_unstored_table_selection(stmt.value)
-                and any(isinstance(part, Assignment) for part in self._walk_ast(stmt.value))):
-            return False
         return declares and (
             stmt.value is None
             or not self._expr_has_ordered_effect(stmt.value, tables=False))
@@ -1720,7 +1827,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._runtime_scalar_var_init_by_member: dict[str, dict] = {}
         self._runtime_scalar_var_init_members: set[str] = set()
         self._drawing_var_member_cpp_types: dict[str, str] = {}
-        self._drawing_var_decl_info_by_node: dict[int, dict] = {}
         self._global_drawing_cpp_types: dict[str, str] = {}
         # Exact direct-program UDT identity, including ``None`` tombstones for
         # primitive globals.  The analyzer's legacy UDT registry is keyed only
@@ -1899,6 +2005,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 if self._budget is not None:
                     self._budget.check(phase=Phase.CODEGEN)
                 for part in self._walk_ast(value):
+                    if drawing_all_kind(part) is not None:
+                        return True  # It lists what the lines before have drawn.
                     if (isinstance(part, Identifier)
                             and (binding := ValueBindings.declaration_of(part)) is not None
                             and (not globals_only
@@ -1962,20 +2070,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             )
             if drawing_cpp is not None:
                 self._drawing_var_member_cpp_types[member_name] = drawing_cpp
-                self._drawing_var_decl_info_by_node[node_id] = {
-                    "node_id": node_id,
-                    "raw_name": stmt.name,
-                    "member_name": member_name,
-                    "drawing_cpp": drawing_cpp,
-                    "is_callable_scoped": is_callable_scoped,
-                    "owner": owners_by_node.get(node_id),
-                    "type_spec": stmt_spec,
-                }
                 if node_id in top_level_node_ids:
                     self._global_drawing_cpp_types[stmt.name] = drawing_cpp
             is_series = self._safe_name(member_name) in self._series_var_member_names
-            if node_id in self._drawing_var_decl_info_by_node:
-                self._drawing_var_decl_info_by_node[node_id]["is_series"] = is_series
             # Every initialized callable ``var`` declaration must run at its
             # exact statement.  Nested declarations may be unreached, while a
             # direct declaration can depend on ordinary statements immediately
@@ -2274,8 +2371,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             # A history-read local (``float f = 0.0`` then ``f := ... f[1]``)
             # is persistent Series state too. Without it a fresh instance
             # kept writing the original member, so every call path it served
-            # shared one series (cs-lev's second f_pole path fed its nine
-            # true-range filters into the price filter's ``_f``).
+            # shared one series: a filter that smooths the price on one path
+            # and the true range on another mixed the two in its ``_f``.
             # Same storage rule as the natural csN remap of the callee's own
             # series vars (``orig_names`` above).
             for sv in sorted(self._func_local_series_names.get(fname, ())):
@@ -2363,7 +2460,13 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 type_idx = ctx.func_call_type_indices.get(
                     (inst["fname"], owner_type, id(callnode)), j
                 )
-                natural_ta = self._func_cs_ta_remap.get((g_name, j), {})
+                if g_name in ctx.func_copies_by_type:
+                    # It keeps nothing between its calls, so all calls with
+                    # these argument types run one copy.
+                    self._instance_dispatch[(inst["name"], id(callnode))] = \
+                        natural_name(g_name, type_idx)
+                    continue
+                natural_ta =self._func_cs_ta_remap.get((g_name, j), {})
                 composed_ta = {}
                 for m in ta_originals(g_name):
                     mid = natural_ta.get(m, m)
@@ -2414,6 +2517,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 path_requires_fresh_state = (
                     inst.get("fresh", False)
                     or inst.get("call_site_idx") not in (None, 0)
+                    and inst["fname"] not in ctx.func_copies_by_type
                 )
                 if (
                     not path_requires_fresh_state
@@ -2444,6 +2548,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 ginst = interned.get(key)
                 if ginst is None:
                     fresh_counter += 1
+                    check_function_copies(g_name, fresh_counter, 0, callnode.loc)
                     inst_name = self._generated_class_name(
                         ("function-instance", fresh_counter),
                         f"{self._func_cpp_base_name(g_name)}__ni{fresh_counter}",
@@ -2480,6 +2585,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     ginst = {
                         "fname": g_name,
                         "name": inst_name,
+                        "call": callnode,
                         "fresh": True,
                         "call_site_idx": None,
                         "type_call_site_idx": type_idx,
@@ -2543,67 +2649,42 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             stmt for stmt in ctx.ast.body
             if not isinstance(stmt, (FuncDef, MethodDef))
         ]
-        extreme_owners = {
-            site.member_name: site.owner_func for site in ctx.ta_call_sites
-            if self._is_value_extreme(site) and site.owner_func is not None
-        }
-        lazy_rhs, separate_clock = (
-            self._logical_rhs_call_nodes() if extreme_owners else (set(), set())
-        )
 
-        def reaches(body, parent, gated):
+        def reaches(body, parent):
+            caller = parent["name"] if parent is not None else None
             for call in self._iter_func_calls(body):
-                call_gated = (gated or id(call) in lazy_rhs) and id(call) not in separate_clock
-                for target in targets(call, parent):
+                found = targets(call, parent)
+                for target in found:
+                    self._live_call_edges.add((caller, id(call), target, len(found) == 1))
                     if target in instances:
                         instances[target].setdefault("reached_by", {})[id(parent), id(call)] = (
                             parent, call)
-                    yield target, call_gated
+                    yield target
 
-        pending_reaches = list(reaches(roots, None, False))
-        visited: set[tuple[str, bool]] = set()
+        pending_reaches = list(reaches(roots, None))
         live: set[str] = set()
         live_owners: set[str] = set()
         used_ta: set[str] = set()
-        lazy_extrema: set[str] = set()
-        eager_extrema: set[str] = set()
         while pending_reaches:
             if self._budget is not None:
                 self._budget.check(phase=Phase.CODEGEN)
-            name, gated = pending_reaches.pop()
-            if (name, gated) in visited:
+            name = pending_reaches.pop()
+            if name in live:
                 continue
-            visited.add((name, gated))
             live.add(name)
             instance = instances.get(name)
             if instance is None:
                 continue
             owner = instance["fname"]
             live_owners.add(owner)
-            members = instance.get("ta_remap", {}).values()
-            used_ta.update(members)
-            if lazy_rhs:
-                extrema = lazy_extrema if gated else eager_extrema
-                # Borrowed members are classified where the callee uses them.
-                extrema.update(
-                    member for member in members if extreme_owners.get(member) == owner
-                )
-            pending_reaches.extend(reaches(func_bodies.get(owner, ()), instance, gated))
-
-        # A helper reached only through a short-circuit operand can use the
-        # samples it has once the chart has enough bars. A member with an
-        # eager path keeps its usual window.
-        sparse_extrema = lazy_extrema - eager_extrema
-        self._lazy_helper_extreme_members = {
-            site.member_name for site in ctx.ta_call_sites
-            if site.member_name in sparse_extrema
-            and site.ctor_nodes and site.member_name not in self._loop_ta_members
-            and self._ta_cached_plan(site) is None
-        }
+            used_ta.update(instance.get("ta_remap", {}).values())
+            pending_reaches.extend(reaches(func_bodies.get(owner, ()), instance))
+        self._func_instances = instances
 
         # A reachable callable keeps its already-resolved natural variants,
         # including state borrowed while analyzing an uncalled caller. Only
-        # definition-time paths whose state cannot be constructed need pruning.
+        # definition-time paths whose state cannot be constructed need pruning,
+        # and those whose changing length no executed call hands over.
         # Check their whole dispatch closure so a retained body never names a
         # dropped callee or TA member. Executable paths stay unconditional: the
         # constructor guard must still report any invalid length they use.
@@ -2625,6 +2706,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             for member in instance.get("ta_remap", {}).values():
                 site = sites_by_member.get(member)
                 if site is None or self._ta_dynamic_refusal(site) is not None:
+                    return False
+                plan = self._ta_cached_plan(site)
+                if (plan is not None and plan["kind"] == "series_length"
+                        and self._ta_length_is_forwarded(site)):
                     return False
             retained_edges[name] = [
                 target
@@ -2762,7 +2847,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         return self._udt_var_types.get(name)
 
     def _emit_cloned_var_decl(self, orig_safe: str, cloned_safe: str,
-                              series_suffix: str, lines: list[str],
+                              lines: list[str],
                               owner_func: str | None = None) -> None:
         """Declare a per-clone copy of a function-scoped ``var`` member, matching
         the original's C++ type (series / matrix / array / map / drawing-handle /
@@ -2770,6 +2855,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         context-sensitive instance loop."""
         for vname, ptype, _init_str in self.ctx.var_members:
             if self._safe_name(vname) == orig_safe:
+                series_suffix = self._series_decl_suffix(vname)
                 cpp_type = self._persistent_scalar_cpp_type(vname, ptype)
                 collection_spec = self._callable_var_collection_spec(
                     vname, owner_func
@@ -2842,7 +2928,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             handles = {self._series_handle_cpp_type(n) for n in raw_names}
             cpp_type = (handles.pop() if len(handles) == 1 and None not in handles
                         else self._series_type_for(orig_safe))
-            lines.append(f"    Series<{cpp_type}> {cloned_safe}{series_suffix};")
+            lines.append(
+                f"    Series<{cpp_type}> {cloned_safe}{self._series_decl_suffix(*raw_names)};")
         else:
             lines.append(f"    double {cloned_safe} = 0.0;")
 
@@ -2915,9 +3002,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             return None
         caps: list[int] = []
         declared = self.ctx.strategy_params.get("max_bars_back")
-        if (type(declared) in (int, float) and declared > 0
-                and (type(declared) is int or declared.is_integer())):
-            caps.append(int(declared))
+        if type(declared) is int and declared > 0:
+            caps.append(declared)
         for node in self._walk_ast(ast):
             if (
                 isinstance(node, FuncCall)
@@ -2949,9 +3035,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 caps.append(val)
         return max(caps) if caps else None
 
-    def _series_decl_suffix(self) -> str:
-        """Constructor spelling stays bare when the legacy capacity suffices."""
-        capacity = self._resolved_history_capacity()
+    def _series_decl_suffix(self, *series) -> str:
+        """The size in the declaration of the series known by these names
+        (``_ask_bars``); bare where the runtime's own slots suffice."""
+        capacity = self._resolved_history_capacity(*series)
         return f"{{{capacity}}}" if capacity is not None else ""
 
     def _register_global_aggregate_member_types(self) -> None:
@@ -2985,8 +3072,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     array_hints[id(stmt.value)] = declared_spec
             elif isinstance(stmt.value, (Ternary, IfStmt, SwitchStmt)):
                 declared_spec = self._type_spec_from_expr(stmt.value)
-                if declared_spec is None:
-                    declared_spec = self._array_selection_spec(stmt.value)
                 from_selection = True
             elif self._roots_at_collection_history(stmt.value):
                 # A copy of an array's or a matrix's history, or a built-in's
@@ -3036,8 +3121,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             ):
                 if fn == "new":
                     targs = self._template_args_from_call(expr) if hasattr(expr, "annotations") else []
-                    elem_spec = self._type_spec_from_hint_name(targs[0]) if targs else TypeSpec.primitive("float")
-                    spec = TypeSpec.matrix(elem_spec)
+                    spec = self._type_spec_from_hint_name(
+                        f"matrix<{targs[0] if targs else 'float'}>")
                 else:
                     spec = (self._type_spec_from_expr(expr)
                             or TypeSpec.matrix(TypeSpec.primitive("float")))
@@ -3083,8 +3168,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 continue
             if ns2 == "matrix" and fn2 == "new":
                 targs2 = self._template_args_from_call(expr) if hasattr(expr, "annotations") else []
-                elem_spec2 = self._type_spec_from_hint_name(targs2[0]) if targs2 else TypeSpec.primitive("float")
-                spec2 = TypeSpec.matrix(elem_spec2)
+                spec2 = self._type_spec_from_hint_name(
+                    f"matrix<{targs2[0] if targs2 else 'float'}>")
                 self._matrix_specs[name] = spec2
                 self._collection_types[name] = spec2
 
@@ -3285,8 +3370,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             targs = self._template_args_from_call(node)
             if not targs:
                 continue
-            elem_spec = self._type_spec_from_hint_name(targs[0])
-            if elem_spec is not None and elem_spec != float_spec:
+            spec = self._type_spec_from_hint_name(f"matrix<{targs[0]}>")
+            if spec.element != float_spec:
                 return True
         return False
 
@@ -3407,7 +3492,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # overrides propagate (``(get_input_int("RSI Length",14) * 2 - 1)``); the
         # ctor-init list still folds to the Pine-default literal via _resolve_known.
         self._derived_input_expr: dict[str, str] = {}
-        self._timeframe_period_vars: set[str] = set()
+        # The expression a written declaration holds after its last write
+        # (``_collect_reassigned_stable_scalars``).
+        self._final_values: dict[tuple[int, str], ASTNode] = {}
+        # A name for ``timeframe.period`` -> that read, whose version spells it.
+        self._timeframe_period_vars: dict[str, MemberAccess] = {}
         # Names of class-scope vars whose value is a bar-invariant scalar —
         # i.e. derived only from inputs, literals, ``timeframe.*`` members,
         # ``math.*`` over stable args, and ternaries/casts/arithmetic over
@@ -3423,9 +3512,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # First, find all variables that are reassigned anywhere in the AST.
         # These cannot be inlined as constants since their value changes at runtime.
         self._writes_by_decl = ValueBindings.writes_by_declaration(self.ctx.ast)
-        # Written persistent lengths read their storage on each call. They
-        # never need a reset expression derived from their initializer.
-        self._written_var_setups: dict[int, str | None] = {}
         # Register never-reassigned ``var``/``varip`` scalars with a stable
         # init FIRST — a later derived var (or a UDF body) may reference such a
         # scalar as a stable length component, so it must be classified stable
@@ -3466,9 +3552,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             literal_record = literal_candidates.get(stmt.name)
             if self._decl_binding_is_series(id(stmt), stmt.name):
                 continue
-            writes = self._writes_by_decl.get((id(stmt), stmt.name))
-            if writes:
-                self._written_var_setups[id(stmt)] = None
+            if self._writes_by_decl.get((id(stmt), stmt.name)):
                 continue
             # A never-reassigned ``var v = input.*()`` holds the input's value
             # on every bar, as ``v = input.*()`` does, so it is registered the
@@ -3565,6 +3649,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         the TA ctor reset path can expand it. Anything non-stable (a ta.*
         result, a bar field, a series var) leaves the var untracked, so the
         ctor guard still rejects it loudly.
+
+        ``_final_values`` keeps the same selection as an expression, with no
+        question about its parts: a length that a script function makes has no
+        text, and the plan of a call asks for itself whether the value is
+        fixed before the first bar.
         """
         body = self.ctx.ast.body or []
         # Pre-resolve each reassigned var's initial VarDecl.
@@ -3577,33 +3666,53 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         if not inits:
             return
 
-        def _fold_expr(node) -> str | None:
+        def _spelling(held: bool = False):
+            """How a value spells the names it reads. A name whose value a
+            line below that read changes is not spelled: the value that it
+            holds here stands in its place, written out once (``held``: the
+            spelling inside such a value)."""
             def spell_read(read: Identifier) -> str | None:
                 binding = ValueBindings.declaration_of(read)
                 if binding is None or binding[0] not in self._direct_program_var_decl_nodes:
                     return None
-                return read.name if self._expr_is_stable(read) else None
+                if (binding not in self._writes_by_decl
+                        or self._final_value_read(read, binding) is not None):
+                    return read.name if self._expr_is_stable(read) else None
+                if held:
+                    return None
+                value, inner = self._value_held_at(read, binding), _spelling(held=True)
+                if not self._expr_is_stable(value, _spell_read=inner):
+                    return None
+                return self._arith_operand_to_str(value, _spell_read=inner)
 
+            return spell_read
+
+        def _fold_expr(node) -> str | None:
+            spell_read = _spelling()
             if not self._expr_is_stable(node, _spell_read=spell_read):
                 return None
             return self._arith_expr_to_str(node, _spell_read=spell_read)
 
-        def _value_after(stmts, fallback: str | None) -> str | None:
-            """Fold a statement list into the final value expression for the
-            target var, given ``fallback`` as the value on entry. Returns None
-            if any condition / assignment is non-stable or unrenderable."""
-            current = fallback
+        def _written(value):
+            """A value's text and its node. A block's selection has neither."""
+            if isinstance(value, (IfStmt, SwitchStmt)):
+                return None, None
+            return _fold_expr(value), value
+
+        def _value_after(stmts, text: str | None, node):
+            """Fold a statement list into the final value of the target var,
+            given the ``text`` and the ``node`` of the value on entry. One
+            non-stable or unrenderable condition / assignment takes the text
+            from the whole fold."""
+            nonlocal stable
             for s in stmts or []:
                 if isinstance(s, Assignment) and isinstance(s.target, Identifier):
-                    if id(s) not in writes:
+                    # A compound assignment stays unmodeled — not a stable fold.
+                    if id(s) not in writes or s.op != ":=":
                         continue
-                    if s.op != ":=":
-                        return None  # compound assignment — not a stable fold
-                    rhs = _fold_expr(s.value)
-                    if rhs is None:
-                        return None
+                    text, node = _written(s.value)
+                    stable = stable and text is not None
                     modeled.add(id(s))
-                    current = rhs
                 elif isinstance(s, IfStmt):
                     # Only model IfStmts that actually reassign the target var;
                     # an unrelated IfStmt (e.g. entry/exit logic with a series
@@ -3612,16 +3721,15 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     if not any(id(child) in writes for child, _ in iter_ast_nodes(s)):
                         continue
                     cond = _fold_expr(s.condition)
-                    if cond is None:
-                        return None
-                    then_val = _value_after(s.body, current)
-                    if then_val is None:
-                        return None
-                    else_val = _value_after(s.else_body, current)
-                    if else_val is None:
-                        return None
-                    current = f"({cond} ? {then_val} : {else_val})"
-            return current
+                    then_text, then_node = _value_after(s.body, text, node)
+                    else_text, else_node = _value_after(s.else_body, text, node)
+                    if None in (cond, then_text, else_text):
+                        text, stable = None, False
+                    else:
+                        text = f"({cond} ? {then_text} : {else_text})"
+                    node = (None if then_node is None or else_node is None else Ternary(
+                        condition=s.condition, true_val=then_node, false_val=else_node, loc=s.loc))
+            return text, node
 
         for decl in inits:
             if self._budget is not None:
@@ -3629,13 +3737,17 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             target_name = decl.name
             writes = self._writes_by_decl[(id(decl), target_name)]
             modeled: set[int] = set()
+            stable = True
             # An unconditional assignment can replace an unknown initial value.
             # A path that still needs it must prove it like any other read.
-            init_str = _fold_expr(decl.value)
-            final = _value_after(body, init_str)
+            final, node = _value_after(body, *_written(decl.value))
             # Never publish a partial fold: a selection in a value, loop or
             # switch can write this declaration even if this model cannot.
-            if final is None or modeled != writes:
+            if modeled != writes:
+                continue
+            if node is not None:
+                self._final_values[(id(decl), target_name)] = node
+            if final is None or not stable:
                 continue
             # Fold to a compile-time literal when possible (so the ctor-init
             # list can use it directly); otherwise record the raw expression
@@ -3675,12 +3787,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         "ismonthly", "isdwm", "isseconds", "in_seconds", "isticks",
     })
 
-    # Depth ceiling for inlining nested single-expression user functions while
-    # classifying a TA length's stability. Pine forbids recursion, so any real
-    # chain is shallow; the cap is a backstop against pathological input and is
-    # enforced together with a name-stack cycle guard.
-    _UDF_INLINE_MAX_DEPTH = 16
-
     def _get_udf_def(self, name: str):
         """Return the top-level single-name ``FuncDef`` for ``name`` (or None).
 
@@ -3697,107 +3803,21 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             self._udf_def_cache = cache
         return cache.get(name)
 
-    def _inline_single_expr_udf(self, node, _udf_stack: frozenset = frozenset(),
-                                _depth: int = 0):
-        """If ``node`` is a call to a user-defined SINGLE-EXPRESSION function,
-        return its body expression with each parameter substituted by the
-        corresponding call-argument node. Returns None when the call is not such
-        a function, the arity/kwargs do not match, the body is not a single
-        expression, the body contains a shape we do not clone, or the call would
-        recurse (cycle / depth-limit).
-
-        Purely structural: it does NOT judge stability (the caller does, via
-        ``_expr_is_stable`` on the returned node). The conservative None keeps
-        the TA-ctor guard intact.
-        """
-        if not isinstance(node, FuncCall):
-            return None
-        func_name, namespace = self._resolve_callee(node.callee)
-        if namespace is not None or func_name is None:
-            return None
-        if func_name in _udf_stack or _depth >= self._UDF_INLINE_MAX_DEPTH:
-            return None
-        fdef = self._get_udf_def(func_name)
-        if fdef is None:
-            return None
-        # A body that is exactly ONE expression statement is inlinable, whether
-        # written inline after ``=>`` (``is_single_expr=True``) or as a one-line
-        # indented block (``f(x) =>`` then a single indented expr, which the
-        # parser records as ``is_single_expr=False`` with a one-ExprStmt body —
-        # the gonzowiththewind-sisyphus ``f_bars`` shape). A multi-statement
-        # body (len != 1, or a non-ExprStmt) is conservatively refused.
-        body = fdef.body
-        if not body or len(body) != 1 or not isinstance(body[0], ExprStmt):
-            return None
-        # Require a plain positional call: one arg per param, no kwargs, no
-        # default-parameter fill-in — anything else is conservatively refused.
-        if node.kwargs or len(node.args) != len(fdef.params):
-            return None
-        subst = dict(zip(fdef.params, node.args))
-        return self._subst_params(body[0].expr, subst)
-
-    def _subst_params(self, node, subst: dict):
-        """Return a copy of ``node`` with every ``Identifier`` whose name is a
-        key in ``subst`` replaced by the mapped argument node. Returns None for
-        any node outside the small arithmetic/call grammar we fold (an
-        unrecognised construct — e.g. a history ``Subscript`` — conservatively
-        aborts the inline). ``dataclasses.replace`` preserves ``loc``/
-        ``annotations`` so diagnostics still point at real source spans."""
-        import dataclasses as _dc
-        if isinstance(node, (NumberLiteral, StringLiteral, BoolLiteral, NaLiteral)):
-            return node
-        if isinstance(node, Identifier):
-            return subst.get(node.name, node)
-        if isinstance(node, MemberAccess):
-            obj = self._subst_params(node.object, subst)
-            if obj is None:
-                return None
-            return _dc.replace(node, object=obj)
-        if isinstance(node, Ternary):
-            c = self._subst_params(node.condition, subst)
-            t = self._subst_params(node.true_val, subst)
-            f = self._subst_params(node.false_val, subst)
-            if c is None or t is None or f is None:
-                return None
-            return _dc.replace(node, condition=c, true_val=t, false_val=f)
-        if isinstance(node, BinOp):
-            l = self._subst_params(node.left, subst)
-            r = self._subst_params(node.right, subst)
-            if l is None or r is None:
-                return None
-            return _dc.replace(node, left=l, right=r)
-        if isinstance(node, UnaryOp):
-            o = self._subst_params(node.operand, subst)
-            if o is None:
-                return None
-            return _dc.replace(node, operand=o)
-        if isinstance(node, FuncCall):
-            if node.kwargs:
-                return None
-            new_args = []
-            for a in node.args:
-                sa = self._subst_params(a, subst)
-                if sa is None:
-                    return None
-                new_args.append(sa)
-            return _dc.replace(node, args=new_args)
-        # Subscript (history read) and anything else: not a stable-length shape.
-        return None
-
-    def _expr_is_stable(self, node, _udf_stack: frozenset = frozenset(),
-                        _depth: int = 0, *, _spell_read=None) -> bool:
-        """True iff ``node``'s value is a bar-invariant scalar.
+    def _expr_is_stable(self, node, *, _spell_read=None) -> bool:
+        """True iff ``node``'s value is a bar-invariant scalar with a text of its own.
 
         A stable expression depends only on: literals, ``input.*`` values,
         previously-tracked stable runtime vars, known compile-time consts,
         ``timeframe.*`` members (constant per run), ``syminfo.*`` (constant
         per instrument), and ``math.*`` functions/consts over stable
         sub-expressions, combined with arithmetic / comparison / logical
-        ops, ternaries, and the ``int/float/bool/string`` casts.
+        ops, ternaries, and the ``int/float/bool/string`` casts. A script
+        function counts only where its result is a constant; what it gives
+        for other fixed values is read when the run is set up.
 
-        Returns False (i.e. "series") for any node that references a per-bar
-        value: bar fields (close/open/...), series vars, history subscripts,
-        ``ta.*`` results, strategy.* state, or any unrecognised construct.
+        Returns False for any node that references a per-bar value: bar
+        fields (close/open/...), series vars, history subscripts, ``ta.*``
+        results, strategy.* state, or any unrecognised construct.
         The conservative False keeps the TA-ctor guard intact for genuinely
         dynamic lengths. The reassignment fold supplies ``_spell_read`` so
         its stability check and renderer agree on each lexical read.
@@ -3851,17 +3871,17 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
 
         if isinstance(node, Ternary):
             return (
-                self._expr_is_stable(node.condition, _udf_stack, _depth, _spell_read=_spell_read)
-                and self._expr_is_stable(node.true_val, _udf_stack, _depth, _spell_read=_spell_read)
-                and self._expr_is_stable(node.false_val, _udf_stack, _depth, _spell_read=_spell_read)
+                self._expr_is_stable(node.condition, _spell_read=_spell_read)
+                and self._expr_is_stable(node.true_val, _spell_read=_spell_read)
+                and self._expr_is_stable(node.false_val, _spell_read=_spell_read)
             )
         if isinstance(node, BinOp):
             return (
-                self._expr_is_stable(node.left, _udf_stack, _depth, _spell_read=_spell_read)
-                and self._expr_is_stable(node.right, _udf_stack, _depth, _spell_read=_spell_read)
+                self._expr_is_stable(node.left, _spell_read=_spell_read)
+                and self._expr_is_stable(node.right, _spell_read=_spell_read)
             )
         if isinstance(node, UnaryOp):
-            return self._expr_is_stable(node.operand, _udf_stack, _depth, _spell_read=_spell_read)
+            return self._expr_is_stable(node.operand, _spell_read=_spell_read)
         if isinstance(node, FuncCall):
             func_name, namespace = self._resolve_callee(node.callee)
             if _spell_read is not None:
@@ -3879,7 +3899,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             if namespace == "math":
                 if func_name not in self._MATH_STABLE_MEMBERS:
                     return False
-                return all(self._expr_is_stable(a, _udf_stack, _depth, _spell_read=_spell_read)
+                return all(self._expr_is_stable(a, _spell_read=_spell_read)
                            for a in node.args)
             if namespace == "timeframe":
                 # ``timeframe.in_seconds()`` (and any other function-form
@@ -3887,7 +3907,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 # the script's resolution, not a per-bar value.
                 if func_name not in self._TF_STABLE_MEMBERS:
                     return False
-                return all(self._expr_is_stable(a, _udf_stack, _depth, _spell_read=_spell_read)
+                return all(self._expr_is_stable(a, _spell_read=_spell_read)
                            for a in node.args)
             if namespace == "input":
                 return True
@@ -3898,29 +3918,13 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             if namespace is None and func_name == "input":
                 return self._is_stable_inline_input(node)
             if namespace is None and func_name in ("int", "float", "bool", "string"):
-                return all(self._expr_is_stable(a, _udf_stack, _depth, _spell_read=_spell_read)
+                return all(self._expr_is_stable(a, _spell_read=_spell_read)
                            for a in node.args)
-            # A user-defined single-expression function is stable iff every
-            # argument is stable AND its body (with the params bound to those
-            # args) is stable — i.e. the body references only stable scalars
-            # (inputs / consts / timeframe.* / math.* / never-reassigned var
-            # scalars) and no series / strategy state / ta.* results. Inlining
-            # the body (params substituted by the arg nodes) lets the ordinary
-            # classifier decide; the name-stack + depth guard refuses recursion
-            # so a cyclic / malformed UDF is rejected, not looped forever.
-            if namespace is None and func_name is not None:
-                inlined = self._inline_single_expr_udf(node, _udf_stack, _depth)
-                if inlined is not None:
-                    if not all(self._expr_is_stable(a, _udf_stack, _depth, _spell_read=_spell_read)
-                               for a in node.args):
-                        return False
-                    return self._expr_is_stable(
-                        inlined, _udf_stack | {func_name}, _depth + 1,
-                        _spell_read=_spell_read,
-                    )
-            # Any other call (multi-statement user functions, str.*, array.*,
-            # ...) — series by default; the conservative answer keeps the guard
-            # honest.
+            if (namespace is None and func_name is not None
+                    and self._get_udf_def(func_name) is not None):
+                return self._constant_call_number(node) is not None
+            # Any other call (str.*, array.*, ...) — series by default; the
+            # conservative answer keeps the guard honest.
             return False
         return False
 
@@ -3935,36 +3939,35 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         NumberLiteral, StringLiteral, BoolLiteral, Identifier, MemberAccess, FuncCall,
     )
 
-    def _arith_operand_to_str(self, node, _udf_stack: frozenset = frozenset(),
-                              _depth: int = 0, *, _spell_read=None) -> str | None:
+    # Set while a message quotes an expression (``_quote``).
+    _quoting = False
+
+    def _quote(self, node) -> str | None:
+        """``node`` for a message: ``_arith_expr_to_str`` with every operation
+        as the script wrote it, not as it is worked out (``left_grouping``)."""
+        self._quoting = True
+        try:
+            return self._arith_expr_to_str(node)
+        finally:
+            self._quoting = False
+
+    def _arith_operand_to_str(self, node, *, _spell_read=None) -> str | None:
         """Serialize ``node`` for use as an operand: parenthesize it unless its
         serialized form is already self-delimiting, so grouping survives a
         round-trip through the parser."""
-        s = self._arith_expr_to_str(node, _udf_stack, _depth, _spell_read=_spell_read)
+        s = self._arith_expr_to_str(node, _spell_read=_spell_read)
         if s is None:
             return None
         if isinstance(node, self._ATOMIC_ARITH_NODES):
             return s
         return f"({s})"
 
-    def _arith_expr_to_str(self, node, _udf_stack: frozenset = frozenset(),
-                           _depth: int = 0, *, _spell_read=None) -> str | None:
+    def _arith_expr_to_str(self, node, *, _spell_read=None) -> str | None:
         """Render a numeric arithmetic-over-identifiers expression to a string
         that re-parses to the SAME tree (grouping preserved via
         ``_arith_operand_to_str``). Returns None for any node shape we don't
         fold (series subscripts, etc.) so the caller leaves the var untracked.
-
-        ``_udf_stack``/``_depth`` guard the single-expression-UDF inlining below
-        against recursion cycles (Pine forbids recursion, but a malformed source
-        must be refused, not looped forever).
         """
-        if getattr(self, "_arith_udf_memo", None) is None:
-            self._arith_udf_memo = {}
-            try:
-                return self._arith_expr_to_str(
-                    node, _udf_stack, _depth, _spell_read=_spell_read)
-            finally:
-                self._arith_udf_memo = None
         if isinstance(node, NumberLiteral):
             v = node.value
             if isinstance(v, float) and v == int(v):
@@ -3979,37 +3982,31 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         if isinstance(node, Identifier):
             return node.name if _spell_read is None else _spell_read(node)
         if isinstance(node, MemberAccess) and isinstance(node.object, Identifier):
-            return f"{node.object.name}.{node.member}"
+            return unit_period_source(node) or f"{node.object.name}.{node.member}"
         if isinstance(node, BinOp):
-            operands = chain_operands(node)
+            operands = chain_operands(as_written(node) if self._quoting else node)
             texts = [
-                self._arith_operand_to_str(operand, _udf_stack, _depth, _spell_read=_spell_read)
+                self._arith_operand_to_str(operand, _spell_read=_spell_read)
                 for _op, operand in operands]
             if None in texts:
                 return None
             return texts[0] + "".join(
                 f" {op} {text}" for (op, _), text in zip(operands[1:], texts[1:]))
         if isinstance(node, UnaryOp):
-            o = self._arith_operand_to_str(node.operand, _udf_stack, _depth, _spell_read=_spell_read)
+            o = self._arith_operand_to_str(node.operand, _spell_read=_spell_read)
             if o is None:
                 return None
             return f"{node.op} {o}" if node.op == "not" else f"{node.op}{o}"
         if isinstance(node, Ternary):
-            c = self._arith_operand_to_str(node.condition, _udf_stack, _depth, _spell_read=_spell_read)
-            t = self._arith_operand_to_str(node.true_val, _udf_stack, _depth, _spell_read=_spell_read)
-            f = self._arith_operand_to_str(node.false_val, _udf_stack, _depth, _spell_read=_spell_read)
+            c = self._arith_operand_to_str(node.condition, _spell_read=_spell_read)
+            t = self._arith_operand_to_str(node.true_val, _spell_read=_spell_read)
+            f = self._arith_operand_to_str(node.false_val, _spell_read=_spell_read)
             if c is None or t is None or f is None:
                 return None
             return f"{c} ? {t} : {f}"
         if isinstance(node, FuncCall):
-            # A bare-name call to a single-expression user function has no C++
-            # counterpart at class scope — inline its body (params substituted
-            # by the arg expressions) so the rendered string is pure
-            # math/timeframe/input arithmetic the ctor-reset path can expand.
-            # Namespaced calls (math.*/timeframe.*/int(...)) fall through to the
-            # ordinary ``callee(args)`` rendering below. The stack/depth guard
-            # refuses a recursive UDF (returns None -> caller leaves it untracked
-            # -> the ctor guard rejects it loudly) instead of recursing forever.
+            # Namespaced calls (math.*/timeframe.*) and the casts take the
+            # ordinary ``callee(args)`` rendering below.
             # An inline input call is spelled in full (title, keyword args):
             # the reset re-parses it and keys the override by that title. An
             # untitled call a declaration names carries that name as title=.
@@ -4023,30 +4020,16 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 if literal is not None:
                     return literal
             if ns is None and fn is not None and self._get_udf_def(fn) is not None:
-                # A call of the same function on the same argument nodes (a
-                # caller's inlined body calling it twice, a diamond of such
-                # helpers) is spelled once; the entry keeps the arguments
-                # alive, so their ids stay theirs until the outermost call.
-                key = (fn, _depth, _udf_stack, tuple(id(a) for a in node.args), bool(node.kwargs))
-                memo = self._arith_udf_memo
-                if key not in memo:
-                    inlined = self._inline_single_expr_udf(node, _udf_stack, _depth)
-                    memo[key] = (
-                        None if inlined is None
-                        else self._arith_operand_to_str(
-                            inlined, _udf_stack | {fn}, _depth + 1,
-                            _spell_read=_spell_read,
-                        ),
-                        node.args,
-                    )
-                return memo[key][0]
+                # The text of a script function is written nowhere else: only
+                # a constant result can stand in the call's place.
+                return self._constant_call_number(node)
             # A callable label is not a variable read.
-            callee = self._arith_expr_to_str(node.callee, _udf_stack, _depth)
+            callee = self._arith_expr_to_str(node.callee)
             if callee is None:
                 return None
             parts = []
             for a in node.args:
-                s = self._arith_expr_to_str(a, _udf_stack, _depth, _spell_read=_spell_read)
+                s = self._arith_expr_to_str(a, _spell_read=_spell_read)
                 if s is None:
                     return None
                 parts.append(s)
@@ -4098,11 +4081,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 if src in self._input_backed_vars:
                     self._input_backed_vars.add(node.name)
             if node.value.name in self._timeframe_period_vars:
-                self._timeframe_period_vars.add(node.name)
+                self._timeframe_period_vars[node.name] = (
+                    self._timeframe_period_vars[node.value.name])
         elif (isinstance(node.value, MemberAccess)
               and ValueBindings.namespace_name(node.value.object) == "timeframe"
               and node.value.member == "period"):
-            self._timeframe_period_vars.add(node.name)
+            self._timeframe_period_vars[node.name] = node.value
         # Input calls: extract default value
         elif isinstance(node.value, FuncCall) and self._is_input_call(node.value):
             stored, default = self._input_default_value(node.value)
@@ -4317,6 +4301,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._inline_history_members = []
         self._inline_history_member_by_key = {}
         self._inline_history_bar_members: dict[str, str] = {}
+        # The function each marked read stands in, None for the script's scope.
+        self._marked_call_owners: dict[int, str | None] = {}
         # session.* flags a function reads at an offset (owner -> flags) and
         # the owner of each such read: one Series per flag and emitted call
         # site, pushed at the function's entry (emit_top.py).
@@ -4352,11 +4338,21 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 yield from walk_nodes(value.default)
 
         owner_by_node: dict[int, str] = {}
+        methods: dict[str, list] = {}
         for fi in self.ctx.func_infos:
             if fi.node is None:
                 continue
             for child in walk_nodes(fi.node):
                 owner_by_node[id(child)] = fi.name
+            if getattr(fi, "is_udt_method", False):
+                methods.setdefault(fi.name.rpartition(".")[2], []).append(fi)
+
+        def hand_over(arg, parameter: str) -> None:
+            """``parameter`` can read the past of ``arg``'s own series."""
+            if isinstance(arg, Identifier):
+                self._handed_series.add((arg.name, parameter))
+
+        self._handed_series.clear()
 
         # A history parameter holding a user-defined object or a drawing keeps
         # the references its calls passed (``_series_param_element_cpp_type``).
@@ -4370,8 +4366,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             source_key: tuple,
             cpp_type: str,
             context: str | None,
+            parameter: str | None = None,
         ) -> None:
-            if (cpp_type not in ("double", "int", "int64_t", "bool")
+            if (cpp_type not in ("double", "int", "int64_t", "bool", "std::string")
                     and cpp_type not in handle_cpp_types):
                 cpp_type = "double"
             key = (kind, *source_key, context)
@@ -4394,6 +4391,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "member_name": member_name,
                 "cpp_type": cpp_type,
                 "context": context,
+                # The name or the read its history is asked for by.
+                "series": parameter or source_key[-1],
             })
 
         def register(kind: str, source_key: tuple, cpp_type: str,
@@ -4518,6 +4517,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 id(child) for child in walk_nodes(expression)
             )
         self._requested_context_inline_node_ids = requested_node_ids
+        self._prepare_chart_copies()
         # The session.* reads a function body emits, outside its own
         # request.security expressions (session_reads.py); a callable that
         # cannot keep its call sites apart, or that this analysis did not
@@ -4616,21 +4616,25 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
 
         for node in walk_nodes(self.ctx.ast):
             owner = owner_by_node.get(id(node))
+            if history_annotation(node) is not None:
+                continue  # A collection has its own store.
             if isinstance(node, Subscript) and isinstance(node.object, FuncCall):
+                self._marked_call_owners[id(node)] = owner
                 register(
                     "hist_call", (id(node),), history_cpp_type(node.object, owner),
                     owner,
                 )
-            elif (isinstance(node, Subscript)
-                    and self._is_session_flag(node.object)):
+            elif is_builtin_history(node):
                 # In a function body the flag's history is the calls' of its
                 # call site: one Series per flag and emitted variant (the
                 # analyzer clones the function per call site), pushed once
                 # per call at the function's entry. A top-level read uses the
                 # flag's per-bar Series (_prescan_session_history), and one
                 # written in a request.security expression the requested
-                # clock's (security.py).
-                if owner is not None and id(node) not in requested_node_ids:
+                # clock's (security.py). Any other built-in variable has its
+                # Series among the function's own histories below.
+                if (self._is_session_flag(node.object)
+                        and owner is not None and id(node) not in requested_node_ids):
                     self._session_call_owner[id(node)] = owner
                     if (id(node) in emitted_function_reads
                             and owner not in no_call_history):
@@ -4642,6 +4646,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                          or (isinstance(node.object, (Ternary, MemberAccess))
                              and owner_typed(owner, lambda: self._reference_cpp_type(
                                  node.object)) is not None))):
+                self._marked_call_owners[id(node)] = owner
                 register(
                     "hist_call", (id(node),), history_cpp_type(node.object, owner),
                     owner,
@@ -4663,6 +4668,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                         node, owner_lexical_specs(owner)
                     )
                 if fi is None or not fi.is_udt_method:
+                    # The emitter can still find a method by the receiver's type.
+                    for method in methods.get(node.callee.member, ()):
+                        for parameter, arg in (
+                                *zip(method.node.params, (node.callee.object, *node.args)),
+                                *node.kwargs.items()):
+                            hand_over(arg, parameter)
                     continue
                 method_call = True
             elif isinstance(node.callee, Identifier):
@@ -4692,26 +4703,23 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                         fi, node, owner, context
                     )
                     expected_cpp_type = self._series_param_element_cpp_type(
-                        fi, idx, target_cs
+                        fi, idx, target_cs, self._copy_param_specs(
+                            self._instance_dispatch.get((context, id(node))))
                     )
-                    # Pine gives each plain-UDF written call its own
-                    # chart-aligned parameter history.  Even an exact Series
-                    # actual therefore needs a call-site-owned buffer: skipped
+                    # Pine gives each written call its own chart-aligned
+                    # parameter history.  Even an exact Series actual
+                    # therefore needs a call-site-owned buffer: skipped
                     # evaluations hold the last value in that bar's slot
                     # instead of exposing the caller's independently changing
-                    # history.  Typed methods retain their established direct
-                    # binding/bridge behavior below.
-                    chart_execution_context = (
-                        id(node) not in requested_node_ids
-                        and (owner, context)
-                        not in self._requested_context_only_inline_contexts
-                    )
-                    if not method_call and chart_execution_context:
+                    # history.
+                    if self._series_argument_kind(
+                            fi, node, owner, context) == "udf_series_arg":
                         register_one(
                             "udf_series_arg",
                             (id(node), idx),
                             expected_cpp_type,
                             context,
+                            fi.node.params[idx],
                         )
                         continue
                     needs_bridge = True
@@ -4742,6 +4750,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                                     owner_info,
                                     owner_index,
                                     owner_cs_for_context(owner, context),
+                                    self._copy_param_specs(context),
                                 )
                             )
                             if owner_series_cpp_type == expected_cpp_type:
@@ -4751,7 +4760,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                             owner_series_cpp_type is None
                             and binding is not None
                             and self._decl_binding_is_series(*binding)
-                            and self._series_type_for(arg.name)
+                            and self._series_type_for(self._storage_name(arg))
                                 == expected_cpp_type
                         ):
                             needs_bridge = False
@@ -4761,14 +4770,19 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                             (id(node), idx),
                             expected_cpp_type,
                             context,
+                            fi.node.params[idx],
                         )
+                    else:
+                        hand_over(arg, fi.node.params[idx])
 
-        # A plain UDF reading a script variable (or bar_index) through history
-        # reads its call site's history of it, on the same chart clock as a
-        # history parameter: every chart-executed body owns one buffer per
-        # variable, updated when the body is entered. A body that is emitted
-        # once (never called) or only for a requested context keeps the
-        # chart's history.
+        # A function or a method reading a script variable or a built-in one
+        # through history reads its call site's history of it, on the same
+        # chart clock as a history parameter: every chart-executed body owns
+        # one buffer per variable, updated when the body is entered. A body
+        # that is emitted once (never called, or by a call that can mean
+        # several methods) or only for a requested context keeps the chart's
+        # history, but owns that of a name with a dot, which the chart may
+        # not keep.
         global_reads = getattr(self.ctx, "func_global_history_reads", {}) or {}
         for fi in self.ctx.func_infos:
             if fi.node is None:
@@ -4778,25 +4792,34 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             if not names and not copied:
                 continue
             for context in self._inline_history_contexts_for_owner(fi.name):
-                if (context is None or (fi.name, context)
-                        in self._requested_context_only_inline_contexts):
-                    continue
-                for param in copied:
+                own = context is not None and context in self._chart_copies
+                for param in copied if own else ():
                     register_one(
                         "udf_series_arg", (id(fi.node), param),
                         self._series_param_element_cpp_type(fi, fi.node.params.index(param)),
                         context,
                     )
                 for name in names:
-                    register_one(
-                        "fn_global_hist",
-                        (id(fi.node), name),
-                        self._series_type_for(name),
-                        context,
-                    )
+                    dotted = "." in name
+                    if own or dotted:
+                        register_one(
+                            "fn_global_hist",
+                            (id(fi.node), name),
+                            (self._builtin_history_type(name) if dotted
+                             else self._series_type_for(name)),
+                            context,
+                        )
+
+    @staticmethod
+    def _builtin_history_type(name: str) -> str:
+        """What the history of the built-in variable ``name`` (``ta.tr``) keeps."""
+        if name in INT64_BUILTINS:
+            return "int64_t"
+        namespace, _, member = name.rpartition(".")
+        return PINE_TYPE_TO_CPP[sigs.get_variable_type(namespace, member)]
 
     def _function_global_history_member(self, name: str) -> str | None:
-        """The emitted body's buffer of script variable ``name``, or None."""
+        """The emitted body's buffer of the variable ``name``, or None."""
         fi = self._func_info_map.get(getattr(self, "_active_func_name", None))
         if fi is None or fi.node is None or self._security_payload_depth:
             return None
@@ -4836,22 +4859,25 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         return self._reference_cpp_type(expr) or self._infer_type(expr)
 
     def _is_compound_history_object(self, node) -> bool:
-        """Whether ``node[k]`` is history on an operator expression or a
-        ``session.*`` flag.
+        """Whether ``node[k]`` is history on an operator expression, or on a
+        built-in variable with a dot such as a ``session.*`` flag.
 
         ``(a > b)[1]``, ``(x - y)[2]`` and ``(c ? p : q)[1]`` read the
         expression's value k bars ago; its C++ scalar cannot be indexed, so
         the subscript owns a synthetic ``_hist_call_*`` Series exactly like an
-        inline call result. Numeric and bool expressions only: other families
-        keep their established lowering. A ``session.*`` flag's C++ value
+        inline call result. A collection's history has its own keeper
+        (collection_history.py). A ``session.*`` flag's C++ value
         cannot be indexed either: a request.security payload keeps its history
         on the requested clock like an operator expression's (security.py); a
         function body reads its call site's per-call Series
         (``_prepare_inline_history_members``) and a top-level read the flag's
-        per-bar Series (``_prescan_session_history``).
+        per-bar Series (``_prescan_session_history``). What the strategy
+        reports is the chart's in a request too, and an indicator such as
+        ``ta.obv`` keeps its own past there.
         """
-        if self._is_session_flag(node):
-            return True
+        builtin = builtin_variable(node)
+        if builtin is not None:
+            return not builtin.startswith("strategy.") and self._get_ta_site(node) is None
         if (isinstance(node, (Ternary, MemberAccess))
                 and self._reference_cpp_type(node) is not None):
             # ``(c ? a : b)[1]`` and an object-typed field's ``o.inner[1]``:
@@ -4859,7 +4885,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             # evaluation (fixtures/udt_history_tv udth_expr).
             return True
         return (isinstance(node, (BinOp, UnaryOp, Ternary))
-                and self._infer_type(node) in ("double", "int", "int64_t", "bool"))
+                and self._infer_type(node) in ("double", "int", "int64_t", "bool",
+                                               "std::string"))
 
     @staticmethod
     def _is_session_flag(node) -> bool:
@@ -4868,10 +4895,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 and ValueBindings.namespace_name(node.object) == "session"
                 and node.member in SESSION_FLAG_MEMBERS)
 
-    def _session_history_member(self, flag: str) -> str:
-        """The per-bar Series of a ``session.*`` flag read at the top level:
-        ``_pf_session_hist_<flag>``, suffixed past a script name spelled so."""
-        return self._session_history_member_names[flag]
+    def _session_history_member(self, name: str) -> str:
+        """The per-bar Series of a built-in variable read at the top level:
+        ``_pf_session_hist_ismarket`` for ``session.ismarket``, suffixed past
+        a script name spelled so."""
+        return self._session_history_member_names[name]
 
     def _settle_session_reads(self, cpp: str) -> None:
         """Refuse the ``session.<flag>[k]`` reads the C++ emits with no
@@ -4908,8 +4936,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self.session_functions_needing_clones = frozenset(needing)
 
     def _prescan_session_history(self) -> None:
-        """The ``session.*`` flags the script reads at an offset at its top
-        level, each of which gets one Series pushed on every chart bar.
+        """The built-in variables with a dot (``session.ismarket``, ``ta.tr``)
+        that the script reads at an offset at its top level, each of which gets
+        one Series pushed on every chart bar. What the strategy reports has its
+        own (``_prescan_strategy_series``).
 
         TradingView reads a flag's history by bars at the top level of the
         script, in a block and on a lazy operand as well, and by calls inside a
@@ -4932,14 +4962,18 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     payload = node.args[2] if len(node.args) > 2 else node.kwargs.get("expression")
                     if payload is not None:
                         payloads.add(id(payload))
-        flags = {read.object.member for root in roots
-                 for read in emitted_session_reads(root, payloads)}
+        reads = [read.object for root in roots
+                 for read in emitted_builtin_histories(root, payloads)]
+        self._chart_histories = {
+            builtin_variable(access): access for access in reads
+            if ValueBindings.namespace_name(access.object) != "strategy"
+        }
         used = self._session_names_used
         self._session_history_member_names = {
-            flag: self._allocate_generated_cpp_name(f"_pf_session_hist_{flag}", used)
-            for flag in sorted(flags)
+            name: self._allocate_generated_cpp_name(
+                "_pf_" + "_hist_".join(name.rsplit(".", 1)).replace(".", "_"), used)
+            for name in sorted(self._chart_histories)
         }
-        self._session_history_flags = flags
 
     def _inline_history_member(self, kind: str, node: ASTNode,
                                arg_idx: int | None = None) -> str:
@@ -4972,8 +5006,13 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         own bar marker, checkpointed alongside its Series. Intrabar execution
         still updates the current value, including the last loop iteration.
         Requested-clock histories use the security evaluator's own writes.
+        A member without a marker belongs to a call that a bar can skip: every
+        bar opens its slot (codegen/marked_calls.py).
         """
-        clock = self._inline_history_bar_members[member]
+        clock = self._inline_history_bar_members.get(member)
+        if clock is None:
+            self._carry_history(member)
+            return f"{member}.update({value}); "
         return (
             f"if (history_advances_new_bar() && {clock} != bar_index_) "
             f"{member}.push({value}); else {member}.update({value}); "
@@ -5139,7 +5178,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         expressions introduce blocks just like standalone statements. A
         block tuple, unlike a direct tuple, creates C++ locals.
         """
-        from ..block_locals import overlapping_member_keys, persistent_plain_block_keys
+        from ..block_locals import persistent_plain_block_keys
 
         members: dict[str, dict[int, VarDecl | TupleAssign]] = {}
         movable: dict[int, tuple] = {}
@@ -5167,7 +5206,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         for name, ptype in self.ctx.global_var_decls:
             families.setdefault(name, set()).add(ptype)
         needing = set(persistent_plain_block_keys(self.ctx.ast.body))
-        shared_writers = set()
         for name, bindings in members.items():
             # Name-only analyzer metadata is usable only when unambiguous.
             kinds = families[name]
@@ -5191,18 +5229,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             fixed = {cpp for key, cpp in types.items() if key not in movable}
             keep = min(fixed or types.values())
             self._plain_member_types[None, name] = keep
-            # Both reasons to rename apply only to block declarations.
-            # Splitting a repeated direct declaration would hide its
-            # ambiguity from spelling-based analyses on the next pass.
-            for key, cpp in types.items():
-                if key not in movable:
-                    continue
-                if cpp != keep:
-                    needing.add(movable[key])
-                elif len(bindings) > 1 and (key, name) in self._plain_member_types:
-                    shared_writers.add(key)
-        if shared_writers:
-            needing.update(overlapping_member_keys(self.ctx.ast.body, shared_writers))
+            # Only a block declaration is renamed. Splitting a repeated
+            # direct declaration would hide its ambiguity from
+            # spelling-based analyses on the next pass.
+            needing.update(movable[key] for key, cpp in types.items()
+                           if key in movable and cpp != keep)
         return frozenset(needing)
 
     def _plain_binding_cpp_type(
@@ -5237,10 +5268,14 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     return PINE_TYPE_TO_CPP[ptype]
                 cpp = self._infer_type(decl.value)
         elif (id(decl) in self.ctx.primitive_block_shadow_types
+              or (decl.annotations or {}).get(FLOAT_REASSIGNMENT)
               or (decl.type_hint and decl.type_hint != "int")):
             cpp = self._ordinary_decl_type(decl)
         elif (decl.value is None
-              or (name in self._global_mutable_infos and ptype != PineType.UNKNOWN)):
+              or (name in self._global_mutable_infos and ptype != PineType.UNKNOWN
+                  # An array that only requests copy keeps its declaration's type.
+                  and not (name in self.ctx.global_expr_map and getattr(
+                      self._global_mutable_infos[name], "holds_array", False)))):
             cpp = PINE_TYPE_TO_CPP.get(ptype, "double")
         elif (ptype == PineType.FLOAT and isinstance(decl.value, Ternary)
               and self._selection_contains_na(decl.value)):
@@ -5366,7 +5401,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 stack.append((child, node, child if isinstance(node, Program) else top, owner))
 
         requested: set[object] = set()
-        pending: list[object] = list(requests)
+        # A request repeats the calls that fill an array it keeps a copy of.
+        pending: list[object] = [*requests, *(
+            ("value", name) for info in self._security_eval_info for name in info["mutable_globals"])]
         while pending:
             key = pending.pop()
             if key in requested:
@@ -5544,45 +5581,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             return held[0]
         return None
 
-    def _prepare_closed_trade_folds(self) -> None:
-        """Keep planned loops whose bindings use ordinary scalar storage."""
-        from .closed_trade_fold import plan_closed_trade_folds
-
-        plans = plan_closed_trade_folds(self.ctx.ast, self._safe_name)
-        self._closed_trade_folds = {}
-        if not plans:
-            return
-
-        loops: dict[int, ForStmt] = {}
-        for statement in self.ctx.ast.body:
-            if self._budget is not None:
-                self._budget.check(statement.loc, Phase.CODEGEN)
-            if isinstance(statement, IfStmt):
-                for child in statement.body:
-                    if isinstance(child, ForStmt):
-                        loops[id(child)] = child
-
-        special_storage = set(self.ctx.series_vars) | self._var_names
-        excluded_accumulators = special_storage | set(self._known_vars) | {
-            name for (key, name), width in self._index_int_widths.items()
-            if width is not None and key in self._ordinary_global_var_decl_nodes
-        }
-        excluded_locals = special_storage | self._global_member_vars
-        for plan in plans:
-            node = loops.get(plan.for_node_id)
-            if node is None:
-                continue
-            if self._budget is not None:
-                self._budget.check(node.loc, Phase.CODEGEN)
-            if any(
-                name in excluded_accumulators or name not in self._global_member_vars
-                for name, _safe in plan.accumulators
-            ):
-                continue
-            if any(name in excluded_locals for name, _accessor, _cpp in plan.locals):
-                continue
-            self._closed_trade_folds[plan.for_node_id] = (node, plan)
-
     @cached_property
     def _udt_implicit_na_fields(self) -> set[tuple[str, str]]:
         """Numeric fields left to the record initializer by at least one call."""
@@ -5613,6 +5611,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # context-sensitive callable-state member name is known.
         self._prepare_runtime_scalar_var_initializers()
         self._prepare_inline_history_members()
+        self._prepare_marked_calls()
         # UDT support names are the final generated-name category.  They must
         # suffix around every authored/callable identifier already frozen by
         # the passes above, never force an earlier callable to rename itself.
@@ -5623,14 +5622,16 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._prescan_strategy_series()
         self._prepare_trace_history()
         self._prescan_session_history()
+        from .array_names import arrays_have_names
         from .array_slice import prepare_names as prepare_slice_names, uses_slice
         self._uses_array_slice_views = uses_slice(self)
+        if arrays_have_names(self):
+            self._arrays_have_names = self._uses_array_slice_views = True
         if self._uses_array_slice_views:
             prepare_slice_names(self)
         self._prepare_array_journal()
         self._prepare_history_sharing()
         graph_journal.prepare(self)
-        self._prepare_closed_trade_folds()
         self._security_ohlc_hist_fields_by_sec: dict[int, set[str]] = {}
         # A source input's selected series read at a history offset in a
         # payload: (key, default) -> (the input call, its history field).
@@ -5641,6 +5642,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # request.security helper-call results read at a history offset
         # (``myHelper()[k]``). Maps (sec_id, node-id) -> backing Series metadata.
         self._security_expr_hist_by_node: dict[tuple[int, int], dict] = {}
+        # (sec_id, variable) -> the first of those histories that an arm can
+        # leave unread: each evaluation works the variable out once, ahead.
+        self._security_sampled_globals: dict[tuple[int, str], dict] = {}
         # request.security id -> the globals its payload reads with history
         # (``_security_global_history_value``).
         self._security_global_hist_names: dict[int, set[str]] = {}
@@ -5648,14 +5652,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._security_double_hist_nodes: set[int] = set()
         # request.security ids whose payload reads the requested bar_index.
         self._security_bar_index_secs: set[int] = set()
-        self._prepare_lazy_source_clock_sites()
         self._prepare_history_capacities()
 
         from .order_shapes import HostReadLines
         lines: list[str] = HostReadLines(self._order_shape_host_reads, self._qualified_engine_calls)
-
-        # One source-selected fallback reaches every bare Series constructor.
-        _mbb = self._series_decl_suffix()
 
         # 1. Includes
         self._emit_includes(lines)
@@ -5679,6 +5679,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # embedding a C++ type recursively by value.
         handle_ends: dict[str, str] = {}
         if self._udt_defs:
+            # Before its first value a request's object is na, yet its fields
+            # read na (request_objects.py): its ID is negative and still names
+            # its record.
+            waiting = any(NOT_GIVEN_ANNOTATION in (node.annotations or {})
+                          for node, _depth in iter_ast_nodes(self.ctx.ast))
             lines.append(f"namespace {self._UDT_NAMESPACE} {{")
             for handle, type_name in self._udt_names_by_cpp_type.items():
                 local = handle.rsplit("::", 1)[1]
@@ -5690,6 +5695,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 lines.append(f"inline bool is_na(const {local}& _z) "
                              "{ return _z.__pf_id < 0; }")
             lines.extend(["}", ""])
+            # A calculation that is taken back leaves an object as it was when
+            # the bar opened. One made after that has nothing to go back to: it
+            # stays as it is while something holds it, and only a varip can.
+            new_objects_stay = self._varip_can_hold_object()
+            made_in = "_pf_checkpoint_generation_" if new_objects_stay else "0"
             lines.extend([
                 "template <typename _PFValue>",
                 f"struct {self._checkpoint_traits_cpp_name};",
@@ -5867,6 +5877,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     "            auto& slot = _pf_records_[static_cast<std::size_t>(id)];",
                     "            slot.value = std::move(value);",
                     "            slot.live = true;",
+                    *([f"            slot.logged_generation = {made_in};"] if new_objects_stay else []),
                     "            _pf_used_.push_back(id);",
                     "            return _PFHandle{id};",
                     "        }",
@@ -5877,10 +5888,15 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 '            _PF_LIMIT_STOP("udt_objects", 2147483647LL, "UDT object-ID capacity exceeded");',
                 "        }",
                 "        const auto id = static_cast<int32_t>(_pf_records_.size());",
-                "        _pf_records_.push_back(_PFSlot{std::move(value), 0});",
+                f"        _pf_records_.push_back(_PFSlot{{std::move(value), {made_in}}});",
                 *object_lines("        _pf_used_.push_back(id);"),
                 "        return _PFHandle{id};",
                 "    }",
+                *([
+                    "    _PFHandle create_na(_PFRecord value) {",
+                    "        return _PFHandle{-2 - create(std::move(value)).__pf_id};",
+                    "    }",
+                ] if waiting else ()),
                 "    _PFHandle copy(_PFHandle value) {",
                 "        return create(static_cast<const "
                 f"{self._udt_arena_template_cpp_name}&>(*this).get(value));",
@@ -5912,7 +5928,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "        return _pf_records_[static_cast<std::size_t>(value.__pf_id)].value;",
                 "    }",
                 "    const _PFRecord& read(_PFHandle value) const {",
-                "        return get(value);",
+                "        return get(value.__pf_id < -1 ? _PFHandle{-2 - value.__pf_id} : value);"
+                if waiting else "        return get(value);",
                 "    }",
                 "    std::size_t size() const { return _pf_records_.size(); }",
                 *object_lines(
@@ -5977,17 +5994,19 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "                || !_pf_coordinator_->empty()) {",
                 '            _PF_ENGINE_INVARIANT("invalid UDT checkpoint token", std::runtime_error);',
                 "        }",
-                *object_lines(
-                    "        // A slot taken from the free ones goes back in the same order, so the",
-                    "        // next calculation is given the same numbers.",
-                    "        for (; _pf_used_.size() > _pf_checkpoint_used_; _pf_used_.pop_back()) {",
-                    "            const int32_t id = _pf_used_.back();",
-                    "            if (static_cast<std::size_t>(id) >= snapshot.size) continue;",
-                    "            empty_slot(id);",
-                    "            _pf_free_.push_back(id);",
-                    "        }",
-                ),
-                "        _pf_records_.resize(snapshot.size);",
+                *([] if new_objects_stay else [
+                    *object_lines(
+                        "        // A slot taken from the free ones goes back in the same order, so the",
+                        "        // next calculation is given the same numbers.",
+                        "        for (; _pf_used_.size() > _pf_checkpoint_used_; _pf_used_.pop_back()) {",
+                        "            const int32_t id = _pf_used_.back();",
+                        "            if (static_cast<std::size_t>(id) >= snapshot.size) continue;",
+                        "            empty_slot(id);",
+                        "            _pf_free_.push_back(id);",
+                        "        }",
+                    ),
+                    "        _pf_records_.resize(snapshot.size);",
+                ]),
                 "    }",
                 "};",
                 "",
@@ -6040,7 +6059,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             lines.append("")
 
         if (self._uses_map or self._uses_matrix or self._udt_defs
-                or self._uses_array_slice_views or self._retained_alias_plan):
+                or self._uses_array_slice_views or self._retained_alias_plan
+                or self._points_have_names):
             self._emit_handle_checkpoint_traits(lines)
 
         # 1c. Enum constants + string tables for str.tostring(enumVar)
@@ -6058,29 +6078,17 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 )
             lines.append("")
 
-        # Hold-last source clocks (change/mom/roc below a top-level lazy edge)
-        # are generated support types, not script state themselves. Their
-        # per-callsite instances are declared below inside GeneratedStrategy
-        # and therefore join the automatic COOF checkpoint inventory.
-        self._emit_lazy_source_clock_helper(lines)
         # The history of an array or a matrix variable: its support types
         # (pineforge_codegen/collection_history.py), emitted only for a script
         # that reads one.
         self._emit_collection_history_helper(lines)
-        # The chart-bar session type, inserted here once the class is lowered
-        # and known to call it (codegen/session_market.py).
-        _session_market_at = len(lines)
 
         # 2. Open class
-        if any(info.get("chart_publication") for info in self._security_eval_info):
-            lines.extend([
-                "class GeneratedStrategy : public pineforge::source::PineStrategyHost,",
-                "                          public pineforge::source::PineSecurityChartPublisher {",
-            ])
-        else:
-            lines.append("class GeneratedStrategy : public pineforge::source::PineStrategyHost {")
+        lines.append("class GeneratedStrategy : public pineforge::source::PineStrategyHost {")
         lines.append("public:")
         _script_state_decl_start = len(lines)
+        if self._points_have_names:
+            lines.append("    _PFPoints _pf_points_;")
         for source, member in self._retained_alias_plan.sources.items():
             spec = self._widen_array_spec_for_name(
                 source, self._array_spec_for_name(source))
@@ -6116,16 +6124,16 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             sec_id = item["sec_id"]
             expr_node = item["expr_node"]
             # Keep the result's declared shape for the emitted helper method,
-            # but an unreachable evaluator has no payload state to allocate.
-            state_item = (item if not item.get("dead") else
-                          {**item, "expr_node": None, "mutable_globals": [], "pre_call_globals": []})
+            # but an unreachable evaluator has no payload state to allocate,
+            # and the lines of a request bring theirs (codegen/requested_run.py).
+            state_item = (item if not item.get("dead") and item.get("own_lines") is None else
+                          {**item, "expr_node": None, "mutable_globals": [], "lines_above": {}})
             state_expr = state_item["expr_node"]
             self._security_arg_inventory[sec_id] = self._security_argument_inventory(state_item)
             self._security_arg_history_sec = sec_id
-            self._active_security_pre_call_globals = frozenset(
-                state_item.get("pre_call_globals") or ()
-            )
+            self._active_security_lines_above = state_item.get("lines_above") or {}
             self._security_arg_history_discovering = True
+            self._security_refused_calls = self._security_refused_methods.setdefault(sec_id, {})
             self._validate_security_persistent_var_control_flow(state_expr)
             returns_tuple = item.get("returns_tuple", False)
             tuple_size = item.get("tuple_size", 0)
@@ -6134,7 +6142,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 # synthesised sub-bar of the current chart bar; the codegen
                 # emits ``std::vector<T>`` and the eval method pushes the
                 # per-sub-bar value. Element type is inferred from the
-                # expression — analyzer constrained it to int / float / bool.
+                # expression.
                 tuple_types = item.get("tuple_element_types", ())
                 if tuple_types:
                     accumulators = ", ".join(
@@ -6143,7 +6151,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     )
                     result_type = f"std::tuple<{accumulators}>"
                 else:
-                    ctype = self._lower_tf_element_cpp_type(expr_node)
+                    ctype = self._lower_tf_storage_cpp_type(expr_node, item["result_type"])
                     result_type = f"std::vector<{ctype}>"
                 self._security_ohlc_hist_fields_by_sec[sec_id] = (
                     self._collect_security_ohlc_hist_fields(state_expr)
@@ -6156,23 +6164,35 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 if state_expr is not None:
                     for el in expr_node.elements:
                         hist_fields |= self._collect_security_ohlc_hist_fields(el)
-                pre_call = set(state_item.get("pre_call_globals", ()) or ())
+                above = state_item.get("lines_above") or {}
                 for name in state_item.get("mutable_globals", []) or []:
-                    for stmt in self._security_mutable_source_stmts(name, pre_call):
+                    for stmt in self._security_mutable_source_stmts(name, above):
                         hist_fields |= self._collect_security_ohlc_hist_fields(stmt)
                 self._security_ohlc_hist_fields_by_sec[sec_id] = hist_fields
-                for i in range(len(expr_node.elements)):
-                    ctype, default = self._security_tuple_member(item, i)
+                for i, el in enumerate(expr_node.elements):
+                    epoch = self._security_tuple_epoch_element(item, i)
+                    ctype = (
+                        "int64_t" if epoch else self._infer_cpp_type_for_security_elem(el)
+                    )
+                    if ctype == "int" and item.get("foreign"):
+                        # Other integer elements from another symbol keep
+                        # their double storage and missing value.
+                        ctype = "double"
+                    self._request_part_cpp_types[sec_id, i] = ctype
                     if ctype.startswith("std::vector<"):
                         lines.append(f"    {ctype} _req_sec_{sec_id}_{i}{{}};")
                     else:
+                        default = {
+                            "double": "na<double>()",
+                            "bool": "false",
+                            "int": "na<int>()",
+                            "int64_t": "na<int64_t>()",
+                            "std::string": 'std::string("")',
+                        }.get(ctype, self._default_for_type(ctype))
                         lines.append(
                             f"    {ctype} _req_sec_{sec_id}_{i} = {default};"
                         )
             elif returns_tuple and tuple_size and tuple_size > 0:
-                self._security_eval_info[sec_id]["tuple_integer_positions"] = (
-                    self._security_tuple_integer_positions(item)
-                )
                 self._security_ohlc_hist_fields_by_sec[sec_id] = (
                     self._collect_security_ohlc_hist_fields_for_call(state_item)
                 )
@@ -6195,37 +6215,45 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 self._security_ohlc_hist_fields_by_sec[sec_id] = (
                     self._collect_security_ohlc_hist_fields_for_call(state_item)
                 )
-                if item.get("string_result"):
-                    lines.append(f"    std::string _req_sec_{sec_id} = na<std::string>();")
-                else:
-                    lines.append(f"    double _req_sec_{sec_id} = na<double>();")
-                if item.get("chart_publication"):
-                    lines.append(f"    double _chart_sec_{sec_id} = na<double>();")
+                held = requested_value(item["result_type"])
+                lines.append(f"    {held.cpp} _req_sec_{sec_id} = {held.missing};")
             for field in sorted(self._security_ohlc_hist_fields_by_sec.get(sec_id, ())):
                 ctype = self._security_bar_hist_type(field)
                 lines.append(
-                    f"    Series<{ctype}> {self._security_ohlc_hist_series_cpp(sec_id, field)}{_mbb};"
+                    f"    Series<{ctype}> {self._security_ohlc_hist_series_cpp(sec_id, field)}"
+                    f"{self._series_decl_suffix((sec_id, field))};"
                 )
             self._security_ta_hist_idx_by_sec[sec_id] = (
                 self._collect_security_ta_hist_indices(state_expr)
             )
-            for name in self._security_ta_hist_series_names(sec_id):
-                lines.append(f"    Series<double> {name}{_mbb};")
-            self._emit_security_expr_hist_members(sec_id, state_expr, lines, _mbb)
+            for name, site_idx in self._security_ta_hist_series_names(sec_id).items():
+                lines.append(
+                    f"    Series<{self._security_ta_hist_type(site_idx)}> {name}"
+                    f"{self._series_decl_suffix((sec_id, site_idx))};")
+            self._security_one_argument_store(sec_id)
+            self._emit_security_expr_hist_members(sec_id, state_expr, lines)
             # Inside the declaration-derived snapshot/reset inventory. A new
             # run reuses the explicit constructor capacity, never Series' 500.
             if not item.get("is_lower_tf_array"):
                 for cell in self._security_arg_histories.get(sec_id, {}).values():
                     lines.append(f"    Series<double> {cell.member}{{{cell.capacity}}};")
             self._security_arg_history_discovering = False
-            if item.get("foreign"):
+            if item.get("foreign") and item.get("runtime_context"):
+                # Set where the request is opened: whether that symbol's rows
+                # are missing, and whether any symbol's have been so far.
+                lines.append(f"    bool _pf_sec_missing_{sec_id} = false;")
+                lines.append(f"    bool _pf_sec_missed_{sec_id} = false;")
+            elif item.get("foreign"):
                 # configure_security_evaluators() clears it when the site is
                 # registered: its reads stop the run while it is set.
                 lines.append(f"    bool _pf_sec_missing_{sec_id} = true;")
+            for name in self._security_candle_members(sec_id):
+                lines.append(f"    double {name} = na<double>();")
 
         self._security_arg_history_sec = None
-        self._active_security_pre_call_globals = frozenset()
+        self._active_security_lines_above = {}
         self._security_arg_history_discovering = False
+        self._security_refused_calls = {}
         # A recorded request's missing-data flag, set where it is evaluated.
         for n in range(len(self._recorded_sites())):
             lines.append(f"    bool _pf_rec_missing_{n} = true;")
@@ -6250,14 +6278,17 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 state_name = self._security_state_name(info["sec_id"], name)
                 cpp_type = self._security_cpp_type_for_mutable(name, ginfo)
                 if getattr(ginfo, "is_series", False):
-                    lines.append(f"    Series<{cpp_type}> {state_name}{_mbb};")
+                    size = self._series_decl_suffix(name, (info["sec_id"], name))
+                    lines.append(f"    Series<{cpp_type}> {state_name}{size};")
                 else:
                     default = self._default_for_type(cpp_type)
                     lines.append(f"    {cpp_type} {state_name} = {default};")
                 if getattr(ginfo, "is_var", False):
+                    started = self._security_init_flag_name(info["sec_id"], name)
                     lines.append(
-                        f"    bool {self._security_init_flag_name(info['sec_id'], name)} = false;"
-                    )
+                        f"    bool {started} = false;"
+                        if self._security_copied_array(name) is None
+                        else f"    std::optional<{cpp_type}> {started};")
 
         # 3. TA members
         precalc_members = {"_use_precalc"}
@@ -6276,23 +6307,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 lines.append(f"    std::vector<{vtype}> {cache};")
         lines.append("    bool _use_precalc = false;")
 
-        for info in self._lazy_source_clock_by_node.values():
-            lines.append(
-                f"    {self._lazy_source_clock_type_name} {info['clock']};"
-            )
-            # Held-source history on the chart clock. A literal length sizes
-            # it exactly (independent of the user's max_bars_back directive,
-            # which may legitimately be smaller than this generated route
-            # needs); a runtime length uses the Series default capacity. Both
-            # are ordinary copyable script state and join the automatic COOF
-            # checkpoint below.
-            literal = info["length_literal"]
-            capacity = (
-                f"{{{literal + 1}}}" if literal is not None and literal >= 1
-                else (self._series_decl_suffix() if self._history_capacity is not None else "")
-            )
-            lines.append(f"    Series<double> {info['hist']}{capacity};")
-
         # Security evaluator TA members (cloned from expression dependencies)
         # Skip for user function call expressions — their TA deps are internal to the function
         for info in self._security_eval_info:
@@ -6304,7 +6318,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
 
         # 4. Series members for bar field history
         for field_name in sorted(self.ctx.series_bar_fields):
-            lines.append(f"    Series<double> _s_{field_name}{_mbb};")
+            lines.append(
+                f"    Series<double> _s_{field_name}{self._series_decl_suffix(field_name)};")
 
         # 5. var/varip members (deduplicate by name)
         # Sections 5-6 and 8c-8c2 declare the script's var/varip and
@@ -6340,7 +6355,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 if safe in self._series_var_member_names:
                     # A history-read var object: its history holds the
                     # references it held (``_series_handle_cpp_type``).
-                    lines.append(f"    Series<{handle_cpp}> {safe}{_mbb};")
+                    lines.append(
+                        f"    Series<{handle_cpp}> {safe}{self._series_decl_suffix(name)};")
                 else:
                     lines.append(f"    {handle_cpp} {safe};")
                 continue
@@ -6419,7 +6435,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             )
             if _draw_cpp is not None:
                 if safe in self._series_var_member_names:
-                    lines.append(f"    Series<{_draw_cpp}> {safe}{_mbb};")
+                    lines.append(
+                        f"    Series<{_draw_cpp}> {safe}{self._series_decl_suffix(name)};")
                 else:
                     lines.append(f"    {_draw_cpp} {safe};")
                 continue
@@ -6436,7 +6453,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     # A history-read var object: its history holds the
                     # references it held (``_series_handle_cpp_type``).
                     lines.append(
-                        f"    Series<{self._udt_handle_cpp_type(udt_type)}> {safe}{_mbb};")
+                        f"    Series<{self._udt_handle_cpp_type(udt_type)}> {safe}"
+                        f"{self._series_decl_suffix(name)};")
                 else:
                     lines.append(f"    {self._udt_handle_cpp_type(udt_type)} {safe};")
                 continue
@@ -6449,7 +6467,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             # scalar.  Exact analyzer identity must win for every persistent
             # primitive, just as it already does for drawing handles above.
             if safe in self._series_var_member_names:
-                lines.append(f"    Series<{cpp_type}> {safe}{_mbb};")
+                lines.append(f"    Series<{cpp_type}> {safe}{self._series_decl_suffix(name)};")
             else:
                 if name in self._runtime_scalar_var_init_members:
                     # A conditional declaration may not execute for many bars,
@@ -6472,7 +6490,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     continue
                 safe = self._safe_name(name)
                 cpp_type = self._series_type_for(name)
-                lines.append(f"    Series<{cpp_type}> {safe}{_mbb};")
+                lines.append(f"    Series<{cpp_type}> {safe}{self._series_decl_suffix(name)};")
 
         _variable_decls = lines[_variable_decls_start:]
         # 7. Fixnan members
@@ -6498,20 +6516,24 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 elif pine_type == PineType.BOOL:
                     # Only strategy.long and strategy.short, which never change.
                     value = "double{}"
-            lines.append(f"    Series<{cpp_type}> {svar}{_mbb};")
+            lines.append(
+                f"    Series<{cpp_type}> {svar}{self._series_decl_suffix(access.member)};")
             strategy_samples[svar] = value
 
-        # 8. session.* flags read at an offset at the top level: one Series per
-        #    flag, pushed on every chart bar (emit_top.py).
-        for flag in sorted(self._session_history_flags):
-            lines.append(f"    Series<bool> {self._session_history_member(flag)}{_mbb};")
+        # 8. Other built-in variables with a dot read at an offset at the top
+        #    level: one Series each, pushed on every chart bar (emit_top.py).
+        for name in sorted(self._chart_histories):
+            size = self._series_decl_suffix(name.rpartition(".")[2])
+            lines.append(f"    Series<{self._builtin_history_type(name)}> "
+                         f"{self._session_history_member(name)}{size};")
 
         # 8a. Synthetic temporary history.  Unlike the legacy function-local
         # static buffers, these members are value-copyable rollback state and
         # have one identity per source site / emitted UDF variant.
         for info in self._inline_history_members:
             lines.append(
-                f"    Series<{info['cpp_type']}> {info['member_name']}{_mbb};"
+                f"    Series<{info['cpp_type']}> {info['member_name']}"
+                f"{self._series_decl_suffix(info['series'])};"
             )
             clock = self._inline_history_bar_members.get(info["member_name"])
             if clock is not None:
@@ -6546,9 +6568,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 lines.append(f"    {self._type_spec_to_cpp(self._map_spec_for_name(name))} {safe};")
             elif self._member_udt_type(name) is not None:
                 # Non-var global of UDT type — declare as the struct so
-                # downstream method dispatch works. Probes:
-                # data/validation/udt-method-probe-19-array-of-udt-method,
-                # data/validation/udt-method-probe-20-udt-return-from-func.
+                # downstream method dispatch works: ``s.score()`` after
+                # ``s = samples.get(0)`` (an array's element) or
+                # ``s = make(close)`` (a function that returns an object).
                 udt_t = self._member_udt_type(name)
                 # Drawing handle global (L-N6 / U): map line/box/label/linefill
                 # to the C++ handle struct (the default is na, id=-1). A table
@@ -6572,7 +6594,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     continue  # already declared by another function's clone
                 emitted_clones.add(cloned_safe)
                 self._emit_cloned_var_decl(
-                    orig_safe, cloned_safe, _mbb, lines, owner_func=fname
+                    orig_safe, cloned_safe, lines, owner_func=fname
                 )
 
         # 8c2. Fresh var members for context-sensitive helper instances (nested
@@ -6583,7 +6605,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 continue
             emitted_clones.add(fresh_safe)
             self._emit_cloned_var_decl(
-                orig_safe, fresh_safe, _mbb, lines, owner_func=owner_func
+                orig_safe, fresh_safe, lines, owner_func=owner_func
             )
 
         _variable_decls = _variable_decls + lines[_variable_decls_start:]
@@ -6604,16 +6626,18 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         #     per-strategy member, reset by prepare_script_run. The arenas never
         #     evict: the generated collectors apply the strategy() header's
         #     max_*_count the way TradingView does (default 50; see
-        #     DRAWING_LIFETIME_CPP), and linefills go only with a line. They
+        #     DRAWING_LIFETIME_CPP and, for linefills, LINEFILL_CPP). They
         #     keep nothing of a deleted drawing unless the script copies its
-        #     kind (_settle_drawing_arenas).
+        #     kind (_settle_drawing_arenas); of a polyline, one byte.
         if self._uses_drawing:
             lines.append("    DrawingArena<LineRec> _pf_lines_{_PF_DRAWING_STANDING};")
             lines.append("    DrawingArena<BoxRec> _pf_boxes_{_PF_DRAWING_STANDING};")
             lines.append("    DrawingArena<LabelRec> _pf_labels_{_PF_DRAWING_STANDING};")
             lines.append("    DrawingArena<LinefillRec> _pf_linefills_{_PF_DRAWING_STANDING};")
+        if self._makes_linefills:
+            lines.append("    int _pf_filled_line_ = -1;")
         if self._uses_polyline:
-            lines.append("    uint64_t _pf_polyline_next_id_ = 0;")
+            lines.append("    DrawingArena<_PFPolylineRec> _pf_polylines_{_PF_DRAWING_UNBOUNDED};")
 
         # 8e. The copies an array or a matrix variable's executions left
         #     (pineforge_codegen/collection_history.py).
@@ -6626,18 +6650,18 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 f"{self._collection_history_capacity(variable)};"
             )
 
-        # Closed-trade prefixes belong to the declaration-derived checkpoint.
-        for _node, plan in self._closed_trade_folds.values():
-            lines.append(f"    int {plan.stem}settled = 0;")
-            lines.append(f"    int {plan.stem}seen = 0;")
-            for index, (_name, safe) in enumerate(plan.accumulators):
-                lines.append(
-                    f"    decltype(GeneratedStrategy::{safe}) {plan.stem}s{index} = {{}};"
-                )
-
-        # 9. _var_initialized flag
+        # 9. _var_initialized flag, and the one of the ``varip`` first values
+        # that stand in the same block
         if self.ctx.var_members:
             lines.append("    bool _var_initialized = false;")
+            if self._varip_first_bar_members():
+                lines.append("    bool _varip_initialized = false;")
+            self._varip_histories = {
+                member for storages in self._varip_storages().values()
+                if storages & self._series_var_member_names for member in storages
+            }
+            if self._varip_histories:
+                lines.append("    int _varip_bar = -1;")
 
         # 9a. Per-member flags for primitive runtime ``var`` / ``varip``
         # initializers. Unlike the global aggregate/Series latch above, these
@@ -6687,6 +6711,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # 9c. _ta_initialized_ flag for runtime TA re-sizing (first on_bar only).
         if self.ctx.ta_call_sites:
             lines.append("    bool _ta_initialized_ = false;")
+        # The indicators' fixed arguments, worked out when the run is set up.
+        for member, cpp_type, _ in self._ta_run_arguments():
+            lines.append(f"    {cpp_type} {member} = {'false' if cpp_type == 'bool' else '1'};")
 
         # 9d. _inputs_initialized_ flag for cached global inputs.
         lines.append("    bool _inputs_initialized_ = false;")
@@ -6710,8 +6737,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # requested evaluator has settled its actual chart-fallback decision.
         _script_state_hooks_at = len(lines)
         lines.append("")
-        # Its per-strategy cache, outside the checkpointed script state.
-        _session_market_member_at = len(lines)
 
         # 9. Constructor with TA initializer list
         self._emit_constructor(lines)
@@ -6734,15 +6759,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             total_cs = self.ctx.func_call_site_counts.get(fi.name, 0)
             has_ta = fi.name in self.ctx.func_ta_ranges
             has_series = fi.name in self.ctx.func_series_vars or fi.name in self.ctx.func_var_members
-            # A function whose ONLY reason to need per-call-site cloning is a
-            # security-tf-monomorphized request.security (no TA/series state
-            # of its own — see Analyzer._check_mixed_callsite_security_tf)
-            # still needs N separate emitted bodies so self._active_call_site_idx
-            # is set while each is emitted (read by the request.security
-            # use-site lowering in visit_call.py to pick the right clone's
-            # sec_id).
-            needs_security_clone = fi.name in self.ctx.func_security_clone_only
-            if (has_ta or has_series or needs_security_clone) and total_cs > 0:
+            needs_body_copy = fi.name in self.ctx.func_security_clone_only
+            if (has_ta or has_series or needs_body_copy) and total_cs > 0:
                 # Emit one variant per call site
                 for cs_idx in range(total_cs):
                     if (self._live_func_instances is not None
@@ -6760,14 +6778,18 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         #      path-specific TA + var members; see _build_func_instances.
         if self._fresh_instances:
             fi_by_name = {fi.name: fi for fi in self.ctx.func_infos}
-            for inst in self._fresh_instances:
+            copies_chars = 0
+            for copies, inst in enumerate(self._fresh_instances, 1):
                 fi = fi_by_name.get(inst["fname"])
                 if fi is None:
                     continue
+                written = len(lines)
                 self._emit_func_def(
                     fi, lines, call_site_idx=inst["type_call_site_idx"], instance=inst,
                 )
                 lines.append("")
+                copies_chars += sum(map(len, lines[written:]))
+                check_function_copies(fi.name, copies, copies_chars, inst["call"].loc)
 
         # 11. on_bar()
         self._current_instance_name = None
@@ -6796,12 +6818,14 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             return info.node if info is not None else None
 
         check_selection_value_arms(
-            self.ctx.ast, is_void=self._value_is_void,
+            self.ctx.ast,
+            is_void=lambda body, bindings: self._value_is_void(body, bindings, tables=True),
             function_node=function_node, error=self._codegen_error,
             budget=self._budget,
         )
 
         _runtime_templates: list[str] = []
+        self._emit_request_currencies(_runtime_templates)
         for sec_id, places in self._random_streams.items():
             # Not among the script state: a repeated calculation of a bar goes
             # on with the next number. The run-time requests copy their own.
@@ -6812,6 +6836,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             if sec_id is not None:
                 _runtime_templates.append(f"    std::optional<{array_type}> {streams}_saved;")
                 lines.insert(watchdog_reset_at, f"        this->{streams}_saved.reset();")
+        self._emit_requested_run_members(lines, _runtime_templates, watchdog_reset_at)
         self._emit_runtime_security_templates(_runtime_templates)
         _script_state_hooks: list[str] = []
         if self._loop_watchdog_count:
@@ -6823,17 +6848,25 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 f"    std::array<{state_type}, {self._loop_watchdog_count}> {sites}{{}};")
             _script_state_members.append(sites)
             lines.insert(watchdog_reset_at, f"        this->{sites} = {{}};")
+        # Evaluator emission has also settled what a requested loop steps, and
+        # met the last timeframe.change. The state types of requests name
+        # these members, so they come first.
+        _period_declarations: list[str] = []
         for states in self._security_loop_states.values():
-            # Evaluator emission has also settled what a requested loop steps.
             for state, (_ran, saved) in states.items():
-                _script_state_hooks.append(
+                _period_declarations.append(
                     f"    std::optional<std::decay_t<decltype({state})>> {saved};")
                 _script_state_members.append(saved)
                 lines.insert(watchdog_reset_at, f"        this->{saved}.reset();")
+        for member, _node in self._period_members.values():
+            _period_declarations.append(
+                f"    std::pair<int64_t, int64_t> {member}{{na<int64_t>(), na<int64_t>()}};")
+            _script_state_members.append(member)
+            lines.insert(
+                watchdog_reset_at, f"        this->{member} = {{na<int64_t>(), na<int64_t>()}};")
         self._emit_script_state_hooks(_script_state_hooks, _script_state_members)
-        _script_state_hooks = _runtime_templates + _script_state_hooks
+        _script_state_hooks = _period_declarations + _runtime_templates + _script_state_hooks
         lines[_script_state_hooks_at:_script_state_hooks_at] = _script_state_hooks
-        _session_market_member_at += len(_script_state_hooks)
 
         # ``_emit_constructor`` runs before function bodies and security
         # evaluators, while the trade-history read flag is set by the call
@@ -6852,6 +6885,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             lines.extend(("", SYMINFO_SESSION_HELPER_CPP))
         if "this->_pf_round_to_mintick_(" in class_code:
             lines.extend(("", ROUND_TO_MINTICK_HELPER_CPP))
+        if re.search(r"\b_pf_period_from\(", class_code):
+            lines.extend(("", PERIOD_FROM_HELPER_CPP))
 
         # 12. Close class
         lines.append("};")
@@ -6873,15 +6908,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         if handle_ends:
             endings = {
                 marker: ("    using map_reference_value = void;\n};"
-                         if name in self._map_record_values else "};")
+                         if name in self._map_object_values else "};")
                 for marker, name in handle_ends.items()
             }
             lines[:] = [endings.get(line, line) for line in lines]
-
-        if self._uses_session_market:
-            lines.insert(_session_market_member_at, SESSION_MARKET_MEMBER)
-            lines.insert(_session_market_at, SESSION_MARKET_CPP)
-            self._capabilities_export_at += 2
 
         from .capabilities import emit_capabilities_exports
         exports: list[str] = []
@@ -6890,6 +6920,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         if self._map_key_cpp_name is not None:
             from .map_keys import MAP_KEY_CPP
             lines.insert(support_at, MAP_KEY_CPP.replace("@MAP_KEY@", self._map_key_cpp_name))
+        for name in sorted(self._map_object_values & DRAWING_TYPE_TO_CPP.keys(), reverse=True):
+            lines.insert(support_at, MAP_DRAWING_VALUE_CPP.replace(
+                "@VALUE@", DRAWING_TYPE_TO_CPP[name]))
         # A float counter may first appear in a requested evaluator.
         if self._uses_tv_float_step_end:
             lines.insert(support_at, TV_FLOAT_STEP_END_CPP)
@@ -6909,15 +6942,13 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             lines.insert(0, PINE_MATH_INCLUDE)
         # The same for the UTF-16 unit helpers of str.length, str.pos and
         # str.substring: any body or evaluator may emit one of those calls.
-        # The per-bar pivot classes: a request.security copy may be the only
-        # member declared with one of them.
-        self._settle_ta_series_pivot(lines)
         self._settle_tv_number_format(lines)
         self._settle_tv_string_units(lines)
         self._settle_tv_string_trim(lines)
         self._settle_case_mapping(lines)
         self._settle_round_steps(lines)
         self._settle_timeframe_from_seconds(lines)
+        self._settle_period_text(lines)
         self._settle_date_text(lines)
         cpp = "\n".join(lines)
         if self._udt_defs and object_memory_cpp is None:
@@ -6925,6 +6956,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         if self._uses_array_slice_views:
             from .array_slice import lower_storage
             cpp = lower_storage(cpp, self)
+        if self._points_have_names:
+            cpp = lower_points(cpp)
         self._settle_session_reads(cpp)
         if self._refused_copies:
             # Raised once every copy was met: the pipeline runs again with
@@ -6976,8 +7009,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
 
         ``node`` is the argument as the call reads it. A written declaration
         sizes the indicator with the value it holds at the call's line when
-        that value is known there (``_ta_ctor_arg_at_line``). A local length
-        can also be proven from its own declaration, outside the global map.
+        that value is known there (``_ta_ctor_arg_at_line``).
         """
         at_line = self._ta_ctor_arg_at_line(node)
         if at_line:
@@ -6996,45 +7028,46 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         folded = self._fold_inline_input_defaults(arg_str)
         if folded is not None and self._is_compile_time_value(folded):
             return folded
-        if node is not None:
-            from .constant_values import constant_number
-
-            value = constant_number(self, self.ctx.ast, node)
-            if value is not None and 1 <= value < (1 << 31) and value == int(value):
-                return str(int(value))
         return resolved
 
     def _ta_ctor_arg_at_line(self, node) -> str | None:
-        """The constructor value of a TA argument ``node`` that reads a written
-        top-level declaration with a cached final value, at the call's line.
+        """What the constructor argument ``node`` of a TA call is at the line
+        that reads it, if it is made of a name that the script writes again.
 
-        A line that runs after every write sees the final value, which the
-        constructor and its reset already take: None. So does a read that
-        cannot be placed. A line that runs before a write returns the literal
-        the declaration holds there on every path and every bar, or ``""``
-        when that value is not known there: the call then reads it at its
-        line, since the final value is not the value at that line. A read in
-        a callable's body is placed at the callable's calls
-        (``_ta_ctor_arg_at_calls``).
+        None: every write runs before, so the final value holds, which the
+        constructor and its reset take anyhow. For a name alone the literal
+        that it holds at that line on every path and every bar, if there is
+        one. Else ``""``: the final value is not the value at that line, and
+        the call reads the argument itself (``_ta_read_by_the_call``).
         """
-        if not isinstance(node, Identifier):
+        if node is None:
             return None
         # The chart member of a call inside a request has the same read,
         # even when a later bar-dependent store prevents a final-value fold.
         if id(node) in self._requested_ctor_reads:
             return self._requested_ctor_reads[id(node)]
-        binding = self.ctx.identifier_decl_bindings.get(id(node))
-        if (binding not in getattr(self, "_writes_by_decl", ())
-                or node.name not in self._derived_input_expr
-                or not self._ta_identifier_reads_top_level(node)):
-            return None
-        placed = self._writes_around(node, binding)
+        for read, binding, _ in self._ta_written_reads(node):
+            value = self._ta_name_at_line(read, binding)
+            if read is node:
+                return value
+            if value is not None:
+                return ""
+        return None
+
+    def _ta_name_at_line(self, read, binding) -> str | None:
+        """``_ta_ctor_arg_at_line`` of one written top-level name."""
+        if (read.name not in self._derived_input_expr
+                and not self._ta_value_is_fixed(self._final_values.get(binding))):
+            # No final value sizes anything. Where each value that the name
+            # can get is fixed, it still holds one value at that line.
+            return "" if self._ta_value_is_fixed(read, every_value=True) else None
+        placed = self._writes_around(read, binding)
         if placed is None:
             # A read in a callable's body runs at the callable's calls.
-            return self._ta_ctor_arg_at_calls(node, binding)
+            return self._ta_ctor_arg_at_calls(read, binding)
         if not placed[2]:
             return None
-        return self._ta_ctor_literal(placed, self._known_vars.get(node.name))
+        return self._ta_ctor_literal(placed, self._known_vars.get(read.name))
 
     def _ta_ctor_literal(self, placed, final) -> str:
         """A literal shared by chart and requested constructors, or an unknown read."""
@@ -7046,11 +7079,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         return ""
 
     def _ta_ctor_arg_at_calls(self, node, binding) -> str | None:
-        """``_ta_ctor_arg_at_line`` of ``node`` read in a callable's body,
-        which runs where the callable is called: None (the final value the
-        constructor takes) when every call is a top-level line after every
-        write of ``binding``, else ``""``, so the call reads the declaration
-        when it runs. A read that cannot be placed for another reason: None."""
+        """``_ta_name_at_line`` of ``node`` read in a callable's body, which
+        runs where the callable is called: None (the final value the
+        constructor takes) when each top-level call that leads to it runs
+        after every write of ``binding``, else ``""``, so the call reads the
+        declaration when it runs. A read that cannot be placed for another
+        reason: None."""
         enclosing = self._enclosing_statement(node)
         if (not isinstance(enclosing, (FuncDef, MethodDef))
                 or self._written_declaration(binding) is None):
@@ -7064,16 +7098,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         if not writes or any(write is None or write[0].loc is None for write in writes):
             cache[key] = None
             return None
-        last = max((write[0].loc.line, write[0].loc.col) for write in writes)
-
-        def after_every_write(call) -> bool:
-            outer = self._enclosing_statement(call)
-            return (outer is not None and not isinstance(outer, (FuncDef, MethodDef))
-                    and (call.loc.line, call.loc.col) > last)
-
-        calls = (self._callable_calls().get(id(enclosing.body), ())
-                 if enclosing.body is not None else ())
-        cache[key] = None if calls and all(after_every_write(call) for call in calls) else ""
+        lines = list(self._security_ta_ctor_placements(node, binding, None))
+        cache[key] = (None if lines and all(placed is not None and not placed[2]
+                                            for placed in lines) else "")
         return cache[key]
 
     def _callable_calls(self) -> dict:
@@ -7102,22 +7129,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self.__dict__["_callable_calls_cache"] = cached
         return cached
 
-    def _ta_value_read_at_call(self, node) -> str | None:
-        """The C++ of the argument ``node`` read where its call runs, or None
-        when the name resolves to no storage. The renderer returns C++ or
-        raises: ``CompileError`` from ``_unknown_variable_error`` is that
-        refusal, and a missing lowering (``CodegenInvariantError``) is not
-        caught here."""
-        try:
-            return f"({self._visit_expr(node)})"
-        except CompileError:
-            return None
-
     @staticmethod
     def _ta_ctor_arg_is_bool(site: TACallSite, position: int) -> bool:
         """Whether a TA shim constructor slot is a Pine simple bool."""
         return (
-            (site.class_name == "_PFALMA" and position == 3)
+            (site.class_name == "ta::ALMA" and position == 3)
             or (site.class_name in ("_PFKC", "_PFKCW") and position == 2)
             or (site.class_name == "ta::TR" and position == 0)
             or (site.class_name in ("ta::StdDev", "ta::Variance") and position == 1)
@@ -7310,12 +7326,14 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 if self._is_table_call(node):
                     return self._is_void_table_call(node) and not self._visual_effect_args(node)
                 root = node.callee.object
-                while isinstance(root, MemberAccess):
+                # A list of drawings is an array, no member of a namespace.
+                while isinstance(root, MemberAccess) and drawing_all_kind(root) is None:
                     root = root.object
                 return ValueBindings.namespace_name(root) in SKIP_NAMESPACES
             # strategy.risk.* — handled in _visit_stmt, not skipped
         if isinstance(node, MemberAccess):
-            if ValueBindings.namespace_name(node.object) in SKIP_NAMESPACES:
+            if (ValueBindings.namespace_name(node.object) in SKIP_NAMESPACES
+                    and drawing_all_kind(node) is None):
                 return True
             # strategy.risk member access — not skipped (handled in _visit_stmt)
         if isinstance(node, Identifier) and ValueBindings.namespace_name(node) in SKIP_NAMESPACES:
@@ -7346,7 +7364,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
     # Pine ``timeframe.<member>`` -> C++ runtime expression. Mirrors the
     # mapping in ``visit_expr._visit_member_access`` so a stable timeframe
     # fragment embedded in a TA ctor reset renders to the same C++ the
-    # expression visitor would emit for a direct ``timeframe.*`` read.
+    # expression visitor would emit for a direct ``timeframe.*`` read. The two
+    # periods still get their text from ``_numbered_period_cpp``.
     _TIMEFRAME_MEMBER_CPP: dict[str, str] = {
         "period": "script_tf_",
         "main_period": "main_period()",
@@ -7608,7 +7627,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # ``ismonthly``.
         def _tf_rep(p: re.Match) -> str:
             mem = p.group(1)
-            return self._TIMEFRAME_MEMBER_CPP.get(mem, p.group(0))
+            cpp = self._TIMEFRAME_MEMBER_CPP.get(mem, p.group(0))
+            return self._numbered_period_cpp(cpp) if mem in ("period", "main_period") else cpp
         # ``timeframe.in_seconds()`` is a function-form member in Pine (the
         # only one in the table); its C++ form ``tf_to_seconds(script_tf_)``
         # is already a complete call, so consume the Pine ``()`` to avoid a
@@ -7716,7 +7736,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
     def _ta_run_ctor_args(self, site: TACallSite) -> tuple[list[str], bool]:
         """The constructor arguments a chart TA site runs with, and whether any
         is a runtime expression: an input- or timeframe-backed argument as its
-        override-aware runtime read, a compile-time one as its value, any other
+        override-aware runtime read, one the run's set-up has worked out as
+        the member that keeps it, a compile-time one as its value, any other
         as the placeholder ``1`` (the constructor guard refuses those first).
         The ``_ta_initialized_`` reset and ``precalculate()`` both build the
         site from these, so a precalculated series is sized like the live
@@ -7724,9 +7745,13 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         input's default (or ``1``) under every override."""
         args: list[str] = []
         any_runtime = False
-        nodes = list(getattr(site, "ctor_nodes", None) or ())
-        nodes += [None] * (len(site.ctor_args) - len(nodes))
+        nodes = self._ta_handed_ctor_args(site)
+        set_up = self._ta_set_up_args(site)
         for arg_pos, a in enumerate(site.ctor_args):
+            if arg_pos in set_up:
+                args.append(set_up[arg_pos][0])
+                any_runtime = True
+                continue
             param = self._ta_ctor_param(site, arg_pos)
             pine_type = param.pine_type if param is not None else PineType.INT
             # The value a written declaration holds at the call's line, not
@@ -7739,7 +7764,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 rendered = rt
                 any_runtime = True
             else:
-                resolved = self._resolve_ta_ctor_arg(a, nodes[arg_pos])
+                resolved = self._resolve_ta_ctor_arg(a)
                 rendered = resolved if self._is_compile_time_value(resolved) else "1"
             if self._ta_ctor_arg_is_bool(site, arg_pos):
                 rendered = self._ta_ctor_bool_cpp(rendered)
@@ -7771,22 +7796,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     f"{site.member_name} = {self._ta_member_cpp_type(site)}({', '.join(runtime_args)});"
                 )
 
-        # Security-context TA copies. Normally these share the ctor args of
-        # their main-context site, but a request.security nested in a helper
-        # called at several sites is cloned per call site (distinct sec_id +
-        # callsite_idx) while the shared TA site's ``ctor_args`` were resolved
-        # ONCE (against the first call site). Every clone would then size its
-        # indicator from call site 0's argument (e.g. four EMAs all pinned to
-        # crossFastLen instead of the per-site fast/slow lengths). Resolve each
-        # sec's ctor args against ITS call site by reusing the per-call-site
-        # function-clone TA remap (identity for cs0 / non-clones, so all other
-        # output stays byte-identical).
-        sec_call_by_id = {it["sec_id"]: it for it in self._security_calls}
-        ta_site_by_member = {s.member_name: s for s in self.ctx.ta_call_sites}
+        # Each specialized request has its own TA sites. Use the same
+        # arguments here as in the constructor.
         for info in self._security_eval_info:
-            sec_item = sec_call_by_id.get(info["sec_id"])
-            sec_containing = (sec_item or {}).get("containing_func") or ""
-            sec_cs_idx = (sec_item or {}).get("callsite_idx")
             for idx, variants in (info.get("ta_variants") or {}).items():
                 site = self.ctx.ta_call_sites[idx]
                 if (
@@ -7794,16 +7806,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     and site.node is not security_source_node
                 ):
                     continue
-                ctor_site = site
-                if sec_containing and sec_cs_idx is not None:
-                    remap = self._func_cs_ta_remap.get((sec_containing, sec_cs_idx))
-                    if remap:
-                        cloned_name = remap.get(site.member_name)
-                        if cloned_name and cloned_name != site.member_name:
-                            cand = ta_site_by_member.get(cloned_name)
-                            if cand is not None:
-                                ctor_site = cand
-                if not ctor_site.ctor_args:
+                if not site.ctor_args:
                     continue
                 for variant in variants:
                     if self._ta_security_plan(
@@ -7814,7 +7817,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                         info["sec_id"],
                         site,
                         variant.get("binding_stack", ()),
-                        fallback_args=ctor_site.ctor_args,
                     )
                     runtime_args = []
                     any_runtime = False
@@ -7832,8 +7834,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                             and stable_variant_arg
                             and not self._is_compile_time_value(resolved)
                         ):
-                            # This is trusted C++ from _build_security_expr and
-                            # its fully helper-bound AST passed _expr_is_stable.
+                            # This is trusted C++ from _build_security_expr: its
+                            # fully helper-bound AST passed _expr_is_stable, or
+                            # is fixed (_security_fixed_ctor_nodes).
                             rt = a
                         if (
                             rt is None

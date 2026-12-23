@@ -11,6 +11,7 @@ from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
 from pineforge_codegen import signatures as sigs
 from pineforge_codegen.support_checker import SUPPORTED_TA, TA_PROPERTY_VARIABLES
+from pineforge_codegen.symbols import PineType
 
 
 OFFICIAL_TA_FUNCTIONS = {
@@ -31,7 +32,7 @@ OFFICIAL_TA_VARIABLES = {
 
 
 TA_SMOKE_CASES = {
-    "alma": ("x = ta.alma(close, 5, 0.85, 6.0)", "ta::ALMA"),
+    "alma": ("x = ta.alma(close, 5, 0.85, 6.0)", "pineforge::source::PineFixedAlma"),
     "atr": ("x = ta.atr(14)", "pineforge::source::PineFixedAtr"),
     "barssince": ("x = ta.barssince(close > open)", "ta::BarsSince"),
     "bb": ("[m, u, l] = ta.bb(close, 5, 2.0)", "ta::BB"),
@@ -56,7 +57,7 @@ TA_SMOKE_CASES = {
     "hma": ("x = ta.hma(close, 5)", "pineforge::source::PineFixedHma"),
     "kc": ("[m, u, l] = ta.kc(close, 5, 1.5)", "pineforge::source::PineKc"),
     "kcw": ("x = ta.kcw(close, 5, 1.5)", "pineforge::source::PineKcw"),
-    "linreg": ("x = ta.linreg(close, 5, 0)", "ta::Linreg"),
+    "linreg": ("x = ta.linreg(close, 5, 0)", "pineforge::source::PineFixedLinreg"),
     "lowest": ("x = ta.lowest(low, 3)", "pineforge::source::PineFixedLowest "),
     "lowestbars": (
         "x = ta.lowestbars(low, 3)", "pineforge::source::PineFixedLowestBars",
@@ -70,20 +71,22 @@ TA_SMOKE_CASES = {
     "mom": ("x = ta.mom(close, 1)", "pineforge::source::PineMom"),
     "percentile_linear_interpolation": (
         "x = ta.percentile_linear_interpolation(close, 5, 50)",
-        "ta::PercentileLinearInterpolation",
+        "pineforge::source::PineFixedPercentileLinear",
     ),
     "percentile_nearest_rank": (
         "x = ta.percentile_nearest_rank(close, 5, 50)",
-        "ta::PercentileNearestRank",
+        "pineforge::source::PineFixedPercentileNearest",
     ),
-    "percentrank": ("x = ta.percentrank(close, 5)", "ta::PercentRank"),
+    "percentrank": (
+        "x = ta.percentrank(close, 5)", "pineforge::source::PineFixedPercentrank",
+    ),
     "pivot_point_levels": (
         'levels = ta.pivot_point_levels("Traditional", true)',
-        "ta::pivot_point_levels",
+        "ta::PivotPointLevels",
     ),
     "pivothigh": ("x = ta.pivothigh(2, 2)", "ta::PivotHigh"),
     "pivotlow": ("x = ta.pivotlow(2, 2)", "ta::PivotLow"),
-    "range": ("x = ta.range(close, 5)", "ta::Range"),
+    "range": ("x = ta.range(close, 5)", "pineforge::source::PineFixedRange"),
     "rci": ("x = ta.rci(close, 5)", "pineforge::source::PineRci"),
     "rising": ("x = ta.rising(close, 3)", "ta::Rising"),
     "rma": ("x = ta.rma(close, 5)", "pineforge::source::PineFixedRma"),
@@ -91,8 +94,10 @@ TA_SMOKE_CASES = {
     "rsi": ("x = ta.rsi(close, 14)", "pineforge::source::PineFixedRsi"),
     "sar": ("x = ta.sar(0.02, 0.02, 0.2)", "pineforge::source::PineSar"),
     "sma": ("x = ta.sma(close, 5)", "pineforge::source::PineFixedSma"),
-    "stdev": ("x = ta.stdev(close, 5)", "ta::StdDev"),
-    "stoch": ("x = ta.stoch(close, high, low, 14)", "ta::Stoch"),
+    "stdev": ("x = ta.stdev(close, 5)", "pineforge::source::PineFixedStdev"),
+    "stoch": (
+        "x = ta.stoch(close, high, low, 14)", "pineforge::source::PineFixedStoch",
+    ),
     "supertrend": (
         "[s, d] = ta.supertrend(3.0, 10)",
         "pineforge::source::PineFixedSupertrend",
@@ -101,11 +106,11 @@ TA_SMOKE_CASES = {
     "tr": ("x = ta.tr(true)", "ta::TR"),
     "tsi": ("x = ta.tsi(close, 13, 25)", "pineforge::source::PineTsi"),
     "valuewhen": ("x = ta.valuewhen(close > open, close, 0)", "ta::ValueWhen"),
-    "variance": ("x = ta.variance(close, 5)", "ta::Variance"),
+    "variance": ("x = ta.variance(close, 5)", "pineforge::source::PineFixedVariance"),
     "vwap": ("x = ta.vwap(close)", "ta::VWAP"),
     "vwma": ("x = ta.vwma(close, 5)", "pineforge::source::PineFixedVwma"),
     "wma": ("x = ta.wma(close, 5)", "ta::WMA"),
-    "wpr": ("x = ta.wpr(14)", "ta::WPR"),
+    "wpr": ("x = ta.wpr(14)", "pineforge::source::PineFixedWpr"),
 }
 
 
@@ -122,9 +127,9 @@ def test_property_variables_match_official_non_function_surface():
     assert TA_PROPERTY_VARIABLES == OFFICIAL_TA_VARIABLES
     for name in OFFICIAL_TA_VARIABLES:
         assert f"ta.{name}" in sigs.BUILTIN_VARIABLES
-        assert sigs.is_intrinsic_variable("ta", name)
+        assert sigs.get_variable_type("ta", name) != PineType.UNKNOWN
         assert name not in sigs.TA_FUNCTIONS
-    assert sigs.is_intrinsic_variable("ta", "tr")
+    assert sigs.get_variable_type("ta", "tr") != PineType.UNKNOWN
 
 
 @pytest.mark.parametrize("name", sorted(OFFICIAL_TA_FUNCTIONS))

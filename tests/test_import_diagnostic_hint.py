@@ -105,8 +105,8 @@ def test_tradingview_import_names_the_library_and_the_prefix_to_remove(
         ),
         (
             "import someone/Logger/1 as log",
-            'log.info("x")\n',
-            # Existing refusal text preserves a non-no-op built-in alias.
+            'log.print("x")\n',
+            # Existing refusal text preserves a built-in alias; only the library has log.print.
             "Import is not supported: 'someone/Logger/1 as log'",
         ),
         (

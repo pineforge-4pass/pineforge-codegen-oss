@@ -2,17 +2,16 @@
 
 TradingView compiles a length the script computes on each bar for the window
 functions of ``CASES`` (and for the stdev multiplier of ``ta.vwap``'s bands).
-On the chart such a call is lowered to the function's engine class
+Such a call is lowered to the function's engine class
 ``pineforge::source::Series*`` (``_TA_SERIES_LENGTH_CLASSES`` in
-``pineforge_codegen/codegen/ta.py``). Every call passes what the fixed-length
-class's ``compute`` takes, then the fixed class's other constructor arguments
-the script spells, then the per-call value last. The classes are declared in
-three engine headers, each included only by a script that uses one of its
-classes and followed by the guard of that class's feature macro. A constant
-or input length keeps its fixed-length class and constructor. A call written
-inside a loop keeps its refusal: it would call one object once on every pass
-of every bar (``LOOP_REFUSED``). So does a call written in a function that a
-loop reaches through the script's calls (``REACHED_FROM_A_LOOP``).
+``pineforge_codegen/codegen/ta.py``) wherever it stands: on the chart, in a
+function that receives the length, in a request.security and in a loop. Every
+call passes what the fixed-length class's ``compute`` takes, then the fixed
+class's other constructor arguments the script spells, then the per-call
+value last. Most of the classes are declared in three engine headers of their
+own, each included only by a script that uses one of its classes; the others
+stand in the header of the lowering itself. A constant or input length keeps
+its fixed-length class and constructor.
 
 TradingView refuses a per-bar value for the length of ta.ema, ta.rma, ta.rsi,
 ta.atr, ta.hma, ta.tsi, ta.macd, ta.dmi, ta.kc, ta.kcw and ta.rci, for
@@ -24,9 +23,14 @@ The value test runs the script natively on the eighteen invented bars of
 value is compared with the same function's constant-length call of that bar's
 length, which the same script computes on the same bars with the fixed-length
 class, and, where the window formula is elementary, with a recomputation
-written here from the bars. Neither is a value recorded on TradingView: what
-TradingView computes after a length changes is recorded for none of these
-functions.
+written here from the bars. That each bar answers with its own length, over
+the bars of the context the call stands in, is recorded on TradingView in a
+request for ta.sma, ta.wma, ta.stdev and ta.mom, in a function that receives
+the length for ta.wma and ta.linreg, and with the length in a ``var`` for
+ta.wma and ta.variance. The other functions are held to the same rule. So is
+a loop, with one more rule, recorded for lengths that stay the same: an
+indicator takes one sample for each bar, the last call's, and a few count
+every call.
 """
 
 from __future__ import annotations
@@ -37,7 +41,8 @@ import re
 import pytest
 
 from pineforge_codegen import transpile
-from pineforge_codegen.errors import CompileError
+from pineforge_codegen.codegen.helpers import checked_int_length
+from pineforge_codegen.errors import CompileError, Phase
 from tests import _series_sma_oracle as oracle
 from tests._compile import compile_cpp, run_emitted_tu
 
@@ -47,7 +52,6 @@ LENGTH = "n = bar_index % 3 + 2\n"
 LENGTHS = (2, 3, 4)
 ENGINE = "pineforge::source::Series"
 LENGTH_HEADER = "#include <pineforge/source/pine_ta_length.hpp>\n"
-PLAIN_CODE = "PF-E5009"
 
 CLOSES = oracle.CLOSES
 OPENS = oracle.OPENS
@@ -57,12 +61,21 @@ HIGHS = tuple(max(o, c) for o, c in zip(OPENS, CLOSES))
 LOWS = tuple(min(o, c) for o, c in zip(OPENS, CLOSES))
 
 # For each function: the engine class after "Series"; the engine header that
-# declares it (``pine_ta_series_<this>.hpp``); how many arguments the class's
-# compute() takes for the call, the per-call value included (ta.vwap's
-# omitted-anchor form spells its symbol clock through one macro, which the
-# count takes as written); and the statements that leave the call's value in
-# ``{out}`` when its per-call argument is ``{n}``.
+# declares it (``pine_ta_series_<this>.hpp``, None for ``LENGTH_HEADER``); how
+# many arguments the class's compute() takes for the call, the per-call value
+# included (ta.vwap's omitted-anchor form spells its symbol clock through one
+# macro, which the count takes as written); and the statements that leave the
+# call's value in ``{out}`` when its per-call argument is ``{n}``.
 CASES = {
+    "highest": ("Highest", None, 2, "float {out} = ta.highest(close, {n})\n"),
+    "lowest": ("Lowest", None, 2, "float {out} = ta.lowest({n})\n"),
+    "highestbars": (
+        "HighestBars", None, 2, "float {out} = ta.highestbars(close, {n})\n"),
+    "lowestbars": (
+        "LowestBars", None, 2, "float {out} = ta.lowestbars(close, {n})\n"),
+    "percentile_nearest_rank": (
+        "PercentileNearest", None, 3,
+        "float {out} = ta.percentile_nearest_rank(close, {n}, 50)\n"),
     "wma": ("Wma", "ma", 2, "float {out} = ta.wma(close, {n})\n"),
     "vwma": ("Vwma", "ma", 3, "float {out} = ta.vwma(close, {n})\n"),
     "alma": ("Alma", "ma", 4, "float {out} = ta.alma(close, {n}, 0.85, 6)\n"),
@@ -103,6 +116,7 @@ CASES = {
     "cci": ("Cci", "osc", 2, "float {out} = ta.cci(close, {n})\n"),
     "mfi": ("Mfi", "osc", 3, "float {out} = ta.mfi(close, {n})\n"),
     "mom": ("Mom", "osc", 2, "float {out} = ta.mom(close, {n})\n"),
+    "change": ("Change", "osc", 2, "float {out} = ta.change(close, {n})\n"),
     "roc": ("Roc", "osc", 2, "float {out} = ta.roc(close, {n})\n"),
     "cmo": ("Cmo", "osc", 2, "float {out} = ta.cmo(close, {n})\n"),
     "wpr": ("Wpr", "osc", 4, "float {out} = ta.wpr({n})\n"),
@@ -116,6 +130,8 @@ CASES = {
 # The arguments a call spells from the bar itself, by position: the engine
 # class takes them where the fixed-length class's compute() does.
 BAR_ARGUMENTS = {
+    # The form without a source reads the bar's low.
+    "lowest": {0: "current_bar_.low"},
     "vwma": {1: "current_bar_.volume"},
     "mfi": {1: "current_bar_.volume"},
     "wpr": {0: "current_bar_.close", 1: "current_bar_.high", 2: "current_bar_.low"},
@@ -144,12 +160,31 @@ def _series_source(case: str) -> str:
     return HEADER + LENGTH + _statements(case, "out", "n") + "plot(out)\n"
 
 
+def _indented(statements: str) -> str:
+    return "".join(f"    {line}\n" for line in statements.splitlines())
+
+
+# The names that hold the call's value in the other places it can stand in: a
+# function that receives the length (``handed``, and ``steady`` beside it,
+# which gets 4 on every bar), a loop over the three lengths that adds its
+# passes up (``total``), and that function in a request of the chart's own
+# timeframe, whose bars are the chart's (``asked``).
+PLACES = ("handed", "steady", "total", "asked")
+
+
 def _value_source(case: str) -> str:
-    """The per-bar call as ``out`` and, beside it, the same call with each
-    constant length as ``r2``, ``r3`` and ``r4``."""
+    """The per-bar call as ``out``, beside it the same call with each constant
+    length as ``r2``, ``r3`` and ``r4``, then the call in its ``PLACES``."""
     return (
         HEADER + LENGTH + _statements(case, "out", "n")
         + "".join(_statements(case, f"r{length}", str(length)) for length in LENGTHS)
+        + "place(int k) =>\n" + _indented(_statements(case, "v", "k") + "v")
+        + "float handed = place(n)\n"
+        + "float steady = place(4)\n"
+        + "float total = 0.0\n"
+        + "for i = 2 to 4\n"
+        + _indented(_statements(case, "each", "i") + "total += each")
+        + 'float asked = request.security(syminfo.tickerid, "1", place(n))\n'
     )
 
 
@@ -186,33 +221,33 @@ def test_a_per_bar_length_is_lowered_to_the_functions_series_class(case: str) ->
 
     [member] = _members(cpp, ENGINE + suffix)
     arguments = _call_arguments(cpp, member, "compute")
-    # The engine class's compute() for this call, the per-call value last.
+    # The engine class's compute() for this call, the per-call value last. The
+    # fixed-length class of ta.change takes its length on each call too, as a
+    # whole number, and so does the class for one that changes: a number that
+    # no whole number can hold is handed over as a missing one.
     assert len(arguments) == arity, arguments
-    assert re.fullmatch(
-        r"pineforge::source::ta_number\(n(\[0\])?\)", arguments[-1]), arguments
+    written = (checked_int_length if case == "change"
+               else "pineforge::source::ta_number({})".format)
+    assert arguments[-1] in (written("n"), written("n[0]")), arguments
     for position, expected in BAR_ARGUMENTS.get(case, {}).items():
         assert arguments[position] == expected, arguments
     # recompute() is called with the same arguments.
     assert _call_arguments(cpp, member, "recompute") == arguments
 
-    # The header of the lowering itself, then the class's own header with the
-    # guard of the class's feature macro right behind it.
-    include = f"#include <pineforge/source/pine_ta_series_{header}.hpp>\n"
-    macro = "PINEFORGE_HAS_PINE_SERIES_" + suffix.upper()
-    assert cpp.count(LENGTH_HEADER) == 1 and cpp.count(include) == 1
-    assert cpp.index(LENGTH_HEADER) < cpp.index(include)
-    after = cpp[cpp.index(include) + len(include):].split("#include", 1)[0]
-    assert after.startswith(f'#ifndef {macro}\n#error "'), after
-    assert after.endswith(f'({macro})"\n#endif\n'), after
-    # The script names no other series header.
-    assert cpp.count("#include <pineforge/source/pine_ta_series_") == 1
+    # The header of the lowering itself, then the class's own header, if it has
+    # one. The script names no other series header.
+    assert cpp.count(LENGTH_HEADER) == 1
+    before, after = cpp.split(LENGTH_HEADER)
+    assert "pine_ta_series_" not in before
+    assert re.findall(r"#include <pineforge/source/pine_ta_series_(\w+)\.hpp>\n", after) == (
+        [] if header is None else [header])
     compile_cpp(cpp, label=f"series_length_{case}")
 
 
-def test_one_guard_per_class_follows_each_header_once() -> None:
+def test_each_header_is_included_once() -> None:
     # Two classes of one header and one of another: each header is included
-    # once, followed by the guards of the classes the script uses, in the
-    # order of the generator's table whatever order the script calls them in.
+    # once, in the order of the generator's table whatever order the script
+    # calls them in.
     cpp = transpile(
         HEADER + LENGTH
         + "float a = ta.cog(close, n)\n"
@@ -226,11 +261,6 @@ def test_one_guard_per_class_follows_each_header_once() -> None:
     assert cpp.count(ma) == 1 and cpp.count(osc) == 1
     assert "pine_ta_series_stats" not in cpp
     assert cpp.index(LENGTH_HEADER) < cpp.index(ma) < cpp.index(osc)
-    assert re.findall(r"^#ifndef (PINEFORGE_HAS_PINE_SERIES_\w+)$", cpp, re.M) == [
-        "PINEFORGE_HAS_PINE_SERIES_WMA",
-        "PINEFORGE_HAS_PINE_SERIES_MOM",
-        "PINEFORGE_HAS_PINE_SERIES_COG",
-    ]
     assert len(_members(cpp, ENGINE + "Wma")) == 2
     compile_cpp(cpp, label="series_length_three_classes")
 
@@ -247,7 +277,6 @@ def test_a_constant_or_input_length_names_no_series_header(
     cpp = transpile(HEADER + statement + "plot(out)\n")
     assert _members(cpp, fixed)
     assert "pine_ta_series_" not in cpp
-    assert "PINEFORGE_HAS_PINE_SERIES_" not in cpp
     assert ENGINE not in cpp
 
 
@@ -320,6 +349,11 @@ def _direct_wpr(bar: int, length: int):
     return 100 * (CLOSES[bar] - max(highs)) / (max(highs) - min(lows))
 
 
+def _direct_lowest(bar: int, length: int):
+    lows = _window(LOWS, bar, length)
+    return None if lows is None else min(lows)
+
+
 def _direct_cci(bar: int, length: int):
     window = _window(CLOSES, bar, length)
     if window is None:
@@ -353,12 +387,22 @@ def _against_bar_back(function):
 # ``(bar, length)`` gives the value, or None where the window is incomplete
 # (such a bar is left to the constant-length comparison).
 DIRECT = {
+    "highest": _over_window(max),
+    "lowest": _direct_lowest,
+    # How many bars back the extreme stands, below zero. No two closes of a
+    # window are equal.
+    "highestbars": _over_window(lambda window: -window[::-1].index(max(window))),
+    "lowestbars": _over_window(lambda window: -window[::-1].index(min(window))),
+    # Counted from the lowest value, the one in place length / 2, rounded up.
+    "percentile_nearest_rank": _over_window(
+        lambda window: sorted(window)[math.ceil(len(window) / 2) - 1]),
     "sum": _over_window(sum),
     "range": _over_window(lambda window: max(window) - min(window)),
     "stdev": _over_window(lambda window: math.sqrt(_population_variance(window))),
     "variance": _over_window(_population_variance),
     "dev": _over_window(_mean_deviation),
     "mom": _against_bar_back(lambda now, then: now - then),
+    "change": _against_bar_back(lambda now, then: now - then),
     "roc": _against_bar_back(lambda now, then: 100 * (now - then) / then),
     "wma": _direct_wma,
     "linreg": _direct_linreg,
@@ -374,9 +418,31 @@ def _close_to(value: float, expected: float) -> bool:
     return abs(value - expected) <= 1e-9 * max(1.0, abs(expected))
 
 
+# What the loop of ``_value_source`` adds up on a bar for the functions that
+# count every call, also the second and the third on one bar. All three passes
+# give the bar's close. ta.rising and ta.falling count the changes in a row:
+# the later passes change nothing, which sets the count back to 0, so no pass
+# reaches its length. ta.percentile_linear_interpolation reads the values of
+# the last 2, 3 and 4 calls halfway up: the pass of the bar before and this
+# one, then twice the bar's close. ta.percentile_nearest_rank takes the lower
+# of the first two, then the second lowest, which is the bar's close too. The
+# first call of all has one value for the two it asks for. Every other function
+# keeps one sample for the bar, so each pass answers what the call with its
+# constant length answers. Both rules are recorded on TradingView for lengths
+# that stay the same; the sums below follow from them.
+COUNTS_EVERY_CALL = {
+    "rising": lambda bar: 0.0,
+    "falling": lambda bar: 0.0,
+    "percentile_linear_interpolation": lambda bar: (
+        (CLOSES[bar - 1] + CLOSES[bar]) / 2 + 2 * CLOSES[bar] if bar else math.nan),
+    "percentile_nearest_rank": lambda bar: (
+        min(CLOSES[bar - 1], CLOSES[bar]) + 2 * CLOSES[bar] if bar else math.nan),
+}
+
+
 @pytest.mark.parametrize("case", list(CASES))
 def test_a_per_bar_length_answers_each_bars_own_window(case: str) -> None:
-    members = ("out",) + tuple(f"r{length}" for length in LENGTHS)
+    members = ("out",) + tuple(f"r{length}" for length in LENGTHS) + PLACES
     # On a generator without the lowering this transpile is refused (PF-E5009).
     cpp = transpile(_value_source(case))
     rows = oracle.per_bar_rows(
@@ -402,184 +468,165 @@ def test_a_per_bar_length_answers_each_bars_own_window(case: str) -> None:
             recomputed += 1
             assert _close_to(value, direct), (
                 f"{what}: {value!r}; the recomputation from the bars gives {direct!r}")
+        held = dict(zip(members, row))
+        wanted = {
+            "handed": constant,
+            "asked": constant,
+            "steady": held["r4"],
+            "total": (COUNTS_EVERY_CALL[case](bar) if case in COUNTS_EVERY_CALL
+                      else held["r2"] + held["r3"] + held["r4"]),
+        }
+        for place in PLACES:
+            found, expected = held[place], wanted[place]
+            assert (math.isnan(found) if math.isnan(expected)
+                    else _close_to(found, expected)), (
+                f"{what}, {place}: {found!r}; {expected!r} is expected")
     # Neither comparison may pass on warm-up bars alone.
     assert compared >= 9, f"{case}: NOT COMPARED, only {compared} bars hold a value"
     if case in DIRECT:
         assert recomputed >= 9, f"{case}: NOT COMPARED, only {recomputed} bars recomputed"
 
 
-def _refusal(source: str):
+# The functions of ``CASES``, and two whose class has its tests elsewhere.
+STEADY_CASES = {case: row[3] for case, row in CASES.items()} | {
+    "sma": "float {out} = ta.sma(close, {n})\n",
+    "percentile_nearest_rank":
+        "float {out} = ta.percentile_nearest_rank(close, {n}, 50)\n",
+}
+
+
+def test_a_steady_length_answers_like_the_written_one_on_skipped_bars() -> None:
+    # ``k`` is 3 on every bar, but it reads the bar, so its calls have the
+    # class for a length that changes. Bars 1, 4, 7 and so on skip the calls.
+    # The rule is in docs/reference/support-contracts.md: "A length that never
+    # changes answers the fixed-length call's values", and a window takes "one
+    # value for each bar that reaches it".
+    names = [f"{kind}_{case}" for case in STEADY_CASES for kind in ("steady", "written")]
+    block = "".join(
+        statement.replace("{out}", f"{kind}_{case}_now").replace("{n}", argument)
+        + f"{kind}_{case} := {kind}_{case}_now\n"
+        for case, statement in STEADY_CASES.items()
+        for kind, argument in (("steady", "k"), ("written", "3")))
+    cpp = transpile(
+        HEADER + "k = bar_index < 0 ? 2 : 3\n"
+        + "".join(f"float {name} = na\n" for name in names)
+        + "if bar_index % 3 != 1\n" + _indented(block))
+    series_types = {ENGINE + row[0] for row in CASES.values()} | {
+        "_PFSeriesSma", ENGINE + "PercentileNearestRank"}
+    assert sum(len(_members(cpp, name)) for name in series_types) == len(STEADY_CASES)
+    rows = oracle.per_bar_rows(
+        run_emitted_tu(cpp, oracle.per_bar_driver(names), opt="-O0",
+                       label="steady_lengths_on_skipped_bars"),
+        len(names))
+    differing = {}
+    for index, case in enumerate(STEADY_CASES):
+        steady, written = (oracle.column(rows, 2 * index + side) for side in (0, 1))
+        # Twelve bars reach the calls. Half of them have to hold a value, or
+        # the comparison would pass on na alone.
+        assert sum(not math.isnan(value) for value in written) >= 6, case
+        if not all(math.isnan(a) and math.isnan(b) or _close_to(a, b)
+                   for a, b in zip(steady, written)):
+            differing[case] = steady, written
+    assert differing == {}
+
+
+def test_a_flag_that_changes_by_bar_is_each_bars_own() -> None:
+    # TradingView takes a series for the ``biased`` of ta.stdev and
+    # ta.variance. The squared distances of three closes from their mean add
+    # up to a sum that is divided by 3 on the bars 0, 2, 4, ... and by 2 on
+    # the others: 10 12 11 gives 2 / 3 on bar 2, 12 11 15 gives 26 / 3 / 2 on
+    # bar 3.
+    source = (
+        HEADER
+        + "whole = bar_index % 2 == 0\n"
+        + "float spread = ta.variance(close, 3, whole)\n"
+        + "float width = ta.stdev(close, 3, whole)\n"
+        + "plot(spread + width)\n"
+    )
+    rows = oracle.per_bar_rows(
+        run_emitted_tu(transpile(source), oracle.per_bar_driver(("spread", "width")),
+                       opt="-O0", label="series_biased_flag"),
+        2)
+    for bar, (spread, width) in enumerate(rows):
+        window = _window(CLOSES, bar, 3)
+        if window is None:
+            assert math.isnan(spread) and math.isnan(width), bar
+            continue
+        expected = _population_variance(window) * 3 / (3 if bar % 2 == 0 else 2)
+        assert _close_to(spread, expected) and _close_to(width, math.sqrt(expected)), bar
+
+
+def _refusal(source: str, function: str, parameter: str):
+    """TradingView expects a simple value here (CE10123)."""
     with pytest.raises(CompileError) as caught:
         transpile(source)
-    assert len(caught.value.diagnostics) == 1
-    return caught.value.diagnostics[0]
+    diagnostic, = caught.value.diagnostics
+    assert diagnostic.code == "PF-E2080"
+    assert diagnostic.phase is Phase.ANALYZER
+    assert diagnostic.hint is None
+    assert diagnostic.message == (
+        f"Cannot call '{function}' with a series argument for simple parameter '{parameter}'.")
+    return diagnostic
 
 
 # TradingView refuses a per-bar value for each of these arguments.
 TRADINGVIEW_REFUSED = {
-    "ema": ("float out = ta.ema(close, n)\n", "ta::EMA"),
-    "rma": ("float out = ta.rma(close, n)\n", "ta::RMA"),
-    "rsi": ("float out = ta.rsi(close, n)\n", "ta::RSI"),
-    "atr": ("float out = ta.atr(n)\n", "ta::ATR"),
-    "hma": ("float out = ta.hma(close, n)\n", "ta::HMA"),
-    "tsi": ("float out = ta.tsi(close, n, 25)\n", "ta::TSI"),
-    "macd": ("[out, signal, hist] = ta.macd(close, n, 26, 9)\n", "ta::MACD"),
-    "dmi": ("[plus, minus, out] = ta.dmi(n, 14)\n", "ta::DMI"),
-    "kc": ("[out, upper, lower] = ta.kc(close, n, 1.5)\n", "_PFKC"),
-    "kcw": ("float out = ta.kcw(close, n, 1.5)\n", "_PFKCW"),
-    "rci": ("float out = ta.rci(close, n)\n", "ta::RCI"),
-    "supertrend": ("[out, direction] = ta.supertrend(3.0, n)\n", "ta::Supertrend"),
-    "bb_mult": ("[out, upper, lower] = ta.bb(close, 5, n)\n", "ta::BB"),
-    "bb_length_and_mult": ("[out, upper, lower] = ta.bb(close, n, n)\n", "ta::BB"),
+    "ema": ("float out = ta.ema(close, n)\n", "length"),
+    "rma": ("float out = ta.rma(close, n)\n", "length"),
+    "rsi": ("float out = ta.rsi(close, n)\n", "length"),
+    "atr": ("float out = ta.atr(n)\n", "length"),
+    "hma": ("float out = ta.hma(close, n)\n", "length"),
+    "tsi": ("float out = ta.tsi(close, n, 25)\n", "short_length"),
+    "macd": ("[out, signal, hist] = ta.macd(close, n, 26, 9)\n", "fastlen"),
+    "dmi": ("[plus, minus, out] = ta.dmi(n, 14)\n", "diLength"),
+    "kc": ("[out, upper, lower] = ta.kc(close, n, 1.5)\n", "length"),
+    "kcw": ("float out = ta.kcw(close, n, 1.5)\n", "length"),
+    "rci": ("float out = ta.rci(close, n)\n", "length"),
+    "supertrend": ("[out, direction] = ta.supertrend(3.0, n)\n", "atrPeriod"),
+    "bb_mult": ("[out, upper, lower] = ta.bb(close, 5, n)\n", "mult"),
+    "bb_length_and_mult": ("[out, upper, lower] = ta.bb(close, n, n)\n", "mult"),
+    # The length beside it may change: the refusal names the multiplier.
+    "bb_mult_beside_length": (
+        "[out, upper, lower] = ta.bb(close, bar_index % 5 + 2, n)\n", "mult"),
 }
 
 
 @pytest.mark.parametrize("case", list(TRADINGVIEW_REFUSED))
 def test_a_per_bar_value_tradingview_refuses_stays_refused(case: str) -> None:
-    statement, class_name = TRADINGVIEW_REFUSED[case]
-    diagnostic = _refusal(HEADER + LENGTH + statement + "plot(out)\n")
-    assert diagnostic.code == PLAIN_CODE
-    assert diagnostic.message.startswith(
-        f"Unsupported TA constructor length 'n' for {class_name}: ")
-    assert ENGINE not in diagnostic.message
+    statement, parameter = TRADINGVIEW_REFUSED[case]
+    function = statement.split(" = ")[1].partition("(")[0]
+    diagnostic = _refusal(HEADER + LENGTH + statement + "plot(out)\n", function, parameter)
+    assert diagnostic.location.col == statement.rindex("n") + 1
 
 
-# A per-bar length of a function with a series class, where the lowering does
-# not take it: a request.security copy or a length the callable receives
-# from its call site.
-STILL_REFUSED = {
-    "requested": (
-        LENGTH
-        + 'float out = request.security(syminfo.tickerid, "60", ta.wma(close, n))\n'),
-    "forwarded": (
-        LENGTH
-        + "weighted(int len) => ta.wma(close, len)\n"
-        + "float out = weighted(n)\n"),
-}
-
-
-@pytest.mark.parametrize("case", list(STILL_REFUSED))
-def test_a_per_bar_length_outside_the_lowering_stays_refused(case: str) -> None:
-    with pytest.raises(CompileError) as caught:
-        transpile(HEADER + STILL_REFUSED[case] + "plot(out)\n")
-    assert caught.value.diagnostics
-    for diagnostic in caught.value.diagnostics:
-        # Each refusal names the fixed-length class it cannot size.
-        assert "ta::WMA" in diagnostic.message, diagnostic.message
-        assert ENGINE not in diagnostic.message
-
-
-# A call written inside a loop runs once on every pass, so the three passes
-# of ``for i = 2 to 4`` call one object three times on a bar, with the lengths
-# 2, 3 and 4. An engine series class records one sample on every call: its
-# window then counts calls, not bars, and holds the bar's close once for each
-# pass. With the closes 10, 12, 11, 15 of tests/_series_sma_oracle.py, the
-# loop over ta.wma would total 34.8 on bar 1 and 42.6 on bar 3, where
-# ta.wma(close, 2) + ta.wma(close, 3) + ta.wma(close, 4) is na on bar 1 (the
-# length 3 has two bars) and 41/3 + 79/6 + 12.7 on bar 3. No value of
-# TradingView is recorded for such a call of these functions, so it keeps the
-# refusal it had before the series classes were lowered. One function of each
-# engine header first, with the whole diagnostic; then every row of ``CASES``.
-LOOP = "for i = 2 to 4\n"
-LOOP_REFUSED = {
-    "wma": ("ta.wma(close, i)", "ta::WMA"),
-    "stdev": ("ta.stdev(close, i)", "ta::StdDev"),
-    "cci": ("ta.cci(close, i)", "ta::CCI"),
-}
-
-
-@pytest.mark.parametrize("case", list(LOOP_REFUSED))
-def test_a_loop_counter_length_keeps_its_refusal(case: str) -> None:
-    call, class_name = LOOP_REFUSED[case]
+def test_a_call_in_a_function_a_loop_reaches_takes_one_sample_for_the_bar() -> None:
+    # ``f`` holds the call and reads the script's length ``n``. A loop runs it
+    # three times on a bar, itself or through ``g``. Each pass gives the bar's
+    # close, so the bar's constant-length call comes together three times.
+    # Counting the passes as bars would answer on bar 1 already, from 10, 10,
+    # 12 on its first pass, where ta.wma(close, 3) has two bars and is na.
     source = (
-        HEADER
-        + "float total = 0.0\n"
-        + LOOP
-        + f"    total += {call}\n"
-        + "plot(total)\n"
-    )
-    # On a generator that lowers the call this transpile succeeds.
-    diagnostic = _refusal(source)
-    assert diagnostic.code == PLAIN_CODE
-    assert diagnostic.message.startswith(
-        f"Unsupported TA constructor length 'i' for {class_name}: ")
-    assert ENGINE not in diagnostic.message
-    # The header takes two lines, ``total`` and the loop one each.
-    assert diagnostic.location.line == 5
-
-
-@pytest.mark.parametrize("case", list(CASES))
-def test_a_call_inside_a_loop_is_not_lowered_to_a_series_class(case: str) -> None:
-    # The statements of the case in the loop body, their per-call argument
-    # the loop counter, and the value each pass leaves added up.
-    body = "".join(
-        "    " + line + "\n"
-        for line in _statements(case, "out", "i").splitlines()
-    )
-    source = (
-        HEADER
-        + "float total = 0.0\n"
-        + LOOP
-        + body
-        + "    total += out\n"
-        + "plot(total)\n"
-    )
-    # On a generator that lowers the call this transpile succeeds. The one
-    # diagnostic is the refusal of the length, located at the call it
-    # refuses: the first line of the loop body, line 5 (the header takes two
-    # lines, ``total`` and the loop one each).
-    diagnostic = _refusal(source)
-    assert diagnostic.code == PLAIN_CODE
-    assert diagnostic.location.line == 5
-    assert ENGINE not in diagnostic.message
-
-
-# A call written in a function runs whenever the function does. ``f`` holds
-# the ta.wma call and reads the script's per-bar length ``n``; the loop calls
-# it on each of its three passes, itself or through ``g``. One object would
-# then be called three times on a bar, as for a call written in the loop, so
-# the call keeps the same refusal, at the ta.wma call. What decides is that a
-# loop statement reaches the call through the script's calls: the same
-# function called only outside the loop is lowered, in a script with a loop.
-FUNCTION = "f() => ta.wma(close, n)\n"
-REACHED_FROM_A_LOOP = {
-    "called_in_the_loop": ("", "f()"),
-    "through_another_function": ("g() => f()\n", "g()"),
-}
-
-
-@pytest.mark.parametrize("case", list(REACHED_FROM_A_LOOP))
-def test_a_call_in_a_function_reached_from_a_loop_keeps_its_refusal(case: str) -> None:
-    wrapper, call = REACHED_FROM_A_LOOP[case]
-    source = (
-        HEADER + LENGTH + FUNCTION + wrapper
-        + "float total = 0.0\n"
+        HEADER + LENGTH
+        + "".join(_statements("wma", f"r{length}", str(length)) for length in LENGTHS)
+        + "f() => ta.wma(close, n)\n"
+        + "g() => f()\n"
+        + "float direct = 0.0\n"
+        + "float nested = 0.0\n"
         + "for k = 1 to 3\n"
-        + f"    total += {call}\n"
-        + "plot(total)\n"
+        + "    direct += f()\n"
+        + "    nested += g()\n"
     )
-    # On a generator that lowers the call this transpile succeeds.
-    diagnostic = _refusal(source)
-    assert diagnostic.code == PLAIN_CODE
-    assert diagnostic.message.startswith(
-        "Unsupported TA constructor length 'n' for ta::WMA: ")
-    assert ENGINE not in diagnostic.message
-    # The header takes two lines and ``n`` one: the ta.wma call, the body of
-    # ``f``, is on line 4.
-    assert diagnostic.location.line == 4
-
-
-def test_a_function_called_only_outside_a_loop_is_still_lowered() -> None:
-    source = (
-        HEADER + LENGTH + FUNCTION
-        + "float out = f()\n"
-        + "float total = 0.0\n"
-        + "for k = 1 to 3\n"
-        + "    total += close\n"
-        + "plot(out + total)\n"
-    )
-    cpp = transpile(source)
-    assert len(_members(cpp, ENGINE + "Wma")) == 1
+    members = ("r2", "r3", "r4", "direct", "nested")
+    # A loop that reaches the call used to refuse its length.
+    rows = oracle.per_bar_rows(
+        run_emitted_tu(transpile(source), oracle.per_bar_driver(members),
+                       opt="-O0", label="series_length_reached_from_a_loop"),
+        len(members))
+    for bar, row in enumerate(rows):
+        expected = 3 * row[bar % 3]
+        for name, found in zip(members[3:], row[3:]):
+            assert (math.isnan(found) if math.isnan(expected)
+                    else _close_to(found, expected)), (bar, name, found, expected)
 
 
 def test_a_per_bar_linreg_offset_is_refused() -> None:
@@ -591,10 +638,7 @@ def test_a_per_bar_linreg_offset_is_refused() -> None:
         + "float out = ta.linreg(close, 5, k)\n"
         + "plot(out)\n"
     )
-    diagnostic = _refusal(source)
-    assert diagnostic.code == PLAIN_CODE
-    assert diagnostic.message.startswith(
-        "Unsupported TA constructor length 'k' for ta::Linreg: ")
+    diagnostic = _refusal(source, "ta.linreg", "offset")
     assert diagnostic.location.line == 4
 
 
@@ -607,28 +651,19 @@ def test_a_per_bar_linreg_offset_is_refused_beside_a_per_bar_length() -> None:
         + "float out = ta.linreg(close, n, k)\n"
         + "plot(out)\n"
     )
-    diagnostic = _refusal(source)
-    assert diagnostic.code == PLAIN_CODE
-    assert diagnostic.message.startswith(
-        "Unsupported TA constructor length 'k' for ta::Linreg: ")
+    diagnostic = _refusal(source, "ta.linreg", "offset")
     assert diagnostic.location.line == 5
 
 
 def test_a_per_bar_linreg_offset_is_refused_in_a_request_security_expression() -> None:
-    # The call written as the request's own expression: its copy is planned
-    # from the call, and the plan asks the offset before anything else. A
-    # call reached through a helper that only the request evaluates is not
-    # covered by this row.
+    # TradingView also requires a simple offset in the requested expression.
     source = (
         HEADER
         + 'float out = request.security(syminfo.tickerid, "60", '
         + "ta.linreg(close, 5, bar_index % 3))\n"
         + "plot(out)\n"
     )
-    diagnostic = _refusal(source)
-    assert diagnostic.code == PLAIN_CODE
-    assert diagnostic.message.startswith("Unsupported TA constructor length '")
-    assert " for ta::Linreg: " in diagnostic.message
+    diagnostic = _refusal(source, "ta.linreg", "offset")
     assert diagnostic.location.line == 3
 
 
@@ -636,5 +671,5 @@ def test_a_per_bar_linreg_offset_is_refused_in_a_request_security_expression() -
 def test_a_simple_linreg_offset_keeps_its_fixed_class(offset: str) -> None:
     source = HEADER + f"float out = ta.linreg(close, 5, {offset})\nplot(out)\n"
     cpp = transpile(source)
-    assert _members(cpp, "ta::Linreg")
+    assert _members(cpp, "pineforge::source::PineFixedLinreg")
     assert not _members(cpp, ENGINE + "Linreg")

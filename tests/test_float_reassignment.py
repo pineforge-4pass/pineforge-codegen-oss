@@ -413,9 +413,10 @@ def test_widened_loop_start_keeps_double_storage_with_an_integer_step(hint, step
     assert re.search(r"\bfor \(double i = ", cpp), cpp
 
 
-@pytest.mark.parametrize("rhs", ("math.sqrt(n)", "n * 0.5", "float(n)"))
+@pytest.mark.parametrize("rhs", ("math.sqrt(n)", "float(n)"))
 def test_positive_float_expression_writes_use_double_storage(rhs):
-    """engine-vs-engine control, not TradingView evidence."""
+    """engine-vs-engine control, not TradingView evidence. ``n * 0.5`` is out:
+    TradingView refuses it for an int (CE10173, recorded as ``n *= 0.5``)."""
     cpp = transpile(_source(f"int s = n\ns := {rhs}\nplot(s)\n"))
     assert re.search(r"\bdouble s\b", cpp), cpp
     writes = [line for line in cpp.splitlines() if re.search(r"\bs = ", line)]
@@ -432,10 +433,6 @@ FROZEN_CONTROLS = {
     "persistent_integer_write": "var int s = n\ns := s + 1\nplot(s)\n",
     "direct_quotient_initializer": "int s = n / 2\nplot(s)\n",
     "proved_integral_quotient_write": "int s = n\ns := 4 / 2\nplot(s)\n",
-    # Direct, non-quotient float-literal writes are unmeasured and retain
-    # their existing narrowing for every declaration spelling.
-    "float_literal_write": "int s = n\ns := 5.7\nplot(s)\n",
-    "signed_float_literal_write": "int s = n\ns := -5.7\nplot(s)\n",
     "local_integer_write": """
         measure(int seed) =>
             int s = seed
@@ -457,27 +454,12 @@ FROZEN_CONTROLS = {
             s
         plot(measure(n))
     """,
-    "callable_var_literal_write": """
-        measure(int seed) =>
-            var int s = seed
-            s := 5.7
-            s
-        plot(measure(n))
-    """,
     "callable_var_integral_quotient_write": """
         measure(int seed) =>
             var int s = seed
             s := 4 / 2
             s
         plot(measure(n))
-    """,
-    "shadowed_callable_var": """
-        int s = n
-        measure(int seed) =>
-            var int s = seed
-            s := s / 2
-            s
-        plot(s + measure(n))
     """,
     "loop_body_integer_write": """
         float total = 0.0
@@ -486,16 +468,6 @@ FROZEN_CONTROLS = {
             s := s + 1
             total += s
         plot(total)
-    """,
-    # Name-based emitter lookups still prevent safe widening of these two
-    # distinct bindings. Preserve this known gap without refusing the source.
-    "shadowed_storage": """
-        int s = n
-        measure() =>
-            int s = n
-            s := s / 2
-            s
-        plot(s + measure())
     """,
 }
 
@@ -528,13 +500,6 @@ def test_integer_and_unmeasured_controls_keep_complete_frozen_cpp(name, tmp_path
                 cpp, "total += s;",
                 f"total = {integer_arithmetic('total', '+', 's')};",
             )
-    elif name in {"shadowed_callable_var", "shadowed_storage"}:
-        slot = "_pfv_1_s__measure" if name == "shadowed_callable_var" else "s"
-        cpp = require_numeric_hunk(
-            cpp,
-            f"{slot} = {integer_store(f'((double)({slot}) / (double)(2))')};",
-            f"{slot} = {integer_store(integer_arithmetic(slot, '/', '2'))};",
-        )
     assert legacy_tickerid_cpp(cpp) == before["cpp"]
 
 

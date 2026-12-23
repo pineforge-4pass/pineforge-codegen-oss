@@ -8,6 +8,11 @@ Worked example: adding hypothetical `ta.foo(source, length)`.
   ```python
    _ta("foo", _sig([("source", F), ("length", I)]))
   ```
+  The result is a float unless the entry says otherwise: `ret=I`, `B` or `S`
+  names another type, `type_of=("source",)` gives the type of that argument
+  (`result=NUMBER` beside it if it is always a number), and
+  `result=TypeSpec.array(...)` an array. The operators, the loops and the
+  choice between two definitions of a function read it here alone.
 2. **Analyzer dispatch** — `analyzer/tables.py`:
   ```python
    TA_CLASS_MAP["foo"] = "ta::Foo"

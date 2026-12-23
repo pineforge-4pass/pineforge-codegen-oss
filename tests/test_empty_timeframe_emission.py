@@ -13,7 +13,8 @@ from pineforge_codegen.parser import Parser
 def engine_call(function, argument):
     if function == "change":
         return (
-            "tf_change(prev_bar_timestamp_, current_bar_.timestamp, "
+            "tf_change(_pf_period_from(_pf_period_1, current_bar_.timestamp), "
+            "current_bar_.timestamp, "
             + argument + ", syminfo_.timezone, syminfo_.session)"
         )
     return "tf_to_seconds(" + argument + ")"

@@ -34,8 +34,7 @@ What is listed, so that none is dropped silently:
   flagged dead) is listed too, where ``request_discovery`` leaves it out: a
   superset only makes the inventory refuse more;
 * every deferred refusal ``request_discovery.request_sites`` kept (another
-  symbol's request registration cannot key before the first bar), by the
-  timeframe as written;
+  symbol's request that no feed serves), by the timeframe as written;
 * every other reachable ``request.security`` / ``request.security_lower_tf``
   call in the analyzed program that neither of those accounts for, as
   ``unknown`` (a request the pipeline did not classify is incomplete, never
@@ -158,7 +157,9 @@ def _inventory_entries(gen, ctx, sites: list, chart) -> list[FeedEntry]:
         found.append(((line, col, len(found)), entry))
 
     calls = {call.sec_id: call for call in ctx.security_calls}
-    dead = {item["sec_id"] for item in gen._security_calls if item.get("dead")}
+    # A request on both candles is one request site.
+    dead = {item["sec_id"] for item in gen._security_calls
+            if item.get("dead") or item.get("beside_plain")}
     live = [info for info in gen._security_eval_info if info["sec_id"] not in dead]
     deferred = [site for site in sites
                 if (site.annotations or {}).get(LOWERING_ANNOTATION) == _UNPINNED_LOWERING]

@@ -158,6 +158,8 @@ FALLBACKS = [
     HEADER + "var a = array.from(2, 5)\na.push(7)\nf() => a.size()\nr = request.security(syminfo.tickerid, \"60\", f())\n",
     # A computed global preserves that requested dependency transitively.
     HEADER + "var a = array.from(2, 5)\na.push(7)\nx = a.size()\nr = request.security(syminfo.tickerid, \"60\", x)\n",
+    # A request that copies another array repeats the calls that fill it from this one.
+    HEADER + "var a = array.from(2, 5)\na.push(7)\nb = array.new<int>()\nb.push(a.size())\nr = request.security(syminfo.tickerid, \"60\", b.size())\n",
     # Reading alone is not mutation reachability.
     HEADER + "var a = array.from(2, 5)\nr = a.size()\n",
     # An uncalled helper does not make its global mutation reachable.
@@ -1064,23 +1066,25 @@ int main() {
     strategy.snapshot_script_state();
     strategy.step_cs0(2);
     strategy.step_cs1(5);
-    assert((strategy.a == std::vector<int>{3, 6}));
+    assert((strategy.a == std::vector<int64_t>{3, 6}));
     strategy.restore_script_state();
     assert(strategy.a.empty());
     strategy.step_cs1(9);
     strategy.step_cs0(7);
-    assert((strategy.a == std::vector<int>{10, 8}));
+    assert((strategy.a == std::vector<int64_t>{10, 8}));
     strategy.restore_script_state();
     assert(strategy.a.empty());
     strategy.step_cs0(2);
     strategy.commit_script_state();
     strategy.step_cs0(2);
-    assert((strategy.a == std::vector<int>{3, 4}));
+    assert((strategy.a == std::vector<int64_t>{3, 4}));
     strategy.restore_script_state();
-    assert((strategy.a == std::vector<int>{3}));
+    assert((strategy.a == std::vector<int64_t>{3}));
     std::cout << "ok\n";
 }
 '''
+    # The sum value + count may not fit in 32 bits, so the array holds 64. Recorded on
+    # TradingView: a whole number has 64 bits, in an array too.
     # Independent counters first add 1; after commit the first counter adds 2, then rolls back to 1.
     assert run_emitted_tu(cpp, driver, opt="-O2", label="global array callable instances") == "ok\n"
 

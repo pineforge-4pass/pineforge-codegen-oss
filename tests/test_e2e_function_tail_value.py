@@ -151,7 +151,7 @@ def test_a_tuple_reassignment_is_refused_like_tradingview():
 
 # A drawing, UDT or collection handle as a function's (or arm's, or loop's)
 # last value must compile: returned into a double slot, it did not. No call here
-# reads an object or a collection, and a loop, which has no such type, runs as a
+# reads an object or a collection, and a loop that leaves one runs as a
 # statement.
 HANDLE_TAILS = HEAD + """type Obj
     float v = 1.5

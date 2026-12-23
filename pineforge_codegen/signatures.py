@@ -14,7 +14,27 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from .builtin_constants import CONSTANTS
 from .symbols import PineType, TypeSpec
+
+
+# What a result can be beside a type of its own. The collection whose method is
+# called tells the first three.
+ELEMENT = TypeSpec("element")  # One of its elements; of a map, one of its values.
+KEY = TypeSpec("key")          # One of a map's keys.
+SAME = TypeSpec("same")        # The type of the collection itself.
+# A number, an int where all that it is made from are ints.
+NUMBER = TypeSpec.primitive("number")
+# The same to the type check, though it can lie between two whole numbers.
+MEAN = TypeSpec("mean")
+
+
+@dataclass(frozen=True)
+class NumberRange:
+    """The numbers TradingView takes for a parameter, both ends included."""
+    minimum: float
+    maximum: float | None = None
+    code: str | None = None      # the refusal's own code, None = the general one
 
 
 @dataclass
@@ -22,9 +42,14 @@ class Param:
     """One function parameter."""
     name: str
     pine_type: PineType = PineType.FLOAT
-    default: Any = None          # None = required, else default value
-    is_series: bool = True       # series vs simple/const
+    # None = required; NA = may be left out, with no value to stand for it.
+    default: Any = None
+    # How fixed TradingView wants the value: const, input, simple or series.
+    # None = not known, so nothing is refused by it.
+    qualifier: str | None = None
     type_spec: TypeSpec | None = None  # nominal identity beyond primitive storage
+    kind_known: bool = False     # TradingView specifies the kind and refuses others
+    number_range: NumberRange | None = None
 
 
 @dataclass
@@ -34,6 +59,21 @@ class FuncSig:
     return_type: PineType = PineType.FLOAT
     returns_tuple: bool = False
     tuple_count: int = 0         # number of tuple elements
+    # The parameters whose own type the result has.
+    type_of: tuple[str, ...] = ()
+    # The result where ``return_type`` tells only what holds it; beside
+    # ``type_of``, what is certain before the types of those arguments are.
+    result: TypeSpec | None = None
+
+    @property
+    def value_type(self) -> TypeSpec | None:
+        """The type of the result, of one item where there are several.
+
+        None where nothing comes out and where the arguments decide it."""
+        if (self.result is not None or self.type_of
+                or self.return_type in (PineType.VOID, PineType.UNKNOWN, PineType.NA)):
+            return self.result
+        return TypeSpec.primitive(self.return_type.value)
 
 
 @dataclass(frozen=True)
@@ -55,6 +95,8 @@ class IntrinsicFunc:
     # Pine variadic callables forbid every keyword. This does not constrain
     # their positional arity to the overload examples recorded below.
     variadic: bool = False
+    # Any number of values may stand behind the declared places.
+    open_ended: bool = False
     keyword_migrations: dict[str, str] = field(default_factory=dict)
 
     @property
@@ -76,17 +118,36 @@ class IntrinsicFunc:
 # Helper constructors
 # ---------------------------------------------------------------------------
 
+# TradingView gives strategy.long and strategy.short their own kind. We store
+# them as bools. The space keeps the name distinct from a script's own enums.
+DIRECTION_KIND = TypeSpec("enum", name="const strategy_direction")
+_OWN_KINDS = {"strategy_direction": DIRECTION_KIND}
+
+
 def _sig(params: list[tuple], ret: PineType = PineType.FLOAT,
-         returns_tuple: bool = False, tuple_count: int = 0) -> FuncSig:
-    """Shorthand to build a FuncSig from tuples of (name, type, default)."""
+         returns_tuple: bool = False, tuple_count: int = 0, *,
+         type_of: tuple[str, ...] = (), result: TypeSpec | None = None) -> FuncSig:
+    """Shorthand to build a FuncSig from tuples of (name, type, default, range).
+
+    A type in TradingView's own words (``"simple int"``) gives the qualifier too, and is checked.
+    """
     plist = []
     for p in params:
         name = p[0]
         ptype = p[1] if len(p) > 1 else PineType.FLOAT
+        qualifier, spec = None, None
+        known = isinstance(ptype, str)
+        if known:
+            qualifier, kind = ptype.split()
+            spec = _OWN_KINDS.get(kind)
+            ptype = PineType.BOOL if spec is not None else PineType(kind)
         default = p[2] if len(p) > 2 else None
-        plist.append(Param(name=name, pine_type=ptype, default=default))
+        plist.append(Param(name=name, pine_type=ptype, default=default, qualifier=qualifier,
+                           type_spec=spec, kind_known=known,
+                           number_range=p[3] if len(p) > 3 else None))
     return FuncSig(params=plist, return_type=ret,
-                   returns_tuple=returns_tuple, tuple_count=tuple_count)
+                   returns_tuple=returns_tuple, tuple_count=tuple_count,
+                   type_of=type_of, result=result)
 
 
 def _func(name: str, *sigs: FuncSig,
@@ -106,13 +167,23 @@ NA = PineType.NA
 VOID = PineType.VOID
 
 
+def _how_fixed(sigs: tuple[FuncSig, ...], simple: tuple[str, ...] = ()) -> None:
+    """Write how fixed TradingView wants a value into the arguments. Those named
+    in ``simple`` hold one value for the whole run, every other one may change
+    from bar to bar."""
+    for signature in sigs:
+        for parameter in signature.params:
+            parameter.qualifier = "simple" if parameter.name in simple else "series"
+
+
 # ============================================================================
 # ta.* functions
 # ============================================================================
 
 TA_FUNCTIONS: dict[str, IntrinsicFunc] = {}
 
-def _ta(short_name: str, *sigs: FuncSig) -> None:
+def _ta(short_name: str, *sigs: FuncSig, simple: tuple[str, ...] = ()) -> None:
+    _how_fixed(sigs, simple)
     TA_FUNCTIONS[short_name] = _func(f"ta.{short_name}", *sigs)
 
 # Parameter names, order and the required/optional split are TradingView's
@@ -123,52 +194,54 @@ def _ta(short_name: str, *sigs: FuncSig) -> None:
 
 # --- Moving Averages ---
 _ta("sma",     _sig([("source", F), ("length", I)]))
-_ta("ema",     _sig([("source", F), ("length", I)]))
-_ta("rma",     _sig([("source", F), ("length", I)]))
+_ta("ema",     _sig([("source", F), ("length", I)]), simple=("length",))
+_ta("rma",     _sig([("source", F), ("length", I)]), simple=("length",))
 _ta("wma",     _sig([("source", F), ("length", I)]))
-_ta("hma",     _sig([("source", F), ("length", I)]))
+_ta("hma",     _sig([("source", F), ("length", I)]), simple=("length",))
 _ta("vwma",    _sig([("source", F), ("length", I)]))
 _ta("alma",    _sig([("series", F), ("length", I), ("offset", F), ("sigma", F),
-                     ("floor", B, False)]))
+                     ("floor", B, False)]), simple=("offset", "sigma", "floor"))
 _ta("swma",    _sig([("source", F)]))
-_ta("linreg",  _sig([("source", F), ("length", I), ("offset", I)]))
+_ta("linreg",  _sig([("source", F), ("length", I), ("offset", I)]), simple=("offset",))
 
 # --- Oscillators ---
-_ta("rsi",     _sig([("source", F), ("length", I)]))
+_ta("rsi",     _sig([("source", F), ("length", I)]), simple=("length",))
 _ta("stoch",   _sig([("source", F), ("high", F), ("low", F), ("length", I)]))
 _ta("cci",     _sig([("source", F), ("length", I)]))
 _ta("mfi",     _sig([("series", F), ("length", I)]))
 _ta("mom",     _sig([("source", F), ("length", I)]))
 _ta("roc",     _sig([("source", F), ("length", I)]))
 _ta("cmo",     _sig([("series", F), ("length", I)]))
-_ta("tsi",     _sig([("source", F), ("short_length", I), ("long_length", I)]))
+_ta("tsi",     _sig([("source", F), ("short_length", I), ("long_length", I)]),
+               simple=("short_length", "long_length"))
 _ta("wpr",     _sig([("length", I)]))
 _ta("cog",     _sig([("source", F), ("length", I)]))
 
 # --- MACD ---
 _ta("macd",    _sig([("source", F), ("fastlen", I), ("slowlen", I), ("siglen", I)],
-                    returns_tuple=True, tuple_count=3))
+                    returns_tuple=True, tuple_count=3), simple=("fastlen", "slowlen", "siglen"))
 
 # --- Bollinger Bands / Keltner ---
 _ta("bb",      _sig([("series", F), ("length", I), ("mult", F)],
-                    returns_tuple=True, tuple_count=3))
+                    returns_tuple=True, tuple_count=3), simple=("mult",))
 _ta("kc",      _sig([("series", F), ("length", I), ("mult", F), ("useTrueRange", B, True)],
-                    returns_tuple=True, tuple_count=3))
-_ta("bbw",     _sig([("series", F), ("length", I), ("mult", F)]))
-_ta("kcw",     _sig([("series", F), ("length", I), ("mult", F), ("useTrueRange", B, True)]))
+                    returns_tuple=True, tuple_count=3), simple=("length", "mult", "useTrueRange"))
+_ta("bbw",     _sig([("series", F), ("length", I), ("mult", F)]), simple=("mult",))
+_ta("kcw",     _sig([("series", F), ("length", I), ("mult", F), ("useTrueRange", B, True)]),
+               simple=("length", "mult", "useTrueRange"))
 
 # --- Volatility & Range ---
-_ta("atr",     _sig([("length", I)]))
-_ta("tr",      _sig([("handle_na", B, False)]))
+_ta("atr",     _sig([("length", I)]), simple=("length",))
+_ta("tr",      _sig([("handle_na", B, False)]), simple=("handle_na",))
 _ta("stdev",   _sig([("source", F), ("length", I), ("biased", B, True)]))
 _ta("variance",_sig([("source", F), ("length", I), ("biased", B, True)]))
 
 # --- Trend ---
 _ta("supertrend", _sig([("factor", F), ("atrPeriod", I)],
-                       returns_tuple=True, tuple_count=2))
+                       returns_tuple=True, tuple_count=2), simple=("atrPeriod",))
 _ta("dmi",     _sig([("diLength", I), ("adxSmoothing", I)],
-                    returns_tuple=True, tuple_count=3))
-_ta("sar",     _sig([("start", F), ("inc", F), ("max", F)]))
+                    returns_tuple=True, tuple_count=3), simple=("diLength", "adxSmoothing"))
+_ta("sar",     _sig([("start", F), ("inc", F), ("max", F)]), simple=("start", "inc", "max"))
 
 # --- Crossover / State ---
 _ta("crossover",  _sig([("source1", F), ("source2", F)], ret=B))
@@ -176,8 +249,8 @@ _ta("crossunder", _sig([("source1", F), ("source2", F)], ret=B))
 _ta("cross",      _sig([("source1", F), ("source2", F)], ret=B))
 _ta("rising",     _sig([("source", F), ("length", I)], ret=B))
 _ta("falling",    _sig([("source", F), ("length", I)], ret=B))
-_ta("change",     _sig([("source", F), ("length", I, 1)]),
-                  _sig([("source", B), ("length", I, 1)], ret=B))
+_ta("change",     _sig([("source", F), ("length", I, 1)], type_of=("source",)),
+                  _sig([("source", B), ("length", I, 1)], ret=B, type_of=("source",)))
 
 # --- Extremes & Lookback ---
 # ta.highest / ta.lowest have TWO overloads:
@@ -197,10 +270,12 @@ _ta("highestbars",
 _ta("lowestbars",
     _sig([("source", F), ("length", I)], ret=I),
     _sig([("length", I)], ret=I))
-_ta("median",      _sig([("source", F), ("length", I)]))
+_ta("median",      _sig([("source", F), ("length", I)], type_of=("source",), result=MEAN))
 _ta("percentrank", _sig([("source", F), ("length", I)]))
-_ta("percentile_nearest_rank",       _sig([("source", F), ("length", I), ("percentage", F)]))
-_ta("percentile_linear_interpolation", _sig([("source", F), ("length", I), ("percentage", F)]))
+_ta("percentile_nearest_rank", _sig([("source", F), ("length", I), ("percentage", F)]),
+    simple=("percentage",))
+_ta("percentile_linear_interpolation", _sig([("source", F), ("length", I), ("percentage", F)]),
+    simple=("percentage",))
 
 # --- Pivots ---
 # ta.pivothigh/pivotlow have TWO overloads:
@@ -227,15 +302,18 @@ _ta("vwap",    _sig([("source", F), ("anchor", B, _VWAP_DAILY_ANCHOR), ("stdev_m
                _sig([("source", F), ("anchor", B, _VWAP_DAILY_ANCHOR)]))
 
 # --- Statistical (additional) ---
-_ta("mode",    _sig([("source", F), ("length", I)]))
-_ta("range",   _sig([("source", F), ("length", I)]))
+_ta("mode",    _sig([("source", F), ("length", I)], type_of=("source",), result=NUMBER))
+_ta("range",   _sig([("source", F), ("length", I)], type_of=("source",), result=NUMBER))
 _ta("dev",     _sig([("source", F), ("length", I)]))
 
 # --- Cumulative & Historical ---
 _ta("cum",        _sig([("source", F)]))
 _ta("barssince",  _sig([("condition", B)], ret=I))
-_ta("valuewhen",  _sig([("condition", B), ("source", F), ("occurrence", I)]),
-                  _sig([("condition", B), ("source", B), ("occurrence", I)], ret=B))
+_ta("valuewhen",  _sig([("condition", B), ("source", F), ("occurrence", I)],
+                       type_of=("source",)),
+                  _sig([("condition", B), ("source", B), ("occurrence", I)], ret=B,
+                       type_of=("source",)),
+                  simple=("occurrence",))
 _ta("correlation", _sig([("source1", F), ("source2", F), ("length", I)]))
 
 # --- Chart all-time extremes (single series) ---
@@ -243,11 +321,12 @@ _ta("max",        _sig([("source", F)]))
 _ta("min",        _sig([("source", F)]))
 
 # --- Rank Correlation Index ---
-_ta("rci",        _sig([("source", F), ("length", I)]))
+_ta("rci",        _sig([("source", F), ("length", I)]), simple=("length",))
 
 # --- Pivot levels ---
 _ta("pivot_point_levels",
-    _sig([("type", S), ("anchor", B), ("developing", B, False)]))
+    _sig([("type", S), ("anchor", B), ("developing", B, False)],
+         result=TypeSpec.array(TypeSpec.primitive("float"))))
 
 
 # ============================================================================
@@ -259,13 +338,15 @@ MATH_FUNCTIONS: dict[str, IntrinsicFunc] = {}
 def _math(short_name: str, *sigs: FuncSig,
           keyword_names_verified: bool = False,
           variadic: bool = False) -> None:
+    _how_fixed(sigs)
     MATH_FUNCTIONS[short_name] = _func(
         f"math.{short_name}", *sigs, keyword_names_verified=keyword_names_verified,
         variadic=variadic,
     )
 
 # Arithmetic
-_math("abs",    _sig([("number", F)]), keyword_names_verified=True)
+_math("abs",    _sig([("number", F)], type_of=("number",), result=NUMBER),
+      keyword_names_verified=True)
 _math("ceil",   _sig([("number", F)], ret=I), keyword_names_verified=True)
 _math("floor",  _sig([("number", F)], ret=I), keyword_names_verified=True)
 _math("round",
@@ -274,16 +355,11 @@ _math("round",
       keyword_names_verified=True)
 _math("round_to_mintick", _sig([("number", F)]), keyword_names_verified=True)
 _math("sign",   _sig([("number", F)], ret=F), keyword_names_verified=True)
-_math("max",
-      _sig([("x", F), ("y", F)]),                          # 2-arg
-      _sig([("x", F), ("y", F), ("z", F)]),                # 3-arg
-      _sig([("x", F), ("y", F), ("z", F), ("w", F)]),      # 4-arg
-      variadic=True)
-_math("min",
-      _sig([("x", F), ("y", F)]),
-      _sig([("x", F), ("y", F), ("z", F)]),
-      _sig([("x", F), ("y", F), ("z", F), ("w", F)]),
-      variadic=True)
+# Of a variadic function every argument counts for the type, however many.
+for _name in ("max", "min"):
+    _math(_name, *(_sig([(_place, F) for _place in _places], type_of=_places, result=NUMBER)
+                   for _places in (("x", "y"), ("x", "y", "z"), ("x", "y", "z", "w"))),
+          variadic=True)
 _math("avg",
       _sig([("x", F), ("y", F)]),
       _sig([("x", F), ("y", F), ("z", F)]),
@@ -297,7 +373,7 @@ _math("sqrt",   _sig([("number", F)]), keyword_names_verified=True)
 _math("exp",    _sig([("number", F)]), keyword_names_verified=True)
 _math("log",    _sig([("number", F)]), keyword_names_verified=True)
 _math("log10",  _sig([("number", F)]), keyword_names_verified=True)
-_math("random", _sig([("min", F, 0.0), ("max", F, 1.0), ("seed", I, None)]),
+_math("random", _sig([("min", F, 0.0), ("max", F, 1.0), ("seed", I, NA)]),
       keyword_names_verified=True)
 
 # Trigonometry
@@ -307,7 +383,6 @@ _math("tan",    _sig([("angle", F)]), keyword_names_verified=True)
 _math("asin",   _sig([("angle", F)]), keyword_names_verified=True)
 _math("acos",   _sig([("angle", F)]), keyword_names_verified=True)
 _math("atan",   _sig([("angle", F)]), keyword_names_verified=True)
-_math("atan2",  _sig([("y", F), ("x", F)]))
 _math("todegrees", _sig([("radians", F)]), keyword_names_verified=True)
 _math("toradians", _sig([("degrees", F)]), keyword_names_verified=True)
 
@@ -316,17 +391,34 @@ _math("toradians", _sig([("degrees", F)]), keyword_names_verified=True)
 # strategy.* functions
 # ============================================================================
 
-# The declaration's ordered parameters, shared by binding and metadata.
-STRATEGY_PARAMETERS = (
-    "title", "shorttitle", "overlay", "format", "precision", "scale", "pyramiding",
-    "calc_on_order_fills", "calc_on_every_tick", "max_bars_back",
-    "backtest_fill_limits_assumption", "default_qty_type", "default_qty_value",
-    "initial_capital", "currency", "slippage", "commission_type", "commission_value",
-    "process_orders_on_close", "close_entries_rule", "margin_long", "margin_short",
-    "explicit_plot_zorder", "max_lines_count", "max_labels_count", "max_boxes_count",
-    "calc_bars_count", "risk_free_rate", "use_bar_magnifier", "fill_orders_on_standard_ohlc",
-    "max_polylines_count", "dynamic_requests", "behind_chart", "calc_on_every_history_tick",
-)
+_NOT_NEGATIVE = NumberRange(0)
+_PERCENT = NumberRange(0, 100)
+_TO_A_MILLION = NumberRange(0, 1_000_000)
+
+# The declaration's parameters in TradingView's order, shared by binding,
+# the checks of its settings and metadata.
+STRATEGY_DECLARATION = _func("strategy", _sig([
+    ("title", S), ("shorttitle", S, NA), ("overlay", B, NA), ("format", S, NA),
+    ("precision", I, NA), ("scale", PineType.UNKNOWN, NA),
+    ("pyramiding", I, NA, _TO_A_MILLION),
+    ("calc_on_order_fills", B, NA), ("calc_on_every_tick", B, NA),
+    ("max_bars_back", I, NA),
+    ("backtest_fill_limits_assumption", I, NA, _TO_A_MILLION),
+    ("default_qty_type", S, NA), ("default_qty_value", F, NA, _NOT_NEGATIVE),
+    ("initial_capital", F, NA, _NOT_NEGATIVE), ("currency", S, NA),
+    ("slippage", I, NA, NumberRange(0, 1_000_000, "PF-E5103")),
+    ("commission_type", S, NA), ("commission_value", F, NA, _NOT_NEGATIVE),
+    ("process_orders_on_close", B, NA), ("close_entries_rule", S, NA),
+    ("margin_long", F, NA, NumberRange(0, code="PF-E5104")),
+    ("margin_short", F, NA, NumberRange(0, code="PF-E5104")),
+    ("explicit_plot_zorder", B, NA), ("max_lines_count", I, NA),
+    ("max_labels_count", I, NA), ("max_boxes_count", I, NA),
+    ("calc_bars_count", I, NA), ("risk_free_rate", F, NA),
+    ("use_bar_magnifier", B, NA), ("fill_orders_on_standard_ohlc", B, NA),
+    ("max_polylines_count", I, NA), ("dynamic_requests", B, NA),
+    ("behind_chart", B, NA), ("calc_on_every_history_tick", B, NA),
+], ret=VOID), keyword_names_verified=True)
+STRATEGY_PARAMETERS = tuple(STRATEGY_DECLARATION.param_names)
 
 STRATEGY_FUNCTIONS: dict[str, IntrinsicFunc] = {}
 
@@ -341,64 +433,81 @@ def _order(short_name: str, signature: FuncSig) -> None:
     )
 
 # Order calls validate names against their own signature before lowering.
-# Keep this separate from arity: None also marks optional order parameters.
 _order("entry", _sig([
-    ("id", S), ("direction", B), ("qty", F, None),
-    ("limit", F, None), ("stop", F, None),
-    ("oca_name", S, None), ("oca_type", I, None),
-    ("comment", S, None), ("alert_message", S, None),
-    ("disable_alert", B, None), ("qty_type", I, None),
+    ("id", "series string"), ("direction", "series strategy_direction"),
+    ("qty", "series float", NA, NumberRange(0, code="PF-E2098")),
+    ("limit", "series float", NA), ("stop", "series float", NA),
+    ("oca_name", "series string", NA), ("oca_type", "input string", NA),
+    ("comment", "series string", NA), ("alert_message", "series string", NA),
+    ("disable_alert", "series bool", NA),
 ], ret=VOID))
 
 _order("order", _sig([
-    ("id", S), ("direction", B), ("qty", F, None),
-    ("limit", F, None), ("stop", F, None),
-    ("oca_name", S, None), ("oca_type", I, None),
-    ("comment", S, None), ("alert_message", S, None),
-    ("disable_alert", B, None), ("qty_type", I, None),
+    ("id", "series string"), ("direction", "series strategy_direction"),
+    ("qty", "series float", NA, _NOT_NEGATIVE),
+    ("limit", "series float", NA), ("stop", "series float", NA),
+    ("oca_name", "series string", NA), ("oca_type", "input string", NA),
+    ("comment", "series string", NA), ("alert_message", "series string", NA),
+    ("disable_alert", "series bool", NA),
 ], ret=VOID))
 
-# The support checker and analyzer count only these arguments as exit levels.
+# Only these arguments are exit levels.
 STRATEGY_EXIT_FIXED_PARAMS = frozenset({"profit", "loss", "limit", "stop"})
 STRATEGY_EXIT_TRAILING_PARAMS = frozenset({"trail_price", "trail_points", "trail_offset"})
 # In the order in which the engine's exit call takes them.
 STRATEGY_EXIT_ALERT_TEXTS = ("alert_message", "alert_profit", "alert_loss", "alert_trailing")
 
+# TradingView takes a negative qty here and drops its sign.
 _order("exit", _sig([
-    ("id", S), ("from_entry", S, ""),
-    ("qty", F, None), ("qty_percent", F, None),
-    ("profit", F, None), ("limit", F, None),
-    ("loss", F, None), ("stop", F, None),
-    ("trail_price", F, None), ("trail_points", F, None),
-    ("trail_offset", F, None),
-    ("oca_name", S, None),
-    ("comment", S, None), ("comment_profit", S, None),
-    ("comment_loss", S, None), ("comment_trailing", S, None),
-    ("alert_message", S, None),
-    ("alert_profit", S, None), ("alert_loss", S, None), ("alert_trailing", S, None),
-    ("disable_alert", B, None),
+    ("id", "series string"), ("from_entry", "series string", ""),
+    ("qty", "series float", NA), ("qty_percent", "series float", NA, _PERCENT),
+    ("profit", "series float", NA), ("limit", "series float", NA),
+    ("loss", "series float", NA), ("stop", "series float", NA),
+    ("trail_price", "series float", NA), ("trail_points", "series float", NA),
+    ("trail_offset", "series float", NA),
+    ("oca_name", "series string", NA),
+    ("comment", "series string", NA), ("comment_profit", "series string", NA),
+    ("comment_loss", "series string", NA), ("comment_trailing", "series string", NA),
+    ("alert_message", "series string", NA),
+    ("alert_profit", "series string", NA), ("alert_loss", "series string", NA),
+    ("alert_trailing", "series string", NA), ("disable_alert", "series bool", NA),
 ], ret=VOID))
 
 _order("close", _sig([
-    ("id", S), ("comment", S, None),
-    ("qty", F, None), ("qty_percent", F, None),
-    ("alert_message", S, None), ("immediately", B, False),
-    ("disable_alert", B, None),
+    ("id", "series string"), ("comment", "series string", NA),
+    ("qty", "series float", NA, _NOT_NEGATIVE), ("qty_percent", "series float", NA, _PERCENT),
+    ("alert_message", "series string", NA), ("immediately", "series bool", False),
+    ("disable_alert", "series bool", NA),
 ], ret=VOID))
 
 _order("close_all", _sig([
-    ("comment", S, None), ("alert_message", S, None),
-    ("immediately", B, False), ("disable_alert", B, None),
+    ("comment", "series string", NA), ("alert_message", "series string", NA),
+    ("immediately", "series bool", False), ("disable_alert", "series bool", NA),
 ], ret=VOID))
 
-_order("cancel", _sig([("id", S)], ret=VOID))
+_order("cancel", _sig([("id", "series string")], ret=VOID))
 _order("cancel_all", _sig([], ret=VOID))
 
 ARRAY_NEW_PARAMETERS = ("size", "initial_value")
 
-_strat("convert_to_account", _sig([("value", F)], ret=F))
-_strat("convert_to_symbol", _sig([("value", F)], ret=F))
-_strat("default_entry_qty", _sig([("fill_price", F)], ret=F))
+_strat("convert_to_account", _sig([("value", "series float")], ret=F))
+_strat("convert_to_symbol", _sig([("value", "series float")], ret=F))
+_strat("default_entry_qty", _sig([("fill_price", "series float")], ret=F))
+
+# The risk rules, called through a three-part name (strategy.risk.max_drawdown).
+_RISK_ALERT = ("alert_message", "simple string", NA)
+STRATEGY_RISK_FUNCTIONS: dict[str, IntrinsicFunc] = {
+    name: _func(f"strategy.risk.{name}", _sig(params, ret=VOID))
+    for name, params in {
+        "allow_entry_in": [("value", "simple string")],
+        "max_cons_loss_days": [("count", "simple int"), _RISK_ALERT],
+        "max_drawdown": [("value", "simple float"), ("type", "simple string"), _RISK_ALERT],
+        "max_intraday_filled_orders": [("count", "simple int"), _RISK_ALERT],
+        "max_intraday_loss": [("value", "simple float"), ("type", "simple string"), _RISK_ALERT],
+        "max_position_size": [
+            ("contracts", "simple float", None, NumberRange(0, code="PF-E2099"))],
+    }.items()
+}
 
 # strategy.closedtrades / strategy.opentrades accessor surfaces are NOT
 # symmetric in Pine v6. opentrades has no exit_* fields (a trade has not
@@ -436,7 +545,8 @@ def trade_accessor_type(member: str) -> PineType:
 # it is bound to its position like the positional spelling.
 TRADE_ACCESSOR_FUNCTIONS: dict[str, IntrinsicFunc] = {
     f"strategy.{side}.{method}": _func(
-        f"strategy.{side}.{method}", _sig([("trade_num", I)], ret=trade_accessor_type(method)),
+        f"strategy.{side}.{method}",
+        _sig([("trade_num", "series int")], ret=trade_accessor_type(method)),
         keyword_names_verified=True,
     )
     for side, methods in (("closedtrades", CLOSED_TRADE_ACCESSOR_METHODS),
@@ -461,8 +571,9 @@ _str("tostring",
      _sig([("value", F)], ret=S),
      _sig([("value", F), ("format", S)], ret=S))
 _str("tonumber",    _sig([("string", S)], ret=F))
-_str("format",      _sig([("formatString", S)], ret=S))  # variadic
-_str("format_time", _sig([("time", I), ("format", S), ("timezone", S, "")], ret=S),
+_str("format",      _sig([("formatString", S)], ret=S))
+STR_FUNCTIONS["format"].open_ended = True  # the values that its text shows
+_str("format_time", _sig([("time", I), ("format", S, NA), ("timezone", S, "")], ret=S),
      keyword_names_verified=True)
 _str("length",      _sig([("string", S)], ret=I))
 _str("contains",    _sig([("source", S), ("str", S)], ret=B))
@@ -479,7 +590,8 @@ _str("upper",       _sig([("source", S)], ret=S))
 _str("trim",        _sig([("source", S)], ret=S))
 _str("repeat",      _sig([("source", S), ("repeat", I), ("separator", S, "")], ret=S))
 _str("match",       _sig([("source", S), ("regex", S)], ret=S))
-_str("split",       _sig([("string", S), ("separator", S)], ret=S))  # returns array<string>
+_str("split",       _sig([("string", S), ("separator", S)], ret=S,
+                         result=TypeSpec.array(TypeSpec.primitive("string"))))
 
 
 # ============================================================================
@@ -491,16 +603,16 @@ MAP_FUNCTIONS: dict[str, IntrinsicFunc] = {}
 def _map(short_name: str, *sigs: FuncSig) -> None:
     MAP_FUNCTIONS[short_name] = _func(f"map.{short_name}", *sigs)
 
-_map("new",      _sig([], ret=F))
-_map("put",      _sig([("id", F), ("key", S), ("value", F)], ret=F))
-_map("get",      _sig([("id", F), ("key", S)], ret=F))
-_map("remove",   _sig([("id", F), ("key", S)], ret=F))
+_map("new",      _sig([], ret=F, result=TypeSpec("map")))  # Of the written types.
+_map("put",      _sig([("id", F), ("key", S), ("value", F)], ret=F, result=ELEMENT))
+_map("get",      _sig([("id", F), ("key", S)], ret=F, result=ELEMENT))
+_map("remove",   _sig([("id", F), ("key", S)], ret=F, result=ELEMENT))
 _map("contains", _sig([("id", F), ("key", S)], ret=B))
 _map("size",     _sig([("id", F)], ret=I))
 _map("clear",    _sig([("id", F)], ret=VOID))
-_map("keys",     _sig([("id", F)], ret=F))     # returns array
-_map("values",   _sig([("id", F)], ret=F))     # returns array
-_map("copy",     _sig([("id", F)], ret=F))
+_map("keys",     _sig([("id", F)], ret=F, result=TypeSpec.array(KEY)))
+_map("values",   _sig([("id", F)], ret=F, result=TypeSpec.array(ELEMENT)))
+_map("copy",     _sig([("id", F)], ret=F, result=SAME))
 _map("put_all",  _sig([("id", F), ("id2", F)], ret=VOID))
 
 
@@ -519,7 +631,7 @@ ARRAY_FUNCTIONS: dict[str, IntrinsicFunc] = {
     "sort_indices": _func("array.sort_indices", FuncSig(params=[
         Param("id", F),
         Param("order", S, "ascending", type_spec=TypeSpec("enum", name="sort_order")),
-    ], return_type=F)),
+    ], return_type=F, result=TypeSpec.array(TypeSpec.primitive("int")))),
 }
 
 # Argument slots after the receiver for the methods with checked keywords.
@@ -550,10 +662,12 @@ ARRAY_OPTIONAL_PARAMS: dict[str, dict[str, int | str | None]] = {
     "max": {"nth": 0},
     "min": {"nth": 0},
     "join": {"separator": ","},
+    # The field to search by, for an array of objects.
+    **dict.fromkeys(("binary_search", "binary_search_leftmost", "binary_search_rightmost"),
+                    {"sort_field": None}),
 }
 
 # Parameter order from the Pine Script v6 Reference Manual's array functions.
-# Keep these apart from return types: only some methods have a result record.
 ARRAY_METHOD_PARAMETERS = {
     **dict.fromkeys(("abs", "avg", "clear", "copy", "median", "mode", "range",
                      "reverse", "size", "standardize", "sum"), ("id",)),
@@ -561,7 +675,7 @@ ARRAY_METHOD_PARAMETERS = {
     **{name: tuple(func.param_names) for name, func in ARRAY_FUNCTIONS.items()},
     **dict.fromkeys(("push", "lastindexof"), ("id", "value")),
     **dict.fromkeys(("binary_search", "binary_search_leftmost", "binary_search_rightmost"),
-                    ("id", "val")),
+                    ("id", "val", "sort_field")),
     **dict.fromkeys(("percentile_linear_interpolation", "percentile_nearest_rank"),
                     ("id", "percentage")),
     **dict.fromkeys(("stdev", "variance"), ("id", "biased")),
@@ -583,13 +697,43 @@ MATRIX_FUNCTIONS["sort"] = _func("matrix.sort", FuncSig(params=[
     Param("order", S, "ascending", type_spec=TypeSpec("enum", name="sort_order")),
 ], return_type=VOID))
 
+# The results of the methods without a record above. ``matrix_overloads`` has
+# those of the arithmetic, which take the second operand to tell.
+_INT, _FLOAT = TypeSpec.primitive("int"), TypeSpec.primitive("float")
+COLLECTION_RESULTS: dict[str, dict[str, TypeSpec]] = {
+    "array": {
+        **dict.fromkeys(("get", "first", "last", "pop", "shift", "remove"), ELEMENT),
+        **dict.fromkeys(("copy", "slice", "concat"), SAME),
+        **dict.fromkeys(("abs", "standardize"), TypeSpec.array(_FLOAT)),
+        **dict.fromkeys(("size", "indexof", "lastindexof", "binary_search",
+                         "binary_search_leftmost", "binary_search_rightmost"), _INT),
+        **dict.fromkeys(("max", "min", "sum", "mode", "range", "percentile_nearest_rank"),
+                        NUMBER),
+        **dict.fromkeys(("avg", "median", "stdev", "variance",
+                         "percentile_linear_interpolation"), MEAN),
+        **dict.fromkeys(("covariance", "percentrank"), _FLOAT),
+    },
+    "map": {},
+    "matrix": {
+        "get": ELEMENT,
+        **dict.fromkeys(("row", "col"), TypeSpec.array(ELEMENT)),
+        **dict.fromkeys(("copy", "submatrix", "transpose", "concat"), SAME),
+        **dict.fromkeys(("inv", "pinv", "eigenvectors"), TypeSpec.matrix(_FLOAT)),
+        "eigenvalues": TypeSpec.array(_FLOAT),
+        **dict.fromkeys(("rows", "columns", "elements_count", "rank"), _INT),
+        **dict.fromkeys(("max", "min", "mode", "trace"), NUMBER),
+        **dict.fromkeys(("avg", "median"), MEAN),
+        "det": _FLOAT,
+    },
+}
+
 # matrix.new<type>(rows, columns, initial_value): the row and column counts
 # default to 0. The record exists for keyword binding only (its element type
 # is the call's template argument): ``rows = 2, columns = 3`` is bound to its
 # positions, a skipped count takes its default, any other keyword is refused.
 MATRIX_NEW = _func(
     "matrix.new",
-    _sig([("rows", I, 0), ("columns", I, 0), ("initial_value", F)], ret=F),
+    _sig([("rows", I, 0), ("columns", I, 0), ("initial_value", F, NA)], ret=F),
     keyword_names_verified=True,
 )
 
@@ -618,44 +762,45 @@ REQUEST_FUNCTIONS: dict[str, IntrinsicFunc] = {
     ),
 }
 
-# Pine v6 signatures for checking calls that need no runtime data. They belong
-# to no registry: none has an ordinary scalar lowering. The expression is
-# polymorphic and the support checker binds the gaps enum.
-_UNAVAILABLE_REQUESTS = (
-    _func("request.economic", _sig([
-        ("country_code", S), ("field", S), ("gaps", PineType.UNKNOWN, "gaps_off"),
-        ("ignore_invalid_symbol", B, False),
-    ])),
-    _func("request.quandl", _sig([
-        ("ticker", S), ("gaps", PineType.UNKNOWN, "gaps_off"), ("index", I, 0),
-        ("ignore_invalid_symbol", B, False),
-    ])),
-    _func("request.seed", _sig([
-        ("source", S), ("symbol", S), ("expression", PineType.UNKNOWN),
-        ("ignore_invalid_symbol", B, False), ("calc_bars_count", I, 0),
-    ])),
-)
-
-
-def unavailable_request(name: str) -> IntrinsicFunc | None:
-    """The signature of a request that PineForge has no data for."""
-    return next((func for func in _UNAVAILABLE_REQUESTS if func.name == name), None)
-
-
-SECURITY_LOWER_TF = _func("request.security_lower_tf", _sig([
-    ("symbol", S), ("timeframe", S), ("expression", PineType.UNKNOWN),
-    ("ignore_invalid_symbol", B, False), ("currency", S, ""),
-    ("ignore_invalid_timeframe", B, False), ("calc_bars_count", I, 0),
-]))
-
-# Requests with payload-dependent returns keep their custom registration and
-# argument binder. The bool overload describes the value, without changing the
-# numeric storage chosen by that registration.
+# Requests with payload-dependent returns keep their custom registration, which
+# reads the arguments in these places. The bool overload describes the value,
+# without changing the numeric storage chosen by that registration.
+_REQUEST_TAIL = [("gaps", PineType.UNKNOWN, NA), ("lookahead", PineType.UNKNOWN, NA),
+                 ("ignore_invalid_symbol", B, False), ("currency", S, NA),
+                 ("calc_bars_count", "simple int", NA)]
 REQUEST_VALUE_FUNCTIONS: dict[str, IntrinsicFunc] = {
     "security": _func(
         "request.security",
-        _sig([("symbol", S), ("timeframe", S), ("expression", F)]),
-        _sig([("symbol", S), ("timeframe", S), ("expression", B)], ret=B),
+        _sig([("symbol", S), ("timeframe", S), ("expression", F)] + _REQUEST_TAIL),
+        _sig([("symbol", S), ("timeframe", S), ("expression", B)] + _REQUEST_TAIL, ret=B),
+    ),
+}
+# Its value is an array, which the return type of a record can't say: a record
+# of its own, for the places of its arguments only.
+SECURITY_LOWER_TF = _func(
+    "request.security_lower_tf",
+    _sig([("symbol", S), ("timeframe", S), ("expression", F),
+          ("ignore_invalid_symbol", B, False), ("currency", S, NA),
+          ("ignore_invalid_timeframe", B, False), ("calc_bars_count", "simple int", NA)],
+         ret=PineType.UNKNOWN),
+)
+# The requests that PineForge never has data for. They give na, so they are in
+# no registry of values: only their arguments are held to these places.
+UNSERVED_REQUESTS: dict[str, IntrinsicFunc] = {
+    "economic": _func(
+        "request.economic",
+        _sig([("country_code", "simple string"), ("field", "simple string"),
+              ("gaps", PineType.UNKNOWN, NA), ("ignore_invalid_symbol", B, False)]),
+    ),
+    "quandl": _func(
+        "request.quandl",
+        _sig([("ticker", "simple string"), ("gaps", PineType.UNKNOWN, NA),
+              ("index", "simple int", 0), ("ignore_invalid_symbol", B, False)]),
+    ),
+    "seed": _func(
+        "request.seed",
+        _sig([("source", "simple string"), ("symbol", "simple string"), ("expression", F),
+              ("ignore_invalid_symbol", B, False), ("calc_bars_count", "simple int", NA)]),
     ),
 }
 
@@ -673,9 +818,9 @@ def _builtin(name: str, *sigs: FuncSig, keyword_names_verified: bool = False) ->
 
 _builtin("na",       _sig([("x", F)], ret=B))
 _builtin("nz",
-         _sig([("source", F)], ret=F),
-         _sig([("source", F), ("replacement", F)], ret=F))
-_builtin("fixnan",   _sig([("source", F)], ret=F))
+         _sig([("source", F)], ret=F, type_of=("source",)),
+         _sig([("source", F), ("replacement", F)], ret=F, type_of=("source", "replacement")))
+_builtin("fixnan",   _sig([("source", F)], ret=F, type_of=("source",)))
 # The three overloads of Pine v6 (the numeric one first: it stays the primary
 # record); their parameter names are the complete keyword set.
 _builtin("timestamp",
@@ -685,19 +830,17 @@ _builtin("timestamp",
                ("hour", I, 0), ("minute", I, 0), ("second", I, 0)], ret=I),
          _sig([("dateString", S)], ret=I),
          keyword_names_verified=True)
-# The widest overload names every parameter Pine v6 gives time() and
-# time_close(), the two offsets included (``time("60", bars_back = -1)``): a
-# keyword the validator does not find there is refused.
-_builtin("time",
-         _sig([("timeframe", S), ("session", S), ("timezone", S, ""),
-               ("bars_back", I, 0), ("timeframe_bars_back", I, 0)], ret=I),
-         _sig([("timeframe", S)], ret=I),
-         keyword_names_verified=True)
-_builtin("time_close",
-         _sig([("timeframe", S), ("session", S), ("timezone", S, ""),
-               ("bars_back", I, 0), ("timeframe_bars_back", I, 0)], ret=I),
-         _sig([("timeframe", S)], ret=I),
-         keyword_names_verified=True)
+# The two offsets of time() and time_close() stand behind the timezone, behind
+# the session or behind the timeframe (``time("60", -1)``). A keyword that none
+# of the three names is refused. A timezone by name may leave the session out.
+_BAR_OFFSETS = [("bars_back", I, 0), ("timeframe_bars_back", I, 0)]
+TIME_OVERLOADS = (
+    _sig([("timeframe", S), ("session", S, ""), ("timezone", S)] + _BAR_OFFSETS, ret=I),
+    _sig([("timeframe", S), ("session", S)] + _BAR_OFFSETS, ret=I),
+    _sig([("timeframe", S)] + _BAR_OFFSETS, ret=I),
+)
+_builtin("time", *TIME_OVERLOADS, keyword_names_verified=True)
+_builtin("time_close", *TIME_OVERLOADS, keyword_names_verified=True)
 _builtin("year",     _sig([("time", I, None), ("timezone", S, "")], ret=I))
 _builtin("month",    _sig([("time", I, None), ("timezone", S, "")], ret=I))
 _builtin("dayofmonth", _sig([("time", I, None), ("timezone", S, "")], ret=I))
@@ -714,17 +857,20 @@ _builtin("float",    _sig([("x", I)], ret=F))
 _builtin("bool",     _sig([("x", F)], ret=B))
 _builtin("string",   _sig([("x", F)], ret=S))
 
-# Timeframe
-_builtin("timeframe.change", _sig([("timeframe", S)], ret=B), keyword_names_verified=True)
-_builtin("timeframe.in_seconds", _sig([("timeframe", S)], ret=F), keyword_names_verified=True)
-_builtin("timeframe.from_seconds", _sig([("seconds", I)], ret=S), keyword_names_verified=True)
+# Timeframe. Without one, change and in_seconds take the chart's own.
+_builtin("timeframe.change", _sig([("timeframe", "series string", NA)], ret=B),
+         keyword_names_verified=True)
+_builtin("timeframe.in_seconds",
+         _sig([("timeframe", "series string", NA)], ret=F, result=_INT),
+         keyword_names_verified=True)
+_builtin("timeframe.from_seconds", _sig([("seconds", "series int")], ret=S),
+         keyword_names_verified=True)
 
 # Plain input() — overloaded on type of defval (PineScript v6)
-_builtin("input",
-         _sig([("defval", F), ("title", S, "")], ret=F),
-         _sig([("defval", I), ("title", S, "")], ret=I),
-         _sig([("defval", B), ("title", S, "")], ret=B),
-         _sig([("defval", S), ("title", S, "")], ret=S))
+_PLAIN = [("title", S, ""), ("tooltip", S, NA), ("inline", S, NA), ("group", S, NA),
+          ("display", I, NA), ("active", B, NA)]
+_builtin("input", *(_sig([("defval", _type)] + _PLAIN, ret=_type, type_of=("defval",))
+                    for _type in (F, I, B, S)))
 
 
 # ============================================================================
@@ -742,39 +888,42 @@ def _input(short_name: str, *sigs: FuncSig,
     )
     INPUT_FUNCTIONS[short_name] = intrinsic
 
-# Common trailing: tooltip, inline, group, display (plot_display), confirm
-_C = [("tooltip", S, None), ("inline", S, None), ("group", S, None),
-      ("display", I, None), ("confirm", B, None)]
+# What every input ends in, in TradingView's order. input.source has ``confirm``
+# last, and input.text_area has no ``inline``.
+_C = [("tooltip", S, NA), ("inline", S, NA), ("group", S, NA),
+      ("confirm", B, NA), ("display", I, NA), ("active", B, NA)]
 
-_DROPDOWN_INPUT_TAIL = _C[:3] + [("confirm", B, None), ("display", I, None),
-                                ("active", B, None)]
-for _name, _type, _step in (("int", I, 1), ("float", F, None)):
+for _name, _type, _step in (("int", I, 1), ("float", F, NA)):
     _head = [("defval", _type), ("title", S, "")]
     _input(_name,
-           _sig(_head + [("minval", _type, None), ("maxval", _type, None),
+           _sig(_head + [("minval", _type, NA), ("maxval", _type, NA),
                          ("step", _type, _step)] + _C, ret=_type),
-           _sig(_head + [("options", _type)] + _DROPDOWN_INPUT_TAIL, ret=_type))
+           _sig(_head + [("options", _type)] + _C, ret=_type))
     INPUT_FUNCTIONS[_name].signatures[1].params[2].type_spec = TypeSpec.array(
         TypeSpec.primitive(_type.value)
     )
 _input("bool",   _sig([("defval", B), ("title", S, "")] + _C, ret=B))
-_input("string", _sig([("defval", S), ("title", S, ""), ("options", S, None)] + _C, ret=S))
-INPUT_FUNCTIONS["string"].primary.params[2].type_spec = TypeSpec.array(
-    TypeSpec.primitive("string")
-)
-_input("source", _sig([("defval", F), ("title", S, "")] + _C, ret=F),
+_input("string", _sig([("defval", S), ("title", S, ""), ("options", S, NA)] + _C, ret=S))
+_input("source", _sig([("defval", F), ("title", S, "")] + _C[:3]
+                      + [("display", I, NA), ("active", B, NA), ("confirm", B, NA)], ret=F),
        default_qualifier="series")
-_input("color",  _sig([("defval", I), ("title", S, "")] + _C, ret=I),
+_input("color",  _sig([("defval", I), ("title", S, "")] + _C, ret=I,
+                      result=TypeSpec.primitive("color")),
        default_type=PineType.COLOR)
-_input("timeframe", _sig([("defval", S, ""), ("title", S, "")] + _C, ret=S))
-_input("session", _sig([("defval", S, ""), ("title", S, "")] + _C, ret=S))
-_input("symbol", _sig([("defval", S, ""), ("title", S, "")] + _C, ret=S))
+_input("timeframe", _sig([("defval", S), ("title", S, ""), ("options", S, NA)] + _C, ret=S))
+_input("session", _sig([("defval", S), ("title", S, ""), ("options", S, NA)] + _C, ret=S))
+for _name in ("string", "timeframe", "session"):
+    INPUT_FUNCTIONS[_name].primary.params[2].type_spec = TypeSpec.array(
+        TypeSpec.primitive("string")
+    )
+_input("symbol", _sig([("defval", S), ("title", S, "")] + _C, ret=S))
 _input("price",  _sig([("defval", F), ("title", S, "")] + _C, ret=F))
 _input("time",   _sig([("defval", I), ("title", S, "")] + _C, ret=I))
-_input("text_area", _sig([("defval", S), ("title", S, "")] + _C, ret=S))
+_input("text_area", _sig([("defval", S), ("title", S, "")] + _C[:1] + _C[2:], ret=S))
 # The erased signature uses float; the default must carry a declared enum
 # identity, which the existing enum resolver checks, not a primitive proof.
-_input("enum",   _sig([("defval", F), ("title", S, "")] + _C, ret=I),
+_input("enum",   _sig([("defval", F), ("title", S, ""), ("options", PineType.UNKNOWN, NA)] + _C,
+                      ret=I, type_of=("defval",)),
        default_type=PineType.UNKNOWN)
 
 
@@ -782,10 +931,10 @@ _input("enum",   _sig([("defval", F), ("title", S, "")] + _C, ret=I),
 # dedicated implementation. The legacy arity-only lookup below deliberately
 # remains separate: it cannot select a payload- or source-dependent overload.
 FUNCTION_REGISTRIES = (
-    TA_FUNCTIONS, MATH_FUNCTIONS, STRATEGY_FUNCTIONS, STR_FUNCTIONS,
-    MAP_FUNCTIONS, ARRAY_FUNCTIONS, MATRIX_FUNCTIONS, SYMINFO_FUNCTIONS,
-    REQUEST_FUNCTIONS, REQUEST_VALUE_FUNCTIONS, BUILTIN_FUNCTIONS,
-    INPUT_FUNCTIONS,
+    TA_FUNCTIONS, MATH_FUNCTIONS, STRATEGY_FUNCTIONS, STRATEGY_RISK_FUNCTIONS,
+    TRADE_ACCESSOR_FUNCTIONS, STR_FUNCTIONS, MAP_FUNCTIONS, ARRAY_FUNCTIONS,
+    MATRIX_FUNCTIONS, SYMINFO_FUNCTIONS, REQUEST_FUNCTIONS, REQUEST_VALUE_FUNCTIONS,
+    {"security_lower_tf": SECURITY_LOWER_TF}, BUILTIN_FUNCTIONS, INPUT_FUNCTIONS,
 )
 
 
@@ -851,11 +1000,21 @@ def _variable_storage_type(value: PineType | _StorageOnlyType | SizingConstant) 
     return value
 
 
+def _constant_declarations(namespace: str) -> dict[str, _StorageOnlyType]:
+    """The rows of the constants whose name starts with ``namespace``."""
+    return {
+        name: _StorageOnlyType(constant.storage_type)
+        for name, constant in CONSTANTS.items() if name.startswith(f"{namespace}.")
+    }
+
+
 BUILTIN_VARIABLES: dict[str, PineType] = {
     # Price series
     "open": F, "high": F, "low": F, "close": F, "volume": F,
     # Derived price
     "hl2": F, "hlc3": F, "hlcc4": F, "ohlc4": F,
+    # Quote
+    "ask": F, "bid": F,
     # Bar info
     "bar_index": I, "time": I, "time_close": I,
     "last_bar_index": I, "last_bar_time": I, "timenow": I, "time_tradingday": I,
@@ -932,18 +1091,8 @@ _STRATEGY_VARIABLE_DECLARATIONS: dict[str, PineType | _StorageOnlyType | SizingC
     "strategy.short": _StorageOnlyType(B),
     # Qty type constants
     **STRATEGY_SIZING_CONSTANTS,
-    # Commission type constants
-    "strategy.commission.percent": _StorageOnlyType(I),
-    "strategy.commission.cash_per_contract": _StorageOnlyType(I),
-    "strategy.commission.cash_per_order": _StorageOnlyType(I),
-    # OCA constants
-    "strategy.oca.cancel": _StorageOnlyType(S),
-    "strategy.oca.reduce": _StorageOnlyType(S),
-    "strategy.oca.none": _StorageOnlyType(S),
-    # Direction constants
-    "strategy.direction.all": S,
-    "strategy.direction.long": S,
-    "strategy.direction.short": S,
+    # strategy.commission.*, strategy.direction.*, strategy.oca.*
+    **_constant_declarations("strategy"),
 }
 STRATEGY_VARIABLES: dict[str, PineType] = {
     name: _variable_storage_type(value)
@@ -979,7 +1128,7 @@ SYMINFO_VARIABLES: dict[str, PineType] = {
     "syminfo.root": S,
     "syminfo.pricescale": F,
     "syminfo.minmove": F,
-    # --- External-data fields: na-accept so scripts compile ---
+    # --- Read from the run's record of the symbol ---
     "syminfo.mincontract": F,
     "syminfo.current_contract": S,
     "syminfo.expiration_date": I,
@@ -992,10 +1141,10 @@ SYMINFO_VARIABLES: dict[str, PineType] = {
     "syminfo.shares_outstanding_float": F,
     "syminfo.shares_outstanding_total": F,
     "syminfo.recommendations_buy": F,
-    "syminfo.recommendations_strong_buy": F,
+    "syminfo.recommendations_buy_strong": F,
     "syminfo.recommendations_hold": F,
     "syminfo.recommendations_sell": F,
-    "syminfo.recommendations_strong_sell": F,
+    "syminfo.recommendations_sell_strong": F,
     "syminfo.recommendations_total": F,
     "syminfo.recommendations_date": F,
     "syminfo.target_price_average": F,
@@ -1003,11 +1152,19 @@ SYMINFO_VARIABLES: dict[str, PineType] = {
     "syminfo.target_price_low": F,
     "syminfo.target_price_median": F,
     "syminfo.target_price_date": F,
-    "syminfo.target_price_analysts_count": F,
+    "syminfo.target_price_estimates": F,
     # --- Syminfo derivations ---
     "syminfo.main_tickerid": S,
     "syminfo.country": S,
 }
+
+# Whole numbers in Pine that the run's record of the symbol keeps as floats.
+SYMINFO_WHOLE_NUMBERS = frozenset(f"syminfo.{name}" for name in (
+    "employees", "shareholders", "shares_outstanding_total", "pricescale", "minmove",
+    "recommendations_buy", "recommendations_buy_strong", "recommendations_hold",
+    "recommendations_sell", "recommendations_sell_strong", "recommendations_total",
+    "recommendations_date", "target_price_date", "target_price_estimates",
+))
 
 # Timeframe variables
 TIMEFRAME_VARIABLES: dict[str, PineType] = {
@@ -1024,16 +1181,8 @@ TIMEFRAME_VARIABLES: dict[str, PineType] = {
     "timeframe.isticks": B,
 }
 
-# display.* plot_display constants (PineScript v6 — values for C++ codegen)
-_DISPLAY_VARIABLE_DECLARATIONS: dict[str, _StorageOnlyType] = {
-    "display.all": _StorageOnlyType(I),
-    "display.none": _StorageOnlyType(I),
-    "display.pane": _StorageOnlyType(I),
-    "display.data_window": _StorageOnlyType(I),
-    "display.status_line": _StorageOnlyType(I),
-    "display.price_scale": _StorageOnlyType(I),
-    "display.pine_screener": _StorageOnlyType(I),
-}
+# display.* plot_display constants
+_DISPLAY_VARIABLE_DECLARATIONS = _constant_declarations("display")
 DISPLAY_VARIABLES: dict[str, PineType] = {
     name: value.storage_type
     for name, value in _DISPLAY_VARIABLE_DECLARATIONS.items()
@@ -1103,6 +1252,7 @@ def get_intrinsic(namespace: str | None, func_name: str) -> IntrinsicFunc | None
         "ta": TA_FUNCTIONS,
         "math": MATH_FUNCTIONS,
         "strategy": STRATEGY_FUNCTIONS,
+        "strategy.risk": STRATEGY_RISK_FUNCTIONS,
         "str": STR_FUNCTIONS,
         "input": INPUT_FUNCTIONS,
         "map": MAP_FUNCTIONS,
@@ -1124,6 +1274,35 @@ def get_intrinsic(namespace: str | None, func_name: str) -> IntrinsicFunc | None
         # so every keyword check treats them as it treated an unknown call.
         record = REQUEST_VALUE_FUNCTIONS.get(func_name)
     return record
+
+
+def method_result(kind: str, method: str) -> TypeSpec | None:
+    """What a method of an array, a map or a matrix gives, whatever the
+    collection holds: ``ELEMENT``, ``KEY`` and the like stand for the rest."""
+    if kind not in COLLECTION_RESULTS:
+        return None
+    record = get_intrinsic(kind, method)
+    return COLLECTION_RESULTS[kind].get(method) if record is None else record.primary.value_type
+
+
+def collection_result(collection: TypeSpec | None, method: str) -> TypeSpec | None:
+    """What a method gives for one collection, None for a number that is
+    worked out of its elements."""
+    def told(result: TypeSpec | None) -> TypeSpec | None:
+        if result is None or result in (NUMBER, MEAN):
+            return None
+        if result == SAME:
+            return collection
+        if result == ELEMENT:
+            return collection.element or collection.value
+        if result == KEY:
+            return collection.key
+        if result.kind != "array":
+            return result
+        element = told(result.element)
+        return None if element is None else TypeSpec.array(element)
+
+    return None if collection is None else told(method_result(collection.kind, method))
 
 
 def get_param_names(namespace: str | None, func_name: str) -> list[str] | None:
@@ -1244,8 +1423,3 @@ def get_variable_type_spec(
     if primitive in (PineType.UNKNOWN, PineType.VOID):
         return None
     return TypeSpec.primitive(primitive.value)
-
-
-def is_intrinsic_variable(namespace: str | None, name: str) -> bool:
-    """Check if a name is a known TradingView built-in variable."""
-    return get_variable_type(namespace, name) != PineType.UNKNOWN

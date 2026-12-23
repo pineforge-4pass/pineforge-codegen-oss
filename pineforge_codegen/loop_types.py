@@ -6,12 +6,14 @@ from dataclasses import dataclass
 from enum import Enum, auto
 
 from .ast_nodes import (
-    Assignment, BinOp, ExprStmt, ForInStmt, ForStmt, FuncCall, FuncDef, Identifier,
-    IfStmt, MemberAccess, MethodDef, NaLiteral, NumberLiteral, Subscript,
+    Assignment, BinOp, ExprStmt, ForStmt, FuncCall, FuncDef, Identifier,
+    IfStmt, MemberAccess, NaLiteral, NumberLiteral, Subscript,
     SwitchStmt, Ternary, TupleAssign, TupleLiteral, UnaryOp, VarDecl,
 )
 from .limits import iter_ast_nodes
 from .errors import CompileError, Diagnostic, Level, Phase
+from .intrinsic_binding import deciding_arguments
+from .matrix_overloads import matrix_number_spec, matrix_result_spec
 from .source_dialect import BoundEvaluation, Continuation, LoopRules, StepRule
 from .symbols import PineType, TypeSpec
 from . import signatures as sigs
@@ -77,34 +79,6 @@ def _header_use(node, bindings):
     return HeaderUse.INDEPENDENT
 
 
-# These calls declare a float result independently of their operands. Do not
-# use get_return_type(... ) == FLOAT here: _sig defaults to FLOAT even for
-# numeric overloads such as ta.median(int, int).
-_FLOAT_CALLS = {
-    None: frozenset({"float"}),
-    "input": frozenset({"float", "source"}),
-    "str": frozenset({"tonumber"}),
-    "math": frozenset({
-        "avg", "sum", "pow", "sqrt", "exp", "log", "log10", "random",
-        "sign", "round_to_mintick", "sin", "cos", "tan", "asin", "acos",
-        "atan", "atan2", "todegrees", "toradians",
-    }),
-    "ta": frozenset({
-        "sma", "ema", "rma", "wma", "hma", "vwma", "alma", "swma",
-        "linreg", "rsi", "stoch", "cci", "mfi", "mom", "roc", "cmo",
-        "tsi", "wpr", "cog", "bbw", "kcw", "atr", "tr", "stdev",
-        "variance", "sar", "percentrank", "percentile_linear_interpolation",
-        "dev", "cum", "correlation", "rci", "highest", "lowest",
-        "max", "min", "percentile_nearest_rank",
-    }),
-}
-_ARRAY_ELEMENTS = frozenset({
-    "get", "first", "last", "pop", "shift", "remove", "min", "max",
-    "avg", "sum", "median", "mode", "stdev", "variance", "range",
-    "percentile_nearest_rank", "percentile_linear_interpolation",
-})
-
-
 def for_in_element_spec(iterable: TypeSpec | None) -> TypeSpec | None:
     if iterable is None or iterable.element is None:
         return None
@@ -119,6 +93,9 @@ def _hint_spec(hint):
     hint = (hint or "").replace(" ", "")
     if hint in {"int", "float"}:
         return _FLOAT if hint == "float" else _INT
+    if hint.startswith("matrix<") and hint.endswith(">"):
+        element = _hint_spec(hint[7:-1])
+        return TypeSpec.matrix(element) if element is not None else None
     if hint.endswith("[]"):
         element = _hint_spec(hint[:-2])
     elif hint.startswith("array<") and hint.endswith(">"):
@@ -144,44 +121,50 @@ def _join(specs):
     return None
 
 
+def _written_value(node):
+    """What a variable holds after a write: ``n /= 2`` writes ``n / 2``."""
+    if node.op == ":=":
+        return node.value
+    return BinOp(left=node.target, op=node.op[:-1], right=node.value, loc=node.loc)
+
+
+def _is_number(node):
+    """Whether a value is a number as the script writes it, signed or not."""
+    while isinstance(node, UnaryOp) and node.op in {"+", "-"}:
+        node = node.operand
+    return isinstance(node, NumberLiteral)
+
+
 class LoopTypeSources:
     """Syntax inventory and numeric proofs; no C++ or analyzer fallback types."""
 
     def __init__(self, ast):
+        from .analyzer.value_bindings import ValueBindings
+
         self.declarations = {}
         self.functions = {}
         self.parameter_hints = {}
-        self.reassigned_names = set()
-        self.assignments = []
-        self.name_declarations = {}
+        # Every write to a variable: its target and the value it leaves there.
+        self.writes = []
+        # The declarations a write is bound to, by identity.
+        self.written = set()
+        # Those that only a mean of ints gives a fraction, by identity.
+        self.means = set()
         self.loop_headers: dict[int, ForStmt] = {}
         self.bound_loops: dict[int, LoopRules | CountedLoop] = {}
         for node, _depth in iter_ast_nodes(ast):
-            # Conservatively deny constant proofs for a name written anywhere.
             if isinstance(node, Assignment) and isinstance(node.target, Identifier):
-                self.reassigned_names.add(node.target.name)
-                if node.op == ":=":
-                    self.assignments.append(node)
+                self.writes.append((node.target, _written_value(node)))
+                binding = ValueBindings.write_declaration(node.target)
+                if binding is not None:
+                    self.written.add(binding[0])
             if isinstance(node, (VarDecl, TupleAssign, ForStmt, FuncDef)):
                 self.declarations[id(node)] = node
-            if isinstance(node, VarDecl):
-                names = (node.name,)
-            elif isinstance(node, TupleAssign):
-                names = node.names
-            elif isinstance(node, ForStmt):
-                names = (node.var,)
+            if isinstance(node, ForStmt):
                 self.loop_headers[id(node.start)] = node
                 self.bound_loops[id(node.start)] = (
                     (node.annotations or {}).get(_COUNTED_LOOP, node.rules)
                 )
-            elif isinstance(node, ForInStmt):
-                names = node.vars or [node.var]
-            elif isinstance(node, (FuncDef, MethodDef)):
-                names = node.params
-            else:
-                names = ()
-            for name in names:
-                self.name_declarations.setdefault(name, set()).add(id(node))
             if isinstance(node, FuncDef):
                 self.functions.setdefault(node.name, []).append(node)
                 hints = (node.annotations or {}).get("param_type_hints", ())
@@ -194,59 +177,67 @@ class LoopTypeSources:
     def widen_reassignments(self, bindings, *, budget=None):
         """Join fractional writes before any read or storage snapshot.
 
-        Declaration identities resolve each write. Names with multiple storage
-        declarations retain their existing path: some emitter slot lookups
-        still select storage by name, even for lexically distinct bindings.
+        A variable holds what is written to it, whichever operator writes it,
+        and its first value is one of the writes: ``half = n / 2`` is an int
+        that keeps its half, and so does a copy of it. Each write counts for
+        the declaration it is bound to, never for another one of the same
+        name. Return the declarations that keep a fraction, by identity.
         """
         candidates = {}
-        for key, node in self.declarations.items():
+        # The inventory starts at the script's end. From its beginning on,
+        # each value finds the variables that it reads already typed.
+        for key, node in reversed(self.declarations.items()):
             if not isinstance(node, VarDecl):
                 continue
             if node.annotations:
                 node.annotations.pop(FLOAT_REASSIGNMENT, None)
-            # A variable whose name is declared more than once in a file (sibling
-            # locals, a local shadowing a global or a parameter, repeated helper
-            # clones) is not widened.
-            # The emitter's by-name storage lookup
-            # (pineforge_codegen/codegen/types.py:3505, _slot_scalar_cpp_type) scans
-            # var_members, function locals, parameters and global members by name;
-            # it cannot tell two same-named bindings apart.
-            if self.name_declarations[node.name] == {key}:
-                candidates[key] = []
-        for assignment in self.assignments:
-            value = assignment.value
-            while isinstance(value, UnaryOp) and value.op in {"+", "-"}:
-                value = value.operand
-            if isinstance(value, NumberLiteral):
-                # Non-quotient literal writes have no measurement for widening.
-                # Preserve them uniformly, without consulting the target hint.
-                continue
-            binding = bindings.get(id(assignment.target))
+            candidates[key] = [] if _is_number(node.value) else [node.value]
+        for target, written in self.writes:
+            binding = bindings.get(id(target))
             if binding is not None and binding[0] in candidates:
-                candidates[binding[0]].append(assignment.value)
+                candidates[binding[0]].append(written)
         check = _CounterQuery(self, bindings, {})
         candidates = {
             key: values for key, values in candidates.items()
             if values and check.declaration(self.declarations[key]) == _INT
         }
-        # Widened storage can carry a fraction to another reassigned variable.
+        # Widened storage can carry a fraction to another variable.
         # Publish a round together, then discard its declaration/constant memo.
+        # What only a mean of ints widens comes last.
+        fractional = set()
+        means = False
         while candidates:
-            query = _CounterQuery(self, bindings, {})
+            query = _ArgumentValueQuery if means else _NumericValueQuery
+            value_type = query(_CounterQuery(self, bindings, {})).infer
             widened = []
             for key, values in candidates.items():
                 if budget is not None:
                     budget.check(self.declarations[key].loc, Phase.ANALYZER)
-                if any(query.value_spec(value) == _FLOAT for value in values):
+                if any(value_type(value) == _FLOAT for value in values):
                     widened.append(key)
             if not widened:
-                break
+                if means:
+                    break
+                means = True
+                continue
             for key in widened:
                 node = self.declarations[key]
                 node.annotations = {
                     **(node.annotations or {}), FLOAT_REASSIGNMENT: True,
                 }
                 del candidates[key]
+            fractional.update(widened)
+            if means:
+                self.means.update(widened)
+        return fractional
+
+    def float_writes(self, bindings):
+        """The targets, by identity, of the writes that give a float to a
+        variable of the type int. The types decide, not the numbers: ``n / 2``
+        is an int, whatever it holds."""
+        check = _WrittenTypeQuery(self, bindings, {})
+        return {id(target) for target, written in self.writes
+                if check.infer(target) == _INT and check.infer(written) == _FLOAT}
 
 
 class _CounterQuery:
@@ -257,6 +248,7 @@ class _CounterQuery:
         self.sources = sources
         self.bindings = bindings
         self.scopes = scopes
+        self.passed = {}  # what one written call passes to untyped parameters
         # All declaration routes, including Identifier -> VarDecl, share this
         # query-local memo. A provisional unknown also breaks source cycles.
         self.declaration_specs = {}
@@ -334,7 +326,8 @@ class _CounterQuery:
                 if isinstance(declaration, FuncDef) and binding[1] in declaration.params:
                     index = declaration.params.index(binding[1])
                     hints = (declaration.annotations or {}).get("param_type_hints", ())
-                    return _hint_spec(hints[index]) if index < len(hints) else None
+                    hint = hints[index] if index < len(hints) else None
+                    return _hint_spec(hint) if hint else self.passed.get(binding[1])
                 spec = self.declaration(declaration)
                 if isinstance(declaration, TupleAssign):
                     index = declaration.names.index(binding[1])
@@ -405,30 +398,20 @@ class _CounterQuery:
             receiver = node.callee.object
             if isinstance(receiver, Identifier):
                 namespace = receiver.name
-            array_spec = self.infer(receiver)
-            if isinstance(array_spec, TypeSpec) and array_spec.kind == "array":
-                return self.array_result(name, array_spec)
+            held = self.infer(receiver)
+            if isinstance(held, TypeSpec) and held.kind == "array":
+                return self.array_result(name, held)
+            if isinstance(held, TypeSpec) and held.kind == "matrix":
+                return self.matrix_result(name, node, held)
         else:
             return None
 
         def argument(index, keyword):
             return node.args[index] if index < len(node.args) else node.kwargs.get(keyword)
 
-        if namespace == "math" and name in {"abs", "min", "max"}:
-            return _join([self.infer(arg) for arg in (*node.args, *node.kwargs.values())])
-        if namespace == "math" and name == "round":
-            return _FLOAT if len(node.args) > 1 or "precision" in node.kwargs else _INT
-        if namespace is None and name in {"nz", "fixnan", "input"}:
-            return self.infer(argument(0, "defval" if name == "input" else "source"))
-        if namespace == "ta" and name in {
-            "change", "valuewhen", "median", "mode", "range",
-        }:
-            return self.infer(argument(1 if name == "valuewhen" else 0, "source"))
         if namespace == "request" and name == "security":
             return self.infer(argument(2, "expression"))
         if namespace == "array":
-            if name == "size":
-                return _INT
             if name in {"new_float", "new_int"}:
                 return TypeSpec.array(_FLOAT if name == "new_float" else _INT)
             if name == "new":
@@ -439,28 +422,70 @@ class _CounterQuery:
                 element = _join([self.infer(arg) for arg in node.args])
                 return TypeSpec.array(element) if element in (_INT, _FLOAT) else None
             return self.array_result(name, self.infer(argument(0, "id")))
-        if name in _FLOAT_CALLS.get(namespace, ()):
-            return _FLOAT
-        # INT is explicitly declared in the registry; unlike FLOAT, it is
-        # never _sig's default. This proves input.int, casts and calendar
-        # calls without treating a default FLOAT as evidence for either slot.
-        if sigs.get_return_type(
-            namespace, name, len(node.args) + len(node.kwargs),
-        ) == PineType.INT:
-            return _INT
-        return None
+        if namespace == "matrix":
+            if name == "new":
+                hints = (node.callee.annotations or {}).get("template_args", ())
+                return _hint_spec(f"matrix<{hints[0]}>") if hints else None
+            first = argument(0, "id") or argument(0, "id1")
+            return self.matrix_result(name, node, self.infer(first), namespace=True)
+        function = sigs.get_intrinsic(namespace, name)
+        if function is None:
+            return None
+        form = sigs.resolve_overload(function, len(node.args) + len(node.kwargs))
+        if form.type_of:
+            spec = _join([self.infer(value) for _, value
+                          in deciding_arguments(function, form, node)])
+            return self.mean(spec) if form.result == sigs.MEAN else spec
+        if form.returns_tuple or form.value_type not in (_INT, _FLOAT):
+            return None
+        return form.value_type
 
-    @staticmethod
-    def array_result(name, spec):
+    def array_result(self, name, spec):
+        result = sigs.method_result("array", name)
+        if result in (_INT, _FLOAT):
+            return result
         if not isinstance(spec, TypeSpec) or spec.kind != "array":
             return None
-        if name == "size":
-            return _INT
-        if name in {"copy", "slice"}:
+        if result == sigs.SAME:
             return spec
-        if name in _ARRAY_ELEMENTS:
-            return spec.element
-        return None
+        if result == sigs.MEAN:
+            return self.mean(spec.element)
+        return spec.element if result in (sigs.ELEMENT, sigs.NUMBER) else None
+
+    @staticmethod
+    def mean(spec):
+        """The type of a mean: that of ints is an int to the type check."""
+        return spec
+
+    def matrix_result(self, name, call, matrix, *, namespace=False):
+        def type_of(operand):
+            spec = self.infer(operand)
+            return spec if isinstance(spec, TypeSpec) else None
+
+        if not isinstance(matrix, TypeSpec):
+            return None
+        number = matrix_number_spec(name, matrix)
+        if number is None:
+            return matrix_result_spec(name, call, matrix, type_of, namespace=namespace)
+        return self.mean(number) if sigs.method_result("matrix", name) == sigs.MEAN else number
+
+
+class _WrittenTypeQuery(_CounterQuery):
+    """The type of a value as far as the script's own words tell it.
+
+    A refusal rests on the answer, so nothing is guessed. What a call or a
+    member gives stays open: our tables say how such a value is stored, which
+    need not be its type. A loop's counter has the type of its start, also
+    where it holds a fraction.
+    """
+
+    def declaration(self, node):
+        if isinstance(node, ForStmt) and id(node) not in self.declaration_specs:
+            self.declaration_specs[id(node)] = self.infer(node.start)
+        return super().declaration(node)
+
+    def infer(self, node):
+        return None if isinstance(node, (FuncCall, MemberAccess)) else super().infer(node)
 
 
 class _NumericValueQuery(_CounterQuery):
@@ -488,7 +513,7 @@ class _NumericValueQuery(_CounterQuery):
             declaration = self.sources.declarations.get(binding[0]) if binding else None
             if (isinstance(declaration, VarDecl)
                     and not declaration.is_var and not declaration.is_varip
-                    and declaration.name not in self.sources.reassigned_names
+                    and binding[0] not in self.sources.written
                     and declaration.type_hint in (None, "int")
                     and (declaration.annotations or {}).get("qualifier") in (None, "const")):
                 value = self._integer_constant(declaration.value)
@@ -526,29 +551,58 @@ class _NumericValueQuery(_CounterQuery):
         return self.check_query.counter_spec(start, step, **kwargs)
 
 
+def has_float_type(node, sources, bindings):
+    """Whether TradingView types the expression float: ``2.0`` is one and
+    ``6 / 2`` is none, whatever number either of them holds."""
+    return _CounterQuery(sources, bindings, {}).infer(node) == _FLOAT
+
+
+def has_int_type(node, sources, bindings, passed):
+    """Whether TradingView types the expression int: ``61 / 2`` is one and
+    keeps its half. ``passed`` holds the types that a written call passes to
+    the parameters of the function around it."""
+    query = _CounterQuery(sources, bindings, {})
+    query.passed = {name: _INT if spec == TypeSpec.primitive("int64") else spec
+                    for name, spec in (passed or {}).items()}
+    return query.infer(node) == _INT
+
+
+class _PineKindQuery(_CounterQuery):
+    """The kind that TradingView's compiler gives a number: ``61 / 2`` is an int
+    and keeps its half. ``declared`` gives the type of a field or an element."""
+
+    def __init__(self, sources, bindings, passed, declared):
+        super().__init__(sources, bindings, {})
+        self.passed = passed or {}
+        self.declared = declared
+
+    def infer(self, node):
+        if (isinstance(node, MemberAccess) and isinstance(node.object, Identifier)
+                and f"{node.object.name}.{node.member}" in sigs.SYMINFO_WHOLE_NUMBERS):
+            return _INT
+        spec = super().infer(node)
+        return self.declared(node) if spec is None else spec
+
+
+def has_float_kind(node, sources, bindings, passed, declared):
+    """Whether TradingView's compiler takes the number for a float. Unknown
+    parts leave the kind open unless a known part is a float."""
+    return _PineKindQuery(sources, bindings, passed, declared).infer(node) == _FLOAT
+
+
 def has_fractional_int_value(node, sources, bindings):
     """Whether an int check type carries a positively float value."""
     query = _CounterQuery(sources, bindings, {})
     return query.infer(node) == _INT and query.value_spec(node) == _FLOAT
 
 
-# Array results computed in floating point whatever the element type: the
-# mean, the midpoint or the interpolation of int elements keeps a fraction.
-_FLOAT_ARRAY_RESULTS = frozenset({
-    "avg", "median", "stdev", "variance", "covariance", "percentrank",
-    "percentile_linear_interpolation",
-})
-
-
 class _ArgumentValueQuery(_NumericValueQuery):
-    """The value a written call passes, float array calculations included."""
+    """The value a written call passes or a variable takes: a mean of ints
+    keeps its fraction."""
 
     @staticmethod
-    def array_result(name, spec):
-        if (name in _FLOAT_ARRAY_RESULTS and isinstance(spec, TypeSpec)
-                and spec.kind == "array" and spec.element in (_INT, _FLOAT)):
-            return _FLOAT
-        return _CounterQuery.array_result(name, spec)
+    def mean(spec):
+        return _FLOAT if spec == _INT else spec
 
 
 def argument_value_query(sources, bindings, scopes):
@@ -565,6 +619,20 @@ def argument_value_spec(node, sources, bindings):
 def has_float_argument_value(node, sources, bindings):
     """Whether source evidence proves a float value; unknown is not float."""
     return argument_value_spec(node, sources, bindings) == _FLOAT
+
+
+class _CheckedValueQuery(_NumericValueQuery):
+    """The value with each mean of ints as the int that a call checks."""
+
+    def declaration(self, node):
+        return _INT if id(node) in self.sources.means else super().declaration(node)
+
+
+def has_mean_of_ints(node, sources, bindings):
+    """Whether nothing but a mean of ints makes the value a float. To the type
+    check of a call it is an int, as in ``math.max(ta.median(bar_index, 2), 1)``."""
+    query = _CheckedValueQuery(_CounterQuery(sources, bindings, {}))
+    return query.infer(node) == _INT and has_float_argument_value(node, sources, bindings)
 
 
 def _loop_operation(

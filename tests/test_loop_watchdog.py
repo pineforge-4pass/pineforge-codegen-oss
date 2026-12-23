@@ -69,7 +69,9 @@ if bar_index == 1
         {inner}
             total += 1.0
             continue
+plot(total)
 """
+    # Without the plot nobody reads the inner ``for``, and it is left out.
     cpp = transpile(source, loop_timeout_ms=5)
     output = run_emitted_tu(cpp, DRIVER, opt="-O2", label="nested loop limit")
     assert re.search(r"Error on bar 1:.*Pine line 7\b.*\b5 ms\b", output), output

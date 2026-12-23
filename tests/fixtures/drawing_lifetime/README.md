@@ -27,12 +27,15 @@ The rules, and the tapes that pin them:
    n = 106 + 6k), `w8b-box-gc-cap100`, `w8b-box-evict-timing` (N = 5: the box
    an array holds dies when the eleventh is drawn), `w9dg-label-collect2`
    (labels alike), `w9dg-default-cap` (N omitted: 50, the box dies at 56).
-   Linefills are never collected: `w9dg-default-cap`'s 128 linefills, all
-   in an array, never read na.
+   Linefills go alike, by the count of lines (recorded later, 2026-12-23:
+   `tests/test_drawing_lists_as_arrays.py`). The 128 calls of
+   `w9dg-default-cap` never read na, for all of them name the same two
+   lines, and two lines have one linefill.
 3. **Which drawings are collectable.** A `var` holds its drawing, wherever it
    is declared (`w8b-box-evict-readout2`, `-readout3`: a `var box` after 1000
    more boxes on a 100-box chart, `-setter`, `-array`, `-timing`;
    `w9dg-pin-holders3`: a function's `var`). A drawing held only by an array,
+   a map (`w9dg-pin-holders`: M),
    an object field (`w9dg-pin-holders3`: U, W), a local of an `if` block, a
    function or a `for` loop (`w9dg-pin-locals`), or a plain non-var global,
    even one that holds it when the collection runs (`w9dg-pin-holders3`: P),
@@ -56,26 +59,26 @@ The rules, and the tapes that pin them:
 | `w9dg-pin-holders3` | 6 | `first:NaN/NaN/103/NaN/NaN/NaN/107` (U P F Q W O R) | `ad3ea87137d949f6e3536ebe9cf8f3900419e107cd7de170fca24f58da0f9c1c` |
 | `w9dg-pin-locals` | 6 | block, function, loop locals and a bar-scoped global: all na | `f3d3ae8ae6e9a7fcb8cf25fd0110d7323cb11d368ccd5b943a6ed830c8e9b9f2` |
 | `w9dg-label-collect2` | 10 | label B dies on the eleventh label (`111\|NaN\|333\|NaN`) | `c3aed04061372459d1eaa875d6db6b537ff522fee7278c52ef8b0de804e7e73b` |
-| `w9dg-default-cap` | 28 | boxes `56:6/0` .. `128:78/0`; linefills never | `2bed4e6d437fdb1d4f0695648539b8ef8d7b203a2a7920102cf9824cdc520189` |
-| `w9dg-pin-holders` | 6 | also a `map<int, box>` value: collected (evidence only) | `7098c7ae594890b2144947a90af4aea28dbcaa001bea0baa94a4e8f6ac041aeb` |
+| `w9dg-default-cap` | 28 | boxes `56:6/0` .. `128:78/0`; the one linefill never | `2bed4e6d437fdb1d4f0695648539b8ef8d7b203a2a7920102cf9824cdc520189` |
+| `w9dg-pin-holders` | 6 | `first:NaN/102/103/NaN/NaN/NaN/107` (U S F M W O R); M is the value of a `map<int, box>` | `7098c7ae594890b2144947a90af4aea28dbcaa001bea0baa94a4e8f6ac041aeb` |
 | `w9dg-pin-holders2` | 6 | S (`s := s[1]`) held: `first:NaN/102/103/NaN/NaN/107` | `684f00bdd64d614ecd17c944b6f134ea599bf4b62fdafc4a8232f85b84cbd144` |
 | `w9dg-label-collect` | 10 | a collected label's text is na (evidence only) | `3ae3510e142d37efa99ce2b2479980cdd179bc5e276a6d2655941de42162d48e` |
 
-The two evidence-only tapes do not replay through PineForge today: a
-`map<int, box>` is outside the supported map subset and `na()` of a string
-does not compile. `-holders3` and `-label-collect2` are their replayable
-variants. `w9dg-pin-holders2`, whose non-var box carried by `s := s[1]`
+The evidence-only tape does not replay through PineForge today: `na()` of a
+string does not compile. `-label-collect2` is its replayable
+variant. `w9dg-pin-holders2`, whose non-var box carried by `s := s[1]`
 declared as `Series<double>` and did not compile, replays now that
 drawing history is stored as handles.
 
-`tests/test_e2e_drawing_lifetime.py` replays the sixteen replayable tapes end
+`tests/test_e2e_drawing_lifetime.py` replays the seventeen replayable tapes end
 to end -- `transpile_json`, the built runtime, `run_strategy.py` over the corpus
 15m feed from 2025-04-01 00:00 UTC, where TradingView's chart starts, so
 `bar_index` is the tape's -- and requires every trade and every readout value
 to be TradingView's. The values come back through `@pf-trace` lines appended to
 the source, each evaluated only on its readout's bars. The pre-change baseline
 (before drawing-lifetime tracking was added; originally checked against
-`d7e095f`, matching PR #145) misses thirteen of them: it reads a deleted or evicted
-drawing's data, never calls a deleted drawing na, evicts at exactly the cap and
+`d7e095f`, matching PR #145) misses fourteen of them: it reads a deleted or evicted
+drawing's data, never calls a deleted drawing na, refuses the map of boxes
+(`w9dg-pin-holders`), evicts at exactly the cap and
 halts on `box.get_top` of a na box (`w8b-box-evict-setter`); the two tapes that
 only pin `var` drawings pass on both builds.

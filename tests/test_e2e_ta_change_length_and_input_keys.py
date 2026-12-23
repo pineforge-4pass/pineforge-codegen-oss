@@ -353,17 +353,20 @@ def test_string_constant_needing_escapes_compiles(outcomes) -> None:
     print(f"E2E const string: str.length(Q) == 10  {summary(a)}")
 
 
-def test_ta_change_length_from_a_request_security_helper_param_is_refused(tmp_path) -> None:
+def test_ta_change_takes_a_request_security_helper_param_as_its_length(tmp_path) -> None:
     """A request.security evaluator is a class method, so a TA compute()
     argument naming a parameter of the helper holding the request is out of
-    scope there -- refused like ``ta.sma(src, 14)`` or ``ta.linreg(close,
-    14, off)`` with ``src`` / ``off`` parameters. Before the length reached
-    compute() this shape transpiled and silently computed a one-bar change."""
-    pine = tmp_path / "strategy.pine"
-    pine.write_text(HEADER + 'htf(n) => request.security(syminfo.tickerid, "60", '
-                    "ta.change(close, n))\nx = htf(14)\n" + _long_on_cross("x", "0"))
-    result = transpile_json(pine)
-    assert not result["ok"], "a helper-parameter length inside request.security transpiled"
-    assert [(d["line"], d["col"], d["message"]) for d in result["diagnostics"]] == [
-        (3, 69, "PineForge cannot evaluate the argument for parameter 'n' of 'htf' on the requested "
-                "bars. Write the expression directly in request.security instead.")]
+    scope there. The request takes the caller's length instead, as the request
+    written out does. Before the length reached compute() this shape
+    transpiled and silently computed a one-bar change."""
+    def computed(script: str) -> list[str]:
+        pine = tmp_path / "strategy.pine"
+        pine.write_text(HEADER + script + _long_on_cross("x", "0"))
+        result = transpile_json(pine)
+        assert result["ok"], result["diagnostics"]
+        return [line.strip() for line in result["cpp"].splitlines() if "_sec0__ta_change" in line]
+
+    request = 'request.security(syminfo.tickerid, "60", ta.change(close, {}))'
+    written_out = computed(f"x = {request.format(14)}\n")
+    assert written_out, "NOT COMPARED: the request written out computes no ta.change"
+    assert computed(f"htf(n) => {request.format('n')}\nx = htf(14)\n") == written_out

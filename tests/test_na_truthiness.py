@@ -11,7 +11,12 @@ repository fixture.
 
 from __future__ import annotations
 
+import re
+
+import pytest
+
 from pineforge_codegen import transpile, transpile_full
+from pineforge_codegen.errors import CompileError
 
 from tests._compile import run_emitted_tu
 
@@ -278,34 +283,59 @@ def test_bool_series_history_alias_keeps_bool_storage() -> None:
     assert "prior = flag[1];" in cpp
 
 
-def test_repeat_with_na_count_warns_about_nullable_string_gap() -> None:
-    result = transpile_full(
-        '//@version=6\nstrategy("repeat na")\n'
-        's = str.repeat("x", int(na))\n'
-    )
-    warnings = [d.message for d in result["diagnostics"]]
-    assert any("str.repeat count can be na" in message for message in warnings)
+_REPEAT_PINE = """//@version=6
+strategy("repeat na")
+int times = close > 1 ? 2 : na
+repeated = str.repeat("ab", times, ",")
+"""
+
+_REPEAT_DRIVER = r"""
+#include <iostream>
+int main() {
+    for (double close : {1.0, 2.0}) {
+        GeneratedStrategy strategy;
+        Bar bar{close, close, close, close, 1.0, 0};
+        strategy.run(&bar, 1);
+        std::cout << is_na(strategy.repeated) << "[" << strategy.repeated << "]";
+    }
+}
+"""
+
+
+def test_repeat_with_a_missing_count_needs_no_warning() -> None:
+    result = transpile_full(_REPEAT_PINE)
+    assert not any("str.repeat" in d.message for d in result["diagnostics"])
+    (repeated,) = re.findall(r"^\s+repeated = (.*);$", result["cpp"], re.MULTILINE)
+    assert "return na<std::string>();" in repeated
+
+
+def test_repeat_with_a_missing_count_is_a_missing_text() -> None:
+    # A close of 1 has no count; a close of 2 has "ab" twice with one "," between.
+    out = run_emitted_tu(
+        transpile(_REPEAT_PINE), _REPEAT_DRIVER, opt="-O0", label="repeat-na")
+    assert out == "1[]0[ab,ab]"
 
 
 def test_repeat_keyword_count_and_invalid_number_spelling() -> None:
     # TradingView names the count `repeat` (TradingView probe `kw_names`).
-    valid = transpile_full(
-        '//@version=6\nstrategy("repeat keyword")\n'
-        's = str.repeat("x", repeat=int(na))\n'
-    )
-    assert any("str.repeat count can be na" in d.message
-               for d in valid["diagnostics"])
-    # TradingView rejects `number=` and `count=` ("The str.repeat function
-    # does not have an argument with the name count", pf-oi-kw-repeat-count).
-    # `number=` was an uncaught IndexError in the visitor; keep the prior
-    # no-refusal contract with an explicit warning.
-    for keyword in ("number", "count"):
-        invalid = transpile_full(
-            '//@version=6\nstrategy("repeat invalid keyword")\n'
-            f's = str.repeat("x", {keyword}=int(na))\n'
+    def script(count):
+        return transpile(
+            '//@version=6\nstrategy("repeat keyword")\n'
+            f's = str.repeat("x", {count})\n'
         )
-        assert any("missing its count argument" in d.message
-                   for d in invalid["diagnostics"])
+    assert script("repeat=int(na)") == script("int(na)")
+    # TradingView refuses `number=` and `count=`: "The str.repeat function
+    # does not have an argument with the name count".
+    for keyword in ("number", "count"):
+        with pytest.raises(CompileError) as refused:
+            transpile_full(
+                '//@version=6\nstrategy("repeat invalid keyword")\n'
+                f's = str.repeat("x", {keyword}=int(na))\n'
+            )
+        diagnostic, = refused.value.diagnostics
+        assert diagnostic.code == "PF-E1088"
+        assert (f'The "str.repeat" function does not have an argument with the name "{keyword}"'
+                in diagnostic.message)
 
 
 def test_collection_history_gap_warns_without_refusing() -> None:

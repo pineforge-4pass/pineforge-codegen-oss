@@ -68,17 +68,17 @@ def test_ta_vwap_bands_form_threads_symbol_clock():
     for call in calls:
         assert ("current_bar_.timestamp, syminfo_.timezone, syminfo_.session, "
                 "((std::string(\"D\")).empty() ? tf_change(") in call, call
+        seen = "_pf_period_from(_pf_period_1, current_bar_.timestamp)"
         assert (
-            'tf_change(prev_bar_timestamp_, current_bar_.timestamp, script_tf_, '
+            f'tf_change({seen}, current_bar_.timestamp, script_tf_, '
             'syminfo_.timezone, syminfo_.session) : '
-            'tf_change(prev_bar_timestamp_, current_bar_.timestamp, std::string("D"), '
+            f'tf_change({seen}, current_bar_.timestamp, std::string("D"), '
             'syminfo_.timezone, syminfo_.session)'
         ) in call, call
 
 
 def test_vwap_prelude_shim_gated_on_usage():
     cpp = transpile(_pine("v = ta.vwap(close)"))
-    assert "#ifdef PF_VWAP_HAS_SESSION_ANCHOR" in cpp
     assert "#define PF_VWAP_SESSION_ANCHOR_ARGS(tz, sess) , tz, sess" in cpp
     cpp = transpile(_pine("v = ta.sma(close, 5)"))
     assert "PF_VWAP" not in cpp

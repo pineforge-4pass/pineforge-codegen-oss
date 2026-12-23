@@ -19,7 +19,9 @@ from tests._legacy_cpp import (
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError, Level, Phase
 from tests.test_map_param_methods import _compile_and_run
-from tests._numeric_expected import integer_arithmetic, integer_to_double, require_numeric_hunk
+from tests._numeric_expected import (
+    integer_arithmetic, integer_to_double, prior_held_widths, require_numeric_hunk,
+)
 
 
 def test_duplicate_keyword_argument_is_a_parser_compile_error():
@@ -73,7 +75,9 @@ observed = typed_keywords(global_values, global_source)
 
 
 def test_valid_existing_positional_and_typed_keyword_forms_do_not_drift():
-    cpp = transpile(_VALID_EXISTING_FORMS)
+    cpp = prior_held_widths(
+        transpile(_VALID_EXISTING_FORMS),
+        "global_read", "local_read", "first", "removed", arrays=("global_vals",))
     # The integer sum now preserves missingness before its float return.
     total = integer_arithmetic(
         integer_arithmetic("first", "+", "removed"), "+", "((present) ? (1) : (0))",
@@ -99,7 +103,7 @@ def _integer_map_get_return_hunk(receiver: int, argument: int) -> tuple[str, str
 
 
 @pytest.mark.parametrize(
-    ("source", "expected_hash", "hunks"),
+    ("source", "expected_hash", "hunks", "wide"),
     [
         (
             '''//@version=6
@@ -120,6 +124,7 @@ observed = probe(map.new<string, int>())
                 ("    double probe(PineMap<std::string, int> map) {",
                  "    int probe(PineMap<std::string, int> map) {"),
             ),
+            ("observed", "probe"),
         ),
         (
             '''//@version=6
@@ -132,6 +137,7 @@ observed = probe()
 ''',
             "457ea8d34bd8f3d44876b8852340f2387ee43ff1715f7199f5cdb18dd0a08438",
             (_integer_map_get_return_hunk(1, 2),),
+            (),
         ),
         (
             '''//@version=6
@@ -142,6 +148,7 @@ observed = map.get("key")
 ''',
             "7a84e8d8bae17bfb4b79404b3066967abaf052604f8be6cceed039d8ff84974c",
             (),
+            ("observed",),
         ),
     ],
 )
@@ -149,8 +156,9 @@ def test_lexical_identifier_named_map_remains_a_receiver(
     source: str,
     expected_hash: str,
     hunks: tuple,
+    wide: tuple,
 ):
-    cpp = transpile(source)
+    cpp = prior_held_widths(transpile(source), *wide)
     # The helper that reads a map of another scope keeps its existing double
     # signature: a missing integer getter needs conversion at that return; the
     # global getter stays integer. The helper that takes the map as a parameter
@@ -367,7 +375,7 @@ for i = 0 to 0
 
 
 @pytest.mark.parametrize(
-    ("source", "expected_hash", "expected_value", "hunks"),
+    ("source", "expected_hash", "expected_value", "hunks", "wide"),
     [
         (
             _LATER_GLOBAL_MAP_SOURCE,
@@ -377,12 +385,14 @@ for i = 0 to 0
               "observed = " + integer_to_double(integer_arithmetic(
                   integer_arithmetic("before", "*", "10"), "+", "after",
               )) + ";"),),
+            ("before", "after"),
         ),
         (
             _FOR_BLOCK_LOCAL_MAP_SOURCE,
             "0c298804748ceb8395a7fe9aa628bab66ff09ffefe3a3061ba0f6c92f72964d1",
             8.0,  # The sole iteration puts 8 at "key" and reads it before leaving the block.
             (),
+            ("observed",),
         ),
     ],
 )
@@ -391,9 +401,11 @@ def test_map_namespace_resolution_respects_source_order_and_lexical_roots(
     expected_hash: str,
     expected_value: float,
     hunks: tuple,
+    wide: tuple,
 ):
     cpp = transpile(source)
     pinned = without_loop_watchdog(cpp) if source == _FOR_BLOCK_LOCAL_MAP_SOURCE else cpp
+    pinned = prior_held_widths(pinned, *wide)
     for previous, expected in hunks:
         pinned = require_numeric_hunk(pinned, previous, expected)
     assert sha256(with_country_derivation(legacy_cpp(pinned)).encode()).hexdigest() == expected_hash

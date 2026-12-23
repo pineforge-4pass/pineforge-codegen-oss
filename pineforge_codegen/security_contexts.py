@@ -1,4 +1,4 @@
-"""One request context per symbol, timeframe and expression reaching a helper.
+"""One ``request.security`` context per symbol and timeframe reaching a helper.
 
 A request's context -- the symbol and the timeframe it aggregates -- is fixed
 before the first bar: ``register_security_eval`` runs before ``on_bar``. When
@@ -11,15 +11,9 @@ further helpers::
     a = h(syminfo.tickerid, tfA)
     b = h(syminfo.tickerid, tfB)
 
-The analyzer resolves a helper's timeframe from the arguments of the helper's
-own call sites only (``Analyzer._check_mixed_callsite_security_tf``), so the
-codegen registered every such request on the chart's timeframe
-(``input_tf_``) with no diagnostic, and ``h(ticker.heikinashi(...), tf)``
-read plain candles. This pass resolves the symbol and timeframe of every
-request whose context depends on a helper's parameters or locals along every
-call path from the top level, with each parameter's value read in its
-caller's scope, down to expressions of globals, inputs and built-ins, which
-registration can evaluate:
+This pass follows each call path from the top level, reading each argument
+in its caller's scope. It resolves the request's symbol and timeframe to
+expressions of globals, inputs and built-ins that registration can evaluate:
 
 * one context on every path: the request is annotated with it
   (``annotations["pf_security_context"]``, read by the analyzer);
@@ -30,14 +24,15 @@ registration can evaluate:
 * a same-symbol timeframe may retain chart reads and pure user calls:
   codegen inventories its possible values and selects a registered stream
   at the authored request; local storage stays in its lexical scope;
-* an unresolved symbol, local argument or excessive call graph is refused,
-  naming the request, the parameter and the path.
+* an unresolved timeframe, local argument or excessive call graph of a request
+  of the chart's symbol is refused, naming the request, the parameter and the
+  path; an unresolved id of the chart's own symbol is not, since the read
+  settles which candles it names. Any other request is opened during the run
+  then (below).
 
-A request whose timeframe and symbol are bare parameters, bound at every call
-site of its helper to a setup expression, stays with the analyzer's call-site
-clones (``callsite_idx``), which emit it as every earlier build did. A helper
-no top-level statement reaches is marked dead: its requests never run and
-keep the chart timeframe.
+Each copy has its own payload, so the evaluator for a read is known from
+the payload alone. A helper no top-level statement reaches is marked dead:
+its requests never run and keep the chart timeframe.
 
 The helper's parameters a request's payload reads are part of its context
 too: the payload is evaluated on the requested bars, where the argument a
@@ -56,29 +51,32 @@ resolved like the symbol and the timeframe, bar series and user calls
 allowed, the requests are copied once per distinct value, and each copy's
 payload reads the value in the parameter's place (``fastMa[1]``; an untitled
 input carries its declaration's key as its title). A length or history index
-every top-level call passes one value keeps the analyzer's single evaluator;
-its call-site clones for differing timeframes built every clone from the
-first call's length. Only a value the request builder lowers on the
+with one value on every path needs no extra copy. Where the evaluator
+cannot read a parameter, the pipeline runs once more
+with ``offsets_by_value``, and a history index takes the caller's value like
+every other read. Only a value the request builder lowers on the
 requested bars in the read's place is put in (``_Lowered``); any other keeps
-the earlier lowering, never a refusal: a reassigned or ``var`` name, a loop
+the earlier lowering at first, never a refusal: a reassigned or ``var`` name, a loop
 variable, a name the helper declares, a user call other than a global's
-value the builder inlines whole (``_inlined_function``), a global declared
+value or a read's whole value the builder inlines whole
+(``_inlined_function``), a global declared
 after the helper (read on the chart's terms there), a history object other
 than a bar or price series, a ``ta.*`` call, an ``input.source``, an inline
 operator expression or a global holding a numeric one or such a call, a
 global under a builtin rendered on the chart's terms.
 
-If the evaluator cannot bind a parameter read, its request's source
-position identifies the helper in the next pass. Only then do we need to
-distinguish equal-type overloads by qualifier, specialize lower-timeframe
-arrays or put the requested bar counter in an argument. A successful
-evaluator keeps its existing bindings.
+Where that earlier lowering refuses the script, reads ``na`` or the chart's
+value, or gives calls that pass different values one request, the script is
+translated once more (``PayloadNames``): a payload whose value can't be put in
+place calls functions made for it (``_RequestFunctions``), which take the
+caller's argument as any function a payload calls does, and which run on the
+requested bars as lines of the script (``requested_lines``). If that
+translation fails, the first answer stands.
 
-A request of another symbol that reads that symbol's pinned feed
-(``external_requests``: the support checker's ``feed`` lowering) is keyed by
-its symbol as well, so this pass owns every one whose symbol or timeframe
-reaches it through a helper's parameters, the analyzer's call-site clones
-included (they tell call sites apart by their timeframe only)::
+A request whose symbol is not the chart's on every path
+(``external_requests.SYMBOL_LOWERINGS``) is keyed by its symbol as well, so
+this pass owns every one whose symbol or timeframe reaches it through a
+helper's parameters::
 
     f_htfPack(sym, tf) => request.security(sym, tf, f_packConfirmed())
     f_symbolState(sym, tf) => f_htfPack(sym, tf)
@@ -86,76 +84,130 @@ included (they tell call sites apart by their timeframe only)::
     [v1, v2] = f_tfRegime(vixSymbol)
     [d1, d2] = f_tfRegime(dxySymbol)
 
-is six contexts. Registration reads a symbol before the first bar, so one
-that is not a value registration computes there on some call path (a
-series, a reassigned name, a user call: ``ScriptIndex.registration_value``)
-does not refuse the script: that request keeps the lowering it had before
-it read a feed, a deferred refusal whose first read stops the run
-(``external_requests.unpin_requests``), with a warning naming the path.
+is six contexts. Registration reads a symbol and its timeframe before the
+first bar. Calls through methods wait for the analyzer to bind their receivers.
+Where only the run knows a value on some call path (a series, a reassigned
+name, a user call: ``ScriptIndex.registration_value``), no context is registered.
+The request is opened where its line is reached (``OPENED_ANNOTATION``): the
+engine is asked for the symbol and timeframe that come there, and each pair
+of them keeps bars and state of its own.
+
+The ``currency``, ``gaps`` and ``lookahead`` of a request belong to its
+context as well, for any symbol. Registration reads them when it can;
+otherwise the request opens where the run knows their values.
+
+A payload may read a local of the function or method that holds its
+request::
+
+    lift(_src) =>
+        top = ta.highest(_src, 5)
+        request.security(syminfo.tickerid, "60", top - _src)
+
+The evaluator is a method of its own, which does not declare ``top``. So the
+local's value is written in the place of the read before anything above
+(``_write_local_values``), and the payload means what it would mean with that
+text in it. This holds for a local that is declared once, never written again
+and holds a plain value (a number, bool, string, color or enum member), and
+that the script reads without history where the payload reads it itself. A
+``ta.*`` length or a history index waits for the second translation: until
+then the codegen follows the local to its value, one for every call of the
+function.
+
+Any other name that the function, or a block of the script, declares has its
+value from lines above the request. In the second translation they stand in the
+function made for the request, which runs them on the requested bars. The
+codegen refuses the read of a name that no function can take so
+(``SecurityEmitter._security_refuse_local_read``): the counter of a loop, or a
+value that holds a request of its own.
+
+A request sees only the lines above its call, and one in a function those above
+the call of the function. So the lines of the script that lead to what a payload
+reads belong to its context too: where calls of the function stand below
+different ones, each of them has a copy of the function (``_placed_requests``).
 """
 
 from __future__ import annotations
 
 import copy
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
+from functools import cached_property
 
 from .ast_nodes import (
     ArgOrder, ASTNode, Assignment, BinOp, BoolLiteral, BreakStmt, ColorLiteral, ContinueStmt,
-    ExprStmt, ForInStmt, ForStmt, FuncCall, FuncDef, Identifier, IfStmt, MemberAccess, MethodDef,
-    NaLiteral, NumberLiteral, Program, StrategyDecl, StringLiteral, Subscript,
+    EnumDecl, ExprStmt, ForInStmt, ForStmt, FuncCall, FuncDef, Identifier, IfStmt, MemberAccess,
+    MethodDef, NaLiteral, NumberLiteral, Program, StrategyDecl, StringLiteral, Subscript,
     SwitchStmt, Ternary, TupleAssign, TupleLiteral, UnaryOp, VarDecl, WhileStmt,
 )
+from .builtin_constants import constant_value
 from .errors import (
     CompileError, Diagnostic, Level, Phase, SourceLocation, _reduce_exception,
 )
-from .diagnostic_codes import render_diagnostic
-from .limits import iter_ast_nodes, syntax_children
+from .limits import TimeBudget, iter_ast_nodes, syntax_children
 from .namespace_calls import NamespaceCalls
-from .pine_spelling import input_binding_names
-from .signatures import BUILTIN_VARIABLES, INPUT_FUNCTIONS
+from .parser import short_circuits
+from .pine_spelling import input_binding_names, is_input_call
+from .signatures import (
+    BUILTIN_VARIABLES, INPUT_FUNCTIONS, REQUEST_VALUE_FUNCTIONS, SECURITY_LOWER_TF,
+)
 from .symbols import PineType
 
 
 CONTEXT_ANNOTATION = "pf_security_context"
 DEAD_ANNOTATION = "pf_security_dead"
-# On the program: requests that would prevent an uncalled helper from running.
-OMITTED_REQUESTS = "pf_omitted_requests"
-# On the program: the helpers the written script never calls. A later pass can
-# take away the only call of another one.
-UNCALLED_HELPERS = "pf_uncalled_helpers"
 # On a payload's read of a parameter of a helper no top-level statement
 # reaches: the codegen does not warn that it reads na.
 UNREACHED_ANNOTATION = "pf_security_unreached"
-# A parameter read keeps its request and helper for a located diagnostic.
-# On a fresh tree the helper carries its authored name through overload
-# selection and copying, even if the request now proves unreachable.
-PAYLOAD_PARAMETER = "pf_request_parameter"
-PAYLOAD_HELPER = "pf_request_parameter_helper"
-# On the Program: the warnings of the passes that run between the support
-# checker and the analyzer, which the analyzer reports as its own.
-PASS_WARNINGS_ANNOTATION = "pf_pass_warnings"
-# ``external_requests.LOWERING_ANNOTATION`` and its ``feed`` lowering, spelled
-# here too: that module imports this one.
+# On a request that is opened where its line is reached (module docstring):
+# only the run knows one or more of its context arguments.
+OPENED_ANNOTATION = "pf_request_opened"
+# ``external_requests.LOWERING_ANNOTATION``, its ``feed`` lowering and its
+# ``SYMBOL_LOWERINGS``, spelled here too: that module imports this one.
 _LOWERING_ANNOTATION = "pf_request_lowering"
 _FEED_LOWERING = "feed"
-_FEED_WARNING_ANNOTATION = "pf_request_feed_warning"
+_SYMBOL_LOWERINGS = frozenset({"feed", "chart", "drawn"})
+# On a payload's read of a function's parameter: the function and the request.
+# Where the read finds no value, the refusal names them (codegen/visit_expr.py).
+PAYLOAD_PARAMETER = "pf_request_parameter"
 # On a global's read a payload parameter's value put in a helper's copy:
 # the global may be declared after the helper, where the analyzer binds
 # no name, and the codegen reads it as the global all the same.
 GLOBAL_ANNOTATION = "pf_security_global"
+# On a call that changes an array of the script: the name it is called on,
+# where the call is one of the lines that a request's copy of the array follows.
+ARRAY_WRITE_ANNOTATION = "pf_security_array_write"
 # A local cell forwarded as a timeframe: its initializer and plain writes,
 # with the enclosing call path's parameters substituted. These are inventory
 # sources only; the authored cell still executes in its callable.
 TIMEFRAME_SOURCES_ANNOTATION = "pf_security_timeframe_sources"
+# On the tuple a request of an object evaluates: the values of its fields
+# (``request_objects``).
+OBJECT_PARTS_ANNOTATION = "pf_object_parts"
+# On a request whose value is worked out by lines of the script
+# (``requested_lines``): its expression as the script wrote it. And on each of
+# those lines.
+OWN_LINES_ANNOTATION = "pf_own_lines"
+REQUESTED_LINE_ANNOTATION = "pf_requested_line"
+# On a function made for a request (``_RequestFunctions``), and on the call that
+# stands for the request's payload: the payload as the script wrote it.
+REQUEST_FUNCTION_ANNOTATION = "pf_request_function"
+WRITTEN_PAYLOAD_ANNOTATION = "pf_written_payload"
 _REQUEST_FUNCS = ("security", "security_lower_tf")
 # Nodes a payload parameter's value may hold: a value doubling through nested
-# helpers (``h(x) => g(x + x)``) keeps the earlier lowering.
+# helpers (``h(x) => g(x + x)``) keeps the earlier lowering. A local's value too.
 _MAX_PAYLOAD_NODES = 256
+# The types of a value that can be written a second time. An object, a
+# collection or a drawing is one thing, which a copy would make again.
+_PLAIN_TYPES = frozenset({"int", "float", "number", "bool", "string", "color", "plain"})
+# The values a history index can follow in a payload.
+_HISTORY_VALUES = (Identifier, FuncCall, BinOp, UnaryOp, Ternary)
+_BLOCK_VALUES = (IfStmt, SwitchStmt, ForStmt, ForInStmt, WhileStmt)
 _LITERALS = (StringLiteral, NumberLiteral, BoolLiteral, NaLiteral, ColorLiteral)
 # Other fixed fields registration reads besides the chart identifiers.
 _REGISTRATION_MEMBERS = frozenset({
     ("syminfo", "prefix"),
     ("syminfo", "currency"), ("syminfo", "basecurrency"),
+    ("strategy", "account_currency"),
 })
 # Primitive named inputs whose value is fixed for a run. Shared by the
 # barmerge proof and pre-bar input substitution; source/enum/color retain
@@ -166,7 +218,7 @@ _FIXED_INPUT_KINDS = frozenset({
 })
 # Built-in series a context cannot be computed from before the first bar.
 _BAR_SERIES = frozenset({
-    "open", "high", "low", "close", "volume", "hl2", "hlc3", "ohlc4", "hlcc4",
+    "open", "high", "low", "close", "volume", "hl2", "hlc3", "ohlc4", "hlcc4", "ask", "bid",
     "time", "time_close", "time_tradingday", "timenow", "bar_index", "last_bar_index",
 })
 
@@ -176,7 +228,7 @@ class _Unresolvable(Exception):
 
 
 class _Fallback(Exception):
-    """Requests whose payload parameters keep the earlier lowering."""
+    """Requests to leave out of the plan, by default just their payloads."""
 
     __reduce__ = _reduce_exception
 
@@ -185,19 +237,64 @@ class _Fallback(Exception):
         self.requests = set(requests)
 
 
-class _FeedFallback(Exception):
-    """Requests of another symbol that read no feed: request id -> why."""
+class _AwaitMethods(_Fallback):
+    """Both context and payload need the caller's typed method bindings."""
+
+
+class _Opened(Exception):
+    """Requests no registration can compute on some call path (their ids)."""
 
     __reduce__ = _reduce_exception
 
-    def __init__(self, reasons: dict[int, str]) -> None:
+    def __init__(self, requests) -> None:
         super().__init__()
-        self.reasons = dict(reasons)
+        self.requests = set(requests)
+
+
+class PayloadNames:
+    """What becomes of the names that a payload takes from the function or the
+    block around its request, where the pass can't write their values in place,
+    and which payloads become lines of the script."""
+
+    def __init__(self, *, made: bool = False, runs: frozenset = frozenset()) -> None:
+        # Such a payload calls a function made for it (``_RequestFunctions``).
+        self.made = made
+        # The requests whose payload becomes a line (``requested_lines``), by
+        # ``request_key``.
+        self.runs = runs
+        self.clear()
+
+    def clear(self, traces=()) -> None:
+        # There was such a payload; and one that the lowering without made
+        # functions works out with another call's values, without a word.
+        self.left = False
+        self.wrong = False
+        # Every request of the script, by ``request_key``; and those whose
+        # payload takes a name that hides a variable of the script, which is
+        # all that the evaluator, a method of the class, knows by it.
+        self.requests: set[tuple] = set()
+        self.hiding: set[tuple] = set()
+        # The functions that a trace names, whose definitions stay.
+        self.traced = {node.callee.name for trace in traces for node in _walk(trace)
+                       if isinstance(node, FuncCall) and isinstance(node.callee, Identifier)}
+
+
+def request_key(request) -> tuple:
+    """Where the script writes ``request``: the copies of its function share it."""
+    loc = request.loc
+    return () if loc is None else (loc.file, loc.line, loc.col)
 
 
 def _is_feed(request) -> bool:
     """``request`` reads another symbol's pinned feed."""
     return (request.annotations or {}).get(_LOWERING_ANNOTATION) == _FEED_LOWERING
+
+
+def _keyed_by_symbol(request) -> bool:
+    """What ``request`` reads depends on its symbol, which registration
+    computes before the first bar."""
+    notes = request.annotations or {}
+    return notes.get(_LOWERING_ANNOTATION) in _SYMBOL_LOWERINGS and OPENED_ANNOTATION not in notes
 
 
 def dynamic_requests_enabled(program: Program, reassigned_names=frozenset()) -> bool:
@@ -220,15 +317,6 @@ def _fixed_input(member: str) -> bool:
     intrinsic = INPUT_FUNCTIONS.get(member)
     contract = intrinsic.default_contract if intrinsic is not None else None
     return contract is not None and contract.qualifier == "const"
-
-
-def reads_bar_series(expr) -> str | None:
-    """The built-in bar series ``expr`` reads, if any: a context computed
-    from it has no value before the first bar."""
-    for node in _walk(expr):
-        if isinstance(node, Identifier) and node.name in _BAR_SERIES:
-            return node.name
-    return None
 
 
 def _request_name(node) -> str | None:
@@ -273,7 +361,7 @@ def bind_ticker_new(node):
 
 
 def chart_ticker_new(index, node):
-    """A chart-derived pair keeps the chart's close publication timing."""
+    """Whether ``ticker.new`` puts the chart's own prefix and ticker together."""
     if not is_ticker_new(node):
         return False
     for i, name in enumerate(("prefix", "ticker")):
@@ -358,37 +446,60 @@ def resolve_ticker(expr, binding=None) -> ResolvedTicker:
     return resolve(expr) or ResolvedTicker(expr)
 
 
+def selection_values(node: IfStmt | SwitchStmt) -> list:
+    """What each arm of an ``if`` or a ``switch`` gives: the value of its last
+    statement, None where an arm isn't written."""
+    arms = ((node.body, node.else_body) if isinstance(node, IfStmt)
+            else (*(body for _, body in node.cases), node.default_body))
+    last = [arm[-1] if arm else None for arm in arms]
+    return [end.expr if isinstance(end, ExprStmt)
+            else end.value if isinstance(end, (VarDecl, Assignment)) else end for end in last]
+
+
+# The candles a request's id can ask for (``ScriptIndex.candles``).
+PLAIN_CANDLES = frozenset({"plain"})
+HEIKINASHI_CANDLES = frozenset({"heikinashi"})
+
+
+def builds_heikinashi_id(program: Program) -> bool:
+    """Whether the script calls ``ticker.heikinashi`` anywhere."""
+    return any(isinstance(node, FuncCall) and isinstance(node.callee, MemberAccess)
+               and node.callee.member == "heikinashi" for node in _walk(program))
+
+
 def _request_args(node: FuncCall) -> tuple[object, object]:
     symbol = node.args[0] if node.args else node.kwargs.get("symbol")
     tf = node.args[1] if len(node.args) > 1 else node.kwargs.get("timeframe")
     return symbol, tf
 
 
-def security_arguments(node: FuncCall) -> tuple:
-    """The seven request.security slots, with None for omitted arguments."""
-    # The support checker imports this module. Reuse its Pine parameter
-    # order here without making the checked admission policy part of binding.
-    from .support_checker import SECURITY_PARAM_ORDER
+def request_parameters(node: FuncCall) -> list[str]:
+    """The parameters of request.security or request.security_lower_tf."""
+    record = (SECURITY_LOWER_TF if node.callee.member == "security_lower_tf"
+              else REQUEST_VALUE_FUNCTIONS["security"])
+    return record.param_names
+
+
+def request_arguments(node: FuncCall) -> tuple:
+    """Those of its arguments, in the signature's order, None for one left out."""
     return tuple(node.kwargs.get(name, node.args[i] if i < len(node.args) else None)
-                 for i, name in enumerate(SECURITY_PARAM_ORDER))
+                 for i, name in enumerate(request_parameters(node)))
+
+
+def request_argument(node: FuncCall, name: str):
+    """The argument the request gives to one parameter, else None."""
+    return request_arguments(node)[request_parameters(node).index(name)]
 
 
 def _request_currency(node: FuncCall):
-    if (len(node.args) > 6 or "currency" in node.kwargs) and _request_name(node) == "security":
-        return security_arguments(node)[6]
-    return None
-
-
-def request_count(node: FuncCall):
-    """The calc_bars_count a request states: request.security takes it by its
-    name only, request.security_lower_tf as its seventh argument, too."""
-    seventh = _request_name(node) == "security_lower_tf" and len(node.args) > 6
-    return node.kwargs.get("calc_bars_count", node.args[6] if seventh else None)
+    """The currency the request asks its prices in, None without one."""
+    return request_argument(node, "currency")
 
 
 def _context_arguments(node: FuncCall):
     symbol, timeframe = _request_args(node)
-    stated = (("currency", _request_currency(node)), ("calc_bars_count", request_count(node)))
+    stated = (("currency", _request_currency(node)),
+              ("calc_bars_count", request_argument(node, "calc_bars_count")))
     return (("symbol", symbol), ("timeframe", timeframe),
             *(part for part in stated if part[1] is not None))
 
@@ -396,6 +507,54 @@ def _context_arguments(node: FuncCall):
 def _request_payload(node: FuncCall):
     """The expression a request evaluates on the requested bars."""
     return node.args[2] if len(node.args) > 2 else node.kwargs.get("expression")
+
+
+def asks_for_chart_bars(index: ScriptIndex, node: FuncCall) -> bool:
+    """Whether a request asks for the chart's own symbol and timeframe,
+    written on the spot, under a name or through a helper's parameter."""
+    symbol, timeframe = map(index.immutable_source, _request_args(node))
+    if any(isinstance(value, MemberAccess) and id(value.object) in index.refs
+           for value in (symbol, timeframe)):
+        return False  # A field of one of the script's own objects.
+    # An empty text names the chart's own, too.
+    return is_chart_symbol(symbol) and (
+        timeframe.value == "" if isinstance(timeframe, StringLiteral)
+        else isinstance(timeframe, MemberAccess) and timeframe.member == "period"
+        and isinstance(timeframe.object, Identifier) and timeframe.object.name == "timeframe")
+
+
+def asks_for_chart_symbol(index: ScriptIndex, symbol) -> bool:
+    """Whether a request's symbol is the chart's own, and its bars the chart's
+    kind: not Heikin-Ashi ones."""
+    ticker = resolve_ticker(symbol, index.immutable_source)
+    source = index.immutable_source(ticker.symbol)
+    return (not ticker.heikinashi and is_chart_symbol(source)
+            # Not a field of one of the script's own objects.
+            and id(getattr(source, "object", None)) not in index.refs)
+
+
+def timeframe_known_at_start(index: ScriptIndex, timeframe) -> bool:
+    """Whether a request's timeframe is a text, an input or the chart's own,
+    or one of them that is chosen before the first bar."""
+    memo: dict[int, bool] = {}
+
+    def known(value) -> bool:
+        source = index.immutable_source(value)
+        if id(source) in memo:
+            return memo[id(source)]
+        memo[id(source)] = False  # For a name that is read in its own value.
+        if isinstance(source, Ternary):
+            found = (index.registration_value(source.condition)
+                     and known(source.true_val) and known(source.false_val))
+        else:
+            found = index.registration_value(source) or (
+                isinstance(source, MemberAccess) and source.member == "period"
+                and isinstance(source.object, Identifier) and source.object.name == "timeframe"
+                and id(source.object) not in index.refs)
+        memo[id(source)] = found
+        return found
+
+    return known(timeframe)
 
 
 def resolve_barmerge_value(prog: ScriptIndex, expr, *allowed: str):
@@ -429,10 +588,9 @@ def resolve_barmerge_selection(prog: ScriptIndex, expr, *allowed: str):
     The leaves must retain their enum family. Conditions may read literals,
     inputs and fixed chart facts through lexical aliases. A persistent scalar
     binding may expand to a fixed input call whose default passes this same
-    proof. Writes and persistent enum results retain their refusal; other
-    persistent initializers have no admission here. A proven condition
-    selects its arm; every other condition stays, also between arms that
-    name the same constant, so registration still evaluates it. If, switch
+    proof. Other persistent initializers need their value at the request
+    itself. A proven condition selects its arm; every other condition stays,
+    even between identical constants, so registration still evaluates it. If, switch
     and ternary selections all expand to ternaries. Return None when the
     proof fails.
     """
@@ -470,8 +628,12 @@ def resolve_barmerge_selection(prog: ScriptIndex, expr, *allowed: str):
                 raise _Unresolvable()
             if binding[0] == "param":
                 source = prog.immutable_source(node)
+                if source is not None and not prog._merge_qualifiers.is_fixed(node, {}):
+                    raise _Unresolvable()
             else:
                 decl = prog.decls.get(binding)
+                if decl is not None and (decl.annotations or {}).get("qualifier") == "series":
+                    raise _Unresolvable()
                 source = decl.value if decl is not None else None
             if source is None:
                 raise _Unresolvable()
@@ -663,6 +825,11 @@ class ScriptIndex:
 
     def __init__(self, program: Program, method_bindings: dict | None = None) -> None:
         self.program = program
+        # A payload's history index takes the caller's value like any other
+        # read of a parameter (the module docstring says when).
+        self.offsets_by_value = False
+        # The functions written for requests, in the translation that has them.
+        self.made: _RequestFunctions | None = None
         self.method_bindings = method_bindings or {}
         targets: dict[int, set[str]] = {}
         for node_id, key in self.method_bindings:
@@ -679,7 +846,9 @@ class ScriptIndex:
                 if stmt.name in self.funcs:
                     self.overloaded.add(stmt.name)
                 self.funcs[stmt.name] = stmt
-            elif isinstance(stmt, MethodDef) and self.method_bindings:
+            elif isinstance(stmt, MethodDef) and method_bindings is not None:
+                # An empty result after analysis means no method was called.
+                # Its body can still call a helper also used at the top level.
                 key = self.definition_key(stmt)
                 self.methods.add(key)
                 if key in self.funcs:
@@ -704,6 +873,8 @@ class ScriptIndex:
         self.call_ids: set[int] = set()  # the calls in ``calls``
         self.requests: dict[str | None, list[FuncCall]] = {}
         self.request_scopes: dict[int, tuple] = {}
+        self._plain: tuple | None = None
+        self._ways = None
         self._index()
         self.dynamic_requests = dynamic_requests_enabled(
             program, {key[1] for key in self.reassigned if key[0] == "global"})
@@ -741,9 +912,13 @@ class ScriptIndex:
                         scope.setdefault(
                             name, ("global", name) if top else ("bound", id(stmt), name))
                         self.decl_binding[(id(stmt), name)] = scope[name]
-            nested = (*scopes, scope)
+            # A block knows a name from its declaration on.
+            known = scope if top else dict(binders or {})
+            nested = (*scopes, known)
             for stmt in stmts:
                 walk(stmt, nested, owner)
+                if isinstance(stmt, (VarDecl, TupleAssign)):
+                    known.update((name, scope[name]) for name in _declared_names(stmt))
 
         def walk(value, scopes, owner) -> None:
             if isinstance(value, (list, tuple)):
@@ -830,6 +1005,35 @@ class ScriptIndex:
             return self.method_targets[id(call)]
         return call.callee.name if isinstance(call.callee, Identifier) else None
 
+    def calls_every_run_makes(self) -> Iterator[FuncCall]:
+        """The calls that no branch, loop body or short-circuited operand lets
+        a run pass by, in the script or in a function that is called so."""
+        entered = set(self.overloaded)
+        pending: list[ASTNode] = [self.program]
+        while pending:
+            node = pending.pop()
+            if isinstance(node, (FuncDef, MethodDef)):
+                continue
+            if isinstance(node, (IfStmt, Ternary, WhileStmt)):
+                reached = [node.condition]
+            elif isinstance(node, SwitchStmt):
+                reached = [node.expr, *(case for case, _body in node.cases[:1])]
+            elif isinstance(node, ForStmt):
+                reached = [node.start, node.end, node.step]
+            elif isinstance(node, ForInStmt):
+                reached = [node.iterable]
+            elif isinstance(node, BinOp) and short_circuits(node):
+                reached = [node.left]
+            else:
+                reached = syntax_children(node)
+            pending.extend(part for part in reached if part is not None)
+            if isinstance(node, FuncCall):
+                yield node
+                target = self.call_target(node)
+                if id(node) in self.call_ids and target not in entered:
+                    entered.add(target)
+                    pending.extend(reversed(self.funcs[target].body))
+
     def retarget_call(self, call: FuncCall, name: str) -> None:
         if isinstance(call.callee, MemberAccess):
             call.callee = replace(call.callee, member=name.rsplit(".", 1)[-1])
@@ -838,8 +1042,41 @@ class ScriptIndex:
 
     def depends_on_scope(self, expr) -> bool:
         """``expr`` reads a parameter, a local or a bound name."""
-        return any(isinstance(n, Identifier) and self.refs.get(id(n), ("global",))[0]
-                   in ("param", "local", "bound") for n in _walk(expr))
+        return bool(self.scope_names(expr))
+
+    def scope_names(self, expr, kinds=("param", "local", "bound")) -> list[Identifier]:
+        """The names in ``expr`` that are a parameter, a local or a bound name."""
+        return [node for node in _walk(expr) if isinstance(node, Identifier)
+                and self.refs.get(id(node), ("global",))[0] in kinds]
+
+    def own_names(self, expr) -> list[Identifier]:
+        """The names in ``expr`` that the function or the block around it
+        declares in one of its lines."""
+        return self.scope_names(expr, ("local", "bound"))
+
+    def declared(self, node) -> set[tuple]:
+        """The bindings of the names that ``node`` itself declares."""
+        return {self.decl_binding.get((id(node), name), ("bound", id(node), name))
+                for name in _declared_names(node)}
+
+    def is_plain(self, value) -> bool:
+        """Whether ``value`` is a number, a bool, a string, a color or an enum
+        member: no call changes what a name of such a value holds."""
+        from .function_overloads import _CallTypes
+
+        if self._plain is None:
+            enums = {node.name for node in self.program.body if isinstance(node, EnumDecl)}
+            self._plain = _CallTypes(self.program, None), _PLAIN_TYPES | enums
+        types, plain = self._plain
+        return types.type_of(value) in plain
+
+    def ways(self):
+        """How the statements of the script lead to its functions."""
+        from .requested_lines import _Ways
+
+        if self._ways is None:
+            self._ways = _Ways(self)
+        return self._ways
 
     def forwards_parameter(self, expr) -> bool:
         """Only nonpersistent locals with no writes forward a parameter unchanged."""
@@ -972,6 +1209,169 @@ class ScriptIndex:
             return result
 
         return source(expr, frozenset())
+
+    def _held_values(self, binding: tuple) -> list | None:
+        """Every expression a name can take its value from, or None where this
+        index can't tell."""
+        writes = [write.value for write in self.writes.get(binding, ())]
+        if binding[0] == "param":
+            _, func, param = binding
+            if func not in self.funcs or func in self.overloaded:
+                return None
+            return [*(self.param_arg(func, call, param) for call in self.calls[func]), *writes]
+        decl = self.decls.get(binding)
+        return None if decl is None else [decl.value, *writes]
+
+    def candles(self, expr) -> frozenset[str]:
+        """The candles the id ``expr`` can ask for: ``PLAIN_CANDLES``,
+        ``HEIKINASHI_CANDLES`` or, where only the run can tell, both.
+
+        Every value a name can hold counts (its declaration, each later write
+        and, for a parameter, each call's argument), and so does every arm of
+        a choice. A value that can't be followed can ask for either.
+        """
+        from .analyzer.value_bindings import ValueBindings
+
+        found: set[str] = set()
+        seen: set[tuple] = set()
+        pending = [expr]
+        while pending:
+            node = pending.pop()
+            if isinstance(node, Identifier):
+                binding = self.refs.get(id(node))
+                if binding is None and ("global", node.name) in self.decls:
+                    binding = ("global", node.name)  # a read a pass has copied
+                if binding is None:
+                    found |= PLAIN_CANDLES
+                elif binding not in seen:
+                    seen.add(binding)
+                    values = self._held_values(binding)
+                    if values is None:
+                        return PLAIN_CANDLES | HEIKINASHI_CANDLES
+                    pending.extend(values)
+            elif isinstance(node, Ternary):
+                pending.extend((node.true_val, node.false_val))
+            elif isinstance(node, (IfStmt, SwitchStmt)):
+                # An arm that isn't there gives na, no Heikin-Ashi id.
+                pending.extend(selection_values(node))
+            elif isinstance(node, BinOp):
+                pending.extend((node.left, node.right))
+            elif isinstance(node, Subscript):
+                pending.extend((node.object, None))  # na before the first bar
+            elif node is None or isinstance(node, _LITERALS) or is_input_call(node):
+                found |= PLAIN_CANDLES
+            elif isinstance(node, MemberAccess):
+                if ValueBindings.namespace_name(node.object) != "syminfo":
+                    return PLAIN_CANDLES | HEIKINASHI_CANDLES
+                found |= PLAIN_CANDLES
+            else:
+                callee = node.callee if isinstance(node, FuncCall) else None
+                space = (ValueBindings.namespace_name(callee.object)
+                         if isinstance(callee, MemberAccess) else None)
+                if space == "ticker" and callee.member == "heikinashi":
+                    found |= HEIKINASHI_CANDLES
+                elif space == "ticker" and callee.member == "inherit":
+                    pending.append(node.args[0] if node.args
+                                   else node.kwargs.get("from_tickerid"))
+                elif space == "ticker":
+                    found |= PLAIN_CANDLES
+                elif space == "str":
+                    pending.extend((*node.args, *node.kwargs.values()))
+                else:
+                    return PLAIN_CANDLES | HEIKINASHI_CANDLES
+        return frozenset(found) or PLAIN_CANDLES
+
+    @cached_property
+    def _merge_qualifiers(self):
+        from .analyzer.qualifiers import MergeQualifiers
+
+        return MergeQualifiers(self)
+
+    def simple_merge_members(self, expr, family: str) -> set[str]:
+        """Possible results of a simple merge value, empty for an invalid one.
+
+        The qualifier follows the controls as well as the results. Only the
+        results have to belong to the enum, including every selection arm.
+        """
+        if not self._merge_qualifiers.is_fixed(expr, {}):
+            return set()
+        qualifiers = self._merge_qualifiers
+        memo = {}
+
+        def results(node, environment):
+            if node is None:
+                return frozenset()
+            key = id(node), tuple(environment.items())
+            if key in memo:
+                return memo[key]
+            memo[key] = frozenset()  # recursive result
+            binding = qualifiers.bindings.get(id(node))
+            if binding in environment:
+                members = environment[binding]
+            elif isinstance(node, FuncCall):
+                call = qualifiers.result_call(node)
+                if call is None or not call[0].body:
+                    return frozenset()
+                definition, arguments = call
+                # Keep only each argument's result group. Identical bindings
+                # share the walk even through a diamond of forwarding calls.
+                local = {(id(definition), name): results(arg, environment)
+                         for name, arg in zip(definition.params, arguments)}
+                members = results(definition.body[-1], local)
+            elif isinstance(node, MemberAccess):
+                if not (isinstance(node.object, Identifier) and node.object.name == "barmerge"
+                        and id(node.object) not in self.refs
+                        and node.member in (f"{family}_on", f"{family}_off")):
+                    return frozenset()
+                members = frozenset((node.member,))
+            else:
+                # Unlike a symbol inventory, a missing arm is not optional.
+                arms = [results(value, environment) for value in self._taken_over(node) or ()]
+                if not arms or not all(arms):
+                    return frozenset()
+                members = frozenset().union(*arms)
+            memo[key] = members
+            return members
+
+        return set(results(expr, {}))
+
+    def taken_values(self, node) -> list:
+        """The values of their own that ``node``, a request's symbol,
+        timeframe or currency, can be, each once."""
+        found: list = []
+        seen: set[int] = set()
+        pending = [node]
+        while pending:
+            node = pending.pop()
+            if node is None or id(node) in seen:
+                continue
+            seen.add(id(node))
+            values = self._taken_over(node)
+            if values is None:
+                found.append(node)
+            else:
+                pending += reversed(values)
+        return found
+
+    def _taken_over(self, node) -> list | None:
+        """The values one of which ``node`` is; None for a value of its own."""
+        if isinstance(node, Identifier):
+            binding = self.refs.get(id(node))
+            return None if binding is None else self._held_values(binding)
+        if isinstance(node, Ternary):
+            return [node.true_val, node.false_val]
+        if isinstance(node, (IfStmt, SwitchStmt)):
+            return selection_values(node)
+        if isinstance(node, (ExprStmt, VarDecl, Assignment)):
+            return [node.expr if isinstance(node, ExprStmt) else node.value]
+        if isinstance(node, Subscript):
+            return [node.object]
+        if id(node) in self.call_ids and self.call_target(node) not in self.overloaded:
+            return [self.funcs[self.call_target(node)].body[-1]]
+        # ``ticker.inherit`` and its kin hand their symbol on. An id of another
+        # type of chart is a symbol of its own.
+        symbol = resolve_ticker(node).symbol
+        return None if symbol is node else [symbol]
 
     def resolve(self, expr, env: dict | None, seen: frozenset = frozenset(), *,
                 per_bar_timeframe: bool = False):
@@ -1115,8 +1515,12 @@ class ScriptIndex:
                 read.annotations = {**(read.annotations or {}), GLOBAL_ANNOTATION: True}
         if sum(1 for _ in _walk(fresh)) > _MAX_PAYLOAD_NODES:
             raise _Unresolvable("its value is too large")
-        # An untitled input is keyed by the declaration holding it, which its
-        # copy leaves: the copy carries the key as its title.
+        self.title_inputs(expr, memo)
+        return fresh
+
+    def title_inputs(self, expr, memo: dict) -> None:
+        """An untitled input is keyed by the declaration holding it, which its
+        copy leaves: the copy (``memo[id(node)]``) carries the key as its title."""
         for node in _walk(expr):
             name = self.input_names.get(id(node))
             if name is None or "title" in node.kwargs or len(node.args) > 1:
@@ -1128,7 +1532,6 @@ class ScriptIndex:
             if isinstance(order, ArgOrder):
                 call.annotations = {**call.annotations,
                                     "call_arg_order": ArgOrder([*order, title])}
-        return fresh
 
     def registers_timeframe(self, expr, seen: frozenset = frozenset()) -> bool:
         """``expr``, a request's timeframe, has the run's value where
@@ -1153,10 +1556,11 @@ class ScriptIndex:
 
     def registration_value(self, expr, seen: frozenset = frozenset()) -> bool:
         """``expr`` is a value registration computes before the first bar:
-        literals, inputs (TradingView takes constant arguments), the chart's
-        own symbol strings, and operators and ternaries over them, read
-        through globals never reassigned. A request of another symbol is
-        registered with its symbol string and ``ignore_invalid_symbol`` so."""
+        literals, builtin constants, inputs (TradingView takes constant
+        arguments), the chart's own symbol strings, and operators and ternaries
+        over them, read through globals never reassigned. A request of another
+        symbol is registered with its symbol string and
+        ``ignore_invalid_symbol`` so, and any request with its ``currency``."""
         if isinstance(expr, (StringLiteral, NumberLiteral, BoolLiteral)):
             return True
         if isinstance(expr, Identifier):
@@ -1168,15 +1572,9 @@ class ScriptIndex:
             return (decl is not None and decl.value is not None
                     and self.registration_value(decl.value, seen | {binding}))
         if isinstance(expr, MemberAccess):
-            from .builtin_constants import STRING_CONSTANT_VALUES
-            from .codegen.tables import ON_OFF_INHERIT_MAP
             return (isinstance(expr.object, Identifier) and id(expr.object) not in self.refs
                     and ((expr.object.name, expr.member) in _REGISTRATION_MEMBERS
-                         or (expr.object.name == "session" and expr.member in ("regular", "extended"))
-                         or (expr.object.name == "adjustment"
-                             and expr.member in STRING_CONSTANT_VALUES["adjustment"])
-                         or (expr.object.name in ("backadjustment", "settlement_as_close")
-                             and expr.member in ON_OFF_INHERIT_MAP)
+                         or constant_value(expr.object.name, expr.member) is not None
                          or is_chart_symbol(expr)))
         if isinstance(expr, FuncCall):
             if is_ticker_new(expr):
@@ -1213,14 +1611,20 @@ def _error(node, message: str, filename: str) -> Diagnostic:
 
 
 def specialize_method_security_payloads(
-        program: Program, method_bindings: dict, filename: str = "<input>") -> bool:
-    """Bind payload and timeframe parameters along typed method call paths."""
-    if not method_bindings:
+        program: Program, method_bindings: dict, filename: str = "<input>", *,
+        offsets_by_value: bool = False, payloads: PayloadNames | None = None) -> bool:
+    """Bind request contexts and payloads along typed method call paths."""
+    if not method_bindings and not any(isinstance(stmt, MethodDef) for stmt in program.body):
         return False
+    payloads = payloads or PayloadNames()
     prog = ScriptIndex(program, method_bindings)
+    prog.made = _RequestFunctions(prog, payloads.runs) if payloads.made else None
+    placed = _placed_requests(prog)
     leads = {owner for owner, requests in prog.requests.items() if owner in prog.funcs
-             and any(_payload_params(prog, owner, request)
-                     or (owner in prog.methods and prog.forwards_parameter(_request_args(request)[1]))
+             and any(_parameter_reads(prog, owner, request)
+                     or (prog.made is not None and prog.made.takes_lines(request))
+                     or id(request) in placed
+                     or any(prog.depends_on_scope(arg) for _, arg in _context_arguments(request))
                      for request in requests)}
     changed = True
     while changed:
@@ -1228,98 +1632,109 @@ def specialize_method_security_payloads(
         added = (callers & prog.funcs.keys()) - leads
         changed = bool(added)
         leads.update(added)
-    if not any(name in leads and prog.calls[name] for name in prog.methods):
+    if prog.methods.isdisjoint(leads):
         return False
-    specialize_security_contexts(program, filename, method_bindings=method_bindings)
+    specialize_security_contexts(program, filename, method_bindings=method_bindings,
+                                 offsets_by_value=offsets_by_value, payloads=payloads)
     return True
 
 
 def specialize_security_contexts(program: Program, filename: str = "<input>", *,
-                                 method_bindings: dict | None = None) -> Program:
+                                 method_bindings: dict | None = None,
+                                 offsets_by_value: bool = False,
+                                 budget: TimeBudget | None = None,
+                                 payloads: PayloadNames | None = None) -> Program:
     """Resolve the context of every helper request (module docstring)."""
+    payloads = payloads or PayloadNames()
+    opened: set[int] = set()
     while True:
         try:
-            return _specialize(program, filename, method_bindings)
-        except _FeedFallback as exc:
-            # Nothing is rewritten before the plan holds: these requests keep
-            # their deferred refusal, and the pass starts over without them.
-            from .external_requests import unpin_requests
-            unpin_requests(program, exc.reasons)
+            return _specialize(
+                program, filename, method_bindings, offsets_by_value, budget, payloads, opened)
+        except _Opened as exc:
+            # No context is rewritten before the plan holds, and a local's value
+            # is right under every plan: the pass starts over with these
+            # requests opened where their line is reached.
+            opened |= exc.requests
 
 
-def _specialize(program: Program, filename: str, method_bindings: dict | None = None) -> Program:
+def _specialize(program: Program, filename: str, method_bindings: dict | None,
+                offsets_by_value: bool, budget: TimeBudget | None,
+                payloads: PayloadNames, opened: set[int]) -> Program:
     prog = ScriptIndex(program, method_bindings)
-    _mark_unreached(prog, _reached(prog))
-    # The requests whose context this pass owns, by helper; those owned for
-    # their symbol or timeframe; the payload parameter reads of those owned
-    # for their payload.
+    if _write_local_values(prog, budget, lengths=payloads.made):
+        prog = ScriptIndex(program, method_bindings)
+    written = [request for held in prog.requests.values() for request in held]
+    payloads.requests.update(map(request_key, written))
+    payloads.left = payloads.left or any(
+        prog.own_names(_request_payload(request)) for request in written)
+    if payloads.made:
+        prog.made = _RequestFunctions(prog, payloads.runs)
+        if _write_block_functions(prog):
+            prog = ScriptIndex(program, method_bindings)
+            prog.made = _RequestFunctions(prog, payloads.runs)
+    prog.offsets_by_value = offsets_by_value
+    reached = _reached(prog)
+    payloads.hiding.update(
+        request_key(request) for owner, held in prog.requests.items()
+        if owner is None or owner in reached for request in held
+        if any(read.name in prog.program_names
+               for read in prog.own_names(_request_payload(request))))
+    _mark_unreached(prog, reached)
+    _open_requests(prog, opened)
+    # Track context, payload and place separately: a request may need any of them.
     owned: dict[str, list[FuncCall]] = {}
     context_owned: set[int] = set()
     payload_reads: dict[int, list[Identifier]] = {}
-    # Another symbol's request whose symbol or timeframe reads a name this
-    # pass does not resolve (a method's parameter, a block's local) reads no
-    # feed: the support checker keeps those, this is its backstop.
-    stray = {id(request): "its symbol or timeframe reads a name of a method or a block"
-             for owner, requests in prog.requests.items() if owner not in prog.funcs
-             for request in requests if _is_feed(request)
-             and any(prog.depends_on_scope(arg) for arg in _request_args(request))}
-    if stray:
-        raise _FeedFallback(stray)
+    placed = _placed_requests(prog)
     for owner, requests in prog.requests.items():
         if owner not in prog.funcs:
             continue
         for request in requests:
-            symbol, tf = _request_args(request)
             reads = _payload_params(prog, owner, request)
-            if owner not in prog.methods and any(
-                    value is not None and prog.depends_on_scope(value)
-                    for value in (_request_currency(request), request_count(request))):
+            if not _is_opened(request) and _owns_context(prog, owner, request):
                 context_owned.add(id(request))
-            local_selection = (
-                not _is_feed(request) and not prog.depends_on_scope(symbol)
-                and prog.local_timeframe_selection(tf))
-            if (owner not in prog.methods or reads or prog.forwards_parameter(tf)) and (
-                    prog.depends_on_scope(symbol) or prog.depends_on_scope(tf)) and (
-                    _is_feed(request) or not (local_selection or (
-                        _request_name(request) == "security"
-                        and _analyzer_resolves(prog, owner, symbol, tf)))):
-                context_owned.add(id(request))
-            if reads and not _analyzer_binds_payload(prog, owner, request, reads):
-                payload_reads[id(request)] = reads
-            if id(request) in context_owned or id(request) in payload_reads:
+            for read in _parameter_reads(prog, owner, request):
+                read.annotations = {**(read.annotations or {}),
+                                    PAYLOAD_PARAMETER: (owner, _request_name(request))}
+            if owner in reached and owner not in prog.overloaded:
+                if reads:
+                    payload_reads[id(request)] = reads
+                elif _parameter_reads(prog, owner, request):
+                    payloads.left = True
+                    # One array serves every call of the function.
+                    if _request_name(request) == "security_lower_tf":
+                        payloads.wrong = True
+                if prog.made is not None and prog.made.takes_lines(request):
+                    payload_reads.setdefault(id(request), reads)
+            if any(id(request) in part for part in (placed, context_owned, payload_reads)):
                 owned.setdefault(owner, []).append(request)
     while True:
         if not owned:
             return program
         try:
             leads, instances, detail, top = _plan(
-                prog, owned, context_owned, payload_reads, filename)
+                prog, owned, context_owned, payload_reads, placed, filename)
             break
+        except _AwaitMethods as exc:
+            # Only the typed pass can compare arguments across method calls.
+            context_owned.difference_update(exc.requests)
+            for request_id in exc.requests:
+                payload_reads.pop(request_id, None)
         except _Fallback as exc:
             # These requests keep the earlier lowering of their payload (all
             # of them, should none of these be owned for it).
+            payloads.left = True
+            placed -= exc.requests - payload_reads.keys()
             dropped = exc.requests & payload_reads.keys()
             for request_id in dropped or list(payload_reads):
-                payload_reads.pop(request_id)
-            owned = {func: kept for func, requests in owned.items()
-                     if (kept := [r for r in requests if id(r) in context_owned
-                                  or id(r) in payload_reads])}
+                # One value serves every call of the function.
+                payloads.wrong = (_calls_differ(prog, payload_reads.pop(request_id))
+                                  or payloads.wrong)
+        kept = placed | context_owned | payload_reads.keys()
+        owned = {func: still for func, requests in owned.items()
+                 if (still := [r for r in requests if id(r) in kept])}
     _type_context_params(prog, owned, leads)
-
-    # Every call path keys each request of another symbol this pass owns: the
-    # support checker's warning that it reads a feed now holds.
-    warnings = []
-    for requests in owned.values():
-        for request in requests:
-            notes = request.annotations or {}
-            if _FEED_WARNING_ANNOTATION in notes:
-                warnings.append(notes[_FEED_WARNING_ANNOTATION])
-                request.annotations = {k: v for k, v in notes.items()
-                                       if k != _FEED_WARNING_ANNOTATION}
-    if warnings:
-        pass_notes = program.annotations = dict(program.annotations or {})
-        pass_notes[PASS_WARNINGS_ANNOTATION] = [
-            *pass_notes.get(PASS_WARNINGS_ANNOTATION, ()), *warnings]
 
     # A request no top-level statement reaches never runs: one owned for its
     # context keeps the chart timeframe, and no read of a parameter of its
@@ -1332,44 +1747,43 @@ def _specialize(program: Program, filename: str, method_bindings: dict | None = 
                                            DEAD_ANNOTATION: True}
 
     # Name every instance and build its definition: a helper's first
-    # signature keeps its own, every other one is a copy of it.
-    taken = {n.name for n in _walk(program) if isinstance(n, Identifier)} | set(prog.funcs)
-    taken |= {name for n in _walk(program) for name in _declared_names(n)}
+    # signature keeps its own, every other one is a copy of it. One that calls
+    # a made function is always a copy (``_made_homes``).
+    homes = _made_homes(prog, detail, top) if prog.made is not None else {}
+    taken = taken_names(prog)
     names: dict[tuple, str] = {}
     defs: dict[tuple, tuple[FuncDef | MethodDef, dict | None]] = {}
     new_defs: dict[str, list[FuncDef | MethodDef]] = {}
     for func, sigs in instances.items():
         original = prog.funcs[func]
+        stays = next((signature for signature in sigs if signature not in homes), None)
         for index, signature in enumerate(sigs):
-            if index == 0:
+            if signature == stays:
                 names[signature] = func
                 defs[signature] = (original, None)
                 continue
-            n = index
-            while f"{func}__pfctx{n}" in taken:
-                n += 1
-            names[signature] = f"{func}__pfctx{n}"
-            taken.add(names[signature])
-            memo: dict = {}
-            clone = copy.deepcopy(original, memo)
-            clone.name = (names[signature].rsplit(".", 1)[-1]
-                          if isinstance(clone, MethodDef) else names[signature])
-            _rename_locals(prog, original, memo, names[signature][len(func):], taken)
+            names[signature], clone, memo = copied_function(prog, func, taken)
             defs[signature] = (clone, memo)
-            new_defs.setdefault(func, []).append(clone)
+            if signature not in homes:
+                new_defs.setdefault(func, []).append(clone)
 
     for signature, (fdef, memo) in defs.items():
         info = detail[signature]
         mapped = (lambda node: node) if memo is None else (lambda node, m=memo: m[id(node)])
         for request, values, payload in info["contexts"]:
             target = mapped(request)
-            context = {what: _alias_value(prog, value) if what in ("symbol", "currency") else value
-                       for (what, _), value in zip(_context_arguments(request), values)}
-            target.annotations = {
-                **(target.annotations or {}), CONTEXT_ANNOTATION: context}
+            if values:
+                context = dict(values)
+                for name in ("symbol", "currency"):
+                    if name in context:
+                        context[name] = _alias_value(prog, context[name])
+                target.annotations = {
+                    **(target.annotations or {}), CONTEXT_ANNOTATION: context}
             if payload:
                 values = dict(payload)
                 replace_nodes(target, {
+                    id(_request_payload(target)): copy.deepcopy(values[None])
+                } if None in values else {
                     id(mapped(read)): copy.deepcopy(values[prog.refs[id(read)][2]])
                     for read in payload_reads[id(request)]})
         for call, child in info["kids"]:
@@ -1378,22 +1792,147 @@ def _specialize(program: Program, filename: str, method_bindings: dict | None = 
     for call, signature in top:
         prog.retarget_call(call, names[signature])
 
+    ahead: dict[int, list] = {}
+    for signature in sorted(homes, key=lambda key: (homes[key], detail[key]["ordinal"])):
+        here = ahead.setdefault(homes[signature], [])
+        for _request, _values, payload in detail[signature]["contexts"]:
+            if (call := dict(payload).get(None)) is not None:
+                here.extend(prog.made.definitions(call))
+        here.append(defs[signature][0])
+    idle = _idle_originals(prog, instances, homes, reached, payloads.traced)
     body = []
-    for stmt in program.body:
-        body.append(stmt)
+    for index, stmt in enumerate(program.body):
+        body.extend(ahead.get(index, ()))
+        if id(stmt) not in idle:
+            body.append(stmt)
         if isinstance(stmt, (FuncDef, MethodDef)):
             body.extend(new_defs.get(prog.definition_key(stmt), ()))
     program.body = body
     return program
 
 
-def _plan(prog: ScriptIndex, owned: dict, context_owned: set[int],
-          payload_reads: dict[int, list], filename: str):
-    """The helpers leading to ``owned``, their instances, each instance's
-    contexts and child calls, and the top-level calls' instances. Refuses a
-    symbol or timeframe no registration can compute; raises ``_Fallback``
-    for payloads this pass cannot rewrite."""
-    # Every helper whose calls lead to an owned request.
+def _made_homes(prog: ScriptIndex, detail: dict, top: list) -> dict[tuple, int]:
+    """Each signature that leads to a payload with a made function, and the
+    first top-level statement that leads to the signature. Its copy stands
+    ahead of that statement: the made function reads what the statement's
+    calls take, and that can be declared long after the helper."""
+    made: set[tuple] = set()
+    for signature, info in detail.items():  # a call's signature comes before its caller's
+        if (any(None in dict(payload) for _request, _values, payload in info["contexts"])
+                or any(kid in made for _call, kid in info["kids"])):
+            made.add(signature)
+    place = {id(node): index for index, stmt in enumerate(prog.program.body)
+             if not isinstance(stmt, (FuncDef, MethodDef))
+             for node in _walk(stmt) if isinstance(node, FuncCall)}
+    homes: dict[tuple, int] = {}
+    pending = [(place[id(call)], signature) for call, signature in top]
+    while pending:
+        index, signature = pending.pop()
+        if signature in made and index < homes.get(signature, len(prog.program.body)):
+            homes[signature] = index
+            pending.extend((index, kid) for _call, kid in detail[signature]["kids"])
+    return homes
+
+
+def _idle_originals(prog: ScriptIndex, instances: dict, homes: dict,
+                    reached: set[str], traced: set[str]) -> set[int]:
+    """The ids of the definitions every call of which now names a copy. One
+    that a trace or a helper nothing reaches still names stays, and its
+    requests never run."""
+    unused = {func for func, sigs in instances.items() if all(sig in homes for sig in sigs)}
+    copied = set(instances) - unused
+    idle = unused - traced
+    while still := {func for func in idle for call in prog.calls[func]
+                    if (owner := prog.owner.get(id(call))) is not None
+                    and owner not in copied and owner not in idle}:
+        idle -= still
+    if idle != unused:
+        _mark_unreached(prog, reached - (unused - idle))
+    return {id(prog.funcs[func]) for func in idle}
+
+
+def _is_opened(request) -> bool:
+    """``request`` is opened where its line is reached."""
+    return OPENED_ANNOTATION in (request.annotations or {})
+
+
+def _open_requests(prog: ScriptIndex, opened: set[int]) -> None:
+    """Open requests whose context registration cannot compute. What a helper's
+    parameters and locals hold is left to its call paths (``_plan``)."""
+    held: dict[str, list[FuncCall]] = {}
+    prog.merge_arguments: dict[int, list[tuple[str, ASTNode]]] = {}
+    for owner, requests in prog.requests.items():
+        # Method arguments can still resolve at setup once their calls are bound.
+        scoped = owner is not None and owner not in prog.overloaded
+        for request in requests:
+            if not _is_opened(request) and DEAD_ANNOTATION not in (request.annotations or {}):
+                symbol, tf = _request_args(request)
+                context = [("currency", _request_currency(request))]
+                if _keyed_by_symbol(request):
+                    context += [("symbol", symbol), ("timeframe", tf)]
+                # A selection registration already knows keeps its original
+                # expression, even when the helper has several call sites.
+                if _request_name(request) == "security":
+                    for name in ("gaps", "lookahead"):
+                        arg = request_argument(request, name)
+                        if not _registers(prog, name, arg):
+                            prog.merge_arguments.setdefault(id(request), []).append((name, arg))
+                if (id(request) in opened
+                        # A method's calls are known later.
+                        or any(owner not in prog.funcs or not scoped
+                               or not prog.depends_on_scope(arg)
+                               or not prog.simple_merge_members(arg, name)
+                               for name, arg in prog.merge_arguments.get(id(request), ()))
+                        or _keyed_by_symbol(request) and not _registers(
+                            prog, "ignore_invalid_symbol",
+                            request_argument(request, "ignore_invalid_symbol"))
+                        or not all(scoped and prog.depends_on_scope(arg)
+                                   or _registers(prog, what, arg) for what, arg in context)):
+                    request.annotations = {**(request.annotations or {}), OPENED_ANNOTATION: True}
+            if scoped and owner in prog.funcs and _is_opened(request):
+                held.setdefault(owner, []).append(request)
+    if held:
+        # The call hands its symbol, timeframe and currency over as they are.
+        _type_context_params(prog, held, _leads(prog, held))
+
+
+def _registers(prog: ScriptIndex, what: str, value) -> bool:
+    """Registration computes ``value``, a request's ``what``, before the first
+    bar."""
+    if value is None:
+        return True
+    if what in ("gaps", "lookahead"):
+        return resolve_barmerge_selection(prog, value, f"{what}_on", f"{what}_off") is not None
+    return prog.registers_timeframe(value) if what == "timeframe" else prog.registration_value(value)
+
+
+def _can_open(prog: ScriptIndex, request) -> bool:
+    """``request`` is opened where its line is reached if the call paths of its
+    helper do not fix its symbol, currency or merge settings."""
+    notes = request.annotations or {}
+    return OPENED_ANNOTATION not in notes and DEAD_ANNOTATION not in notes and (
+        _keyed_by_symbol(request) or prog.depends_on_scope(_request_currency(request))
+        or id(request) in prog.merge_arguments)
+
+
+def _owns_context(prog: ScriptIndex, owner: str, request: FuncCall) -> bool:
+    """This pass resolves ``request``'s context along ``owner``'s call paths."""
+    if id(request) in prog.merge_arguments:
+        return True
+    symbol, tf = _request_args(request)
+    if any(value is not None and prog.depends_on_scope(value)
+           for value in (_request_currency(request),
+                         request_argument(request, "calc_bars_count"))):
+        return True
+    if not (prog.depends_on_scope(symbol) or prog.depends_on_scope(tf)):
+        return False
+    if _keyed_by_symbol(request):
+        return True
+    return prog.depends_on_scope(symbol) or not prog.local_timeframe_selection(tf)
+
+
+def _leads(prog: ScriptIndex, owned: dict) -> set[str]:
+    """Every helper whose calls lead to a request of ``owned``."""
     leads = set(owned)
     changed = True
     while changed:
@@ -1404,6 +1943,50 @@ def _plan(prog: ScriptIndex, owned: dict, context_owned: set[int],
             if any(prog.owner.get(id(c)) == name for g in leads for c in prog.calls[g]):
                 leads.add(name)
                 changed = True
+    return leads
+
+
+def _placed_requests(prog: ScriptIndex) -> set[int]:
+    """The requests in functions whose calls stand below different lines of
+    the script that can lead to what the payload reads."""
+    placed: set[int] = set()
+    for owner, requests in prog.requests.items():
+        if owner not in prog.funcs or (on_the_way := prog.ways().functions_to(owner)) is None:
+            continue
+        ways = prog.ways()
+        calls = [call for name in on_the_way for call in prog.calls[name]]
+        places = {ways.places[id(call)] for call in calls if id(call) in ways.places}
+        around = [*calls, *(prog.funcs[name].body for name in on_the_way)]
+        if len(places) > 1 and (ways.lines_above(min(places), around)
+                                != ways.lines_above(max(places), around)):
+            placed.update(id(request) for request in requests
+                          if OWN_LINES_ANNOTATION not in (request.annotations or {}))
+    return placed
+
+
+def _worked_out_from(prog: ScriptIndex, request: FuncCall, path: tuple) -> list:
+    """What the payload of ``request`` takes its value from on the call path
+    ``path``, the functions from the top level down with their arguments."""
+    roots, values = [], [_request_payload(request)]
+    for func, env in reversed(path):
+        if prog.own_names(values):
+            values.append(prog.funcs[func].body)
+        roots += values
+        read = {prog.refs[id(node)][2] for node in prog.scope_names(values, ("param",))}
+        values = [env[param][0] for param in prog.funcs[func].params if param in read]
+    return [*roots, *values]
+
+
+def _plan(prog: ScriptIndex, owned: dict, context_owned: set[int],
+          payload_reads: dict[int, list], placed: set[int], filename: str):
+    """The helpers leading to ``owned``, their instances, each instance's
+    contexts and child calls, and the top-level calls' instances. Defers paths
+    through methods until their receivers are bound. Refuses the
+    chart's request whose timeframe no registration can compute; raises
+    ``_Opened`` for another symbol, currency or merge setting, and ``_Fallback`` for
+    payloads this pass cannot rewrite."""
+    leads = _leads(prog, owned)
+    ways = prog.ways()
 
     errors: dict[int, Diagnostic] = {}
 
@@ -1426,10 +2009,20 @@ def _plan(prog: ScriptIndex, owned: dict, context_owned: set[int],
         if problem is None:
             continue
         reach = {func} | _reachable(prog, func, leads)
-        feeds = {id(r): f"helper '{func}' {problem}"
-                 for g in reach for r in owned.get(g, ()) if _is_feed(r)}
-        if feeds:
-            raise _FeedFallback(feeds)
+        if not prog.method_bindings and func not in prog.overloaded:
+            # Before analysis the only callers outside funcs are methods.
+            # Keep even a fixed feed or currency for the typed pass to resolve.
+            waiting = [id(r) for g in reach for r in owned.get(g, ())]
+            # That pass follows no merge settings: these open at their line.
+            merged = [id(r) for g in reach for r in owned.get(g, ())
+                      if id(r) in prog.merge_arguments and _can_open(prog, r)]
+            if merged:
+                raise _Opened(merged)
+            if waiting:
+                raise _AwaitMethods(waiting)
+        unfixed = [id(r) for g in reach for r in owned.get(g, ()) if _can_open(prog, r)]
+        if unfixed:
+            raise _Opened(unfixed)
         # The request a helper leads to, for the message.
         target = context_first.get(func) or next(
             (context_first[g] for g in sorted(context_first) if g in reach), None)
@@ -1446,56 +2039,75 @@ def _plan(prog: ScriptIndex, owned: dict, context_owned: set[int],
     instances: dict[str, list] = {}   # helper -> distinct signatures, first seen first
     detail: dict[tuple, dict] = {}    # signature -> contexts and child calls
 
-    def instantiate(func: str, env: dict, path: tuple) -> tuple:
+    def instantiate(func: str, env: dict, path: tuple, place: int) -> tuple:
         if func in {name for name, _ in path}:
             raise _Unresolvable("the helpers reach it through too many call paths")
         here = path + ((func, env),)
-        contexts = []
+        contexts, above = [], []
         for request in owned.get(func, []):
-            values = []
-            for what, arg in _context_arguments(request):
+            values = {}
+            only_placed = id(request) not in context_owned and id(request) not in payload_reads
+            # Only the run knows the context of an opened request.
+            arguments = () if _is_opened(request) or only_placed else (
+                *_context_arguments(request), *prog.merge_arguments.get(id(request), ()))
+            for what, arg in arguments:
+                if what == "currency" and not prog.depends_on_scope(arg):
+                    values[what] = arg  # the same on every path
+                    continue
                 chain = " -> ".join(f"{name}()" for name, _ in here)
                 try:
-                    values.append(prog.resolve(
+                    values[what] = (prog.resolve(
                         arg, env, per_bar_timeframe=(
-                            what == "timeframe" and not _is_feed(request)
+                            what == "timeframe" and not _keyed_by_symbol(request)
                             and prog.dynamic_requests))
                         if arg is not None else None)
                 except _Unresolvable as exc:
-                    if what == "currency":
-                        # Retain an unevaluated target as syntax. Recording it
-                        # does not require a new rule about what Pine accepts.
-                        values.append(arg)
-                        continue
                     if id(request) not in context_owned:
                         raise _Fallback([id(request)]) from exc
-                    if _is_feed(request):
-                        raise _FeedFallback({id(request): (
-                            f"its {what} cannot be resolved before the first bar on the "
-                            f"call path {chain}: {exc}")}) from exc
+                    if what == "symbol" and not _keyed_by_symbol(request):
+                        # Whatever the run computes, it is the chart's own symbol:
+                        # another one reads a feed or has no data. Which candles
+                        # it asks for is decided where the request is read.
+                        values[what] = MemberAccess(
+                            object=Identifier(name="syminfo", loc=arg.loc),
+                            member="tickerid", loc=arg.loc)
+                        continue
+                    if _can_open(prog, request):
+                        raise _Opened([id(request)]) from exc
                     refuse(request, f"request.{_request_name(request)} {what} cannot be "
                                     f"resolved before the first bar on the call path "
                                     f"{chain}: {exc}")
-                    values.append(None)
+                    values[what] = None
                     continue
-                if (what == "symbol" and _is_feed(request) and values[-1] is not None
-                        and not prog.registration_value(values[-1])):
-                    raise _FeedFallback({id(request): (
-                        f"its symbol {_spell(values[-1])} on the call path {chain} is not "
-                        "a value registration computes before the first bar")})
-                if (what == "timeframe" and _is_feed(request) and values[-1] is not None
-                        and not prog.registers_timeframe(values[-1])):
-                    raise _FeedFallback({id(request): (
-                        f"its timeframe {_spell(values[-1])} on the call path {chain} is "
-                        "not a value registration computes before the first bar")})
+                if what in ("gaps", "lookahead"):
+                    # Fold a choice fixed by this call before comparing contexts.
+                    # A surviving selection keeps its input getters at registration.
+                    selection = resolve_barmerge_selection(
+                        prog, values[what], f"{what}_on", f"{what}_off")
+                    if selection is None:
+                        raise _Opened([id(request)])
+                    # Until a choice is known, keep the caller's input name
+                    # in the signature: equal defaults need not mean equal inputs.
+                    if isinstance(selection, MemberAccess):
+                        values[what] = selection
+                elif ((what == "currency" or _keyed_by_symbol(request))
+                      and not _registers(prog, what, values[what])):
+                    raise _Opened([id(request)])
             payload = ()
             if id(request) in payload_reads:
                 try:
-                    payload = _payload_values(prog, func, request, payload_reads[id(request)],
-                                              env)
+                    try:
+                        payload = _payload_values(prog, func, request,
+                                                  payload_reads[id(request)], env)
+                    except _Unresolvable:
+                        if prog.made is None:
+                            raise
+                        payload = ((None, prog.made.call(here, request, place)),)
                 except _Unresolvable as exc:
                     raise _Fallback([id(request)]) from exc
-            contexts.append((request, tuple(values), payload))
+            contexts.append((request, values, payload))
+            above.append(ways.lines_above(place, _worked_out_from(prog, request, here))
+                         if id(request) in placed else None)
         kids = []
         # Calls in this body share the caller's environment. Resolve each
         # distinct set of bound arguments once, retaining every call site.
@@ -1504,13 +2116,15 @@ def _plan(prog: ScriptIndex, owned: dict, context_owned: set[int],
             callee = prog.call_target(call)
             callee_env = {p: (prog.param_arg(callee, call, p), env)
                           for p in prog.funcs[callee].params}
-            key = callee, tuple(prog.argument_key(arg) for arg, _ in callee_env.values())
+            key = callee, tuple(prog.argument_key(arg) if prog.made is None
+                                else prog.made.argument_key(func, arg)
+                                for arg, _ in callee_env.values())
             if key not in children:
-                children[key] = instantiate(callee, callee_env, here)
+                children[key] = instantiate(callee, callee_env, here, place)
             kids.append((call, children[key]))
         # Child ordinals avoid hashing a nested signature once per path.
         signature = (func, tuple(context_key((v, payload)) for _, v, payload in contexts),
-                     tuple(detail[sig]["ordinal"] for _, sig in kids))
+                     tuple(above), tuple(detail[sig]["ordinal"] for _, sig in kids))
         if signature not in detail:
             detail[signature] = {"contexts": contexts, "kids": kids, "ordinal": len(detail)}
             instances.setdefault(func, []).append(signature)
@@ -1524,14 +2138,13 @@ def _plan(prog: ScriptIndex, owned: dict, context_owned: set[int],
                     continue
                 env = {p: (prog.param_arg(name, call, p), None)
                        for p in prog.funcs[name].params}
-                top.append((call, instantiate(name, env, ())))
+                top.append((call, instantiate(name, env, (), ways.places[id(call)])))
     except _Unresolvable as exc:
-        feeds = {id(r): str(exc) for requests in owned.values() for r in requests
-                 if _is_feed(r)}
-        if feeds:
-            raise _FeedFallback(feeds) from exc
-        if payload_reads:
-            raise _Fallback(list(payload_reads)) from exc
+        unfixed = [id(r) for requests in owned.values() for r in requests if _can_open(prog, r)]
+        if unfixed:
+            raise _Opened(unfixed) from exc
+        if payload_reads or placed:
+            raise _Fallback([*payload_reads, *placed]) from exc
         request = next(iter(owned.values()))[0]
         refuse(request, f"request.{_request_name(request)} context: {exc}")
     if errors:
@@ -1552,12 +2165,35 @@ def _declared_names(node) -> list[str]:
     return []
 
 
-def _rename_locals(prog: ScriptIndex, original: FuncDef, memo: dict, suffix: str,
+def taken_names(prog: ScriptIndex) -> set[str]:
+    """The names a copy of a function cannot have."""
+    taken = {n.name for n in _walk(prog.program) if isinstance(n, Identifier)} | set(prog.funcs)
+    return taken | {name for n in _walk(prog.program) for name in _declared_names(n)}
+
+
+def copied_function(prog: ScriptIndex, func: str,
+                    taken: set[str]) -> tuple[str, FuncDef | MethodDef, dict]:
+    """A copy of ``func`` with names of its own, which ``taken`` then holds:
+    ``(name, definition, copies)``, the copy of each node by the id of the
+    original."""
+    n = 1
+    while f"{func}__pfctx{n}" in taken:
+        n += 1
+    name = f"{func}__pfctx{n}"
+    taken.add(name)
+    memo: dict = {}
+    clone = copy.deepcopy(prog.funcs[func], memo)
+    clone.name = name.rsplit(".", 1)[-1] if isinstance(clone, MethodDef) else name
+    _rename_locals(prog, prog.funcs[func].body, memo, name[len(func):], taken)
+    return name, clone, memo
+
+
+def _rename_locals(prog: ScriptIndex, body: list, memo: dict, suffix: str,
                    taken: set[str]) -> None:
-    """Give a helper copy's locals and loop variables names of their own
-    (``v`` becomes ``v__pfctx1``): the analyzer keeps a callable local's
-    history in one buffer per name, which a copy's ``v[1]`` would share with
-    the original's, and refuses the script."""
+    """Give the locals and loop variables of the copy of ``body`` names of
+    their own (``v`` becomes ``v__pfctx1``): the analyzer keeps a callable
+    local's history in one buffer per name, which a copy's ``v[1]`` would
+    share with the original's, and refuses the script."""
     fresh: dict[tuple, str] = {}
 
     def rename(binding: tuple, name: str) -> str:
@@ -1572,7 +2208,7 @@ def _rename_locals(prog: ScriptIndex, original: FuncDef, memo: dict, suffix: str
             fresh[binding] = candidate
         return fresh[binding]
 
-    for node in _walk(original.body):
+    for node in _walk(body):
         clone = memo[id(node)]
         if isinstance(node, VarDecl) and node.name:
             clone.name = rename(prog.decl_binding.get((id(node), node.name)), node.name)
@@ -1587,79 +2223,62 @@ def _rename_locals(prog: ScriptIndex, original: FuncDef, memo: dict, suffix: str
             else:
                 clone.vars = [rename(("bound", id(node), name), name)
                               for name in node.vars or ()]
-    for node in _walk(original.body):
+    for node in _walk(body):
         if isinstance(node, Identifier) and prog.refs.get(id(node)) in fresh:
             memo[id(node)].name = fresh[prog.refs[id(node)]]
 
 
-def _request_origin(request: FuncCall) -> tuple[str, int, int] | None:
-    loc = request.loc
-    return (loc.file, loc.line, loc.col) if loc is not None else None
-
-
-def mark_payload_helpers(program: Program, origins: set[tuple[str, int, int]]) -> None:
-    """Find the original definitions before any pass renames or copies them."""
-    for stmt in program.body:
-        if isinstance(stmt, (FuncDef, MethodDef)) and any(
-                _request_name(node) and _request_origin(node) in origins
-                for node in _walk(stmt.body)):
-            stmt.annotations = {**(stmt.annotations or {}), PAYLOAD_HELPER: stmt.name}
+def _parameter_reads(prog: ScriptIndex, func: str, request: FuncCall) -> list[Identifier]:
+    """The reads of ``func``'s parameters in ``request``'s payload."""
+    return [node for node in _walk(_request_payload(request))
+            if isinstance(node, Identifier) and prog.refs.get(id(node), ())[:2] == ("param", func)]
 
 
 def _payload_params(prog: ScriptIndex, func: str, request: FuncCall) -> list[Identifier]:
-    """The parameter reads to specialize, with their lexical origin intact."""
+    """``_parameter_reads``; without made functions not those of a written
+    tuple and of a lower timeframe array, which the analyzer binds."""
     payload = _request_payload(request)
-    reads = [node for node in _walk(payload)
-             if isinstance(node, Identifier) and prog.refs.get(id(node), ())[:2] == ("param", func)]
-    helper = (prog.funcs[func].annotations or {}).get(PAYLOAD_HELPER)
-    kind = _request_name(request)
-    for read in reads:
-        read.annotations = {**(read.annotations or {}),
-                            PAYLOAD_PARAMETER: (helper or func, kind, _request_origin(request))}
-    # Tuple reads need the same diagnostic, but copying a tuple out of
-    # its helper would change the return shape. For lower timeframes keep
-    # the existing evaluator whenever it already supplies the read.
-    if isinstance(payload, TupleLiteral) or (kind == "security_lower_tf" and not helper):
+    if prog.made is None and (_request_name(request) != "security" or (
+            isinstance(payload, TupleLiteral)
+            and OBJECT_PARTS_ANNOTATION not in (payload.annotations or {}))):
         return []
-    return reads
+    return _parameter_reads(prog, func, request)
 
 
-def _analyzer_binds_payload(prog: ScriptIndex, func: str, request: FuncCall,
-                            reads: list[Identifier]) -> bool:
-    """The analyzer's lowering binds these payload reads exactly: each is a
-    ``ta.*`` length or a history index, every call of ``func`` is at the top
-    level and passes each parameter one value, the same spelling, which holds
-    no input call (each untitled one has its own key). The analyzer's
-    call-site clones for differing symbols or timeframes give every clone the
-    first call's length. A helper nothing calls never runs; an overloaded
-    one's calls are not told apart, and keep the analyzer's lowering."""
-    calls = prog.calls[func]
-    if not calls or func in prog.overloaded:
-        return True
-    if func in prog.methods:
-        return False
-    if any(prog.owner.get(id(call)) is not None for call in calls):
-        return False
-    objects, lengths, _ = _payload_positions(prog, request)
-    if any(id(read) not in lengths for read in reads):
-        return False
-    for param in {prog.refs[id(read)][2] for read in reads}:
+def _calls_differ(prog: ScriptIndex, reads: list[Identifier]) -> bool:
+    """Whether two calls give one of the parameters ``reads`` names different
+    values, themselves or through the functions that hand it on. A local that
+    is handed on can hold a value of every parameter of its function. What a
+    method hands on is followed where ``prog`` knows the calls of methods."""
+    places = list(dict.fromkeys(prog.refs[id(read)][1:] for read in reads))
+    for func, param in places:  # it grows on the way
+        calls = prog.calls[func]
         args = [prog.param_arg(func, call, param) for call in calls]
-        if len({prog.argument_key(arg) for arg in args}) > 1 or any(
-                id(node) in prog.input_names for arg in args for node in _walk(arg)):
-            return False
-    return True
+        if len({prog.argument_key(arg) for arg in args}) > 1:
+            return True
+        for call, arg in zip(calls, args):
+            owner = prog.owner.get(id(call))
+            if owner not in prog.funcs:
+                continue
+            for node in _walk(arg):
+                kind, *name = prog.refs.get(id(node), ("global",))
+                handed = ([tuple(name)] if kind == "param"
+                          else [(owner, other) for other in prog.funcs[owner].params]
+                          if kind != "global" else ())
+                places.extend(place for place in handed if place not in places)
+    return False
 
 
-def _payload_positions(prog: ScriptIndex, request: FuncCall) -> tuple[set[int], set[int], set[int]]:
+def _payload_positions(prog: ScriptIndex, request: FuncCall) -> tuple[set[int], ...]:
     """The ids of the payload's history objects (``e`` in ``e[1]``), of its
     ``ta.*`` length arguments and history indices -- where every earlier
-    build lowered a helper parameter without refusing it -- and of the nodes
+    build lowered a helper parameter without refusing it; without the indices
+    when ``offsets_by_value`` -- of the history indices, and of the nodes
     under a builtin call the builder renders on the chart's terms (``nz``,
     ``str.*``, ...) with no ``ta.*`` or user call between them."""
     from .analyzer.tables import TA_PERIOD_ARG
 
-    objects, lengths, rendered = set(), set(), set()
+    objects, lengths, offsets, rendered = set(), set(), set(), set()
 
     def visit(value, under: bool) -> None:
         if isinstance(value, (list, tuple)):
@@ -1676,7 +2295,7 @@ def _payload_positions(prog: ScriptIndex, request: FuncCall) -> tuple[set[int], 
             rendered.add(id(value))
         if isinstance(value, Subscript):
             objects.add(id(value.object))
-            lengths.add(id(value.index))
+            offsets.add(id(value.index))
         elif isinstance(value, FuncCall):
             callee = value.callee
             space = (callee.object.name if isinstance(callee, MemberAccess)
@@ -1697,16 +2316,138 @@ def _payload_positions(prog: ScriptIndex, request: FuncCall) -> tuple[set[int], 
             visit(child, under)
 
     visit(_request_payload(request), False)
-    return objects, lengths, rendered
+    if not prog.offsets_by_value:
+        lengths |= offsets
+    return objects, lengths, offsets, rendered
 
 
-# Price and volume series can also stand for an input source. The requested
-# bar counter is a value in its own right, not a selectable source.
-_SOURCE_SERIES = frozenset({
-    "open", "high", "low", "close", "volume", "hl2", "hlc3", "ohlc4", "hlcc4",
+def _plain_local(prog: ScriptIndex, read) -> tuple | None:
+    """The binding of the local ``read`` names, when it is never written again."""
+    binding = prog.refs.get(id(read), ("global",))
+    return binding if binding[0] == "local" and binding not in prog.unstable else None
+
+
+def _payload_locals(prog: ScriptIndex, request: FuncCall, *,
+                    lengths: bool) -> list[tuple[Identifier, tuple]]:
+    """The reads of plain locals in ``request``'s own payload, with their
+    bindings. A ``ta.*`` length or a history index only with ``lengths``: the
+    codegen follows those to the local's value itself."""
+    followed = set() if lengths else _payload_positions(prog, request)[1]
+    reads, pending = [], [_request_payload(request)]
+    while pending:
+        node = pending.pop()
+        if node is None or id(node) in followed or _request_name(node):
+            continue
+        if isinstance(node, Identifier) and (binding := _plain_local(prog, node)) is not None:
+            reads.append((node, binding))
+        pending.extend(syntax_children(node))
+    return reads
+
+
+def _asks(prog: ScriptIndex, root) -> bool:
+    """Whether ``root`` evaluates a request, itself or in a function it calls."""
+    seen: set[str] = set()
+    pending = [root]
+    while pending:
+        for node in _walk(pending.pop()):
+            if _request_name(node):
+                return True
+            if id(node) in prog.call_ids and (name := prog.call_target(node)) not in seen:
+                seen.add(name)
+                pending.append(prog.funcs[name].body)
+    return False
+
+
+def _write_local_values(prog: ScriptIndex, budget: TimeBudget | None, *,
+                        lengths: bool) -> bool:
+    """Write the value of each plain local a callable's payload reads
+    (``_payload_locals``) in the place of the read (module docstring).
+    Whether there was one."""
+    from .external_requests import UNPINNED_ANNOTATION
+    from .function_overloads import _CallTypes
+
+    requests = [request for owner, held in prog.requests.items() if owner is not None
+                for request in held]
+    if not requests:
+        return False
+    histories = {prog.refs.get(id(node.object)) for node in _walk(prog.program)
+                 if isinstance(node, Subscript)}
+    reads = []
+    for request in requests:
+        found = _payload_locals(prog, request, lengths=lengths)
+        kept = {binding for _, binding in _payload_locals(prog, request, lengths=False)}
+        kept &= histories
+        reads += [(read, binding, request, kept) for read, binding in found
+                  if binding not in kept and UNPINNED_ANNOTATION not in (read.annotations or {})]
+    if not reads:
+        return False
+    types = _CallTypes(prog.program, budget)
+    plain = _PLAIN_TYPES | {node.name for node in prog.program.body if isinstance(node, EnumDecl)}
+
+    def value(binding: tuple, request: FuncCall, kept: set[tuple]) -> ASTNode:
+        """A copy of what the local holds, as ``request``'s payload reads it."""
+        decl = prog.decls[binding]
+        source = decl.value
+        if (source is None or isinstance(source, _BLOCK_VALUES)
+                or types.type_of(decl) not in plain
+                # Another symbol's bars would read the chart symbol's request.
+                or _is_feed(request) and _asks(prog, source)):
+            raise _Unresolvable()
+        scopes = prog.request_scopes[id(request)]
+        values: dict[int, ASTNode] = {}
+        objects: set[int] = set()
+        for node in _walk(source):
+            notes = node.annotations or {}
+            # A copy would lose the request whose missing data stops the run,
+            # and an untitled input its key. It would read the chart's object.
+            if (UNPINNED_ANNOTATION in notes or _LOWERING_ANNOTATION in notes
+                    or is_input_call(node)
+                    or types.type_of(node) not in (None, "na", *plain)):
+                raise _Unresolvable()
+            if isinstance(node, Subscript):
+                objects.add(id(node.object))
+            if not isinstance(node, Identifier):
+                continue
+            local = _plain_local(prog, node)
+            if local is not None and local not in kept:
+                values[id(node)] = value(local, request, kept)
+                if id(node) in objects and not isinstance(values[id(node)], _HISTORY_VALUES):
+                    raise _Unresolvable()
+                continue
+            # Any other name must mean the same thing where the request stands.
+            meant = prog.refs.get(id(node))
+            if meant is not None and meant[0] == "global":
+                meant = None
+            here = next((scope[node.name] for scope in reversed(scopes) if node.name in scope),
+                        None)
+            if here != meant or (meant is not None and meant[0] != "param" and local is None):
+                raise _Unresolvable()
+        if id(source) in values:
+            return values[id(source)]
+        memo: dict = {}
+        fresh = copy.deepcopy(source, memo)
+        replace_nodes(fresh, {id(memo[key]): item for key, item in values.items()})
+        if sum(1 for _ in _walk(fresh)) > _MAX_PAYLOAD_NODES:
+            raise _Unresolvable()
+        return fresh
+
+    swaps: dict[int, ASTNode] = {}
+    for read, *place in reads:
+        try:
+            swaps[id(read)] = value(*place)
+        except (_Unresolvable, RecursionError):
+            pass  # The codegen refuses this read by the local's name.
+    if swaps:
+        replace_nodes(prog.program, swaps)
+    return bool(swaps)
+
+
+# The chart's own series a payload lowers on the requested bars, as a value
+# and as a history object.
+_VALUE_SERIES = frozenset({
+    "open", "high", "low", "close", "volume", "hl2", "hlc3", "ohlc4", "hlcc4", "ask", "bid",
 })
-_VALUE_SERIES = _SOURCE_SERIES | {"bar_index"}
-_HISTORY_SERIES = _SOURCE_SERIES
+_HISTORY_SERIES = _VALUE_SERIES
 _VALUE_CALLS = frozenset({"nz", "int", "float"})
 _CONSTANT_INPUTS = frozenset({"int", "float", "bool", "string"})
 
@@ -1728,16 +2469,17 @@ class _Lowered:
 
         self.prog = prog
         self.tuple_ta = TA_TUPLE_RETURNS
-        needs_argument = PAYLOAD_HELPER in (prog.funcs[func].annotations or {})
-        self.value_series = _VALUE_SERIES if needs_argument else _SOURCE_SERIES
         # (rule, global name, globals_ok) -> verdict: a global's value is
         # judged once however many reads share it.
         self.memo: dict = {}
         self.declared: dict = {}
-        # The globals declared after the helper.
+        # The globals declared after the helper, the functions ahead of it.
         self.later: set[str] = set()
+        self.ahead: set[str] = set()
         helper = prog.program.body.index(prog.funcs[func])
         for index, stmt in enumerate(prog.program.body):
+            if isinstance(stmt, FuncDef) and index < helper:
+                self.ahead.add(stmt.name)
             names = ([stmt.name] if isinstance(stmt, VarDecl) and stmt.name
                      else list(stmt.names) if isinstance(stmt, TupleAssign) else [])
             for name in names:
@@ -1768,7 +2510,7 @@ class _Lowered:
                 return (node.name not in seen and value is not None
                         and ("global", node.name) not in self.prog.unstable
                         and self._numeric(value, seen | {node.name}))
-            return node.name in self.value_series
+            return node.name in _VALUE_SERIES
         if isinstance(node, FuncCall):
             kind = self._call(node)
             if kind == "input":
@@ -1817,7 +2559,7 @@ class _Lowered:
         if (isinstance(callee, Identifier) and callee.name == "input"
                 and callee.name not in self.declared and callee.name not in self.prog.funcs
                 and node.args and isinstance(node.args[0], Identifier)
-                and node.args[0].name in _SOURCE_SERIES
+                and node.args[0].name in _VALUE_SERIES
                 and id(node.args[0]) not in self.prog.refs):
             # ``input(close)``, the source overload.
             return "source"
@@ -1899,7 +2641,7 @@ class _Lowered:
         if isinstance(node, Identifier):
             ref = self.prog.refs.get(id(node))
             if ref is None:
-                return node.name in self.value_series
+                return node.name in _VALUE_SERIES
             decl = self.prog.decls.get(ref) if ref[0] == "local" else None
             return decl is not None and self._inlined_numeric(name, decl.value, seen)
         if isinstance(node, BinOp):
@@ -1929,7 +2671,7 @@ class _Lowered:
         if isinstance(node, Identifier):
             ref = self.prog.refs.get(id(node))
             if ref is None:
-                return node.name in self.value_series
+                return node.name in _VALUE_SERIES
             if ref[0] == "param":
                 return ref[1] == func
             return ref[0] == "local" and ref not in self.prog.unstable
@@ -1965,7 +2707,7 @@ class _Lowered:
                     "value", node, seen, globals_ok,
                     lambda declared, inner: self.value(declared, inner, globals_ok)
                     or self._user_call(declared, inner, globals_ok))
-            return node.name in self.value_series
+            return node.name in _VALUE_SERIES
         if isinstance(node, FuncCall):
             # An input's arguments are constants (TradingView takes const
             # ones): its value is the same on every bar.
@@ -1984,6 +2726,20 @@ class _Lowered:
             return (self.history(node.object, seen, globals_ok)
                     and self.length(node.index, seen))
         return False
+
+    def argument(self, node, globals_ok: bool = True) -> bool:
+        """``node``, the whole value of a read that is no history object, can
+        stand in the payload where the script could write it itself: a call
+        the builder inlines whole, of a function declared ahead of the
+        helper, or a bar or price series at an offset that differs from bar
+        to bar."""
+        if isinstance(node, Subscript):
+            return (isinstance(node.object, Identifier)
+                    and node.object.name in _HISTORY_SERIES
+                    and node.object.name not in self.prog.program_names
+                    and self.value(node.index, globals_ok=globals_ok))
+        return (self._user_call(node, frozenset(), globals_ok)
+                and node.callee.name in self.ahead)
 
     def history(self, node, seen: frozenset = frozenset(), globals_ok: bool = True) -> bool:
         """``node`` is a history object: a series with requested-bar history,
@@ -2035,14 +2791,257 @@ class _Lowered:
         return False
 
 
+class _RequestFunctions:
+    """The functions written for requests. A payload that takes a parameter
+    of the function around it becomes a call::
+
+        g(len) => request.security(syminfo.tickerid, "60", ta.highest(high, len))
+        x = g(bar_index % 5 + 1)
+
+    gives::
+
+        g__pfreq1(len) => ta.highest(high, len)
+        g__pfreq2() => g__pfreq1(bar_index % 5 + 1)
+        g__pfctx1(len) => request.security(syminfo.tickerid, "60", g__pfreq2())
+        x = g__pfctx1(bar_index % 5 + 1)
+
+    The first one holds the payload as it is written. Every function on the
+    way to the request, and the top level, has one more, which hands on the
+    arguments as they are written there. So each argument is worked out once
+    on the requested bar, whatever it looks like, as the argument of any
+    function that a payload calls.
+
+    A payload can also read a name that the function, or a block of the
+    script, declares::
+
+        g() =>
+            top = high
+            top := math.max(top, close)
+            request.security(syminfo.tickerid, "60", top * 2)
+
+    The lines above the request that the name has its value from then stand
+    in the made function, ahead of the value, under names of their own::
+
+        g__pfreq1() =>
+            top__pfreq1 = high
+            top__pfreq1 := math.max(top__pfreq1, close)
+            top__pfreq1 * 2
+
+    So do the lines above a call whose arguments read such a name."""
+
+    def __init__(self, prog: ScriptIndex, runs: frozenset = frozenset()) -> None:
+        self.prog = prog
+        # The requests that take their own lines along (``request_key``); all
+        # of them where there is none.
+        self.runs = runs
+        self.taken = taken_names(prog)
+        self.names: dict[tuple, str] = {}
+        # name -> those parameters of the function around it that it takes,
+        # the lines ahead of its value, its value.
+        self.parts: dict[str, tuple[list[str], tuple, ASTNode]] = {}
+        # name -> its definition: of copies, since the request can take another
+        # call's value in the parameter's place.
+        self.made: dict[str, FuncDef] = {}
+        self.written: set[str] = set()
+        # The ids of the names that a value reads -> the lines behind them.
+        self.behind: dict[tuple, tuple] = {}
+
+    def takes_lines(self, request: FuncCall) -> bool:
+        """Whether the payload of ``request`` reads a name that the function
+        or the block around it declares, and this translation is to run it."""
+        return bool((not self.runs or request_key(request) in self.runs)
+                    and self.prog.own_names(_request_payload(request)))
+
+    def call(self, path: tuple, request: FuncCall, place: int) -> FuncCall:
+        """What ``request`` evaluates on the call path ``path``, the
+        functions from the statement ``place`` of the script down with their
+        arguments. It is empty for a request in a block of the script."""
+        payload = _request_payload(request)
+        func = path[-1][0] if path else None
+        stem = func.rsplit(".", 1)[-1] if path else "request"
+        name = self._make(stem, func, payload, (id(request),))
+        made = [name]
+        for index in reversed(range(len(path))):
+            params, env = self.parts[name][0], path[index][1]
+            if not params:
+                break
+            args = []
+            for param in params:
+                arg, _caller_env = env.get(param, (None, None))
+                if arg is None:
+                    raise _Unresolvable(f"parameter '{param}' has no argument")
+                args.append(arg)
+            caller = path[index - 1][0] if index else None
+            name = self._make(stem, caller, self._called(name, args, request),
+                              (name, *(self.argument_key(caller, arg) for arg in args)))
+            made.append(name)
+        if any(self.parts[name][1] for name in made):
+            self._refuse_changed(request, made, place)
+        call = self._called(name, [], request)
+        call.annotations = {WRITTEN_PAYLOAD_ANNOTATION: copy.deepcopy(payload)}
+        if OBJECT_PARTS_ANNOTATION in (payload.annotations or {}):
+            call.annotations[OBJECT_PARTS_ANNOTATION] = True
+        return call
+
+    @staticmethod
+    def _called(name: str, args: list, request: FuncCall) -> FuncCall:
+        return FuncCall(callee=Identifier(name=name, loc=request.loc), args=args, loc=request.loc)
+
+    def _refuse_changed(self, request: FuncCall, made: list[str], place: int) -> None:
+        """Refuse the functions ``made`` for ``request`` where the way to it
+        from the statement ``place`` changes a variable of the script that they
+        read: on the requested bar they run ahead of that way."""
+        ways = self.prog.ways()
+        on_the_way = ways.functions_to(self.prog.owner.get(id(request)))
+        read = [(*self.parts[name][1], self.parts[name][2]) for name in made]
+        if on_the_way is None or ways.changes_first(request, read, on_the_way, place):
+            raise _Unresolvable("the script changes what it reads on the way to it")
+
+    def argument_key(self, owner: str | None, arg) -> tuple:
+        """What tells the value of ``arg``, written in ``owner``, from another
+        one: a name can hold something else at each call."""
+        try:
+            lines = tuple(map(id, self._lines_behind(owner, arg)))
+        except _Unresolvable:
+            lines = None
+        return self.prog.argument_key(arg), lines
+
+    def _lines_behind(self, owner: str | None, value) -> tuple:
+        """The statements of ``owner`` (None: of the block of the script)
+        above ``value`` that the names in it have their values from: they
+        declare or write a variable, or change what a variable or a parameter
+        holds."""
+        from .requested_lines import _changed
+        from .unread_results import _bodies
+
+        prog = self.prog
+        reads = prog.scope_names(value)
+        key = tuple(map(id, reads))
+        if not reads or key in self.behind:
+            return self.behind.get(key, ())
+
+        def holds(part) -> bool:
+            return any(node is reads[0] for node in _walk(part))
+
+        body = (prog.funcs[owner].body if owner is not None
+                else [next(stmt for stmt in prog.program.body if holds(stmt))])
+        around = [node for node in _walk(body) if isinstance(node, _BLOCK_VALUES) and holds(node)]
+        above = []
+        for block in (body, *(inner for node in around for inner in _bodies(node) if holds(inner))):
+            above += block[:next(index for index, stmt in enumerate(block) if holds(stmt))]
+        gives = {id(stmt): prog.declared(stmt) | _changed(prog, _walk(stmt)) for stmt in above}
+        wanted = {prog.refs[id(read)] for read in reads}
+        taken: set[int] = set()
+        while more := [stmt for stmt in above
+                       if id(stmt) not in taken and not wanted.isdisjoint(gives[id(stmt)])]:
+            taken.update(map(id, more))
+            wanted.update(prog.refs[id(name)] for name in prog.scope_names(more))
+        for loop in around:
+            if not isinstance(loop, (ForStmt, ForInStmt, WhileStmt)):
+                continue
+            # What a pass hands on to the next one: not what each one declares.
+            handed_on = (prog.declared(loop) | _changed(prog, _walk(loop))) - {
+                name for node in _walk(loop.body)
+                if not (isinstance(node, VarDecl) and (node.is_var or node.is_varip))
+                for name in prog.declared(node)}
+            if not wanted.isdisjoint(handed_on):
+                raise _Unresolvable("its value differs from pass to pass of a loop")
+        self.behind[key] = tuple(stmt for stmt in above if id(stmt) in taken)
+        return self.behind[key]
+
+    def _make(self, stem: str, owner: str | None, value: ASTNode, key: tuple) -> str:
+        """The function that gives ``value``, written in ``owner``."""
+        if key in self.names:
+            return self.names[key]
+        lines = self._lines_behind(owner, value)
+        if _asks(self.prog, [*lines, value]):
+            raise _Unresolvable("it holds a request")
+        reads = set()
+        for node in _walk([*lines, value]):
+            binding = self.prog.refs.get(id(node)) if isinstance(node, Identifier) else None
+            if binding is None or binding[0] != "param":
+                continue
+            if binding[1] != owner or binding in self.prog.unstable:
+                raise _Unresolvable(f"'{node.name}' is a variable of the function")
+            reads.add(binding[2])
+        params = [p for p in self.prog.funcs[owner].params if p in reads] if owner else []
+        number = 1
+        while (name := f"{stem}__pfreq{number}") in self.taken:
+            number += 1
+        self.taken.add(name)
+        self.names[key] = name
+        self.parts[name] = (params, lines, value)
+        self.made[name] = self._definition(name, owner)
+        return name
+
+    def definitions(self, call: FuncCall) -> list[FuncDef]:
+        """The functions ``call`` needs that no earlier call did, callees first."""
+        needed = []
+        while (isinstance(call, FuncCall) and isinstance(call.callee, Identifier)
+               and (name := call.callee.name) in self.parts and name not in self.written):
+            self.written.add(name)
+            needed.append(self.made[name])
+            call = self.parts[name][2]
+        return needed[::-1]
+
+    def _definition(self, name: str, owner: str | None) -> FuncDef:
+        params, lines, value = self.parts[name]
+        body = [*lines, ExprStmt(expr=value, loc=value.loc)]
+        memo: dict = {}
+        copied = copy.deepcopy(body, memo)
+        _rename_locals(self.prog, body, memo, name[name.rindex("__pfreq"):], self.taken)
+        self.prog.title_inputs(body, memo)
+        notes = {REQUEST_FUNCTION_ANNOTATION: True,
+                 "param_type_hints": [], "param_defaults": [None] * len(params)}
+        if owner is not None:
+            source = self.prog.funcs[owner]
+            written = source.annotations or {}
+            notes.update((key, written[key]) for key in ("lowered_from", "source_dialect")
+                         if key in written)
+            notes["copied_history_parameters"] = tuple(
+                param for param in written.get("copied_history_parameters", ()) if param in params)
+            kinds = written.get("param_qualifiers") or written.get("method_param_qualifiers")
+            for param in params:
+                index = source.params.index(param)
+                hints = written.get("param_type_hints") or []
+                notes["param_type_hints"].append(hints[index] if index < len(hints) else None)
+                if kinds:
+                    notes.setdefault("param_qualifiers", []).append(kinds[index])
+        return FuncDef(name=name, params=list(params), body=copied,
+                       is_single_expr=not lines, loc=value.loc, annotations=notes)
+
+
+def _write_block_functions(prog: ScriptIndex) -> bool:
+    """Put the call of a function made for it in the place of each payload
+    that reads a name of a block of the script. Whether there was one."""
+    body = prog.program.body
+    ahead: dict[int, list] = {}
+    for request in prog.requests.get(None, ()):
+        if not prog.made.takes_lines(request):
+            continue
+        place = prog.ways().places[id(request)]
+        try:
+            call = prog.made.call((), request, place)
+        except _Unresolvable:
+            continue  # The codegen refuses this read by the name.
+        ahead.setdefault(place, []).extend(prog.made.definitions(call))
+        replace_nodes(request, {id(_request_payload(request)): call})
+    prog.program.body = [part for index, stmt in enumerate(body)
+                         for part in (*ahead.get(index, ()), stmt)]
+    return bool(ahead)
+
+
 def _payload_values(prog: ScriptIndex, func: str, request: FuncCall, reads: list[Identifier],
                     env: dict) -> tuple:
     """Each parameter ``reads`` reads, with its value on this call path, when
     the builder lowers that value on the requested bars in the place of every
     read of it (``_Lowered``): a history object, a ``ta.*`` length or history
     index, a value -- naming no global under a builtin rendered on the
-    chart's terms (``nz(g)`` would read the chart's ``g``)."""
-    objects, lengths, rendered = _payload_positions(prog, request)
+    chart's terms (``nz(g)`` would read the chart's ``g``). With
+    ``offsets_by_value`` a history index may differ from bar to bar."""
+    if prog.made is not None and prog.made.takes_lines(request):
+        raise _Unresolvable("it reads a variable of the function")
+    objects, lengths, offsets, rendered = _payload_positions(prog, request)
     lowered = _Lowered(prog, func)
     # Only bindings visible at this request could capture a substituted read.
     shadowing = set().union(*prog.request_scopes[id(request)])
@@ -2058,7 +3057,9 @@ def _payload_values(prog: ScriptIndex, func: str, request: FuncCall, reads: list
             elif id(read) in lengths:
                 ok = lowered.length(value)
             else:
-                ok = lowered.value(value, globals_ok=id(read) not in rendered)
+                ok = (lowered.value(value, globals_ok=id(read) not in rendered)
+                      or lowered.argument(value, globals_ok=id(read) not in rendered)
+                      or id(read) in offsets and lowered.length(value))
             if not ok:
                 raise _Unresolvable(f"the value of '{param}' is not lowered on the requested bars")
         names = {node.name for node in _walk(value) if isinstance(node, Identifier)}
@@ -2097,34 +3098,6 @@ def _reached(prog: ScriptIndex) -> set[str]:
     return out
 
 
-def note_uncalled_request(program: Program, owner: str, node: FuncCall, reason: str) -> Diagnostic:
-    """Keep checking the whole function for Pine errors before leaving it out."""
-    message, _ = render_diagnostic("PF-W1556", {"function": owner, "reason": reason})
-    warning = Diagnostic(Level.WARNING, Phase.ANALYZER, node.loc, message)
-    notes = program.annotations = dict(program.annotations or {})
-    notes.setdefault(OMITTED_REQUESTS, []).append((owner, warning))
-    return warning
-
-
-def omit_request_helpers(program: Program, owners: set[str]) -> None:
-    """Drop only the uncalled helpers with a refusal and their callers.
-
-    Follow the reverse edges once. A callee shared with another part of the
-    script stays, as does an ordinary uncalled request.security helper.
-    """
-    index = ScriptIndex(program)
-    omitted = set(owners)
-    pending = list(owners)
-    while pending:
-        for call in index.calls[pending.pop()]:
-            caller = index.owner[id(call)]
-            if caller not in omitted:
-                omitted.add(caller)
-                pending.append(caller)
-    program.body = [stmt for stmt in program.body
-                    if not (isinstance(stmt, FuncDef) and stmt.name in omitted)]
-
-
 def _mark_unreached(prog: ScriptIndex, reached: set[str]) -> None:
     """Mark requests in helpers nothing reaches, and their parameter reads.
 
@@ -2143,8 +3116,8 @@ def _mark_unreached(prog: ScriptIndex, reached: set[str]) -> None:
 
 def _type_context_params(prog: ScriptIndex, owned: dict, leads: set[str]) -> None:
     """Declare ``string`` every untyped helper parameter that carries a
-    request's symbol or timeframe as it is -- the request's own argument, or
-    passed on whole to such a parameter of another helper. TradingView
+    request's symbol, timeframe or currency as it is -- the request's own
+    argument, or passed on whole to such a parameter of another helper. TradingView
     requires a string there; a helper reached only through another helper's
     parameter otherwise defaults the parameter to ``double`` while its
     caller passes a string, which does not compile."""
@@ -2224,39 +3197,11 @@ def _body_calls(prog: ScriptIndex, func: str, leads: set[str]) -> list[FuncCall]
             and id(node) in prog.call_ids]
 
 
-def _analyzer_resolves(prog: ScriptIndex, func: str, symbol, tf) -> bool:
-    """The analyzer's call-site clones serve this request: its symbol and
-    timeframe are each a global expression or a bare parameter of ``func``,
-    and every call of ``func`` passes a global expression for them."""
-    if func in prog.methods:
-        return False
-    params = []
-    for arg in (symbol, tf):
-        if arg is None or not prog.depends_on_scope(arg):
-            continue
-        binding = prog.refs.get(id(arg)) if isinstance(arg, Identifier) else None
-        if binding is None or binding[0] != "param" or binding[1] != func:
-            return False
-        params.append(binding[2])
-    fdef = prog.funcs[func]
-    for call in prog.calls[func]:
-        for param in params:
-            index = fdef.params.index(param)
-            if param in call.kwargs or index >= len(call.args):
-                return False
-            if prog.depends_on_scope(call.args[index]):
-                return False
-            if param == (tf.name if isinstance(tf, Identifier) else None):
-                if not prog.registers_timeframe(call.args[index]):
-                    return False
-    return True
-
-
 @dataclass(frozen=True)
 class SecurityRebindPlan:
     """Shared replay plan for one top-level statement in ``request.security``.
 
-    Both analysis (``_replay_later_store_reads``) and codegen
+    Both analysis (``_complete_security_replays``) and codegen
     (``_emit_security_rebind_stmt``) consume this plan so they agree on
     which statements, control flow and block locals are emitted, which
     expressions they evaluate, and which control statement blocks replay.
@@ -2269,31 +3214,49 @@ class SecurityRebindPlan:
     local_ident_ids: frozenset[int] = frozenset()
 
 
+def written_array(node) -> str | None:
+    """The script's array that the call ``node`` changes, where the analyzer
+    keeps the call among the lines that write it."""
+    if not isinstance(node, FuncCall):
+        return None
+    receiver = (node.annotations or {}).get(ARRAY_WRITE_ANNOTATION)
+    return receiver.name if receiver is not None else None
+
+
+def names_written_below(names, bindings, lines_above) -> dict[int, set[str]]:
+    """By statement, those of ``names`` that it writes only below the request
+    (``SecurityCallInfo.lines_above``).
+
+    The statement that holds the request can stand above it for one variable
+    and below it for another."""
+    below: dict[int, set[str]] = {}
+    for name in names:
+        info = bindings.get(name)
+        if info is not None and name in lines_above:
+            for stmt in info.source_stmts[lines_above[name]:]:
+                below.setdefault(id(stmt), set()).add(name)
+    return below
+
+
 def plan_security_rebind_stmt(
     root: ASTNode,
     target_names: set[str] | frozenset[str],
     identifier_binding_scopes: dict[int, str | None],
     series_decl_nodes: set[int] | frozenset[int] = frozenset(),
-    allow_control_flow_names: set[str] | frozenset[str] | None = None,
+    stateful_loops: set[int] | frozenset[int] = frozenset(),
 ) -> SecurityRebindPlan:
     """Compute which statements under ``root`` replay writes to ``target_names``.
 
-    Top-level declarations, assignments, ``if``, ``switch``, ``for`` and
+    Top-level declarations, assignments, calls that change an array (see
+    ``written_array``), ``if``, ``switch``, ``for`` and
     ``while`` statements can be replayed together with plain block locals and
     loop ``break``/``continue`` jumps that feed them. ``for...in`` loops,
     tuple declarations, persistent or history-read block locals, and TA calls
-    inside loops (or reading block locals) cannot be replayed. When
-    ``allow_control_flow_names`` is provided, only targets in that set may
-    replay top-level ``switch``, ``for`` and ``while`` statements; writes to
-    other targets inside those statements keep their refusal.
+    inside loops (or reading block locals) cannot be replayed. Nor can a loop
+    of ``stateful_loops`` that writes a target: its passes step what a bar has
+    one slot for.
     """
     from .analyzer.value_bindings import ValueBindings
-
-    disallowed_cf_targets: frozenset[str] = (
-        frozenset()
-        if allow_control_flow_names is None
-        else frozenset(target_names) - frozenset(allow_control_flow_names)
-    )
 
     def is_global_ident(node: Identifier, env: dict[str, ASTNode]) -> bool:
         if node.name in env:
@@ -2476,6 +3439,8 @@ def plan_security_rebind_stmt(
         if isinstance(node, WhileStmt):
             return (has_unemitted_write(node.condition, env, needed_locals, targets)
                     or has_unemitted_block_write(node.body, dict(env), needed_locals, targets))
+        if written_array(node) in targets:
+            return True
         if isinstance(node, ASTNode):
             return any(
                 has_unemitted_write(child, env, needed_locals, targets)
@@ -2749,11 +3714,6 @@ def plan_security_rebind_stmt(
                 return False, False
 
             if isinstance(stmt, SwitchStmt):
-                if disallowed_cf_targets and has_unemitted_write(
-                    stmt, env, set(), targets=disallowed_cf_targets,
-                ):
-                    record_unreplayable(stmt)
-                    return False, False
                 sw_w = False
                 sw_j = False
                 for _case_expr, case_body in stmt.cases:
@@ -2788,9 +3748,7 @@ def plan_security_rebind_stmt(
                 return False, False
 
             if isinstance(stmt, ForStmt):
-                if disallowed_cf_targets and has_unemitted_write(
-                    stmt, env, set(), targets=disallowed_cf_targets,
-                ):
+                if id(stmt) in stateful_loops and has_unemitted_write(stmt, env, set()):
                     record_unreplayable(stmt)
                     return False, False
                 body_env = dict(env)
@@ -2819,9 +3777,7 @@ def plan_security_rebind_stmt(
                 return False, False
 
             if isinstance(stmt, WhileStmt):
-                if disallowed_cf_targets and has_unemitted_write(
-                    stmt, env, set(), targets=disallowed_cf_targets,
-                ):
+                if id(stmt) in stateful_loops and has_unemitted_write(stmt, env, set()):
                     record_unreplayable(stmt)
                     return False, False
                 loop_jump_ids = set()
@@ -2845,6 +3801,14 @@ def plan_security_rebind_stmt(
                 if has_unemitted_write(stmt, env, needed_locals):
                     record_unreplayable(stmt)
                 return False, False
+
+            if isinstance(stmt, ExprStmt) and written_array(stmt.expr) in target_names:
+                if any(has_unemitted_write(child, env, needed_locals)
+                       for child in syntax_children(stmt.expr)):
+                    record_unreplayable(ctrl)
+                active_ids.add(id(stmt))
+                visit_expr_active(stmt.expr, env, in_loop, ctrl)
+                return True, False
 
             if has_unemitted_write(stmt, env, needed_locals):
                 record_unreplayable(ctrl)

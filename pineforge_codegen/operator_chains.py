@@ -10,11 +10,16 @@ Whatever asks for types, names or effects reads that tree like one written
 with brackets, and whole numbers, text, ``and`` and ``or`` have the same value
 in it. Floats round after every step, so what works them out has to take the
 ``chain_operands`` one by one.
+
+An operation that is changed because it is worked out in another order than it
+is written in (``left_grouping``) keeps the written one: ``as_written``.
 """
 
 from __future__ import annotations
 
-from .ast_nodes import BinOp
+from dataclasses import replace
+
+from .ast_nodes import ArgOrder, BinOp
 
 
 # clang reads at most 256 nested brackets by default. The C++ of a tree that
@@ -28,6 +33,18 @@ _PART = "part"
 
 # Inside a group that follows a minus the signs turn round.
 _TURNED = {"+": "-", "-": "+"}
+
+# On an operation that was changed: the one the script wrote in its place.
+WRITTEN = "written_operation"
+
+
+class _Written(ArgOrder):
+    """An operation that the tree no longer has.
+
+    It is held like the order of a call's arguments, so no walk over the tree
+    finds it."""
+
+    __slots__ = ()
 
 
 def _mark(node):
@@ -79,6 +96,32 @@ def turn_into(node, tree):
     node.left, node.op, node.right = tree.left, tree.op, tree.right
     if _mark(node) != _mark(tree):
         _marked(node, _mark(tree))
+
+
+def keep_written(node):
+    """Note on ``node``, which is about to change, what the script wrote there."""
+    notes = node.annotations or {}
+    if WRITTEN not in notes:
+        node.annotations = {**notes, WRITTEN: _Written([replace(node)])}
+
+
+def as_written(node):
+    """``node`` as the script wrote it: itself, unless it was changed."""
+    written = (node.annotations or {}).get(WRITTEN)
+    return node if written is None else written.nodes[0]
+
+
+def written_operations(node):
+    """The operations the script wrote in the place of a changed ``node``, each
+    after those on its two sides."""
+    written = as_written(node)
+    operations, pending = [], [] if written is node else [written]
+    while pending:
+        operation = pending.pop()
+        operations.append(operation)
+        pending.extend(as_written(side) for side in (operation.left, operation.right)
+                       if isinstance(side, BinOp))
+    return operations[::-1]
 
 
 def chain_operands(chain):

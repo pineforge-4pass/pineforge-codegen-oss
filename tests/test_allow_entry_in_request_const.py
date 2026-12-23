@@ -23,7 +23,8 @@ from pineforge_codegen.analyzer.value_bindings import ValueBindings
 from pineforge_codegen.errors import CompileError
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
-from tests._compile import compile_cpp
+from tests._compile import compile_cpp, run_emitted_tu
+from tests._series_sma_oracle import column, per_bar_driver, per_bar_rows
 from tests.test_runtime_var_initialization import _compile_and_run
 
 HEADER = '//@version=6\nstrategy("request const direction", initial_capital = 100000)\n'
@@ -184,3 +185,28 @@ def test_a_request_for_a_series_stays_a_series_argument(context):
         transpile(HEADER + f"chosen = {request_call}\n{CALL}(chosen)\n" + ENTRY)
     messages = [diagnostic.message for diagnostic in raised.value.diagnostics]
     assert any(MESSAGE in message for message in messages), messages
+
+
+# That only longs trade is recorded on TradingView for another symbol and for
+# another timeframe. The last row is derived.
+@pytest.mark.parametrize("declarations,request_call", [
+    pytest.param(
+        "", f'request.security("PF:OTHER", timeframe.period, {LONG})', id="other-symbol"),
+    pytest.param(
+        "", f'request.security(syminfo.tickerid, "1D", {LONG})', id="other-timeframe"),
+    pytest.param(
+        f"pick(id, frame) => request.security(id, frame, {LONG})\n",
+        'pick(syminfo.tickerid, "1D")', id="in-a-function"),
+])
+def test_a_constant_from_any_request_holds_from_the_first_order_on(declarations, request_call):
+    """The short comes on the first bar. No day has closed by then, and the
+    other symbol has no bars at all."""
+    cpp = transpile(
+        HEADER + declarations + f"chosen = {request_call}\n{CALL}(chosen)\n"
+        'if bar_index == 0\n    strategy.entry("S", strategy.short)\n'
+        'if bar_index == 2\n    strategy.entry("L", strategy.long)\n'
+        "held = strategy.position_size\n"
+    )
+    driver = per_bar_driver(("held",), closes=(10, 11, 12, 13, 14), minutes=60)
+    output = run_emitted_tu(cpp, driver, opt="-O2", label="direction out of a request")
+    assert column(per_bar_rows(output, 1, 5)) == [0, 0, 0, 1, 1]

@@ -15,6 +15,7 @@ from tests.test_builtin_named_locals_scope import (
     _chart_local_source, _normalize_local, _program, _requested_source, _variant_source,
 )
 from tests.test_helper_builtin_named_locals import CPP_REFERENCE
+from tests.test_security_helper_arg_history import _assert_completed, _run_requested
 
 
 PRICE_FIELD_NAMES = ("open", "high", "low", "close", "hl2", "hlc3", "hlcc4", "ohlc4", "volume")
@@ -190,17 +191,12 @@ def test_price_named_string_global_history_uses_its_own_requested_series(name):
     assert re.search(r"^ {4}Series<std::string> _sec0_aa\b", control, re.MULTILINE)
 
 
-@pytest.mark.parametrize("name", PRICE_FIELD_NAMES)
-def test_price_named_string_parameter_history_checks_body_dependencies(name):
-    for parameter in (name, "aa"):
-        with pytest.raises(CompileError) as caught:
-            transpile(_string_parameter_source(parameter))
-        diagnostic, = caught.value.diagnostics
-        assert diagnostic.phase == Phase.CODEGEN
-        assert diagnostic.code == "PF-E3097"
-        assert diagnostic.location.line == 6
-        assert diagnostic.location.col == len("    bb = ") + len(parameter) + 1
-        assert "__pfhist" not in str(caught.value)
+@pytest.mark.parametrize("name", (*PRICE_FIELD_NAMES, "aa"))
+def test_price_named_string_parameter_history_reads_the_parameter(name):
+    # The hours close at 3, 6, 9, 12 and 15: the lengths of the texts "3", "6",
+    # "9" and "12" an hour later, and that of no text on the first one.
+    cpp = transpile(_string_parameter_source(name))
+    _assert_completed(_run_requested(cpp)["chart15"], [0, 1, 1, 1, 2])
 
 
 @pytest.mark.parametrize("name", PRICE_FIELD_NAMES)

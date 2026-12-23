@@ -161,6 +161,19 @@ def test_input_session_warns_implausible_string():
     assert any("session" in d.message.lower() for d in ctx.diagnostics)
 
 
+# The native engine's session strings allow comma-separated windows and an optional day mask.
+@pytest.mark.parametrize("hours", [
+    "0930-1600:23456",
+    "0900-1130,1300-1500",
+    "0900-1130,1300-1500:23456",
+    "1700-1700:23456",
+    ":23456",
+])
+def test_input_session_takes_days_and_several_windows(hours):
+    ctx = _analyze(f'//@version=6\nstrategy("T")\nx = input.session("{hours}", "t")\n')
+    assert not ctx.diagnostics
+
+
 def test_input_string_defval_not_in_options_warns():
     src = '''//@version=6
 strategy("T")

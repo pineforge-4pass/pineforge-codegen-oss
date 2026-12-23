@@ -1,0 +1,143 @@
+"""A call means the definition above it that its arguments fit closest.
+
+One rule (``function_overloads``) tells the definitions of a name apart, for the
+script's functions, for methods and for what a script imports from a library.
+Definitions of any one type: ``tests/test_function_overload_resolution.py``.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from pineforge_codegen import transpile
+from pineforge_codegen.errors import CompileError
+from tests._compile import run_emitted_tu
+from tests.test_function_overload_resolution import HEADER, SHOW, _driver
+
+
+IMPORT = "import examples/Kinds/1 as kinds\n"
+ACCOUNT = """type Account
+    float base
+"""
+
+
+def _libraries(definitions: str) -> dict[str, str]:
+    return {"examples/Kinds/1": '//@version=6\nlibrary("Kinds")\n' + definitions}
+
+
+def _observe(body: str, fields: tuple[str, ...], libraries=None) -> str:
+    return run_emitted_tu(
+        transpile(HEADER + body, libraries=libraries), _driver(fields),
+        opt="-O0", label="definitions of one name",
+    )
+
+
+@pytest.mark.parametrize("body, fields, expected", [
+    # Only the definitions above a call count: 2, and then 2+1000=1002.
+    pytest.param(
+        "probe(float v) => v\nabove = probe(2)\n"
+        "probe(int v) => v + 1000\nbelow = probe(2)\n",
+        ("above", "below"), "2 1002\n", id="call-between-the-definitions"),
+    # The function without a type is worked out for a float and for an array: 12.5, 12.5+10=22.5.
+    pytest.param(
+        SHOW + "pass(v) => show(v)\na = pass(close)\nb = pass(array.from(close, open))\n",
+        ("a", "b"), "12.5 22.5\n", id="one-function-for-two-types"),
+    # A parameter without a type takes the float, which the text's definition does not.
+    pytest.param(
+        "kind(v) => 1\nkind(string v) => 2\nfirst = kind(close)\nsecond = kind(\"ab\")\n",
+        ("first", "second"), "1 2\n", id="a-parameter-without-a-type"),
+    # 7+100=107 for the literal; the bar's value goes to the series definition, 0+5+900=905.
+    pytest.param(
+        "pick(series int n) => n + 900\npick(simple int n) => n + 100\n"
+        "fixed = pick(7)\nmoving = pick(bar_index + 5)\n",
+        ("fixed", "moving"), "107 905\n", id="simple-below-series"),
+    # grow(account) is account.grow(): 12.5*2=25, and 10*3=30.
+    pytest.param(
+        ACCOUNT + "grow(float v) => v * 2\nmethod grow(Account this) => this.base * 3\n"
+        "account = Account.new(open)\nfirst = grow(close)\nsecond = grow(account)\n",
+        ("first", "second"), "25 30\n", id="a-function-and-a-method"),
+    # The line starts at the low, 9+1=10; the text has four characters.
+    pytest.param(
+        "measure(float v) => v + 1\nmeasure(string v) => str.length(v)\n"
+        "trend = line.new(bar_index, low, bar_index, high)\n"
+        "first = measure(line.get_y1(trend))\nsecond = measure(\"abcd\")\n",
+        ("first", "second"), "10 4\n", id="a-value-read-from-a-line"),
+    # The positions 0 and 1 are ints, 100+101, the elements floats, 12.5+10: 223.5.
+    pytest.param(
+        "pick(int n) => n + 100\npick(float n) => n\ntotal = 0.0\n"
+        "for [i, v] in array.from(close, open)\n    total += pick(i) + pick(v)\n",
+        ("total",), "223.5\n", id="a-loops-position"),
+    # A function gives the tuple that its last line declares (TradingView's tape
+    # fixtures/w2_trio_tv, tail_tuple_decl): the int 7 and the float 7.5, 1*10+2=12.
+    pytest.param(
+        "kind(int v) => 1\nkind(float v) => 2\npair() => [7, 7.5]\n"
+        "last() =>\n    [p, q] = pair()\n"
+        "[t, u] = last()\ntotal = kind(t) * 10 + kind(u)\n",
+        ("total",), "12\n", id="a-tuple-in-the-last-line"),
+])
+def test_a_call_in_a_script(body, fields, expected) -> None:
+    assert _observe(body, fields) == expected
+
+
+@pytest.mark.parametrize("definitions, body, fields, expected", [
+    # 3+1=4; the text has four characters, 4+100=104.
+    pytest.param(
+        "export f(int n) => n + 1\nexport f(string s) => str.length(s) + 100\n",
+        'a = kinds.f(3)\nb = kinds.f("abcd")\n', ("a", "b"), "4 104\n", id="by-type"),
+    # The second definition calls the first with the four characters: 4+1=5.
+    pytest.param(
+        "export f(int n) => n + 1\nexport f(string s) => f(str.length(s))\n",
+        'a = kinds.f("abcd")\n', ("a",), "5\n", id="one-definition-calls-the-other"),
+    # The level holds the close 12.5; the open is a float, 10+1=11.
+    pytest.param(
+        "export type Level\n    float price\n"
+        "export f(Level of) => of.price\nexport f(float v) => v + 1\n",
+        "a = kinds.f(kinds.Level.new(close))\nb = kinds.f(open)\n",
+        ("a", "b"), "12.5 11\n", id="a-type-of-the-library"),
+    # What a function makes of an input fits a simple parameter
+    # (tests/test_series_to_simple_parameter_refusal.py, series_helper_result): 7+100=107.
+    pytest.param(
+        "export pick(simple int n) => n + 100\nexport pick(series int n) => n + 900\n",
+        "echo(int n) => n\na = kinds.pick(echo(input.int(7)))\n",
+        ("a",), "107\n", id="by-the-qualifier-of-a-result"),
+    # No call means the definition that reads another data source.
+    pytest.param(
+        'export f(int n) => n + 1\nexport f(string s) => request.seed("a", s, close)\n',
+        "a = kinds.f(3)\n", ("a",), "4\n", id="beside-an-unsupported-definition"),
+])
+def test_a_call_of_a_library(definitions, body, fields, expected) -> None:
+    assert _observe(IMPORT + body, fields, _libraries(definitions)) == expected
+
+
+@pytest.mark.parametrize("body, definitions, line, message", [
+    pytest.param(
+        SHOW + 'x = show("abcd")\n', "", 5,
+        "Cannot call 'show' with an argument of type string for array<float> parameter 'v'.",
+        id="function"),
+    pytest.param(
+        ACCOUNT + "method add(Account this, float x) => this.base + x\n"
+        "method add(Account this, array<float> xs) => this.base + xs.sum()\n"
+        'account = Account.new(close)\nx = account.add("abcd")\n', "", 8,
+        "Cannot call 'add' with an argument of type string for array<float> parameter 'xs'.",
+        id="method"),
+    # The refusal names the function and its parameter as the library does.
+    pytest.param(
+        IMPORT + "x = kinds.f(true)\n",
+        "export f(int n) => n + 1\nexport f(string s) => str.length(s)\n", 4,
+        "Cannot call 'f' with an argument of type bool for string parameter 's'.",
+        id="library-function"),
+    # The definition that takes a text is the library's own.
+    pytest.param(
+        IMPORT + 'x = kinds.f("abcd")\n',
+        "export f(int n) => n + 1\nf(string s) => str.length(s)\n", 4,
+        "Cannot call 'f' with an argument of type string for int parameter 'n'.",
+        id="not-exported"),
+])
+def test_a_call_that_no_definition_takes_is_refused_at_its_line(
+    body, definitions, line, message,
+) -> None:
+    with pytest.raises(CompileError) as caught:
+        transpile(HEADER + body, libraries=_libraries(definitions) if definitions else None)
+    [refusal] = caught.value.diagnostics
+    assert (refusal.code, refusal.location.line) == ("PF-E2095", line)
+    assert refusal.message == message

@@ -126,7 +126,7 @@ _INT_NARROWING = re.compile(
     r"return _pf_v < -2147483648\.0"
     r"|return is_na\(_pf_v\) \? na<int>\(\) : \(int\)_pf_v;)"
 )
-_EPOCH_CPP = ("bar.timestamp", "current_bar_.timestamp", "_hist_time[")
+_EPOCH_CPP = ("bar.timestamp", "current_bar_.timestamp", "_hist_time[", "time_close()")
 _BATTERY = {
     "var_int_security_time": '''//@version=6
 strategy("s1")
@@ -167,13 +167,17 @@ def _epoch_narrowings(cpp: str) -> list[str]:
     epoch_secs: set[str] = set()
     epoch_elements: set[tuple[str, int]] = set()
     for sec, rhs in re.findall(r"\b(_req_sec_\d+) = (.+);", cpp):
-        if rhs.startswith("std::make_tuple(") and rhs.endswith(")"):
+        # A tuple with a number that may be missing is converted as a whole.
+        rhs = rhs.removeprefix("([&]() { auto _pf_raw = (")
+        if rhs.startswith("std::make_tuple("):
             depth, part, parts = 0, "", []
-            for ch in rhs[len("std::make_tuple("):-1]:
+            for ch in rhs[len("std::make_tuple("):]:
                 if ch in "([{":
                     depth += 1
                 elif ch in ")]}":
                     depth -= 1
+                if depth < 0:
+                    break
                 if ch == "," and depth == 0:
                     parts.append(part)
                     part = ""

@@ -22,6 +22,7 @@ from pineforge_codegen import transpile
 from tests._checked_ta_cpp import without_nonfinite_float_forms, without_ordered_na_predicate
 from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import legacy_tickerid_cpp
+from tests._numeric_expected import prior_int_widths
 
 
 # Base commit before the shadowed-builtin separation change.
@@ -29,6 +30,8 @@ BASE = "af22f4b7d4db86ffc0d1a78e13ef15167c95552e"
 
 HEADER = '//@version=6\nstrategy("unchanged")\n'
 
+# The block's variable is read without history: the C++ of that history has
+# changed since the base (tests/test_variable_history_by_bars.py).
 NO_SHADOW = HEADER + (
     "length = input.int(5)\n"
     "plain = close * 2\n"
@@ -40,7 +43,7 @@ NO_SHADOW = HEADER + (
     "float seen = na\n"
     "if close > open\n"
     "    inner = close - open\n"
-    "    seen := inner[1]\n"
+    "    seen := inner\n"
     "plot(ta.sma(close, length) + previous + clock + prices + nz(seen) + reader())\n"
 )
 
@@ -107,5 +110,10 @@ def test_cpp_is_the_base_commits(source, base, tmp_path):
     before = transpile_json(pine, root=base)
     assert before["ok"], before
     assert before["cpp"].strip()
-    actual = without_ordered_na_predicate(legacy_tickerid_cpp(transpile(source)))
+    cpp = transpile(source)
+    if source == NO_SHADOW:
+        # A whole number has 64 bits (TradingView gives 100000 * 100000
+        # exactly), and nothing says that a sum of four of them fits in 32.
+        cpp = prior_int_widths(cpp, names=("clock",))
+    actual = without_ordered_na_predicate(legacy_tickerid_cpp(cpp))
     assert without_nonfinite_float_forms(actual) == before["cpp"]

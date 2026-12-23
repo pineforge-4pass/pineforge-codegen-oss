@@ -1,11 +1,14 @@
 """Native order-quantity regressions for GAP-SESSION-METHOD.
 
 The first source is the exact accepted TradingView probe. Sparse method calls
-follow the owner's explicit default: the measured plain-function call-site
-rule, pending TradingView's odd-bar method capture (QUESTION FOR TV).
+follow the rule of a plain function's call site. TradingView showed the same
+for both on 23 December 2026, with a method's own variable on 77 bars that it
+is called on with gaps of three and four bars.
 """
 
 from __future__ import annotations
+
+import re
 
 import pytest
 
@@ -286,8 +289,35 @@ b = bar_index % 2 == 1 ? clock.previous() : false
 a = close.previous()
 b = bar_index % 2 == 1 ? (close + open).previous() : false
 ''',
+    # The calls of ``read`` give its parameter one type, so its call means one method.
+    SPARSE_METHOD + '''read(untyped) => untyped.previous()
+a = read(clock)
+b = bar_index % 2 == 1 ? read(clock) : false
+''',
+    SPARSE_METHOD + '''read(untyped) => untyped.previous()
+clocks = array.from(clock)
+a = false
+for activeClock in clocks
+    a := read(activeClock)
+b = bar_index % 2 == 1 ? read(clock) : false
+''',
+    '''post() => session.ispostmarket[1]
+type Relay
+    float enabled = 1.0
+method previous(Relay self) => post() and self.enabled > 0
+read(untyped) => untyped.previous()
+relay = Relay.new()
+a = read(relay)
+b = bar_index % 2 == 1 ? read(relay) : false
+''',
+    SPARSE_METHOD + '''a = clock.previous()
+b = bar_index % 2 == 1 ? clock.previous() : false
+// @pf-trace traced=clock.previous()
+''',
 ], ids=["function-through-method-and-wrapper", "method-through-method-with-keyword",
-        "function-result-receiver", "typed-loop-receiver", "scalar-expression-receiver"])
+        "function-result-receiver", "typed-loop-receiver", "scalar-expression-receiver",
+        "untyped-receiver", "untyped-receiver-in-a-loop", "function-behind-an-untyped-receiver",
+        "a-trace-calls-it-too"])
 def test_resolved_method_call_paths_keep_independent_histories(body: str) -> None:
     current, got = _native_session_rows(body)
     assert got["a"] == function_rule(current)["a"]
@@ -295,8 +325,10 @@ def test_resolved_method_call_paths_keep_independent_histories(body: str) -> Non
 
 
 @pytest.mark.parametrize("payload", ["previous()", "wrapped()"])
-def test_requested_clock_helper_keeps_pf_e5048(payload: str) -> None:
-    source = f'''//@version=6
+def test_a_request_leaves_the_charts_call_of_a_helper_alone(payload: str) -> None:
+    """The answers of a request are in test_e2e_session_history.py. Here the
+    chart calls the same function: its call keeps a history of its own."""
+    cpp = transpile(f'''//@version=6
 strategy("requested helper session history")
 previous() => session.isfirstbar[1]
 wrapped() => previous()
@@ -304,24 +336,14 @@ onChart = previous()
 onRequested = request.security(syminfo.tickerid, "60", {payload})
 if onRequested or onChart
     strategy.entry("L", strategy.long)
-'''
-    with pytest.raises(CompileError) as caught:
-        transpile(source)
-    errors = [diagnostic for diagnostic in caught.value.diagnostics
-              if diagnostic.code == "PF-E5048"]
-    assert errors, caught.value.diagnostics
-    assert all("which a request.security expression evaluates on the requested clock"
-               in diagnostic.message for diagnostic in errors)
+''')
+    [on_chart] = re.findall(r"\bonChart = .*?\b(previous_cs\d+)\(", cpp)
+    start = cpp.index("void _eval_security_0(")
+    assert f"{on_chart}(" not in cpp[start:cpp.index("\n    }\n", start)]
+    compile_cpp(cpp, label="requested helper session history")
 
 
 @pytest.mark.parametrize("body, reason", [
-    ('''type Clock
-    float enabled = 1.0
-method previous(Clock self) => session.ispostmarket[1] and self.enabled > 0
-read(untyped) => untyped.previous()
-clock = Clock.new()
-x = read(clock)
-''', "a method, whose calls PineForge cannot always tell apart"),
     ('''type PostClock
     float enabled = 1.0
 type MarketClock
@@ -333,22 +355,7 @@ postClock = PostClock.new()
 marketClock = MarketClock.new()
 x = read(postClock) or read(marketClock)
 ''', "a method, whose calls PineForge cannot always tell apart"),
-    ('''type Clock
-    float enabled = 1.0
-method previous(Clock self) => session.ispostmarket[1] and self.enabled > 0
-clock = Clock.new()
-x = clock.previous()
-// @pf-trace unbound=clock.previous()
-''', "a method, whose calls PineForge cannot always tell apart"),
-    ('''type Clock
-    float enabled = 1.0
-method previous(Clock self) => session.ispostmarket[1] and self.enabled > 0
-clock = Clock.new()
-onChart = clock.previous()
-x = request.security(syminfo.tickerid, "60", clock.previous()) or onChart
-''', "a method, whose calls PineForge cannot always tell apart"),
-], ids=["unresolved-receiver", "unresolved-same-name-owners", "unbound-trace-call",
-        "requested-method-and-chart"])
+], ids=["unresolved-same-name-owners"])
 def test_unsafe_method_paths_keep_pf_e5048(body: str, reason: str) -> None:
     with pytest.raises(CompileError) as caught:
         transpile('//@version=6\nstrategy("unsafe history")\n' + body
@@ -379,13 +386,14 @@ method positive(Counter self) => self.value > 0
 counter = Counter.new()
 x = counter.positive()
 ''',
+    # A flag that the reference reads by the same name of the engine.
     '''type Counter
     float value = 1.0
 method positive(Counter self) => self.value > 0
-post() => session.ispostmarket[1]
+opened() => session.isfirstbar[1]
 counter = Counter.new()
-x = counter.positive() and post()
-y = bar_index % 2 == 1 ? post() : false
+x = counter.positive() and opened()
+y = bar_index % 2 == 1 ? opened() : false
 ''',
     '''type Counter
     float value = 1.0
@@ -433,7 +441,10 @@ def _without_security_evaluators(cpp: str) -> str:
     """The emitted C++ with each request.security evaluator method removed.
 
     An evaluator opens at a class-level line `    void _eval_security_<n>(` and
-    closes at the next line that is exactly the class-level `    }`."""
+    closes at the next line that is exactly the class-level `    }`. The list
+    of the engine's names that the program reads counts the evaluators' too,
+    so it goes with them."""
+    cpp = re.sub(r'\\"host_reads\\":\[[^\]]*\]', "", cpp)
     kept, skipping = [], False
     for line in cpp.splitlines():
         if skipping:

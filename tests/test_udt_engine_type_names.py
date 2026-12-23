@@ -36,6 +36,19 @@ def test_trade_type_compiles(type_name):
     compile_cpp(cpp, label=type_name)
 
 
+@pytest.mark.parametrize("name", ["log", "math", "runtime", "str", "syminfo", "ta"])
+def test_type_named_like_a_namespace_keeps_its_constructor(name):
+    # The support check, which refuses a type named syminfo, is off.
+    cpp = transpile_full(f"""//@version=6
+strategy("User type")
+type {name}
+    float v
+switch bar_index
+    0 => {name}.new(5.0)
+""", check_support=False)["cpp"]
+    assert f".create(_PFUdtRecord_{name}{{.v = 5.0}})" in cpp
+
+
 _TRADE_REPORT = r"""
 #include <iostream>
 int main() {

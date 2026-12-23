@@ -34,6 +34,7 @@ With ``PINEFORGE_REQUIRE_NATIVE=1``, a missing input fails instead.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -353,28 +354,20 @@ def skip_if_no_engine_lib() -> None:
         )
 
 
-def historical_security_lookahead_projection_setup(
-    enabled: bool | None, *, strategy_var: str = "strategy"
-) -> tuple[str, str]:
-    """Return ``(helper_decls, setup_stmt)`` for a C++ driver before ``run()``.
+def with_unfinished_requested_bars(source: str) -> str:
+    """The script with gaps on in each request that looks ahead.
 
-    ``helper_decls`` is empty; ``setup_stmt`` holds the C++ statement placed
-    before ``strategy_var.run(...)``. When ``enabled`` is ``False``,
-    ``setup_stmt`` sets ``"historical_security_lookahead_projection"`` to
-    ``0.0`` via ``strategy_var.set_syminfo_metadata(...)``, so the engine
-    evaluates in-progress (provisional) requested bars in addition to
-    completed buckets. When ``enabled`` is ``None``, ``setup_stmt`` is empty
-    and the engine uses its default final-bucket historical projection. Any
-    other value raises ``ValueError``.
+    On past bars such a request shows a requested bar with its final values
+    from its first chart bar on. With gaps on it is calculated on each chart
+    bar of the requested bar, so a test also sees the unfinished steps.
     """
-    if enabled is False:
-        return (
-            "",
-            f'{strategy_var}.set_syminfo_metadata("historical_security_lookahead_projection", 0.0);\n',
-        )
-    if enabled is None:
-        return ("", "")
-    raise ValueError(f"unsupported historical_security_lookahead_projection={enabled!r}")
+    asked, found = re.subn(
+        r"lookahead ?= ?barmerge\.lookahead_on",
+        r"gaps=barmerge.gaps_on, \g<0>",
+        source,
+    )
+    assert found, "the script has no request that looks ahead"
+    return asked
 
 
 def run_emitted_tu(cpp_source: str, driver_main: str, *, opt: str,

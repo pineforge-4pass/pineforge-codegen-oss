@@ -63,6 +63,24 @@ x = request.security(syminfo.tickerid, "D", ta.sma(close, timeframe.multiplier =
 plot(x)
 """
 
+# A script function gives the length: five for a daily request (4 + 1), three
+# on the chart (2 + 1). The timeframe is read by a ``var`` of the script that
+# a function of one or of two lines adds to its argument, or by the function.
+SMA_OF_A_FUNCTION = {
+    f"sma-{name}": f"""//@version=6
+strategy("requested SMA length of a function")
+{body}
+x = request.security(syminfo.tickerid, "D", ta.sma(close, count(1)))
+// @pf-trace out=x
+plot(x)
+""" for name, body in {
+        "one-line": "var int days = timeframe.isdaily ? 4 : 2\ncount(int m) => m + days",
+        "two-lines": "var int days = timeframe.isdaily ? 4 : 2\n"
+                     "count(int m) =>\n    n = m + days\n    n",
+        "own-read": "count(int m) =>\n    n = timeframe.isdaily ? 4 : 2\n    m + n",
+    }.items()
+}
+
 EMA_ZERO_CHART_ARM = """//@version=6
 strategy("requested EMA zero chart arm")
 x = request.security(syminfo.tickerid, "D", ta.ema(close, timeframe.isdaily ? 0 : 3))
@@ -173,6 +191,7 @@ def runs(tmp_path_factory):
         "ema-zero-literal": Build(EMA_ZERO_LITERAL),
         "ema-zero-requested-arm": Build(EMA_ZERO_REQUESTED_ARM, trace=True),
         "ema-three-literal": Build(EMA_THREE_LITERAL, trace=True),
+        **{name: Build(src, trace=True) for name, src in SMA_OF_A_FUNCTION.items()},
     }
     return execute_all(engine, feed, base / "runs", builds)
 
@@ -201,6 +220,16 @@ def test_direct_requested_timeframe_length_matches_requested_literal(runs):
         and not same(subject_values[bar], three_values[bar])
     ]
     assert differs_from_three
+
+
+@pytest.mark.parametrize("build", SMA_OF_A_FUNCTION)
+def test_a_functions_length_reads_the_requested_timeframe(runs, build):
+    # The daily request computes the whole expression in its own timeframe, as
+    # it does for the length written in place above.
+    subject, five = (_column(ok(runs, name), "out") for name in (build, "sma-literal-5"))
+    assert any(map(math.isfinite, five.values()))
+    assert subject.keys() == five.keys()
+    assert all(same(subject[bar], value) for bar, value in five.items())
 
 
 def test_direct_requested_timeframe_multiplier_uses_requested_context(runs):

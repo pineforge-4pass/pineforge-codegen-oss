@@ -1,0 +1,604 @@
+//@version=6
+strategy("A history mark on a call, 2", overlay = true, initial_capital = 100000000, default_qty_type = strategy.fixed, default_qty_value = 1, pyramiding = 1, margin_long = 0, margin_short = 0, commission_type = strategy.commission.percent, commission_value = 0, slippage = 0, process_orders_on_close = false, calc_on_order_fills = false, calc_on_every_tick = false)
+g1(int i) => (i * i * 11 + i * 17) % 101 + 1.0
+g2(int i) => (i * i * 5 + i * 41) % 97 + 2.0
+gk(int i) => (i * i * 3 + i) % 7 < 3
+int phase = (bar_index * 7) % 11
+bool a = phase < 8
+bool b = phase < 5
+bool reached = phase < 5
+bool yes = close > 0
+var int c = -1
+if reached
+    c += 1
+float other = (bar_index % 2 == 0 ? 1.0 : -1.0) * (200.0 + (bar_index * 13) % 17)
+float src = reached ? g1(c) : other
+float src2 = reached ? g2(c) : 5.5 - other
+bool cond = reached ? gk(c) : bar_index % 3 == 0
+var float held = na
+var float held2 = na
+var bool heldk = false
+if reached
+    held := src
+    held2 := src2
+    heldk := cond
+float hole = reached ? src : na
+float hole2 = reached ? src2 : na
+bool holek = reached and cond
+eq(float p, float q) => na(p) and na(q) or not na(p) and not na(q) and math.abs(p - q) <= 1e-9 * math.max(1.0, math.abs(q))
+digit(float v, float x1, float x2, float x4, float x8) =>
+    int m = (eq(v, x1) ? 1 : 0) + (eq(v, x2) ? 2 : 0) + (eq(v, x4) ? 4 : 0) + (eq(v, x8) ? 8 : 0)
+    str.substring("0123456789abcdef", m, m + 1) + (m == 0 ? "<" + (na(v) ? "n" : str.tostring(v, "0.######")) + ">" : "")
+float va1 = reached ? ta.sma(src, 5) : na
+float ea1 = ta.sma(src, 5)
+float aa1 = na
+if a
+    aa1 := ta.sma(src, 5)
+var float hold1 = na
+var float outer1 = na
+if reached
+    hold1 := va1
+if a
+    outer1 := aa1
+float c1 = va1[1]
+float h1 = hold1[1]
+float e1 = ea1[1]
+float o1 = outer1[1]
+float nc1 = reached ? ta.sma(c1, 3) : na
+float nh1 = reached ? ta.sma(h1, 3) : na
+float ne1 = reached ? ta.sma(e1, 3) : na
+float no1 = reached ? ta.sma(o1, 3) : na
+own1(float s, float s2, bool k) => ta.sma(s, 5)
+fa1(float s, float s2, bool k) => ta.sma(s, 5)[1]
+fb1(float s, float s2, bool k, bool r) => r ? ta.sma(s, 5)[1] : na
+fc1(float s, float s2, bool k, bool r) =>
+    float o = na
+    if r
+        o := ta.sma(s, 5)[1]
+    o
+bool x1_1 = not reached or ta.sma(src, 5)[1] > 50.0
+float v2_1 = 2.0
+if not reached
+    v2_1 := 3.0
+else if ta.sma(src, 5)[1] > 50.0
+    v2_1 := 1.0
+else
+    v2_1 := 0.0
+float v3_1 = switch
+    not reached => 3.0
+    ta.sma(src, 5)[1] > 50.0 => 1.0
+    => 0.0
+float v4_1 = reached ? math.abs(ta.sma(src, 5)[1]) : na
+float v5_1 = reached ? ta.sma(src, 5) - ta.sma(src, 5)[1] : na
+float v6_1 = reached ? ((ta.sma(src, 5) + 1.0)[1]) : na
+float v7_1 = reached ? own1(src, src2, cond)[1] : na
+float v8_1 = 0.0
+if reached and ta.sma(src, 5)[1] > 50.0
+    v8_1 := 1.0
+float v9_1 = reached ? ta.sma(ta.sma(src, 5)[1], 3) : na
+float v10_1 = fb1(src, src2, cond, reached)
+float v11_1 = if reached
+    ta.sma(src, 5)[1]
+else
+    na
+float v12_1 = switch
+    reached => ta.sma(src, 5)[1]
+    => na
+float v13_1 = na
+if reached
+    v13_1 := fa1(src, src2, cond)
+float v14_1 = reached ? fa1(src, src2, cond) : na
+float v15_1 = fc1(src, src2, cond, reached)
+float v16_1 = 2.0
+if reached
+    if ta.sma(src, 5)[1] > 50.0
+        v16_1 := 1.0
+    else
+        v16_1 := 0.0
+float v17_1 = na
+if reached
+    float y17_1 = ta.sma(src, 5)
+    v17_1 := y17_1[1]
+float v18_1 = na
+for i = 1 to (reached ? 1 : int(na))
+    v18_1 := ta.sma(src, 5)[1]
+float v19_1 = na
+if a
+    v19_1 := b ? ta.sma(src, 5)[1] : na
+float v20_1 = 2.0
+if a
+    v20_1 := (b and ta.sma(src, 5)[1] > 50.0) ? 1.0 : 0.0
+float v21_1 = 2.0
+if a
+    if not b
+        v21_1 := 3.0
+    else if ta.sma(src, 5)[1] > 50.0
+        v21_1 := 1.0
+    else
+        v21_1 := 0.0
+float v22_1 = na
+if a
+    float y22_1 = ta.sma(src, 5)
+    if b
+        v22_1 := y22_1[1]
+float va2 = reached ? ta.ema(src, 5) : na
+float ea2 = ta.ema(src, 5)
+float aa2 = na
+if a
+    aa2 := ta.ema(src, 5)
+var float hold2 = na
+var float outer2 = na
+if reached
+    hold2 := va2
+if a
+    outer2 := aa2
+float c2 = va2[1]
+float h2 = hold2[1]
+float e2 = ea2[1]
+float o2 = outer2[1]
+float nc2 = reached ? ta.sma(c2, 3) : na
+float nh2 = reached ? ta.sma(h2, 3) : na
+float ne2 = reached ? ta.sma(e2, 3) : na
+float no2 = reached ? ta.sma(o2, 3) : na
+own2(float s, float s2, bool k) => ta.ema(s, 5)
+fa2(float s, float s2, bool k) => ta.ema(s, 5)[1]
+fb2(float s, float s2, bool k, bool r) => r ? ta.ema(s, 5)[1] : na
+fc2(float s, float s2, bool k, bool r) =>
+    float o = na
+    if r
+        o := ta.ema(s, 5)[1]
+    o
+bool x1_2 = not reached or ta.ema(src, 5)[1] > 50.0
+float v2_2 = 2.0
+if not reached
+    v2_2 := 3.0
+else if ta.ema(src, 5)[1] > 50.0
+    v2_2 := 1.0
+else
+    v2_2 := 0.0
+float v3_2 = switch
+    not reached => 3.0
+    ta.ema(src, 5)[1] > 50.0 => 1.0
+    => 0.0
+float v4_2 = reached ? math.abs(ta.ema(src, 5)[1]) : na
+float v5_2 = reached ? ta.ema(src, 5) - ta.ema(src, 5)[1] : na
+float v6_2 = reached ? ((ta.ema(src, 5) + 1.0)[1]) : na
+float v7_2 = reached ? own2(src, src2, cond)[1] : na
+float v8_2 = 0.0
+if reached and ta.ema(src, 5)[1] > 50.0
+    v8_2 := 1.0
+float v9_2 = reached ? ta.sma(ta.ema(src, 5)[1], 3) : na
+float v10_2 = fb2(src, src2, cond, reached)
+float v11_2 = if reached
+    ta.ema(src, 5)[1]
+else
+    na
+float v12_2 = switch
+    reached => ta.ema(src, 5)[1]
+    => na
+float v13_2 = na
+if reached
+    v13_2 := fa2(src, src2, cond)
+float v14_2 = reached ? fa2(src, src2, cond) : na
+float v15_2 = fc2(src, src2, cond, reached)
+float v16_2 = 2.0
+if reached
+    if ta.ema(src, 5)[1] > 50.0
+        v16_2 := 1.0
+    else
+        v16_2 := 0.0
+float v17_2 = na
+if reached
+    float y17_2 = ta.ema(src, 5)
+    v17_2 := y17_2[1]
+float v18_2 = na
+for i = 1 to (reached ? 1 : int(na))
+    v18_2 := ta.ema(src, 5)[1]
+float v19_2 = na
+if a
+    v19_2 := b ? ta.ema(src, 5)[1] : na
+float v20_2 = 2.0
+if a
+    v20_2 := (b and ta.ema(src, 5)[1] > 50.0) ? 1.0 : 0.0
+float v21_2 = 2.0
+if a
+    if not b
+        v21_2 := 3.0
+    else if ta.ema(src, 5)[1] > 50.0
+        v21_2 := 1.0
+    else
+        v21_2 := 0.0
+float v22_2 = na
+if a
+    float y22_2 = ta.ema(src, 5)
+    if b
+        v22_2 := y22_2[1]
+float va3 = reached ? ta.highest(src, 5) : na
+float ea3 = ta.highest(src, 5)
+float aa3 = na
+if a
+    aa3 := ta.highest(src, 5)
+var float hold3 = na
+var float outer3 = na
+if reached
+    hold3 := va3
+if a
+    outer3 := aa3
+float c3 = va3[1]
+float h3 = hold3[1]
+float e3 = ea3[1]
+float o3 = outer3[1]
+float nc3 = reached ? ta.sma(c3, 3) : na
+float nh3 = reached ? ta.sma(h3, 3) : na
+float ne3 = reached ? ta.sma(e3, 3) : na
+float no3 = reached ? ta.sma(o3, 3) : na
+own3(float s, float s2, bool k) => ta.highest(s, 5)
+fa3(float s, float s2, bool k) => ta.highest(s, 5)[1]
+fb3(float s, float s2, bool k, bool r) => r ? ta.highest(s, 5)[1] : na
+fc3(float s, float s2, bool k, bool r) =>
+    float o = na
+    if r
+        o := ta.highest(s, 5)[1]
+    o
+bool x1_3 = not reached or ta.highest(src, 5)[1] > 90.0
+float v2_3 = 2.0
+if not reached
+    v2_3 := 3.0
+else if ta.highest(src, 5)[1] > 90.0
+    v2_3 := 1.0
+else
+    v2_3 := 0.0
+float v3_3 = switch
+    not reached => 3.0
+    ta.highest(src, 5)[1] > 90.0 => 1.0
+    => 0.0
+float v4_3 = reached ? math.abs(ta.highest(src, 5)[1]) : na
+float v5_3 = reached ? ta.highest(src, 5) - ta.highest(src, 5)[1] : na
+float v6_3 = reached ? ((ta.highest(src, 5) + 1.0)[1]) : na
+float v7_3 = reached ? own3(src, src2, cond)[1] : na
+float v8_3 = 0.0
+if reached and ta.highest(src, 5)[1] > 90.0
+    v8_3 := 1.0
+float v9_3 = reached ? ta.sma(ta.highest(src, 5)[1], 3) : na
+float v10_3 = fb3(src, src2, cond, reached)
+float v11_3 = if reached
+    ta.highest(src, 5)[1]
+else
+    na
+float v12_3 = switch
+    reached => ta.highest(src, 5)[1]
+    => na
+float v13_3 = na
+if reached
+    v13_3 := fa3(src, src2, cond)
+float v14_3 = reached ? fa3(src, src2, cond) : na
+float v15_3 = fc3(src, src2, cond, reached)
+float v16_3 = 2.0
+if reached
+    if ta.highest(src, 5)[1] > 90.0
+        v16_3 := 1.0
+    else
+        v16_3 := 0.0
+float v17_3 = na
+if reached
+    float y17_3 = ta.highest(src, 5)
+    v17_3 := y17_3[1]
+float v18_3 = na
+for i = 1 to (reached ? 1 : int(na))
+    v18_3 := ta.highest(src, 5)[1]
+float v19_3 = na
+if a
+    v19_3 := b ? ta.highest(src, 5)[1] : na
+float v20_3 = 2.0
+if a
+    v20_3 := (b and ta.highest(src, 5)[1] > 90.0) ? 1.0 : 0.0
+float v21_3 = 2.0
+if a
+    if not b
+        v21_3 := 3.0
+    else if ta.highest(src, 5)[1] > 90.0
+        v21_3 := 1.0
+    else
+        v21_3 := 0.0
+float v22_3 = na
+if a
+    float y22_3 = ta.highest(src, 5)
+    if b
+        v22_3 := y22_3[1]
+float va4 = reached ? ta.barssince(cond) : na
+float ea4 = ta.barssince(cond)
+float aa4 = na
+if a
+    aa4 := ta.barssince(cond)
+var float hold4 = na
+var float outer4 = na
+if reached
+    hold4 := va4
+if a
+    outer4 := aa4
+float c4 = va4[1]
+float h4 = hold4[1]
+float e4 = ea4[1]
+float o4 = outer4[1]
+float nc4 = reached ? ta.sma(c4, 3) : na
+float nh4 = reached ? ta.sma(h4, 3) : na
+float ne4 = reached ? ta.sma(e4, 3) : na
+float no4 = reached ? ta.sma(o4, 3) : na
+own4(float s, float s2, bool k) => ta.barssince(k)
+fa4(float s, float s2, bool k) => ta.barssince(k)[1]
+fb4(float s, float s2, bool k, bool r) => r ? ta.barssince(k)[1] : na
+fc4(float s, float s2, bool k, bool r) =>
+    float o = na
+    if r
+        o := ta.barssince(k)[1]
+    o
+bool x1_4 = not reached or ta.barssince(cond)[1] > 0.0
+float v2_4 = 2.0
+if not reached
+    v2_4 := 3.0
+else if ta.barssince(cond)[1] > 0.0
+    v2_4 := 1.0
+else
+    v2_4 := 0.0
+float v3_4 = switch
+    not reached => 3.0
+    ta.barssince(cond)[1] > 0.0 => 1.0
+    => 0.0
+float v4_4 = reached ? math.abs(ta.barssince(cond)[1]) : na
+float v5_4 = reached ? ta.barssince(cond) - ta.barssince(cond)[1] : na
+float v6_4 = reached ? ((ta.barssince(cond) + 1.0)[1]) : na
+float v7_4 = reached ? own4(src, src2, cond)[1] : na
+float v8_4 = 0.0
+if reached and ta.barssince(cond)[1] > 0.0
+    v8_4 := 1.0
+float v9_4 = reached ? ta.sma(ta.barssince(cond)[1], 3) : na
+float v10_4 = fb4(src, src2, cond, reached)
+float v11_4 = if reached
+    ta.barssince(cond)[1]
+else
+    na
+float v12_4 = switch
+    reached => ta.barssince(cond)[1]
+    => na
+float v13_4 = na
+if reached
+    v13_4 := fa4(src, src2, cond)
+float v14_4 = reached ? fa4(src, src2, cond) : na
+float v15_4 = fc4(src, src2, cond, reached)
+float v16_4 = 2.0
+if reached
+    if ta.barssince(cond)[1] > 0.0
+        v16_4 := 1.0
+    else
+        v16_4 := 0.0
+float v17_4 = na
+if reached
+    float y17_4 = ta.barssince(cond)
+    v17_4 := y17_4[1]
+float v18_4 = na
+for i = 1 to (reached ? 1 : int(na))
+    v18_4 := ta.barssince(cond)[1]
+float v19_4 = na
+if a
+    v19_4 := b ? ta.barssince(cond)[1] : na
+float v20_4 = 2.0
+if a
+    v20_4 := (b and ta.barssince(cond)[1] > 0.0) ? 1.0 : 0.0
+float v21_4 = 2.0
+if a
+    if not b
+        v21_4 := 3.0
+    else if ta.barssince(cond)[1] > 0.0
+        v21_4 := 1.0
+    else
+        v21_4 := 0.0
+float v22_4 = na
+if a
+    float y22_4 = ta.barssince(cond)
+    if b
+        v22_4 := y22_4[1]
+float va5 = reached ? ta.linreg(src, 5, 0) : na
+float ea5 = ta.linreg(src, 5, 0)
+float aa5 = na
+if a
+    aa5 := ta.linreg(src, 5, 0)
+var float hold5 = na
+var float outer5 = na
+if reached
+    hold5 := va5
+if a
+    outer5 := aa5
+float c5 = va5[1]
+float h5 = hold5[1]
+float e5 = ea5[1]
+float o5 = outer5[1]
+float nc5 = reached ? ta.sma(c5, 3) : na
+float nh5 = reached ? ta.sma(h5, 3) : na
+float ne5 = reached ? ta.sma(e5, 3) : na
+float no5 = reached ? ta.sma(o5, 3) : na
+own5(float s, float s2, bool k) => ta.linreg(s, 5, 0)
+fa5(float s, float s2, bool k) => ta.linreg(s, 5, 0)[1]
+fb5(float s, float s2, bool k, bool r) => r ? ta.linreg(s, 5, 0)[1] : na
+fc5(float s, float s2, bool k, bool r) =>
+    float o = na
+    if r
+        o := ta.linreg(s, 5, 0)[1]
+    o
+bool x1_5 = not reached or ta.linreg(src, 5, 0)[1] > 50.0
+float v2_5 = 2.0
+if not reached
+    v2_5 := 3.0
+else if ta.linreg(src, 5, 0)[1] > 50.0
+    v2_5 := 1.0
+else
+    v2_5 := 0.0
+float v3_5 = switch
+    not reached => 3.0
+    ta.linreg(src, 5, 0)[1] > 50.0 => 1.0
+    => 0.0
+float v4_5 = reached ? math.abs(ta.linreg(src, 5, 0)[1]) : na
+float v5_5 = reached ? ta.linreg(src, 5, 0) - ta.linreg(src, 5, 0)[1] : na
+float v6_5 = reached ? ((ta.linreg(src, 5, 0) + 1.0)[1]) : na
+float v7_5 = reached ? own5(src, src2, cond)[1] : na
+float v8_5 = 0.0
+if reached and ta.linreg(src, 5, 0)[1] > 50.0
+    v8_5 := 1.0
+float v9_5 = reached ? ta.sma(ta.linreg(src, 5, 0)[1], 3) : na
+float v10_5 = fb5(src, src2, cond, reached)
+float v11_5 = if reached
+    ta.linreg(src, 5, 0)[1]
+else
+    na
+float v12_5 = switch
+    reached => ta.linreg(src, 5, 0)[1]
+    => na
+float v13_5 = na
+if reached
+    v13_5 := fa5(src, src2, cond)
+float v14_5 = reached ? fa5(src, src2, cond) : na
+float v15_5 = fc5(src, src2, cond, reached)
+float v16_5 = 2.0
+if reached
+    if ta.linreg(src, 5, 0)[1] > 50.0
+        v16_5 := 1.0
+    else
+        v16_5 := 0.0
+float v17_5 = na
+if reached
+    float y17_5 = ta.linreg(src, 5, 0)
+    v17_5 := y17_5[1]
+float v18_5 = na
+for i = 1 to (reached ? 1 : int(na))
+    v18_5 := ta.linreg(src, 5, 0)[1]
+float v19_5 = na
+if a
+    v19_5 := b ? ta.linreg(src, 5, 0)[1] : na
+float v20_5 = 2.0
+if a
+    v20_5 := (b and ta.linreg(src, 5, 0)[1] > 50.0) ? 1.0 : 0.0
+float v21_5 = 2.0
+if a
+    if not b
+        v21_5 := 3.0
+    else if ta.linreg(src, 5, 0)[1] > 50.0
+        v21_5 := 1.0
+    else
+        v21_5 := 0.0
+float v22_5 = na
+if a
+    float y22_5 = ta.linreg(src, 5, 0)
+    if b
+        v22_5 := y22_5[1]
+if reached
+    string s = ""
+    s += digit((x1_1 ? 1.0 : 0.0), (c1 > 50.0 ? 1.0 : 0.0), (h1 > 50.0 ? 1.0 : 0.0), (e1 > 50.0 ? 1.0 : 0.0), (o1 > 50.0 ? 1.0 : 0.0))
+    s += digit(v2_1, (c1 > 50.0 ? 1.0 : 0.0), (h1 > 50.0 ? 1.0 : 0.0), (e1 > 50.0 ? 1.0 : 0.0), (o1 > 50.0 ? 1.0 : 0.0))
+    s += digit(v3_1, (c1 > 50.0 ? 1.0 : 0.0), (h1 > 50.0 ? 1.0 : 0.0), (e1 > 50.0 ? 1.0 : 0.0), (o1 > 50.0 ? 1.0 : 0.0))
+    s += digit(v4_1, math.abs(c1), math.abs(h1), math.abs(e1), math.abs(o1))
+    s += digit(v5_1, va1 - c1, va1 - h1, va1 - e1, va1 - o1)
+    s += digit(v6_1, c1 + 1.0, h1 + 1.0, e1 + 1.0, o1 + 1.0)
+    s += digit(v7_1, c1, h1, e1, o1)
+    s += digit(v8_1, (c1 > 50.0 ? 1.0 : 0.0), (h1 > 50.0 ? 1.0 : 0.0), (e1 > 50.0 ? 1.0 : 0.0), (o1 > 50.0 ? 1.0 : 0.0))
+    s += digit(v9_1, nc1, nh1, ne1, no1)
+    s += digit(v10_1, c1, h1, e1, o1)
+    s += digit(v11_1, c1, h1, e1, o1)
+    s += digit(v12_1, c1, h1, e1, o1)
+    s += digit(v13_1, c1, h1, e1, o1)
+    s += digit(v14_1, c1, h1, e1, o1)
+    s += digit(v15_1, c1, h1, e1, o1)
+    s += digit(v16_1, (c1 > 50.0 ? 1.0 : 0.0), (h1 > 50.0 ? 1.0 : 0.0), (e1 > 50.0 ? 1.0 : 0.0), (o1 > 50.0 ? 1.0 : 0.0))
+    s += digit(v17_1, c1, h1, e1, o1)
+    s += digit(v18_1, c1, h1, e1, o1)
+    s += digit(v19_1, c1, h1, e1, o1)
+    s += digit(v20_1, (c1 > 50.0 ? 1.0 : 0.0), (h1 > 50.0 ? 1.0 : 0.0), (e1 > 50.0 ? 1.0 : 0.0), (o1 > 50.0 ? 1.0 : 0.0))
+    s += digit(v21_1, (c1 > 50.0 ? 1.0 : 0.0), (h1 > 50.0 ? 1.0 : 0.0), (e1 > 50.0 ? 1.0 : 0.0), (o1 > 50.0 ? 1.0 : 0.0))
+    s += digit(v22_1, c1, h1, e1, o1)
+    s += digit((x1_2 ? 1.0 : 0.0), (c2 > 50.0 ? 1.0 : 0.0), (h2 > 50.0 ? 1.0 : 0.0), (e2 > 50.0 ? 1.0 : 0.0), (o2 > 50.0 ? 1.0 : 0.0))
+    s += digit(v2_2, (c2 > 50.0 ? 1.0 : 0.0), (h2 > 50.0 ? 1.0 : 0.0), (e2 > 50.0 ? 1.0 : 0.0), (o2 > 50.0 ? 1.0 : 0.0))
+    s += digit(v3_2, (c2 > 50.0 ? 1.0 : 0.0), (h2 > 50.0 ? 1.0 : 0.0), (e2 > 50.0 ? 1.0 : 0.0), (o2 > 50.0 ? 1.0 : 0.0))
+    s += digit(v4_2, math.abs(c2), math.abs(h2), math.abs(e2), math.abs(o2))
+    s += digit(v5_2, va2 - c2, va2 - h2, va2 - e2, va2 - o2)
+    s += digit(v6_2, c2 + 1.0, h2 + 1.0, e2 + 1.0, o2 + 1.0)
+    s += digit(v7_2, c2, h2, e2, o2)
+    s += digit(v8_2, (c2 > 50.0 ? 1.0 : 0.0), (h2 > 50.0 ? 1.0 : 0.0), (e2 > 50.0 ? 1.0 : 0.0), (o2 > 50.0 ? 1.0 : 0.0))
+    s += digit(v9_2, nc2, nh2, ne2, no2)
+    s += digit(v10_2, c2, h2, e2, o2)
+    s += digit(v11_2, c2, h2, e2, o2)
+    s += digit(v12_2, c2, h2, e2, o2)
+    s += digit(v13_2, c2, h2, e2, o2)
+    s += digit(v14_2, c2, h2, e2, o2)
+    s += digit(v15_2, c2, h2, e2, o2)
+    s += digit(v16_2, (c2 > 50.0 ? 1.0 : 0.0), (h2 > 50.0 ? 1.0 : 0.0), (e2 > 50.0 ? 1.0 : 0.0), (o2 > 50.0 ? 1.0 : 0.0))
+    s += digit(v17_2, c2, h2, e2, o2)
+    s += digit(v18_2, c2, h2, e2, o2)
+    s += digit(v19_2, c2, h2, e2, o2)
+    s += digit(v20_2, (c2 > 50.0 ? 1.0 : 0.0), (h2 > 50.0 ? 1.0 : 0.0), (e2 > 50.0 ? 1.0 : 0.0), (o2 > 50.0 ? 1.0 : 0.0))
+    s += digit(v21_2, (c2 > 50.0 ? 1.0 : 0.0), (h2 > 50.0 ? 1.0 : 0.0), (e2 > 50.0 ? 1.0 : 0.0), (o2 > 50.0 ? 1.0 : 0.0))
+    s += digit(v22_2, c2, h2, e2, o2)
+    s += digit((x1_3 ? 1.0 : 0.0), (c3 > 90.0 ? 1.0 : 0.0), (h3 > 90.0 ? 1.0 : 0.0), (e3 > 90.0 ? 1.0 : 0.0), (o3 > 90.0 ? 1.0 : 0.0))
+    s += digit(v2_3, (c3 > 90.0 ? 1.0 : 0.0), (h3 > 90.0 ? 1.0 : 0.0), (e3 > 90.0 ? 1.0 : 0.0), (o3 > 90.0 ? 1.0 : 0.0))
+    s += digit(v3_3, (c3 > 90.0 ? 1.0 : 0.0), (h3 > 90.0 ? 1.0 : 0.0), (e3 > 90.0 ? 1.0 : 0.0), (o3 > 90.0 ? 1.0 : 0.0))
+    s += digit(v4_3, math.abs(c3), math.abs(h3), math.abs(e3), math.abs(o3))
+    s += digit(v5_3, va3 - c3, va3 - h3, va3 - e3, va3 - o3)
+    s += digit(v6_3, c3 + 1.0, h3 + 1.0, e3 + 1.0, o3 + 1.0)
+    s += digit(v7_3, c3, h3, e3, o3)
+    s += digit(v8_3, (c3 > 90.0 ? 1.0 : 0.0), (h3 > 90.0 ? 1.0 : 0.0), (e3 > 90.0 ? 1.0 : 0.0), (o3 > 90.0 ? 1.0 : 0.0))
+    s += digit(v9_3, nc3, nh3, ne3, no3)
+    s += digit(v10_3, c3, h3, e3, o3)
+    s += digit(v11_3, c3, h3, e3, o3)
+    s += digit(v12_3, c3, h3, e3, o3)
+    s += digit(v13_3, c3, h3, e3, o3)
+    s += digit(v14_3, c3, h3, e3, o3)
+    s += digit(v15_3, c3, h3, e3, o3)
+    s += digit(v16_3, (c3 > 90.0 ? 1.0 : 0.0), (h3 > 90.0 ? 1.0 : 0.0), (e3 > 90.0 ? 1.0 : 0.0), (o3 > 90.0 ? 1.0 : 0.0))
+    s += digit(v17_3, c3, h3, e3, o3)
+    s += digit(v18_3, c3, h3, e3, o3)
+    s += digit(v19_3, c3, h3, e3, o3)
+    s += digit(v20_3, (c3 > 90.0 ? 1.0 : 0.0), (h3 > 90.0 ? 1.0 : 0.0), (e3 > 90.0 ? 1.0 : 0.0), (o3 > 90.0 ? 1.0 : 0.0))
+    s += digit(v21_3, (c3 > 90.0 ? 1.0 : 0.0), (h3 > 90.0 ? 1.0 : 0.0), (e3 > 90.0 ? 1.0 : 0.0), (o3 > 90.0 ? 1.0 : 0.0))
+    s += digit(v22_3, c3, h3, e3, o3)
+    s += digit((x1_4 ? 1.0 : 0.0), (c4 > 0.0 ? 1.0 : 0.0), (h4 > 0.0 ? 1.0 : 0.0), (e4 > 0.0 ? 1.0 : 0.0), (o4 > 0.0 ? 1.0 : 0.0))
+    s += digit(v2_4, (c4 > 0.0 ? 1.0 : 0.0), (h4 > 0.0 ? 1.0 : 0.0), (e4 > 0.0 ? 1.0 : 0.0), (o4 > 0.0 ? 1.0 : 0.0))
+    s += digit(v3_4, (c4 > 0.0 ? 1.0 : 0.0), (h4 > 0.0 ? 1.0 : 0.0), (e4 > 0.0 ? 1.0 : 0.0), (o4 > 0.0 ? 1.0 : 0.0))
+    s += digit(v4_4, math.abs(c4), math.abs(h4), math.abs(e4), math.abs(o4))
+    s += digit(v5_4, va4 - c4, va4 - h4, va4 - e4, va4 - o4)
+    s += digit(v6_4, c4 + 1.0, h4 + 1.0, e4 + 1.0, o4 + 1.0)
+    s += digit(v7_4, c4, h4, e4, o4)
+    s += digit(v8_4, (c4 > 0.0 ? 1.0 : 0.0), (h4 > 0.0 ? 1.0 : 0.0), (e4 > 0.0 ? 1.0 : 0.0), (o4 > 0.0 ? 1.0 : 0.0))
+    s += digit(v9_4, nc4, nh4, ne4, no4)
+    s += digit(v10_4, c4, h4, e4, o4)
+    s += digit(v11_4, c4, h4, e4, o4)
+    s += digit(v12_4, c4, h4, e4, o4)
+    s += digit(v13_4, c4, h4, e4, o4)
+    s += digit(v14_4, c4, h4, e4, o4)
+    s += digit(v15_4, c4, h4, e4, o4)
+    s += digit(v16_4, (c4 > 0.0 ? 1.0 : 0.0), (h4 > 0.0 ? 1.0 : 0.0), (e4 > 0.0 ? 1.0 : 0.0), (o4 > 0.0 ? 1.0 : 0.0))
+    s += digit(v17_4, c4, h4, e4, o4)
+    s += digit(v18_4, c4, h4, e4, o4)
+    s += digit(v19_4, c4, h4, e4, o4)
+    s += digit(v20_4, (c4 > 0.0 ? 1.0 : 0.0), (h4 > 0.0 ? 1.0 : 0.0), (e4 > 0.0 ? 1.0 : 0.0), (o4 > 0.0 ? 1.0 : 0.0))
+    s += digit(v21_4, (c4 > 0.0 ? 1.0 : 0.0), (h4 > 0.0 ? 1.0 : 0.0), (e4 > 0.0 ? 1.0 : 0.0), (o4 > 0.0 ? 1.0 : 0.0))
+    s += digit(v22_4, c4, h4, e4, o4)
+    s += digit((x1_5 ? 1.0 : 0.0), (c5 > 50.0 ? 1.0 : 0.0), (h5 > 50.0 ? 1.0 : 0.0), (e5 > 50.0 ? 1.0 : 0.0), (o5 > 50.0 ? 1.0 : 0.0))
+    s += digit(v2_5, (c5 > 50.0 ? 1.0 : 0.0), (h5 > 50.0 ? 1.0 : 0.0), (e5 > 50.0 ? 1.0 : 0.0), (o5 > 50.0 ? 1.0 : 0.0))
+    s += digit(v3_5, (c5 > 50.0 ? 1.0 : 0.0), (h5 > 50.0 ? 1.0 : 0.0), (e5 > 50.0 ? 1.0 : 0.0), (o5 > 50.0 ? 1.0 : 0.0))
+    s += digit(v4_5, math.abs(c5), math.abs(h5), math.abs(e5), math.abs(o5))
+    s += digit(v5_5, va5 - c5, va5 - h5, va5 - e5, va5 - o5)
+    s += digit(v6_5, c5 + 1.0, h5 + 1.0, e5 + 1.0, o5 + 1.0)
+    s += digit(v7_5, c5, h5, e5, o5)
+    s += digit(v8_5, (c5 > 50.0 ? 1.0 : 0.0), (h5 > 50.0 ? 1.0 : 0.0), (e5 > 50.0 ? 1.0 : 0.0), (o5 > 50.0 ? 1.0 : 0.0))
+    s += digit(v9_5, nc5, nh5, ne5, no5)
+    s += digit(v10_5, c5, h5, e5, o5)
+    s += digit(v11_5, c5, h5, e5, o5)
+    s += digit(v12_5, c5, h5, e5, o5)
+    s += digit(v13_5, c5, h5, e5, o5)
+    s += digit(v14_5, c5, h5, e5, o5)
+    s += digit(v15_5, c5, h5, e5, o5)
+    s += digit(v16_5, (c5 > 50.0 ? 1.0 : 0.0), (h5 > 50.0 ? 1.0 : 0.0), (e5 > 50.0 ? 1.0 : 0.0), (o5 > 50.0 ? 1.0 : 0.0))
+    s += digit(v17_5, c5, h5, e5, o5)
+    s += digit(v18_5, c5, h5, e5, o5)
+    s += digit(v19_5, c5, h5, e5, o5)
+    s += digit(v20_5, (c5 > 50.0 ? 1.0 : 0.0), (h5 > 50.0 ? 1.0 : 0.0), (e5 > 50.0 ? 1.0 : 0.0), (o5 > 50.0 ? 1.0 : 0.0))
+    s += digit(v21_5, (c5 > 50.0 ? 1.0 : 0.0), (h5 > 50.0 ? 1.0 : 0.0), (e5 > 50.0 ? 1.0 : 0.0), (o5 > 50.0 ? 1.0 : 0.0))
+    s += digit(v22_5, c5, h5, e5, o5)
+    strategy.order("W", c % 2 == 0 ? strategy.long : strategy.short, qty = 1, comment = "b=" + str.tostring(bar_index) + " c=" + str.tostring(c) + " D=" + s)

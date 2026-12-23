@@ -28,6 +28,8 @@ def _observe(body: str) -> str:
 @pytest.mark.parametrize("body, expected", [
     pytest.param(f"make(float y) =>\n    line l = {LINE}\nmade = make(high)\n{PRICE}",
                  "106", id="drawing"),
+    pytest.param("make() =>\n    box area = box.new(0, high, 1, low)\n"
+                 "made = make()\nobserved = box.get_top(made)\n", "106", id="box"),
     pytest.param(f"{LEVEL}make(float p) =>\n    Level l = Level.new(p)\n"
                  "made = make(close)\nobserved = made.price\n", "103", id="object"),
     pytest.param("make() =>\n    a = array.from(close, high)\n"
@@ -92,6 +94,17 @@ def test_an_array_a_function_has_just_made_can_be_joined_and_read(body, expected
 @pytest.mark.parametrize("body, expected", [
     pytest.param('make(bool up) =>\n    if up\n        label l = label.new(bar_index, high, "x")\n'
                  "made = make(close > 0)\nobserved = label.get_y(made)\n", "106", id="if"),
+    # On the last bar the chosen fill starts with the upper line, at 106.
+    pytest.param("make() =>\n"
+                 "    upper = line.new(0, high, 1, high)\n"
+                 "    lower = line.new(0, low, 1, low)\n"
+                 "    switch\n"
+                 "        close > 102 =>\n"
+                 "            linefill band = linefill.new(upper, lower, color.blue)\n"
+                 "        =>\n"
+                 "            linefill band = linefill.new(lower, upper, color.red)\n"
+                 "made = make()\nobserved = line.get_y1(linefill.get_line1(made))\n",
+                 "106", id="switch linefill"),
     pytest.param(f"{LEVEL}make(float p) =>\n    switch\n        p > 102 =>\n"
                  "            Level l = Level.new(p)\n        =>\n"
                  "            Level l = Level.new(-p)\n"

@@ -3,9 +3,11 @@
 Pine permits a top-level ``var int`` initialized from a literal to feed a TA
 length when that binding is never reassigned.  The value is fixed for the
 entire run, so it has the same constructor-sizing semantics as an ordinary
-literal alias.  Keep the admission deliberately narrower than the general
-stable-runtime reset path: mutable, history-promoted, and dynamic persistent
-bindings must continue to fail closed.
+literal alias.  A script that also reads the binding's history does not
+reassign it: the run's set-up works that length out.  A mutable binding, one
+whose first value takes a bar and one that holds a float never size a
+constructor.  A function whose length may change by bar reads such a binding
+on every call; any other refuses it.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ from pineforge_codegen import Analyzer, CodeGen, transpile
 from pineforge_codegen.ast_nodes import MethodDef, VarDecl
 from pineforge_codegen.errors import CompileError, Level, Phase
 from pineforge_codegen.lexer import Lexer
+from pineforge_codegen.library_inline import inline_libraries
 from pineforge_codegen.parser import Parser
 from tests import _series_sma_oracle as oracle
 from tests._compile import compile_cpp, run_emitted_tu
@@ -31,45 +34,13 @@ def _constructor_initializers(cpp: str) -> str:
 
 # The call the fences below are read through: ``ta.rma`` sizes its buffer in
 # the constructor and has no series-length lowering (TradingView refuses a
-# series length for it), so a length the literal admission does not take is
-# refused there. ``ta.pivothigh`` was this call until a series leftbars /
-# rightbars was lowered per bar (tests/test_codegen_ta_dynamic_length.py),
-# and ``ta.wma`` until a series length of it was lowered to its engine series
-# class (tests/test_ta_series_length_classes.py): an unadmitted ``var``
-# strength, or a ``ta.wma`` length shown to vary by bar, is now read on every
-# call instead of being refused.
+# series length for it), so a length that is not fixed for the run is refused
+# there. ``ta.pivothigh`` was this call until a series leftbars / rightbars
+# was lowered per bar (tests/test_codegen_ta_dynamic_length.py), and
+# ``ta.wma`` until a series length of it was lowered to its engine series
+# class (tests/test_ta_series_length_classes.py): such a length is now read
+# on every call instead of being refused.
 _FENCED_CALL = "x = ta.rma(close, p)"
-
-
-def _assert_exact_ctor_rejection(
-    source: str,
-    *,
-    filename: str,
-    expected_line: int,
-) -> None:
-    with pytest.raises(CompileError) as caught:
-        transpile(source, filename=filename)
-
-    assert len(caught.value.diagnostics) == 1
-    diagnostic = caught.value.diagnostics[0]
-    assert diagnostic.level is Level.ERROR
-    assert diagnostic.phase is Phase.CODEGEN
-    # The call's opening parenthesis: column 11 of ``x = ta.rma(close, p)``.
-    assert (
-        diagnostic.location.file,
-        diagnostic.location.line,
-        diagnostic.location.col,
-        diagnostic.location.end_col,
-    ) == (filename, expected_line, 11, 12)
-    assert diagnostic.message == (
-        "Unsupported TA constructor length 'p' for ta::RMA: it is "
-        "neither a compile-time constant nor derived from an input, so "
-        "PineForge cannot size the indicator buffer."
-    )
-    assert diagnostic.hint == (
-        "Use a literal, an input.*() value, or arithmetic over those for TA "
-        "lengths."
-    )
 
 
 def _assert_parse_error_precedes_sma(source: str, *, expected_line: int) -> None:
@@ -237,16 +208,17 @@ def test_literal_admission_follows_the_declarations_history_storage(
     program = Parser(Lexer(source).tokenize(), source=source).parse()
     ctx = Analyzer(program).analyze()
     declaration, = [s for s in ctx.ast.body if isinstance(s, VarDecl) and s.name == "p"]
+    generator = CodeGen(ctx)
     if (id(declaration), "p") in ctx.series_decl_bindings:
-        _assert_exact_ctor_rejection(
-            source,
-            filename="stable-var-hidden-history.pine",
-            expected_line=source.splitlines().index(_FENCED_CALL) + 1,
-        )
+        # A read of its history does not reassign the declaration, so the
+        # length is fixed all the same ("when that binding is never
+        # reassigned", at the top of this file). These calls were refused.
+        length, = [s for s in ctx.ta_call_sites if s.class_name == "ta::RMA"]
+        assert list(generator._ta_set_up_args(length)) == [0]
     else:
         # A history of a parameter or a name in metadata is not storage
         # for the global. Its constructor can read the literal directly.
-        assert CodeGen(ctx)._resolve_ta_ctor_arg("p") == "5"
+        assert generator._resolve_ta_ctor_arg("p") == "5"
 
 
 @pytest.mark.parametrize(
@@ -368,16 +340,25 @@ z = ta.sma(close, p)
 
 
 def test_recursive_callable_does_not_hide_the_global_literal() -> None:
+    # Two functions of a script cannot call each other, but a version 5
+    # library can hold two that do.
+    library = '''//@version=5
+library("Cycles")
+export identity(q) => identity_next(q)
+identity_next(q) => identity(q)
+'''
     source = '''//@version=6
 strategy("recursive callable control")
-identity(q) => identity_next(q)
-identity_next(q) => identity(q)
+import examples/Cycles/1 as cycles
 var int p = 5
-unused = identity(p)
+unused = cycles.identity(p)
 x = ta.sma(close, p)
 '''
 
     program = Parser(Lexer(source).tokenize(), source=source).parse()
+    program = inline_libraries(
+        program, source, libraries={"examples/Cycles/1": library},
+    )
     assert CodeGen(Analyzer(program).analyze())._resolve_ta_ctor_arg("p") == "5"
 
 
@@ -588,10 +569,11 @@ def test_callable_parameter_rebinding_fences_literal_specialization(
             transpile(source, filename="tuple-binder.pine")
 
         [diagnostic] = caught.value.diagnostics
-        assert diagnostic.code == "PF-E2096"
+        # TradingView refuses the second declaration, too (CE10095).
+        assert diagnostic.code == "PF-E2140"
         assert diagnostic.message == (
-            "Tuple declaration for 'q' collides with a parameter in the same callable scope."
-        )
+            '"q" is already defined in this scope. Use another name, '
+            "or write := to change the value of an existing variable.")
         assert diagnostic.level is Level.ERROR
         assert diagnostic.phase is Phase.ANALYZER
         assert diagnostic.location.file == "tuple-binder.pine"
@@ -608,24 +590,27 @@ def test_callable_parameter_rebinding_fences_literal_specialization(
     oracle.assert_per_bar(oracle.column(observed), windows, "requested(p)")
 
 
+# TradingView requires a simple length for ta.rma. A price makes a length
+# series, while a float literal still reaches the constructor check.
+_SERIES_LENGTH = "'ta.rma' with a series argument for simple parameter 'length'"
+
+
 @pytest.mark.parametrize(
-    "binding",
+    "binding, message",
     [
-        "var int pivotLength = 5\npivotLength := close > open ? 6 : 7",
-        "var int pivotLength = int(close)",
-        "var int pivotLength = 5\npreviousLength = pivotLength[1]",
-        "var pivotLength = 5.0",
-        "var float pivotLength = 5",
+        ("var int pivotLength = 5\npivotLength := close > open ? 6 : 7", _SERIES_LENGTH),
+        ("var int pivotLength = int(close)", _SERIES_LENGTH),
+        ("var pivotLength = 5.0", "Unsupported TA constructor length"),
+        ("var float pivotLength = 5", "Unsupported TA constructor length"),
     ],
     ids=[
         "reassigned",
         "dynamic-initializer",
-        "history-promoted",
         "inferred-float-literal",
         "declared-float",
     ],
 )
-def test_nonimmutable_persistent_lengths_remain_rejected(binding: str) -> None:
+def test_nonimmutable_persistent_lengths_remain_rejected(binding: str, message: str) -> None:
     # ``ta.rma``: a constructor-sized call with no series-length lowering
     # (``_FENCED_CALL``). The binding keeps its spelling.
     source = f"""//@version=6
@@ -634,8 +619,9 @@ strategy("persistent length guard")
 average = ta.rma(close, pivotLength)
 """
 
-    with pytest.raises(CompileError, match="Unsupported TA constructor length"):
+    with pytest.raises(CompileError) as caught:
         transpile(source)
+    assert message in str(caught.value)
 
 
 def test_same_spelled_callable_var_does_not_capture_global_literal() -> None:
@@ -661,8 +647,9 @@ if close > open
     average = ta.rma(close, pivotLength)
 """
 
-    with pytest.raises(CompileError, match="Unsupported TA constructor length"):
+    with pytest.raises(CompileError) as caught:
         transpile(source)
+    assert _SERIES_LENGTH in str(caught.value)
 
 
 def test_same_spelled_loop_binder_does_not_capture_global_literal() -> None:
@@ -673,8 +660,9 @@ for pivotLength = 1 to int(close)
     average = ta.rma(close, pivotLength)
 """
 
-    with pytest.raises(CompileError, match="Unsupported TA constructor length"):
+    with pytest.raises(CompileError) as caught:
         transpile(source)
+    assert _SERIES_LENGTH in str(caught.value)
 
 
 @pytest.mark.parametrize(
@@ -732,6 +720,21 @@ requested = request.security(syminfo.tickerid, "60", ta.sma(close, L))
     assert re.search(r"_sec\d+__ta_sma_\d+\(5\)", _constructor_initializers(transpile(source)))
 
 
+# The length the request reads on each of the eighteen bars, and the sum of that
+# many closes; None while there are fewer.
+REQUESTED_WINDOWS = {
+    # 6 on a rising bar, 7 on a falling one.
+    "reassigned": (
+        (6, None), (6, None), (7, None), (6, None), (7, None), (6, 80),
+        (7, 93), (6, 88), (6, 97), (7, 113), (6, 106), (7, 125),
+        (6, 119), (7, 140), (6, 127), (6, 139), (7, 162), (6, 148)),
+    "history": (
+        (5, None), (5, None), (5, None), (5, None), (5, 62), (5, 70),
+        (5, 71), (5, 77), (5, 82), (5, 84), (5, 88), (5, 94),
+        (5, 102), (5, 103), (5, 111), (5, 117), (5, 121), (5, 123)),
+}
+
+
 @pytest.mark.parametrize(
     "boundary",
     [
@@ -740,25 +743,32 @@ requested = request.security(syminfo.tickerid, "60", ta.sma(close, L))
     ],
     ids=["reassigned", "history"],
 )
-def test_requested_context_does_not_exempt_unadmitted_literal(boundary: str) -> None:
+def test_requested_context_reads_an_unadmitted_literal_on_every_bar(
+    boundary: str, request: pytest.FixtureRequest,
+) -> None:
+    # The request has the chart's own timeframe, so its bars are the chart's.
+    # Recorded on TradingView: a length in a request counts the requested
+    # bars, and one kept in a ``var`` is the one set on the same bar.
     source = f'''//@version=6
-strategy("requested stable literal negative")
+strategy("requested persistent length")
 {boundary}
-requested = request.security(syminfo.tickerid, "60", ta.sma(close, L))
+float requested = request.security(syminfo.tickerid, "1", ta.sma(close, L))
 '''
 
-    with pytest.raises(CompileError) as caught:
-        transpile(source)
+    cpp = transpile(source)
+    # No constructor takes the declaration's literal. The reset of the copy
+    # works out the length that nothing writes again.
+    assert not re.search(r"_ta_sma_\d+\(5\)", cpp)
 
-    assert len(caught.value.diagnostics) == 1
-    diagnostic = caught.value.diagnostics[0]
-    assert diagnostic.phase is Phase.CODEGEN
-    assert diagnostic.message == (
-        "Unsupported TA constructor length 'L' for ta.sma: it is neither a "
-        "compile-time constant nor derived from an input, so PineForge cannot "
-        "size the indicator buffer. TradingView accepts a series length for "
-        "ta.sma(); PineForge does not support it yet."
-    )
+    case = request.node.callspec.id
+    windows = REQUESTED_WINDOWS[case]
+    fixed = _per_bar(
+        transpile(oracle.EVERY_BAR_REFERENCE), oracle.EVERY_BAR_MEMBERS,
+        "constant_length_reference")
+    oracle.assert_per_bar(
+        oracle.scheduled(fixed, windows), windows, "ta.sma(close, <constant>)")
+    observed = _per_bar(cpp, ("requested",), f"requested_{case}")
+    oracle.assert_per_bar(oracle.column(observed), windows, "the request")
 
 
 def test_input_backed_parameter_keeps_override_aware_reset() -> None:

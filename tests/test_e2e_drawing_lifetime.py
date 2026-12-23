@@ -10,10 +10,10 @@ they pin:
 2. A new line, box or label that makes its kind's live count reach
    ``max_<kind>_count + 6`` deletes the oldest drawings of that kind that no
    script variable holds, until ``max_<kind>_count`` remain (default 50).
-   Linefills are never collected.
-3. A ``var`` holds its drawing; a drawing held only by an array, an object
-   field, a local or a plain non-var variable is collectable, as is one a
-   ``var`` held before it was reassigned.
+   The 128 linefills of ``w9dg-default-cap`` are one: two lines have one.
+3. A ``var`` holds its drawing; a drawing held only by an array, a map, an
+   object field, a local or a plain non-var variable is collectable, as is one
+   a ``var`` held before it was reassigned.
 
 Each replayable tape runs end to end -- ``transpile_json``, the built runtime,
 ``run_strategy.py`` over the corpus 15m feed from 2025-04-01 00:00 UTC (where
@@ -144,6 +144,11 @@ CASES = (
                 (_top("u.bx"), _top("s"), _top("f"), _top("array.get(w, 0).bx"),
                  _top("array.get(oa, 0)"), _top("o"))),
     )),
+    Case("w9dg-pin-holders", (
+        Readout("time == t(1, 0) or time == t(1, 15) or time == t(3, 0)",
+                (_top("u.bx"), _top("s"), _top("f"), _top("map.get(m, 1)"),
+                 _top("array.get(w, 0).bx"), _top("array.get(oa, 0)"), _top("o"))),
+    )),
     Case("w9dg-pin-locals", (
         Readout("time == t(1, 30) or time == t(1, 45) or time == t(3, 30)",
                 tuple(_top(f"array.get(ka, {i})") for i in range(4))),
@@ -158,13 +163,12 @@ CASES = (
         Readout("n >= 1", ("n", "prevDeadBoxes", "prevDeadFills")),
     )),
 )
-# Exported for the rules above but not replayable through PineForge today:
-# map<int, box> is outside the supported map subset (w9dg-pin-holders); na() of
-# a string does not compile (w9dg-label-collect). Their variants -holders3 /
-# -label-collect2 replay. w9dg-pin-holders2, whose non-var box carried by
+# Exported for the rules above but not replayable through PineForge today: na()
+# of a string does not compile (w9dg-label-collect). Its variant
+# -label-collect2 replays. w9dg-pin-holders2, whose non-var box carried by
 # s := s[1] declared as Series<double> and did not compile before drawing
 # history was stored as handles, now replays.
-EVIDENCE_ONLY = ("w9dg-pin-holders", "w9dg-label-collect")
+EVIDENCE_ONLY = ("w9dg-label-collect",)
 BUILDS = ("lane", "base")
 
 

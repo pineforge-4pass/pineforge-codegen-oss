@@ -224,7 +224,7 @@ _ROWS = [
         "plot(selected)\nplot(y)\n",
         ("double choose_value(bool choose)", "? (na<double>()) : ("),
         "1 0 0 8 1 1\n",  # Bear returns NaN; the single matrix element is 7 on bull, then adds 1.
-        0,
+        1,  # An integer-valued arm, like the map's value above: a missing one stays missing.
         id="matrix-value-return-na-first",
     ),
     pytest.param(

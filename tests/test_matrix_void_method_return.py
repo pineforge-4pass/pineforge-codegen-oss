@@ -86,8 +86,9 @@ def test_single_expression_matrix_void_method_analyzes_as_void() -> None:
 def test_single_expression_matrix_void_method_does_not_return_void_call() -> None:
     cpp = transpile(SOURCE)
 
+    # Recorded on TradingView: a whole number has 64 bits.
     assert re.search(
-        r"double _udt_matrix_int_set\(PineGenericMatrix<int>& self, "
+        r"double _udt_matrix_int_set\(PineGenericMatrix<int64_t>& self, "
         r"int row, int col, int value\)",
         cpp,
     )

@@ -143,16 +143,25 @@ def test_computed_timeframe_is_unknown_never_a_guessed_token(body):
     assert _entries(body + TRADE, primary_chart_timeframe="15") == [UNKNOWN]
 
 
-def test_deferred_refusal_is_listed_by_its_timeframe_as_written():
-    """Registration cannot key the reassigned symbol, so the run stops where
-    the value is read; the site is still a request the script makes."""
+def test_a_request_opened_while_the_bars_run_is_listed_by_its_timeframe():
+    """Only the run knows the symbol of the first and the timeframe of the
+    second: a timeframe the script writes is a token, one that changes is not
+    known."""
     source = ('var string s = "BINANCE:ETHUSDT"\n'
               's := close > open ? "BINANCE:ETHUSDT" : "BINANCE:BTCUSDT"\n'
               'c = request.security(s, "60", close)\n' + TRADE)
     assert _entries(source) == [_token("60")]
-    deferred_tf = ('var string tf = "60"\nif bar_index == 0\n    tf := "240"\n'
+    changing_tf = ('var string tf = "60"\nif bar_index == 0\n    tf := "240"\n'
                    'c = request.security("BINANCE:ETHUSDT", tf, close)\n' + TRADE)
-    assert _entries(deferred_tf) == [UNKNOWN]
+    assert _entries(changing_tf) == [UNKNOWN]
+
+
+def test_deferred_refusal_is_listed_by_its_timeframe_as_written():
+    """No feed serves a request inside another's expression, so the run stops
+    where the value is read; each is still a request the script makes."""
+    assert _entries('c = request.security("BINANCE:ETHUSDT", "60", '
+                    'request.security("BINANCE:BTCUSDT", "D", close))\n' + TRADE) == [
+        _token("60"), _token("D")]
 
 
 def test_lower_timeframe_request_is_listed():

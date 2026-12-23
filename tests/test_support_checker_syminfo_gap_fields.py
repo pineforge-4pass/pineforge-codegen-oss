@@ -45,12 +45,9 @@ _warnings_for = _conditional_warnings_for
 
 
 NA_ACCEPT_FIELDS = [
-    # original 6
     "sector", "industry", "isin",
     "expiration_date", "current_contract", "mincontract",
-    # na-literal fields
     "root", "pricescale", "minmove",
-    # metadata-backed fields
     "employees", "shareholders",
     "shares_outstanding_float", "shares_outstanding_total",
     "recommendations_buy", "recommendations_buy_strong",
@@ -97,44 +94,7 @@ def test_plain_arithmetic_use_warns():
     assert errs == [], "silent-gap fields warn, they do not error"
 
 
-@pytest.mark.parametrize("condition", [
-    pytest.param("na(syminfo.root)", id="na-test-is-true"),
-    pytest.param('syminfo.root == "XYZ"', id="direct-comparison-is-false"),
-])
-def test_condition_warning_describes_the_field_read(condition):
-    source = (
-        '//@version=6\nstrategy("Missing symbol field in a condition")\n'
-        f'if {condition}\n    strategy.entry("L", strategy.long)\n'
-    )
-    diagnostics = transpile_full(source)["diagnostics"]
-    [warning] = [d for d in diagnostics if d.code == "PF-W1522"]
-    expected = "In this condition, PineForge returns na for syminfo.root."
-    assert (warning.level, warning.args, warning.message) == (
-        Level.WARNING, {"member": "root"}, expected,
-    )
-    assert render(warning.user_message, warning.args) == expected
-
-
-def test_plain_warning_does_not_claim_the_result_of_nz():
-    source = (
-        '//@version=6\nstrategy("Replace a missing symbol field")\n'
-        'replacement = nz(str.tonumber(syminfo.root), 1.0)\nplot(replacement)\n'
-    )
-    diagnostics = transpile_full(source)["diagnostics"]
-    [warning] = [d for d in diagnostics if d.code == "PF-W1521"]
-    expected = "PineForge returns na for syminfo.root."
-    assert (warning.level, warning.args, warning.message) == (
-        Level.WARNING, {"member": "root"}, expected,
-    )
-    assert render(warning.user_message, warning.args) == expected
-
-
-@pytest.mark.parametrize("field", ["employees", "pricescale", "minmove"])
-def test_symbol_field_that_the_run_can_supply_warns_about_missing_metadata(field):
-    source = (
-        '//@version=6\nstrategy("Symbol field supplied with the run")\n'
-        f'if syminfo.{field} > 0\n    strategy.entry("L", strategy.long)\n'
-    )
+def _assert_the_warning_names_what_the_run_can_supply(source, field):
     diagnostics = transpile_full(source)["diagnostics"]
     [warning] = [
         d for d in diagnostics if d.code in {"PF-W1520", "PF-W1521", "PF-W1522"}
@@ -147,6 +107,32 @@ def test_symbol_field_that_the_run_can_supply_warns_about_missing_metadata(field
     assert render(warning.user_message, warning.args) == (
         f"PineForge returns na for syminfo.{field} unless the run supplies a value."
     )
+
+
+@pytest.mark.parametrize("condition", [
+    pytest.param("na(syminfo.root)", id="na-test"),
+    pytest.param('syminfo.root == "XYZ"', id="direct-comparison"),
+])
+def test_condition_warning_describes_the_field_read(condition):
+    _assert_the_warning_names_what_the_run_can_supply(
+        '//@version=6\nstrategy("Missing symbol field in a condition")\n'
+        f'if {condition}\n    strategy.entry("L", strategy.long)\n', "root")
+
+
+def test_plain_warning_does_not_claim_the_result_of_nz():
+    _assert_the_warning_names_what_the_run_can_supply(
+        '//@version=6\nstrategy("Replace a missing symbol field")\n'
+        'replacement = nz(str.tonumber(syminfo.root), 1.0)\nplot(replacement)\n', "root")
+
+
+@pytest.mark.parametrize("field", [
+    "employees", "pricescale", "minmove",
+    "current_contract", "expiration_date", "isin", "sector", "industry",
+])
+def test_symbol_field_that_the_run_can_supply_warns_about_missing_metadata(field):
+    _assert_the_warning_names_what_the_run_can_supply(
+        '//@version=6\nstrategy("Symbol field supplied with the run")\n'
+        f'if na(syminfo.{field})\n    strategy.entry("L", strategy.long)\n', field)
 
 
 def test_strategy_without_symbol_field_reads_matches_base_cpp(tmp_path):
@@ -189,6 +175,6 @@ def test_real_fields_do_not_warn(field):
     )
     diags = [
         d for d in _diags(src)
-        if d.level == Level.WARNING and "returns na" in d.message
+        if d.level == Level.WARNING and "is na unless" in d.message
     ]
     assert not diags

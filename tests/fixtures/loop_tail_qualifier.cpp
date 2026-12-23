@@ -328,7 +328,7 @@ public:
     }
     std::vector<::pineforge::checked_settings::Setting> _pf_settings_inputs() const {
         return {
-            {"result", "int", ::pineforge::checked_settings::number(7), {}, std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN(), 32, true, {}, "int"},
+            {"result", "int", ::pineforge::checked_settings::number(7), {}, 0, 9, std::numeric_limits<double>::quiet_NaN(), 32, true, {}, "int"},
         };
     }
     std::vector<::pineforge::checked_settings::Setting> _pf_settings_overrides() const {

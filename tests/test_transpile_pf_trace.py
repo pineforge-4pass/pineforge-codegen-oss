@@ -13,7 +13,10 @@ from __future__ import annotations
 
 import re
 
+import pytest
+
 from pineforge_codegen import transpile
+from pineforge_codegen.errors import CompileError, SourceLocation
 from pineforge_codegen.pragmas import (
     PfTracePragma,
     extract_pf_trace_pragmas,
@@ -232,6 +235,40 @@ twice(x) => x * 2
     assert "twice_cs1(double x)" in cpp
 
 
+def test_trace_only_sum_has_a_window_of_its_own():
+    cpp = transpile("""//@version=6
+strategy("Trace sum")
+// @pf-trace total=math.sum(close, 5)
+""")
+    before, trace = _on_bar_body(cpp).split("if (trace_enabled_)", 1)
+    (member,) = re.findall(r"PineFixedMathSum\s+(_ta_sum_\w+);", cpp)
+    assert f"{member}." not in before
+    assert f"{member}.compute(" in trace and f"{member}.recompute(" in trace
+
+
+def _trace_refusal(expression):
+    with pytest.raises(CompileError) as caught:
+        transpile(f'//@version=6\nstrategy("Trace refusal")\n// @pf-trace wrong={expression}\n',
+                  filename="trace.pine")
+    diagnostic, = caught.value.diagnostics
+    return diagnostic
+
+
+def test_trace_of_an_unknown_function_names_it():
+    diagnostic = _trace_refusal("ta.smaa(close, 3)")
+    assert diagnostic.code == "PF-E5108"
+    assert diagnostic.message == "Could not find function or function reference 'ta.smaa'"
+    # 19 characters stand before the name, which has 7.
+    assert diagnostic.location == SourceLocation("trace.pine", 3, 20, 27)
+
+
+def test_trace_of_a_request_is_an_error():
+    diagnostic = _trace_refusal(
+        'array.size(request.security_lower_tf(syminfo.tickerid, "1", close))')
+    assert diagnostic.message == "Internal error: no value lowering for AST node 'FuncCall'."
+    assert (diagnostic.location.file, diagnostic.location.line) == ("trace.pine", 3)
+
+
 def test_transpile_pragma_time_call_defines_its_session_day_shim():
     """A ``time(tf)`` / ``time_close(tf)`` read only inside a pragma lowers
     to ``pine_time`` / ``pine_time_close`` with the
@@ -248,7 +285,6 @@ x = close
     cpp = transpile(src, check_support=False)
     body = _on_bar_body(cpp)
     assert "PF_PINE_TIME_SESSION_DAY_ARGS(syminfo_.timezone, syminfo_.session)" in body, body
-    assert "#ifdef PF_PINE_TIME_HAS_SESSION_DAY" in cpp, cpp[:2000]
     assert "#define PF_PINE_TIME_SESSION_DAY_ARGS(tz, sess) , tz, sess" in cpp, cpp[:2000]
 
 

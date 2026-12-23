@@ -147,14 +147,17 @@ def test_cast_of_a_helper_local_in_a_ta_length_is_lowered():
 
 
 @pytest.mark.parametrize("helper", [
-    # A global's value that is not one the builder lowers keeps the warning.
+    # A global that cannot stand in the parameter's place read na, with the
+    # warning. Now a line of the request's own works it out.
     'var float cs = na\ncs := close\n',
     'cs = str.tostring(close) == "1" ? 1.0 : 0.0\n',
 ])
-def test_other_globals_keep_the_na_lowering(helper):
+def test_other_globals_have_a_line_of_their_own(helper):
     result = transpile_full(PRELUDE + HELD + helper + 'x = held(syminfo.tickerid, "120", cs)\n'
                             + TRADE)
-    assert _warnings(result)
+    assert not _warnings(result)
+    assert "_pf_requested_lines_0_();" in _evaluators(result["cpp"])[0]
+    compile_cpp(result["cpp"], label="helper parameter bound to a line of the script")
 
 
 def test_heikin_ashi_request_inside_a_payload_stops_where_taken():

@@ -168,3 +168,55 @@ int main() {
 }
 '''
     assert _compile_and_run(cpp + driver) == "drawdown-halt-ok\n"
+
+
+def test_a_drawdown_limit_with_another_word_for_its_type_has_no_effect() -> None:
+    limits = '''strategy.risk.max_drawdown(10, strategy.percent_of_equity)
+strategy.risk.max_drawdown(500, strategy.cash)
+'''
+    assert limits in _DRAWDOWN_LIMITS_SOURCE
+    cpp = transpile(_DRAWDOWN_LIMITS_SOURCE.replace(
+        limits, 'strategy.risk.max_drawdown(500, input.string("abc"))\n'))
+    driver = r'''
+#include <iostream>
+
+int main() {
+    // TradingView trades on as without the rule. The entry fills at 100 on
+    // bar 1 and the close at 40 on bar 2 loses 10 * (100 - 40) = 600, which is
+    // more than the 500. Bar 3's entry still fills on bar 4: 10 units are held.
+    Bar bars[] = {
+        Bar{100.0, 100.0, 100.0, 100.0, 1.0, 60000},
+        Bar{100.0, 100.0, 100.0, 100.0, 1.0, 120000},
+        Bar{40.0, 40.0, 40.0, 40.0, 1.0, 180000},
+        Bar{40.0, 40.0, 40.0, 40.0, 1.0, 240000},
+        Bar{40.0, 40.0, 40.0, 40.0, 1.0, 300000},
+    };
+    GeneratedStrategy strategy;
+    strategy.run(bars, 5);
+    std::cout << strategy.last_error() << strategy.trade_count() << ' '
+              << strategy.live_position_size();
+}
+'''
+    assert _compile_and_run(cpp + driver) == "1 10"
+
+
+def test_another_word_for_the_direction_stops_the_run() -> None:
+    cpp = transpile('''//@version=6
+strategy("direction from an input")
+strategy.risk.allow_entry_in(input.string("Long"))
+''')
+    driver = r'''
+#include <iostream>
+
+int main() {
+    Bar bar{100.0, 100.0, 100.0, 100.0, 1.0, 60000};
+    GeneratedStrategy strategy;
+    strategy.run(&bar, 1);
+    std::cout << strategy.last_error();
+}
+'''
+    # TradingView's own sentence: the script calculates no bar.
+    assert _compile_and_run(cpp + driver) == (
+        "Invalid value of the 'value' argument ('Long') in the "
+        "'strategy.risk.allow_entry_in' function."
+    )

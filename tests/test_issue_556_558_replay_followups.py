@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import pytest
-
 from pineforge_codegen import transpile, transpile_full
 from pineforge_codegen.analyzer import Analyzer
 from pineforge_codegen.diagnostic_codes import render
-from pineforge_codegen.errors import CompileError, Level
+from pineforge_codegen.errors import Level
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from tests import _series_sma_oracle as oracle
@@ -36,8 +34,9 @@ pair() => ["seed", 1]
 [a, n] = pair()
 a := str.tostring(close)
 var string held = ""
-v = request.security(syminfo.tickerid, "240", str.length(held[2]))
+past() => request.security(syminfo.tickerid, "240", str.length(held[2]))
 held := a[1]
+v = past()
 plot(v + n)
 """
 
@@ -59,8 +58,8 @@ f() =>
     float s = ta.sma(close, 2)
     str.tostring(s)
 string g = f() + ""
-v = request.security(syminfo.tickerid, "240", g[1])
-plot(str.length(v))
+v = request.security(syminfo.tickerid, "240", str.length(g[1]))
+plot(v)
 """
 
 _SCRIPT_WRAPPED_USER_CALL_IN_AND_OUTSIDE_BRANCH = """\
@@ -117,16 +116,11 @@ def test_tuple_alias_history_read_in_request_never_reads_na():
         )
 
 
-def test_string_expression_containing_user_call_with_history_refuses_pf_e3048():
-    with pytest.raises(CompileError) as exc_info:
-        transpile(
-            _SCRIPT_STRING_EXPR_CONTAINING_USER_CALL,
-            filename="issue-558-string-user-call-expr.pine",
-        )
-    matches = [d for d in exc_info.value.diagnostics if d.code == "PF-E3048"]
-    assert len(matches) == 1, exc_info.value.diagnostics
-    assert matches[0].level == Level.ERROR
-    assert matches[0].args == {"object_name": "g"}
+def test_string_expression_containing_user_call_with_history():
+    # The four-hour bars close at 7, 42, 316, 2024 and 5. The averages of two
+    # closes are 24.5, 179 and 1170 on the bars before the last three.
+    values = _four_hour_values_after_warmup(_SCRIPT_STRING_EXPR_CONTAINING_USER_CALL)
+    assert values == [len("24.5"), len("179"), len("1170")]
 
 
 # A stateless call in a string initializer can be replayed for requested history.

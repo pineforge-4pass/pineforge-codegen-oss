@@ -1,0 +1,8 @@
+//@version=6
+strategy("Loop that moves its own end, its body drops the result of a call", overlay = true, initial_capital = 100000000, default_qty_type = strategy.fixed, default_qty_value = 1, pyramiding = 1, margin_long = 0, margin_short = 0, process_orders_on_close = true)
+int n = 1
+for i = 0 to n
+    n += 1
+    math.max(i, 3)
+if time >= timestamp("15 Oct 2025 12:00 +0000") and time < timestamp("16 Oct 2025 12:00 +0000")
+    strategy.order("o", bar_index % 2 == 0 ? strategy.long : strategy.short, qty = 1, comment = "b=" + str.tostring(bar_index) + " the loop is written, its result is not read")

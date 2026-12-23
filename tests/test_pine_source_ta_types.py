@@ -12,9 +12,8 @@ below are values on which those two differ from the kernel classes.
 The routing test is the emitter's shape: every declaration, reset and factory
 of a site spells the selected type. The table test holds the two class tables
 (the fixed types and the types of a per-bar length,
-``_TA_SERIES_LENGTH_CLASSES``), the include and guard texts, the reserved
-macro names and the test helpers' spelling list to one another. The hosted
-tests run the emitted translation
+``_TA_SERIES_LENGTH_CLASSES``), the include texts and the test helpers'
+spelling list to one another. The hosted tests run the emitted translation
 unit on invented bars, on the precalculated route and on the live one, and
 read the script's own values. Each expected row is worked by hand in its
 test's comment; none is a value recorded on TradingView or copied from a run.
@@ -28,7 +27,6 @@ from pineforge_codegen import transpile
 from pineforge_codegen.codegen import CodeGen
 from pineforge_codegen.codegen.helpers import CPP_STANDARD_MACROS
 from pineforge_codegen.cpp_allowlist import ALLOWED_INCLUDES
-from tests._checked_ta_cpp import _PINE_SOURCE_GUARDS
 from tests._compile import compile_cpp, run_emitted_tu
 from tests._legacy_cpp import _EMITTER_SOURCE_SPELLINGS
 
@@ -126,51 +124,14 @@ def test_every_site_compiles_against_the_paired_engine(family):
     compile_cpp(transpile(_routing_source(family)), label=f"source_type_{family}")
 
 
-# The three whose selected type has a feature macro of its own. ta.dmi and
-# ta.mfi are required through the fixed-length macro
-# (tests/test_ta_fixed_length_checks.py).
-_OWN_FEATURE_FAMILIES = ("sar", "rci", "cci")
-
-
-@pytest.mark.parametrize("family", _OWN_FEATURE_FAMILIES)
-def test_the_types_header_is_followed_by_the_guard_of_its_feature_macro(family):
-    # An engine header older than the type must stop the build at an #error
-    # that names the macro, not at the type's name in a member declaration.
-    _selected, kernel, header, constant, _from_input, _declaration = _FAMILIES[family]
-    macro = CodeGen._TA_PINE_LAYER_CLASSES[kernel][2]
-    assert macro == "PINEFORGE_HAS_PINE_" + family.upper()
-    cpp = transpile(
-        '//@version=6\nstrategy("source type guard")\n'
-        f"value = {constant}\n"
-        "plot(value)\n"
-    )
-    include = f"#include <{header}>\n"
-    assert cpp.count(include) == 1
-    # Between the type's header and the next include.
-    after = cpp[cpp.index(include) + len(include):].split("#include", 1)[0]
-    guard = (
-        f"#ifndef {macro}\n"
-        f'#error "ta.{family} requires the paired pineforge-engine Pine-layer'
-        f' adapter ({macro})"\n'
-        "#endif\n"
-    )
-    assert guard in after, after
-    assert cpp.count(f"#ifndef {macro}\n") == 1
-    # The helper that rewrites an earlier build's C++ spells the same lines.
-    assert _PINE_SOURCE_GUARDS[kernel] == guard
-    assert "\n".join(CodeGen._TA_PINE_LAYER_GUARDS[macro]) + "\n" == guard
-
-
-_GUARD_HEAD = '//@version=6\nstrategy("source type guard")\n'
-# A feature macro is required for a type the translation unit declares, and
-# for no other: a call whose member has another type, or no member, leaves
-# the type of its class-table row undeclared, and an engine header without
-# that type compiles the unit.
+_MEMBER_HEAD = '//@version=6\nstrategy("source type members")\n'
+# A call whose member has another type, or no member, leaves the type of its
+# class-table row undeclared.
 #
 #     row: (family, script body, the C++ types of the family's members)
-_GUARD_ROWS = {
+_MEMBER_ROWS = {
     # A length the script computes on each bar: the member is the function's
-    # series class, which has a header and a feature macro of its own
+    # series class, which has a header of its own
     # (tests/test_ta_series_length_classes.py). ta.cci is the one of the three
     # that TradingView compiles with such a length.
     "cci-per-bar-length": (
@@ -184,72 +145,55 @@ _GUARD_ROWS = {
     ),
     "rci-dead-site": ("rci", "unused() => ta.rci(close, 5)\nplot(close)\n", []),
     "cci-dead-site": ("cci", "unused() => ta.cci(close, 5)\nplot(close)\n", []),
-    # A simple length, read on the call's first execution: the member is a
-    # FirstCallBound of the type, which names it.
-    "cci-simple-length": (
+    # A length read between two writes of its name, on the call's first
+    # execution: the member is a FirstCallBound of the type, which names it.
+    # The row's length used to come from the symbol; such a one is worked out
+    # when the run is set up now, and its member is the type itself.
+    "cci-length-between-writes": (
         "cci",
-        'simple int simpleLength = syminfo.type == "crypto" ? 3 : 4\n'
-        "value = ta.cci(close, simpleLength)\nplot(value)\n",
+        "int n = 5\nn := 3\nvalue = ta.cci(close, n)\nn := 4\nplot(value)\n",
         ["pineforge::source::FirstCallBound<pineforge::source::PineCci>"],
     ),
 }
 
 
-@pytest.mark.parametrize("row", _GUARD_ROWS)
-def test_a_guard_is_written_only_for_a_type_the_unit_declares(row):
-    family, body, member_types = _GUARD_ROWS[row]
-    selected, kernel, _header, _constant, _from_input, _declaration = _FAMILIES[family]
-    macro = CodeGen._TA_PINE_LAYER_CLASSES[kernel][2]
-    cpp = transpile(_GUARD_HEAD + body)
-    # Precondition, on any emitter: what the script's one call declares.
+@pytest.mark.parametrize("row", _MEMBER_ROWS)
+def test_only_a_member_of_the_type_names_it(row):
+    family, body, member_types = _MEMBER_ROWS[row]
+    selected = _FAMILIES[family][0]
+    cpp = transpile(_MEMBER_HEAD + body)
     assert [kind for kind, _name in _members(cpp, family)] == member_types
     declared = any(
         kind in (selected, f"pineforge::source::FirstCallBound<{selected}>")
         for kind in member_types
     )
     assert (selected in cpp) == declared
-    assert cpp.count(f"#ifndef {macro}\n") == (1 if declared else 0)
-    if row == "cci-per-bar-length":
-        # The series class the unit does declare keeps its own guard.
-        assert cpp.count("#ifndef PINEFORGE_HAS_PINE_SERIES_CCI\n") == 1
 
 
-def test_the_class_table_its_headers_guards_and_reserved_names_agree():
+def test_the_class_tables_and_their_headers_agree():
     table = CodeGen._TA_PINE_LAYER_CLASSES
     includes = CodeGen._TA_PINE_LAYER_INCLUDES
-    guards = CodeGen._TA_PINE_LAYER_GUARDS
-    features = set()
-    for class_name, (cpp_type, header, feature, checked) in table.items():
+    for class_name, (cpp_type, header, checked) in table.items():
         # Every header a row names has an include line to write.
         assert header in includes, class_name
         assert isinstance(checked, bool), class_name
-        if feature is not None:
-            features.add(feature)
         # A historical comparison must know the spelling as the emitter's.
         if cpp_type.startswith("pineforge::source::"):
             assert cpp_type in _EMITTER_SOURCE_SPELLINGS, class_name
     # The second table, the type of a site with a per-bar length, has the
-    # same header and feature-macro columns.
+    # same header column.
     for class_name, row in CodeGen._TA_SERIES_LENGTH_CLASSES.items():
-        cpp_type, header, feature, required, optional = row
+        cpp_type, header, required, optional, per_call = row
         assert header in includes, class_name
         assert required >= 0 and optional >= 0, class_name
-        if feature is None:
-            # Only the class written into the translation unit around the
-            # engine's SeriesSma, which is older than the feature macros.
-            assert cpp_type == "_PFSeriesSma", class_name
-            continue
-        features.add(feature)
-        assert cpp_type.startswith("pineforge::source::Series"), class_name
-        assert cpp_type in _EMITTER_SOURCE_SPELLINGS, class_name
-        # The engine names the macro after the class, and every engine series
-        # class is required by that name.
-        assert feature == (
-            "PINEFORGE_HAS_PINE_SERIES_" + cpp_type.rsplit("Series", 1)[1].upper()
-        ), class_name
-        assert feature in guards, class_name
-    # The engine also defines the three macros of more than one word with a
-    # word break; both spellings are macros of its headers.
+        assert per_call and all(isinstance(name, str) for name in per_call), class_name
+        # The class of ta.sma is written into the translation unit around the
+        # engine's SeriesSma.
+        if cpp_type != "_PFSeriesSma":
+            assert cpp_type.startswith("pineforge::source::Series"), class_name
+            assert cpp_type in _EMITTER_SOURCE_SPELLINGS, class_name
+    # The engine defines the three macros of more than one word with a word
+    # break too; both spellings are macros of its headers.
     assert {
         "PINEFORGE_HAS_PINE_SERIES_VWAP_BANDS",
         "PINEFORGE_HAS_PINE_SERIES_PERCENTILE_LINEAR",
@@ -263,21 +207,11 @@ def test_the_class_table_its_headers_guards_and_reserved_names_agree():
         assert line in _EMITTER_SOURCE_SPELLINGS
     # The header of the dynamic-length lowering is written first.
     assert next(iter(includes)) == CodeGen._TA_LENGTH_HEADER
-    # A feature macro is an object-like macro of an included header: a script
-    # name with its spelling must be escaped.
-    assert features <= CPP_STANDARD_MACROS
-    # A guard is the guard of a feature some class names.
-    assert set(guards) <= features
-    for feature, lines in guards.items():
-        assert lines[0] == f"#ifndef {feature}"
-        assert lines[1].startswith('#error "') and lines[1].endswith(f'({feature})"')
-        assert lines[2:] == ("#endif",)
     # The five built-ins this module is about.
     for family, (selected, kernel, header, *_calls) in _FAMILIES.items():
-        cpp_type, key, feature, checked = table[kernel]
+        cpp_type, key, checked = table[kernel]
         assert cpp_type == selected
         assert includes[key] == f"#include <{header}>"
-        assert feature is not None
         assert checked == (family in _CHECKED_FAMILIES)
 
 

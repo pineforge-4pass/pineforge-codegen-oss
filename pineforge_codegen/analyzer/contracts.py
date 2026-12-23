@@ -22,9 +22,29 @@ re-export it through ``analyzer/__init__.py``. Do NOT define them on
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NamedTuple
 
+from ..ast_nodes import NaLiteral
 from ..symbols import PineType, TypeSpec
+
+
+class TupleShape(NamedTuple):
+    """What a value made of several values holds, member by member."""
+    size: int
+    # The kind and the full type of each member; empty where none is known.
+    types: tuple = ()
+    specs: tuple = ()
+
+
+class CallableResult(NamedTuple):
+    """What a function or a method gives: the value of its last line."""
+    pine_type: Any             # PineType
+    # The full type, where the kind alone does not say it or was not known.
+    type_spec: Any = None
+    # The name of the object or drawing it gives.
+    udt_name: str | None = None
+    # Its members, when it gives several values.
+    shape: TupleShape | None = None
 
 
 @dataclass
@@ -49,7 +69,7 @@ class TACallSite:
     # clones of ANOTHER (live) function's sites (minted while visiting a
     # caller's body). Marking such a borrowed clone dead would leave the
     # owning callee's emitted clone body referencing undeclared members
-    # (regression: quantbyboji-nq-hma-midday ``_ta_change_*_cs1``).
+    # (``_ta_change_*_cs1``).
     owner_func: str | None = None
     # The AST nodes ``ctor_args`` were spelled from, in the same order (the
     # nodes of the textual call: a clone keeps its template's). Empty for the
@@ -57,9 +77,9 @@ class TACallSite:
     # simple-length lowering renders a length the constructor cannot take
     # from these at the call site.
     ctor_nodes: list = field(default_factory=list)
-    # Chart clock of the written site. Requested-context copies keep their own clock.
-    uses_execution_window: bool = False
-    uses_fixed_call_window: bool = False
+    # ``ctor_args`` as a message shows them: every operation as the script
+    # wrote it.
+    shown_ctor_args: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -77,8 +97,8 @@ class FuncInfo:
     # Parallel to ``node.params``; each entry is the AST default expression
     # for that parameter, or ``None`` if no default was declared. Currently
     # populated only for UDT instance methods so codegen can fill in
-    # missing args at the call site (see
-    # ``data/validation/udt-method-probe-04-default-param``).
+    # missing args at the call site: ``s.scale()`` of
+    # ``method scale(Sample self, float by = 2)``.
     param_defaults: list = field(default_factory=list)
     # When the function's body returns a UDT instance (last expression is
     # ``TypeName.new(...)`` for a user-defined type), this is the UDT
@@ -86,7 +106,7 @@ class FuncInfo:
     # return type as ``Sample`` instead of the generic ``double`` fallback
     # and (b) thread the UDT through to the caller's symbol table so
     # ``Sample s = build_sample(...)`` then ``s.score()`` dispatches
-    # correctly. Probe: data/validation/udt-method-probe-20-udt-return-from-func.
+    # correctly.
     udt_return_type: str | None = None
     # Parallel to ``node.params``; each entry is a ``TypeSpec`` (or ``None``)
     # carrying UDT / drawing-handle / precise-scalar typing that the coarse
@@ -137,6 +157,15 @@ class MutableGlobalInfo:
         return (not self.is_var and spec is not None and spec.kind == "primitive"
                 and spec.name in {"float", "int", "int64", "bool", "string", "color"})
 
+    @property
+    def holds_array(self) -> bool:
+        """An array that some line of the script fills: not one that is ``na``
+        on every bar."""
+        spec = self.declaration_type
+        return (spec is not None and spec.kind == "array"
+                and (len(self.source_stmts) > 1
+                     or not isinstance(getattr(self.decl_node, "value", None), NaLiteral)))
+
 
 @dataclass
 class SecurityCallInfo:
@@ -168,65 +197,59 @@ class SecurityCallInfo:
     # to each (aggregated) bar before evaluating the security expression; the
     # expression's close/open/high/low therefore see HA values. Same-symbol only.
     heikinashi: bool = False
+    # The id can name the chart's plain candles or its Heikin-Ashi ones, and
+    # only the run can tell which (``useHA ? ticker.heikinashi(id) : id``).
+    candles_chosen: bool = False
     depends_on_mutable_globals: bool = False
     mutable_globals: tuple[str, ...] = ()
-    later_store_mutable_globals: tuple[str, ...] = ()
-    # Subset of ``mutable_globals`` whose first reassignment appears after this
-    # request: replay only their declaration, never post-call writes (#530).
-    pre_call_globals: tuple[str, ...] = ()
+    # Of each variable of the script, how many of the lines that write it stand
+    # above this request. Only those are worked out on the requested bars: what
+    # a line below writes, the request never sees. A name without a number
+    # counts every line (a request in a function).
+    lines_above: dict[str, int] = field(default_factory=dict)
     is_lower_tf_array: bool = False
-    # Name of the user function whose body contains this call ("" at global
-    # scope). A ``request.security(sym, tf, ...)`` whose ``tf`` is that
-    # function's parameter cannot be resolved at class scope (the security
-    # evaluator is a class method, not the function body) — the codegen resolves
-    # such a param-tf from the function's call sites instead.
+    # Name of the specialized helper containing the request ("" at global scope).
     containing_func: str = ""
-    # Set when this SecurityCallInfo is one of N per-call-site CLONES of a
-    # single source request.security(...) whose ``timeframe`` is a UDF
-    # parameter called from >= 2 sites with >= 2 distinct literal timeframes
-    # (e.g. ``scoreFromRange(tf) => request.security(sym, tf, ...)`` called as
-    # ``scoreFromRange("15")``, ``scoreFromRange("240")``, ...). Each clone's
-    # ``timeframe`` is rewritten to a literal StringLiteral for its call site
-    # and gets its own unique ``sec_id``; ``callsite_idx`` is the SAME index
-    # ``func_call_cs_map`` assigns that call site for the existing per-
-    # call-site UDF-body-cloning mechanism, so the codegen can pick the right
-    # clone's ``sec_id`` while emitting that call site's specialized function
-    # body (``self._active_call_site_idx``). None for an ordinary
-    # (non-cloned) security call.
-    callsite_idx: int | None = None
-    # A scalar payload of string type: the result is a ``std::string``
-    # holding na (empty) until the first requested value.
-    string_result: bool = False
+    # The kind of what a scalar payload gives: STRING, COLOR or FLOAT, na until
+    # the first requested value; of a lower-timeframe request the payload's own.
+    result_type: PineType = PineType.FLOAT
     # The call's symbol argument (None when omitted).
     symbol: Any = None
-    # ``timeframe`` and ``symbol`` hold the context
-    # ``security_contexts.specialize_security_contexts`` resolved through the
-    # helper call paths: expressions of globals, inputs and built-ins.
-    context_resolved: bool = False
     # The call sits in a helper no top-level statement reaches: it never runs.
     dead: bool = False
-    # Another symbol's request that reads the feed a requests manifest pins
-    # for it (``external_requests.FEED_LOWERING``): registered with the
-    # ``symbol`` string and ``ignore_invalid_symbol`` (the node, or None).
+    # A request whose symbol is not the chart's on every path
+    # (``external_requests.SYMBOL_LOWERINGS``): registered with the ``symbol``
+    # string and ``ignore_invalid_symbol`` (the node, or None).
     foreign: bool = False
     ignore_invalid: Any = None
+    # A ``foreign`` request no other symbol's bars serve: it reads the chart's
+    # for the chart's own symbol only.
+    chart_only: bool = False
+    # A request opened where its line is reached, with the symbol, timeframe
+    # and currency that come there (``security_contexts.OPENED_ANNOTATION``).
+    opened: bool = False
     # The request call's source location (``request_discovery`` names the
     # site by its line).
     loc: Any = None
-    # Source-order request before timeframe cloning, if the pass after the
+    # Source-order request number, if the pass after the
     # visit changed its replay boundary: a direct string read joined or left,
-    # or a later store joined new dependencies or string histories. A refusal
-    # can undo just that change.
+    # or, for a request in a function, a store below the function joined new
+    # dependencies or string histories. A refusal can undo just that change.
+    # Where an array joined too, it is ``~sec_id``: a refusal undoes the arrays
+    # first.
     string_replay_origin: int | None = None
     # String declarations whose history the request's own expression reads,
     # by name in reading order. They join ``mutable_globals`` after the visit
     # under the shared replay check; one registered as a current value leaves
     # when a store feeding it before the call would be passed over.
     string_history_reads: dict = field(default_factory=dict)
-    # Optional target currency of request.security, distinct from the symbol's quote.
+    # Optional target currency of the request, distinct from the symbol's quote.
     currency: Any = None
     # How many of the last requested bars the request reads (the node, or None for all).
     calc_bars_count: Any = None
+    # The expression as the script wrote it, where lines of the script work it
+    # out (``requested_lines``): ``expression`` then names what they give.
+    own_lines: Any = None
 
 
 @dataclass
@@ -328,6 +351,9 @@ class AnalyzerContext:
     # A shared written call can have more signatures than state slots.
     # Only its state index belongs in func_call_cs_map.
     func_call_type_indices: dict[tuple[str, int, int], int] = field(default_factory=dict)
+    # Functions without a state that have one copy for each mixture of argument
+    # types: all calls with one mixture run the same copy.
+    func_copies_by_type: set = field(default_factory=set)
     # Exact primitive parameter/return types for each emitted written-callsite
     # variant.  Untyped Pine parameters are independently specialized at every
     # written call; collapsing these onto FuncInfo's first observed type makes
@@ -345,29 +371,18 @@ class AnalyzerContext:
     # untyped slots on the legacy FuncInfo record.  Codegen uses this to apply
     # variant overrides only to genuinely untyped parameters.
     func_declared_param_type_specs: dict = field(default_factory=dict)
-    # Functions that need per-call-site body cloning PURELY because they
-    # contain a request.security(...) whose timeframe is a UDF parameter
-    # called with >= 2 distinct literal timeframes (the security-tf-
-    # monomorphization case), even though they have no TA call sites or
-    # series/var members of their own (the usual trigger for cloning). The
-    # codegen's function-emission gate ORs this in alongside has_ta/
-    # has_series so self._active_call_site_idx is actually set while it
-    # emits each call site's body — required for the per-clone
-    # SecurityCallInfo.callsite_idx disambiguation in visit_call.py to work.
+    # Functions needing separate bodies for their callees, fixnan state or
+    # parameter types even without TA calls or series/var members of their own.
     func_security_clone_only: set = field(default_factory=set)
     # Functions and methods that cannot keep a session.* flag's history per
-    # call site (name -> why): unresolved methods and their callees, or those a
-    # request.security expression or a UDT field default reaches. Codegen
-    # refuses a session.<flag>[k] it emits in one of them.
+    # call site (name -> why): methods that a call can mean among several and
+    # their callees, or those a UDT field default reaches. Codegen refuses a
+    # session.<flag>[k] it emits in one of them.
     session_history_unsafe: dict = field(default_factory=dict)
     # Functions that read a flag at an offset this analysis did not clone:
     # no per-call Series. A read of theirs the C++ holds asks
     # pineforge_codegen._generate to clone them.
     session_uncloned: frozenset = frozenset()
-    # Exact method owner -> (reader owner, history read). Only methods reaching
-    # a cloned session reader participate; an unbound call rendered outside
-    # the analyzed AST must retain PF-E5048 rather than share a history.
-    session_method_reads: dict = field(default_factory=dict)
     # (func_name, cs_idx) -> {orig_member_name: cloned_member_name}. Populated by
     # the analyzer ONLY for clones whose default ``{base}_cs{cs_idx}`` name would
     # collide with a clone minted through another enclosing function; lets codegen
@@ -379,6 +394,12 @@ class AnalyzerContext:
     enum_member_strings: dict = field(default_factory=dict)  # enum_name -> [str values]
     # request.security calls (see SecurityCallInfo):
     security_calls: list = field(default_factory=list)
+    # Loops of the script, by their id, whose passes step what a request has one
+    # slot for on a bar: it can't repeat them (``plan_security_rebind_stmt``).
+    stateful_loops: frozenset[int] = frozenset()
+    # The calls that alone make a timeframe move with the bars, such as
+    # ``time("60")``, as codegen meets them. None: it takes them as fixed.
+    moving_timeframe_calls: set[int] | None = field(default_factory=set)
     global_mutable_infos: dict = field(default_factory=dict)  # name -> MutableGlobalInfo
     # AST-authoritative top-level non-var binding names.  Unlike
     # ``global_var_decls``, this is not filtered through legacy raw Series
@@ -401,10 +422,12 @@ class AnalyzerContext:
     # global read remains lexical Pine, not the future local).
     func_var_storage_names: dict = field(default_factory=dict)
     func_series_vars: dict = field(default_factory=dict)
-    # Plain UDF -> script variables (and ``bar_index``) its body reads through
-    # history, in source order, and id(Subscript) -> (UDF, name, Subscript)
-    # per read. TradingView keeps that history per call site, so codegen gives
-    # each emitted body its own chart-clocked buffer of the variable.
+    # Function or method -> script variables and built-in ones (``bar_index``,
+    # ``ta.tr``) its body reads
+    # through history, in source order, and id(Subscript) -> (owner, name,
+    # Subscript) per read. TradingView keeps that history per call site, so
+    # codegen gives each emitted body its own chart-clocked buffer of the
+    # variable.
     func_global_history_reads: dict = field(default_factory=dict)
     # Array and matrix variables whose history the script reads, by name
     # (pineforge_codegen/collection_history.py HistoryVariable).

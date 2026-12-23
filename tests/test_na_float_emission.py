@@ -23,6 +23,34 @@ def _previous_codegen() -> Path:
     return tree
 
 
+# The value of these operations may not fit in 32 bits, so the C++ gives their
+# first operand 64. Recorded on TradingView: a whole number has 64 bits, 100000 *
+# 100000 is exact. By a piece of the source: the C++ of that operand.
+_FIRST_OPERANDS_OF_64_BITS = {
+    '"Window") * 3': 'get_input_int("Window", 7)',
+    "input(7)": "period",
+    "(anchor + 3) * 7": "(anchor + 3)",
+    "year(time)": (
+        "([&](){ int64_t _pf_calendar_ts = (current_bar_.timestamp); "
+        "return pine_year(is_na(_pf_calendar_ts) ? int64_t(0) : _pf_calendar_ts, "
+        "syminfo_.timezone); }())"
+    ),
+    "timeframe.multiplier": "multiplier",
+}
+
+
+def _in_32_bits(cpp: str, source: str) -> str:
+    """Require 64 bits where they are due, then write the older 32 for the comparison."""
+    for piece, operand in _FIRST_OPERANDS_OF_64_BITS.items():
+        if piece in source:
+            cpp = require_numeric_hunk(
+                cpp, f"({operand} ", f"(static_cast<int64_t>({operand}) ")
+    if "choose() =>\n    int anchor" in source:
+        # The function that ends with such a value returns 64 bits, too.
+        cpp = require_numeric_hunk(cpp, "int choose() {", "int64_t choose() {")
+    return cpp
+
+
 def test_proven_non_na_emission_unchanged(tmp_path):
     tree = _previous_codegen()
     fixture = Path(__file__).parent / "fixtures" / "reuse_sma152.pine"
@@ -61,7 +89,8 @@ def test_proven_non_na_emission_unchanged(tmp_path):
     "float observed = choose()\n",
 ])
 def test_integer_source_controls_keep_their_existing_emission(tmp_path, body):
-    """Compare these controls byte for byte outside the loop watchdog.
+    """Compare these controls byte for byte outside the loop watchdog and the
+    64 bits of an operation that 32 may not hold.
 
     The input proof covers input.int and generic integer input; input.time
     retains conservative guards. A declared float initialized by an integer
@@ -76,7 +105,10 @@ def test_integer_source_controls_keep_their_existing_emission(tmp_path, body):
     current = transpile_json(pine)
     assert previous.get("ok"), previous
     assert current.get("ok"), current
-    cpp = current["cpp"]
+    cpp = _in_32_bits(current["cpp"], body)
+    if "observed = choose()\n" in body and "float" not in body:
+        # A variable without a type has that of the function's result.
+        cpp = require_numeric_hunk(cpp, "    int observed = 0;", "    int64_t observed = 0;")
     if body == "items = array.new<int>(3, 0)\nfloat observed = array.size(items) * 2\n":
         # 7f2cdbd1: a missing array size returns an empty array. The present
         # size and fill, including all other invalid-size stops, stay frozen.
@@ -139,7 +171,7 @@ def test_declared_float_preserves_storage_after_an_integer_function_result(tmp_p
         assert previous["cpp"].count(assignment) == 1
         assert current["cpp"].count(assignment) == 1
 
-    cpp = current["cpp"]
+    cpp = _in_32_bits(current["cpp"], source)
     if not float_writes:
         cpp = require_numeric_hunk(cpp, previous_declaration, current_declaration)
         # prepare_script_run copies the member declaration's default.
@@ -633,7 +665,8 @@ int main() {
 
 @pytest.mark.parametrize("opt", ["-O0", "-O2"])
 def test_native_lower_timeframe_arithmetic_converts_the_result_after_operand_checks(opt):
-    """Exercise the vector consumer; TradingView evidence for this source: NONE."""
+    """Exercise the vector consumer. Recorded on TradingView: ``int()`` of 5000000000 is
+    exact in a request and in an array, so 64 bits hold what 32 bits may not."""
     from tests._compile import run_emitted_tu
 
     source = (
@@ -656,7 +689,7 @@ int main() {
         static_assert(std::is_same_v<decltype(strategy._req_sec_lower_tf_0),
                                      std::vector<double>>);
         static_assert(std::is_same_v<decltype(strategy._req_sec_lower_tf_1),
-                                     std::vector<double>>);
+                                     std::vector<int64_t>>);
         pineforge::Bar requested{
             100.0, 102.0, closes[index] - 1.0, closes[index], 10.0,
             1704067200000LL + index * 60000LL,
@@ -672,11 +705,11 @@ int main() {
         if (!std::isnan(strategy._req_sec_lower_tf_0[0])) return 3;
         const bool missing = requested.close > requested.open;
         const double expected = requested.close - 1.0;
-        const double actual = strategy._req_sec_lower_tf_1[0];
-        if (missing ? !std::isnan(actual)
-                    : !std::isfinite(actual) || actual != expected) {
-            std::printf("input=%u missing=%d expected=%.17g actual=%.17g\n",
-                        index, missing, expected, actual);
+        const int64_t actual = strategy._req_sec_lower_tf_1[0];
+        if (is_na(actual) != missing
+                || (!missing && static_cast<double>(actual) != expected)) {
+            std::printf("input=%u missing=%d expected=%.17g actual=%lld\n",
+                        index, missing, expected, static_cast<long long>(actual));
             return 4;
         }
     }

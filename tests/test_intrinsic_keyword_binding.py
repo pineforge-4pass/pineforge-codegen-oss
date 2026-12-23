@@ -11,7 +11,7 @@ import pytest
 
 from pineforge_codegen import signatures, transpile
 from pineforge_codegen.diagnostic_codes import render_diagnostic
-from pineforge_codegen.errors import CompileError
+from pineforge_codegen.errors import CompileError, Level
 from tests._compile import run_emitted_tu
 from tests._e2e import (
     Build, chart_feed_head, execute_all, ok, skip_unless_e2e_env,
@@ -145,7 +145,9 @@ def test_an_unknown_conversion_argument_is_refused():
         transpile(_source("int(y = 1)"))
 
 
-def test_a_record_without_verified_names_keeps_its_existing_keyword_policy(monkeypatch):
+def test_a_record_without_verified_names_refuses_a_foreign_name_too(monkeypatch):
+    """TradingView refuses a name that no form of a function has (CE10120), so
+    the support check does for every record. Verified names choose the code."""
     original = signatures.MATH_FUNCTIONS["sqrt"]
     original_verified = original.keyword_names_verified
     intrinsic = replace(original, keyword_names_verified=False)
@@ -153,8 +155,11 @@ def test_a_record_without_verified_names_keeps_its_existing_keyword_policy(monke
     assert intrinsic.keyword_names_verified is False
     with monkeypatch.context() as patch:
         patch.setitem(signatures.MATH_FUNCTIONS, "sqrt", intrinsic)
-        assert transpile(_source("math.sqrt(4.0, pf_unused = 2.0)")) == \
-            transpile(_source("math.sqrt(4.0)"))
+        with pytest.raises(CompileError) as caught:
+            transpile(_source("math.sqrt(4.0, pf_unused = 2.0)"))
+        assert [d.code for d in caught.value.diagnostics if d.level is Level.ERROR] == ["PF-E1088"]
+        assert transpile(_source("math.sqrt(4.0, pf_unused = 2.0)"), check_support=False) == \
+            transpile(_source("math.sqrt(4.0)"), check_support=False)
     assert signatures.MATH_FUNCTIONS["sqrt"] is original
     assert original.keyword_names_verified is original_verified
 

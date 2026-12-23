@@ -43,17 +43,17 @@ def test_an_export_and_what_it_reaches_are_inlined():
 
 def test_only_what_the_script_reaches_is_inlined():
     """An unreached export, private helper or example code is not part of the
-    program: ``seeded`` calls ``request.seed``, which PineForge refuses."""
+    program: ``seeded`` calls ``request.seed``, which PineForge warns about."""
     cpp = _cpp('import pftest/Signals/1 as S\nif S.pin() == "BUY"\n'
                '    strategy.entry("L", strategy.long)\n')
     assert "Signals_v1__pin" in cpp and "Signals_v1__wicks" in cpp
     for unreached in ("Signals_v1__seeded", "Signals_v1__counter", "Base_v1__twice",
                       "Signals_v1__tag", "Signals_v1__secret"):
         assert unreached not in cpp, unreached
-    (err,) = _errors('import pftest/Signals/1 as S\nx = S.seeded()\nplot(x)\n'
-                     'if x > 0\n    strategy.entry("L", strategy.long)\n')
-    assert "request.seed" in err.message
-    assert err.location.file == "pftest/Signals/1"
+    full = transpile_full(HEAD + 'import pftest/Signals/1 as S\nx = S.seeded()\nplot(x)\n'
+                          'if x > 0\n    strategy.entry("L", strategy.long)\n', libraries=SOURCES)
+    (warning,) = [d for d in full["diagnostics"] if "request.seed" in d.message]
+    assert warning.location.file == "pftest/Signals/1"
 
 
 def test_library_names_never_meet_the_scripts():
@@ -154,11 +154,56 @@ def test_an_alias_equal_to_a_builtin_namespace_reads_its_builtins():
     assert "Base_v1__twice" in cpp and "std::max" in cpp
 
 
-def test_an_alias_equal_to_another_builtin_namespace_is_refused():
-    (err,) = _errors('import pftest/Base/1 as array\nx = array.twice(close)\nplot(x)\n')
-    assert err.message == ("Import is not supported: 'pftest/Base/1 as array': its "
-                           "alias 'array' is a built-in namespace other than ta, "
-                           "math or str")
+@pytest.mark.parametrize("alias", [
+    "array", "chart", "color", "input", "line", "log", "map", "matrix", "plot",
+    "request", "strategy", "syminfo", "table", "time",
+])
+def test_a_library_can_have_any_built_in_name(alias):
+    cpp = _cpp(f'import pftest/Base/1 as {alias}\nx = {alias}.twice(close)\nplot(x)\n'
+               'if x > 0\n    strategy.entry("L", strategy.long)\n')
+    assert "Base_v1__twice(" in cpp
+
+
+@pytest.mark.parametrize("library, body, value", [
+    # Pine has array.from and array.size: two values, and the method gives 12.5 - 10.
+    pytest.param(
+        "export size(array<float> xs) => 100\n"
+        "export method spread(array<float> xs) => xs.max() - xs.min()\n",
+        "import pftest/Names/1 as array\nxs = array.from(close, open)\n"
+        "result = array.size(xs) + xs.spread()\n",
+        "4.5", id="a-method-beside-pines-members"),
+    # chart.point is Pine's type and chart.Pt the library's: (12.5 + 10) / 2.
+    pytest.param(
+        "",
+        "import pftest/Base/1 as chart\nlevel(chart.point at) => at.price\n"
+        "corner = chart.point.new(time, bar_index, open)\n"
+        "chart.Pt pair = chart.Pt.new(close, level(corner))\nresult = chart.mid(pair)\n",
+        "11.25", id="a-type-beside-pines-type"),
+    # Two values, twice.
+    pytest.param(
+        "import pftest/Base/1 as array\n"
+        "export doubled(array<float> xs) => array.twice(array.size(xs))\n",
+        "import pftest/Names/1 as names\nresult = names.doubled(array.from(close, open))\n",
+        "4", id="in-a-library-that-imports-another"),
+    # Pine's size and order have no such members, so both are the function's own: 25 + 1 + 1.
+    pytest.param(
+        "export method twice(float self) => self * 2\n"
+        "export grown(float size) =>\n    order = array.from(size.twice(), 1.0)\n"
+        "    order.push(1.0)\n    order.sum()\n",
+        "import pftest/Names/1 as names\nresult = names.grown(close)\n",
+        "27", id="locals-of-a-library-with-built-in-names"),
+    # The bar opens at the time 0.
+    pytest.param(
+        "export method next(int self) => self + 1\n",
+        "import pftest/Names/1 as names\nresult = time.next()\n",
+        "1", id="a-method-on-the-time-of-the-bar"),
+])
+def test_pines_own_member_comes_before_a_librarys(library, body, value):
+    names = {"pftest/Names/1": f'//@version=6\nlibrary("Names")\n{library}'}
+    cpp = _cpp(body, libraries={**SOURCES, **names})
+    assert run_emitted_tu(
+        cpp, _IMPORTED_METHOD_DRIVER, opt="-O0", label="a library under a built-in name",
+    ) == f"{value}\n"
 
 
 @pytest.mark.parametrize("body, message", [
@@ -227,24 +272,29 @@ def test_library_diagnostics_are_located_in_the_library():
     assert files <= {"<input>", "pftest/Signals/1", "pftest/Base/1"}
 
 
-def test_an_overloaded_library_function_is_refused():
+def test_only_the_definition_a_call_means_is_inlined():
     overloaded = dict(SOURCES)
     overloaded["pftest/Over/1"] = ('//@version=6\nlibrary("Over")\n'
                                    'export f(float x) => x\nexport f(string s) => s\n')
-    (err,) = _errors('import pftest/Over/1 as O\nx = O.f(close)\nplot(x)\n',
-                     libraries=overloaded)
-    assert "defines 'f' 2 times (overloads)" in err.message
+    cpp = _cpp('import pftest/Over/1 as O\nx = O.f(close)\nplot(x)\n',
+               libraries=overloaded)
+    # The close is a float; no call of the script passes a text.
+    assert "x = Over_v1__f(" in cpp
+    assert "Over_v1__f_2" not in cpp
 
 
-def test_a_method_on_the_scripts_receiver_type_is_refused():
+def test_the_scripts_own_method_comes_before_a_librarys():
     lib = dict(SOURCES)
     lib["pftest/Meth/1"] = ('//@version=6\nlibrary("Meth")\n'
                             'export method twice(array<float> self) => self.size() * 2\n')
-    body = ('import pftest/Meth/1 as M\n'
-            'method twice(array<float> self) => self.size() * 3\n'
-            'a = array.new<float>()\nx = a.twice()\nplot(x)\n')
-    (err,) = _errors(body, libraries=lib)
-    assert "has the same receiver type as a method of the script" in err.message
+    cpp = _cpp('import pftest/Meth/1 as M\n'
+               'method twice(array<float> self) => self.size() * 3\n'
+               'a = array.new<float>(4)\nresult = a.twice()\nplot(result)\n', libraries=lib)
+    assert "Meth_v1__" not in cpp
+    # Both take the array, and the script's stands below the import: 4 elements * 3.
+    assert run_emitted_tu(
+        cpp, _IMPORTED_METHOD_DRIVER, opt="-O0", label="the script's own method",
+    ) == "12\n"
 
 
 def test_a_primitive_local_named_like_a_namespace_leaves_it_built_in():
@@ -257,7 +307,8 @@ def test_a_primitive_local_named_like_a_namespace_leaves_it_built_in():
                            'export first(array<float> array) => array.first()\n')}
     cpp = _cpp('import pftest/Tf/1 as T\nx = T.changed("D")\ny = T.first(array.from(1.0))\n'
                'plot(y)\nif x\n    strategy.entry("L", strategy.long)\n', libraries=lib)
-    assert "tf_change(prev_bar_timestamp_, current_bar_.timestamp, Tf_v1__changed__timeframe," in cpp
+    assert ("tf_change(_pf_period_from(_pf_period_1, current_bar_.timestamp), "
+            "current_bar_.timestamp, Tf_v1__changed__timeframe,") in cpp
     assert "Tf_v1__first__array" in cpp
 
 

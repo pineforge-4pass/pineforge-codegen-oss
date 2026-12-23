@@ -8,7 +8,6 @@ from pineforge_codegen.errors import CompileError
 
 
 _HEADER = '//@version=6\nstrategy("Timeframe conversion")\n'
-_BASE = "9df5da457648d4fdc4f21fd43fb7dddc9b7b002a"
 
 # TradingView, measured 2026-11-28, in the order measured; the trailing
 # comments number the rows from zero. Pairs are (from_seconds input, decoded
@@ -36,6 +35,17 @@ _MEASURED = (
 )
 
 
+# TradingView, recorded 2026-12-23. A number with decimals written in the call
+# is refused there; a quotient of whole numbers is taken and keeps its fraction.
+_QUOTIENTS = (
+    (1, 10, "1S"), (9, 10, "1S"), (3, 2, "5S"), (61, 2, "1"), (454, 10, "1"),
+    (599, 10, "1"), (121, 2, "2"), (181, 2, "2"), (1199, 10, "2"),
+    (35_999, 10, "60"), (36_004, 10, "61"), (36_007, 10, "61"),
+    (172_799, 2, "1440"), (172_801, 2, "2D"), (1_209_601, 2, "8D"),
+    (5_256_007, 2, "31D"), (900, 2, "8"), (900, 7, "3"), (900, 11, "2"),
+)
+
+
 def _from_seconds_cases():
     for row, (argument, decoded) in enumerate(_MEASURED):
         if isinstance(argument, int):
@@ -47,18 +57,15 @@ def _from_seconds_cases():
     # TradingView, measured 2026-11-28: zero and minus one both give "1S".
     yield "measured-zero", 0, "1S"
     yield "measured-minus-one", -1, "1S"
-    # Compatibility in gaps in the tape, not attributed to TradingView.
-    yield "untaped-15", 15, "15S"
-    yield "untaped-31", 31, "45S"
-    yield "untaped-44", 44, "45S"
-    # Not measured on TradingView either (as of 2026-11-28). Each expected
-    # value is the output from before the measured rule, which may change
-    # measured inputs only; these rows are not TradingView's answers.
-    yield "unmeasured-1209599", 1_209_599, "2W"     # one second below 2 weeks
-    yield "unmeasured-5255999", 5_255_999, "2M"     # below the measured 5,256,000
-    yield "unmeasured-7884000", 7_884_000, "3M"     # 3 months of 2,628,000 seconds
-    yield "unmeasured-7884009", 7_884_009, "92D"    # 3 months of 2,628,003 seconds
-    yield "unmeasured-31449599", 31_449_599, "52W"  # one second below 52 weeks
+    yield "untaped-15", 15, "15S"  # Recorded on TradingView 2026-12-14
+    yield "untaped-31", 31, "1"  # Recorded on TradingView 2026-12-14
+    yield "untaped-44", 44, "1"  # Recorded on TradingView 2026-12-14
+    yield "unmeasured-1209599", 1_209_599, "14D"  # Recorded on TradingView 2026-12-14
+    # Recorded on TradingView: 5255999 seconds reads 61D in both literal and series calls.
+    yield "unmeasured-5255999", 5_255_999, "61D"
+    yield "unmeasured-7884000", 7_884_000, "92D"  # Recorded on TradingView 2026-12-14
+    yield "unmeasured-7884009", 7_884_009, "3M"  # Recorded on TradingView 2026-12-14
+    yield "unmeasured-31449599", 31_449_599, "364D"  # Recorded on TradingView 2026-12-14
 
 
 _FROM_SECONDS = tuple(_from_seconds_cases())
@@ -73,26 +80,14 @@ def test_literal_seconds_emit_a_timeframe_string(seconds, expected):
     assert f'tf = std::string("{expected}");' in cpp
 
 
-def test_measured_month_spans_follow_month_duration(monkeypatch):
-    import ast
-    import inspect
-
-    # Rebuild just the import-time table with a month outside the recorded spans.
+def test_exact_month_rule_follows_month_duration(monkeypatch):
     month = 2_630_000
-    monkeypatch.setattr(conversion, "_MEASURED_MONTH", month)
-    initializer, = (
-        node.value for node in ast.parse(inspect.getsource(conversion)).body
-        if isinstance(node, ast.Assign)
-        and any(isinstance(t, ast.Name) and t.id == "_MEASURED_SPANS" for t in node.targets)
-    )
-    expr = compile(ast.Expression(initializer), conversion.__file__, "eval")
-    monkeypatch.setattr(conversion, "_MEASURED_SPANS", eval(expr, vars(conversion)))
-
+    monkeypatch.setattr(conversion, "_MONTH", month)
     convert = conversion.timeframe_from_seconds
     assert (convert(month), convert(2 * month)) == ("1M", "2M")
     cpp = transpile(_HEADER + "tf = timeframe.from_seconds(bar_index + 1)\n")
-    for seconds in (month, 2 * month):
-        assert f"(_pf_seconds >= {seconds} && _pf_seconds <= {seconds})" in cpp
+    assert f"std::fmod(_pf_seconds, {month}) == 0" in cpp
+    assert f'_pf_period({month}, "M")' in cpp
 
 
 def test_series_seconds_are_lowered_to_a_string():
@@ -115,6 +110,14 @@ def test_computed_request_registers_both_converted_timeframes():
     assert 'register_security_eval(1, "1W",' in cpp
 
 
+@pytest.mark.parametrize("seconds,parts,expected", _QUOTIENTS)
+def test_a_quotient_as_a_requests_timeframe_keeps_its_fraction(seconds, parts, expected):
+    cpp = transpile(
+        _HEADER + f"tf = timeframe.from_seconds({seconds} / {parts})\n"
+        "requested = request.security(syminfo.tickerid, tf, close)\n")
+    assert f'register_security_eval(0, "{expected}",' in cpp
+
+
 @pytest.mark.parametrize("optimization", ["-O0", "-O2"])
 def test_timeframe_from_seconds_helper_compiles_and_runs(optimization):
     from tests._compile import run_emitted_tu
@@ -131,7 +134,18 @@ def test_timeframe_from_seconds_helper_compiles_and_runs(optimization):
         ("measured-int-na", "timeframe.from_seconds(int(na))", "0D"),
         # Same supported missing argument without the cast; only int(na) was taped.
         ("bare-na", "timeframe.from_seconds(na)", "0D"),
+        # An int to TradingView's type check (receipt tacarriers-2302 in
+        # for_counter_headers/tradingview_quantities.json); 60 seconds are a minute.
+        ("median-of-ints", "timeframe.from_seconds(ta.median(60, 1))", "1"),
+        ("measured-zero-of-two", "timeframe.from_seconds(bar_index / 2)", "1S"),
     ])
+    for seconds, parts, expected in _QUOTIENTS:
+        rows += [
+            (f"measured-{seconds}-by-{parts}",
+             f"timeframe.from_seconds((bar_index + {seconds}) / {parts})", expected),
+            (f"measured-{seconds}-by-{parts}-written",
+             f"timeframe.from_seconds({seconds} / {parts})", expected),
+        ]
     # Exercise the direct in_seconds controls that do not need the engine's month fix.
     for row, (argument, decoded) in enumerate(_MEASURED):
         if isinstance(argument, str) and not argument.endswith("M"):
@@ -174,12 +188,52 @@ int main() {
     assert actual == [f"{slot}={expected}" for slot, _, expected in rows]
 
 
+def test_half_a_second_reaches_the_rounding():
+    """A whole number divided by a whole number is an int for TradingView and
+    keeps its half. It took these calls and returned a text of 2, 1 and 1
+    characters for 3 / 2, 61 / 2 and 121 / 2, and texts of 6 characters
+    together for a counter of 2, 3 and 4 divided by 2."""
+    from tests._compile import run_emitted_tu
+
+    source = _HEADER + (
+        "together = 0\n"
+        "step = 2\n"
+        "while step <= 4\n"
+        "    together += str.length(timeframe.from_seconds(step / 2))\n"
+        "    step += 1\n"
+        "half(seconds) => str.length(timeframe.from_seconds(seconds / 2))\n"
+        "row0 = str.length(timeframe.from_seconds(3 / 2))\n"
+        "row1 = str.length(timeframe.from_seconds(61 / 2))\n"
+        "row2 = str.length(timeframe.from_seconds(121 / 2))\n"
+        "row3 = together\n"
+        "row4 = half(61)\n"
+    )
+    driver = r'''
+#include <iostream>
+#include <vector>
+int main() {
+    std::vector<pineforge::Bar> bars(1);
+    bars[0].open = bars[0].high = bars[0].low = bars[0].close = 100.0;
+    bars[0].volume = 1.0;
+    bars[0].timestamp = 1704067200000LL;
+    GeneratedStrategy strategy;
+    strategy.run(bars.data(), bars.size(), "60", "60");
+    std::cout << strategy.last_error() << strategy.row0 << " " << strategy.row1 << " "
+              << strategy.row2 << " " << strategy.row3 << " " << strategy.row4 << "\n";
+}
+'''
+    assert run_emitted_tu(transpile(source), driver, opt="-O0").split() == [
+        "2", "1", "1", "6", "1"]
+
+
 @pytest.mark.parametrize(("arguments", "message"), [
     ("", "is missing its argument 'seconds'"),
     ("900, 1800", "takes at most 1 arguments"),
-    ("timeframe = 900", "has no parameter 'timeframe'"),
+    ("timeframe = 900", "unknown keyword argument 'timeframe'"),
     ('"900"', "with an argument of type string for int parameter 'seconds'"),
     ("900.5", "with an argument of type float for int parameter 'seconds'"),
+    # A mean is a float, whatever it is made from.
+    ("math.avg(60, 120)", "with an argument of type float for int parameter 'seconds'"),
 ])
 def test_invalid_seconds_call_names_the_signature_problem(arguments, message):
     with pytest.raises(CompileError) as caught:
@@ -191,27 +245,13 @@ def test_invalid_seconds_call_names_the_signature_problem(arguments, message):
     assert message in error.message
 
 
-def test_script_without_from_seconds_keeps_base_cpp_bytes(tmp_path):
-    from tests._checked_ta_cpp import without_ordered_na_predicate
-    from tests._e2e import reference_codegen, transpile_json
-    from tests._legacy_cpp import legacy_tickerid_cpp
-
-    pine = tmp_path / "strategy.pine"
-    pine.write_text(
+def test_only_a_script_with_from_seconds_gets_its_function():
+    without = transpile(
         _HEADER
         + 'secondsCount = timeframe.in_seconds(timeframe = "15")\n'
         + 'if timeframe.change("1D") and secondsCount > 0\n'
-        + '    strategy.entry("L", strategy.long)\n',
-        encoding="utf-8",
+        + '    strategy.entry("L", strategy.long)\n'
     )
-    reference = reference_codegen(_BASE)
-    assert reference is not None, (
-        f"NOT COMPARED: reference commit unavailable; base={_BASE}; candidate=not read"
-    )
-    before = transpile_json(pine, root=reference)
-    after = transpile_json(pine)
-    assert before.get("ok") and after.get("ok") and before.get("cpp") and after.get("cpp"), (
-        f"NOT COMPARED: missing successful C++ output; base={before!r}; candidate={after!r}"
-    )
-    cpp = legacy_tickerid_cpp(after["cpp"])
-    assert without_ordered_na_predicate(cpp).encode("utf-8") == before["cpp"].encode("utf-8")
+    assert "_pf_timeframe_from_seconds" not in without and "_pf_seconds" not in without
+    with_it = transpile(_HEADER + "tf = timeframe.from_seconds(bar_index + 1)\n")
+    assert with_it.count("static inline std::string _pf_timeframe_from_seconds(") == 1

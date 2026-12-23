@@ -199,10 +199,10 @@ def test_requested_members_are_copied_but_never_restored(matrix, label, helpers,
 
 
 # TradingView reading e2d057c3, recorded 12-14: g[1] alone reads the previous requested bar.
-# A chart-only session-day fact alongside the inlined method forces fallback.
+# ``barstate.isfirst`` alongside the inlined method forces fallback.
 _FALLBACK = """float g = close - open
 method m(float x) => x * 2
-fallback = request.security(syminfo.tickerid, "5", g.m() - nz(g[1], session.isfirstbar ? 1.0 : 0.0) + close[1] + ta.ema(close, 2)[1] + bar_index, lookahead=barmerge.lookahead_on)
+fallback = request.security(syminfo.tickerid, "5", g.m() - nz(g[1], barstate.isfirst ? 1.0 : 0.0) + close[1] + ta.ema(close, 2)[1] + bar_index, lookahead=barmerge.lookahead_on)
 """
 
 

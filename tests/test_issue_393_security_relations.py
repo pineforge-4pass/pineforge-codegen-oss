@@ -169,13 +169,14 @@ for i = 0 to 2
         break
     totalV += smooth(open)
 var float heldV = 0.0
+heldV := totalV
 [priorV, sideV] = request.security(syminfo.tickerid, "60",
      [heldV, close > open ? ta.ema(high, 3) : -1.0])
-heldV := totalV
 plot(priorV + sideV)
 """)
-    # The later store brings the loop into the requested replay. The first
-    # call exits the loop; the other can run again and must reuse one sample.
+    # The store reads what the loop writes, so the request repeats the loop.
+    # The first call exits the loop; the other can run again and must reuse
+    # one sample.
     before, loop = body.split("for (", 1)
     eager = re.findall(r"auto (_secval_\w+) = [^;]*\.compute\(bar\.open\)", before)
     assert len(eager) == 1, body
@@ -198,8 +199,8 @@ for i = 4 to 3 by 2
     if close > open
         pickedV := smooth(low)
 var float heldV = 0.0
-priorV = request.security(syminfo.tickerid, "60", heldV)
 heldV := pickedV
+priorV = request.security(syminfo.tickerid, "60", heldV)
 plot(priorV)
 """)
     assert "auto _secval_" not in body
@@ -277,8 +278,8 @@ for i = 0 to (close > open ? 3 : 0)
     if i > 0
         totalV += smooth(high)
 var float heldV = 0.0
-priorV = request.security(syminfo.tickerid, "60", heldV)
 heldV := totalV
+priorV = request.security(syminfo.tickerid, "60", heldV)
 plot(priorV)
 """)
     # The branch can be skipped on every iteration. Storage lives outside

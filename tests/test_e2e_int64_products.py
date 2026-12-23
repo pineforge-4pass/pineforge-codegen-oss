@@ -7,14 +7,12 @@ bar 299. PineForge emitted both as C++ ``int`` arithmetic, which overflows
 held in a tuple element or a method's result was stored in a 32-bit slot.
 
 An integer ``+ - *`` whose operands are both 32-bit C++ ints is computed in
-64 bits when its magnitude can leave int32 (``_int_arith_leaves_int32``:
-literals and constants exactly, an input by its declared range, a counted
-loop's binder and any other runtime integer up to 2**24), and its value is
-wide wherever it is stored; an operand that can be na makes it na. A
-``for ... in`` binder (an element, a map value: often a double) is none of
-those. A ``map<..., int>`` value, ``matrix<int>`` element or element of an
-int array no epoch widens keeps its 32 bits (its type also types the
-handle's parameters and array views) and warns. TradingView's tape of
+64 bits unless its value is known to fit int32 (``_int_range``: literals and
+constants exactly, an input by its declared range, a variable, a parameter
+and a function's result by the values they are given, any other 32-bit
+number with all that 32 bits hold), and its value is wide wherever it is
+stored; an operand that can be na makes it na. A whole number in a map or a
+matrix always has 64 bits. TradingView's tape of
 ``fixtures/silent2_tv/cgs2_int64_products`` spells each value on every close.
 """
 
@@ -27,7 +25,7 @@ import pytest
 
 from pineforge_codegen import transpile, transpile_full
 from tests._compile import compile_cpp
-from tests._numeric_expected import INT64_STORE_BRANCHES, ROUND_WHOLE
+from tests._numeric_expected import ROUND_WHOLE, int64_store, integer_arithmetic
 from tests._e2e import (
     Build, chart_feed_head, execute_all, ok, skip_unless_e2e_env,
 )
@@ -98,22 +96,26 @@ def test_a_product_that_can_leave_int32_is_computed_in_64_bits():
     assert "(static_cast<int64_t>(days) * 86400000)" in cpp
     assert "(static_cast<int64_t>(pine_bar_index()) * 7200000)" in cpp
     # The int slot holding such a value is 64-bit, and so is the result.
-    # A parameter can be na, and so is the product then: a double the
-    # 64-bit slot narrows while preserving na and bounding overflow.
-    assert ("int64_t span = [&](){ auto _pf_v = ([&]() -> double { "
-            "auto _pf_wide_l = (n); auto _pf_wide_r = (86400000); "
-            "return (is_na(_pf_wide_l) || is_na(_pf_wide_r)) ? na<double>() : "
-            "static_cast<double>((static_cast<int64_t>(_pf_wide_l) * _pf_wide_r)); "
-            f"}}()); {INT64_STORE_BRANCHES};") in cpp
+    # A parameter can be na, and so is the product then, in 64 bits.
+    assert ("int64_t span = "
+            + int64_store(integer_arithmetic("n", "*", "86400000")) + ";") in cpp
     assert "int64_t g(int n)" in cpp
     compile_cpp(cpp)
 
 
 @pytest.mark.parametrize("body, spelling", [
-    # A product that stays inside int32 keeps its spelling byte for byte.
-    ('len = input.int(14, "len")\nx = len * 2\nplot(x)', "(len * 2)"),
-    ("x = bar_index * 100\nplot(x)", "(pine_bar_index() * 100)"),
-    # An input bounded by maxval stays narrow when its range fits.
+    ('len = input.int(14, "len")\nx = len * 2\nplot(x)', "(static_cast<int64_t>(len) * 2)"),
+    ("x = bar_index * 100\nplot(x)", "(static_cast<int64_t>(pine_bar_index()) * 100)"),
+])
+def test_a_small_factor_of_a_number_without_a_bound_is_computed_in_64_bits(body, spelling):
+    # 1500000000 is a value of that setting too. Pine's int has 64 bits: 100000 *
+    # 100000 and int(5e9) * 3 are exact in TradingView's recording.
+    assert spelling in transpile(_script(body))
+
+
+@pytest.mark.parametrize("body, spelling", [
+    # A product that stays inside int32 keeps its spelling byte for byte:
+    # an input bounded by maxval stays narrow when its range fits.
     ('n = input.int(7, "n", minval = 1, maxval = 3650)\nx = n * 60000\nplot(x)',
      "(n * 60000)"),
     # A double operand already computes in double.
@@ -146,20 +148,17 @@ def test_constants_past_int32_keep_64_bit_slots():
     compile_cpp(cpp)
 
 
-def test_an_int_map_or_matrix_holding_a_wide_value_warns():
-    # A map<..., int> value and a matrix<int> element keep the C++ int they
-    # compile with: that type also types their parameters and values() /
-    # row() arrays. A value past int32 stored in one warns instead.
+def test_an_int_map_or_matrix_holds_a_wide_value():
+    # Recorded on TradingView: a whole number has 64 bits, in a map too.
     full = transpile_full(_script(
         "var m = map.new<string, int>()\n"
         'm.put("k", 3000000000)\n'
         "mx = matrix.new<int>(1, 1, 3000000000)\n"
         "mx.set(0, 0, bar_index * 7200000)\n"
         'plot(m.get("k") + mx.get(0, 0))\n'))
-    messages = [d.message for d in full["diagnostics"]]
-    assert sum("map<..., int> value is stored as a 32-bit int" in m for m in messages) == 1
-    assert sum("matrix<int> element is stored as a 32-bit int" in m for m in messages) == 2
-    assert "PineMap<std::string, int> m" in full["cpp"]
+    assert not [d.message for d in full["diagnostics"] if "32-bit" in d.message]
+    assert "PineMap<std::string, int64_t> m" in full["cpp"]
+    assert "PineGenericMatrix<int64_t> mx" in full["cpp"]
     compile_cpp(full["cpp"])
 
 

@@ -22,7 +22,7 @@ from typing import NamedTuple
 import pytest
 
 from pineforge_codegen import transpile
-from tests._compile import historical_security_lookahead_projection_setup
+from tests._compile import with_unfinished_requested_bars
 from tests.test_security_helper_local_var import _compile_and_run, _eval_body
 
 
@@ -105,7 +105,6 @@ def _source(definitions: str, payload: str, *, lookahead: str = "off") -> str:
 _OBSERVER = r"""
 #include <iomanip>
 #include <iostream>
-LOOKAHEAD_PROJECTION_DECLS
 
 struct RequestedHistoryObserver : GeneratedStrategy {
     const char* tag = "";
@@ -134,7 +133,6 @@ def _run_requested(
     group_minutes: int = 60,
     text_result: bool = False,
     session: str | None = None,
-    historical_security_lookahead_projection: bool | None = None,
 ) -> dict[str, list[_Evaluation]]:
     """Observe the real requested evaluator during the normal native run.
 
@@ -148,12 +146,9 @@ def _run_requested(
     """
     if feeds is None:
         feeds = {"chart15": (15, _CHART_CLOSES)}
-    decls, setup = historical_security_lookahead_projection_setup(
-        historical_security_lookahead_projection
-    )
-    indented_setup = f"        {setup}" if setup else ""
+    indented_setup = ""
     if session is not None:
-        indented_setup += f'        strategy.set_syminfo_session("{session}");\n'
+        indented_setup = f'        strategy.set_syminfo_session("{session}");\n'
     runs = []
     for tag, (minutes, groups) in feeds.items():
         assert re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", tag)
@@ -193,8 +188,7 @@ def _run_requested(
     if text_result:
         value = f"static_cast<const std::string&>({value})"
     observer = (
-        _OBSERVER.replace("LOOKAHEAD_PROJECTION_DECLS", decls)
-        .replace("OBSERVED_ID", str(sec_id))
+        _OBSERVER.replace("OBSERVED_ID", str(sec_id))
         .replace("OBSERVED_VALUE", value)
     )
     output = _compile_and_run(cpp + observer + "".join(runs) + "    return 0;\n}\n")
@@ -394,7 +388,7 @@ def test_same_requested_slot_uses_completed_argument_without_extra_history():
 
 
 def test_same_requested_slot_replaces_provisional_argument_without_extra_history():
-    # Derivation under explicit historical_security_lookahead_projection=0 on
+    # Derivation with gaps on, so each unfinished requested bar is seen, on
     # H0..H3 completed closes (3, 6, 9, 12) (hourly SMA(3) = na, na, 6, 9) and
     # H4 intrahour closes (13, 18, 15, 15): H0..H3 return na on every child; on
     # H4, a[2] stays H2's completed SMA (6) while current SMA(3) = (9 + 12 + c)/3,
@@ -409,11 +403,9 @@ def test_same_requested_slot_replaces_provisional_argument_without_extra_history
     pine = _REPORTER.replace(
         "'60', b)", "'60', b, lookahead=barmerge.lookahead_on)"
     )
-    cpp = transpile(pine)
+    cpp = transpile(with_unfinished_requested_bars(pine))
     _assert_sampled_sites(cpp, 0, bound=1)
-    evaluations = _run_requested(
-        cpp, feeds, historical_security_lookahead_projection=False
-    )
+    evaluations = _run_requested(cpp, feeds)
     expected_completed = _difference(_sma(_hourly_closes(), 3))
     expected_h4 = {
         "chart15": (

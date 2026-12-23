@@ -7,9 +7,7 @@ import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.codegen import CodeGen
 from pineforge_codegen.errors import CompileError
-from pineforge_codegen.finite_ta_length import _all_bound_names
 from pineforge_codegen.lexer import Lexer
-from pineforge_codegen.library_inline import inline_libraries
 from pineforge_codegen.library_modules import parse_library_module
 from pineforge_codegen.parser import Parser
 
@@ -148,7 +146,7 @@ def test_period_binding_at_module_and_function_scope():
     assert all(f'"{period}"' not in direct for period in ("1D", "1W", "1M"))
 
 
-def test_finite_choice_names_ignore_library_period_metadata():
+def test_library_period_metadata_leaves_a_changing_length_as_written():
     source = CALLER + (
         "n = close > open ? 2 : 4\n"
         "peak = ta.highest(high, n)\n"
@@ -156,8 +154,7 @@ def test_finite_choice_names_ignore_library_period_metadata():
     )
     libraries = {PATH: _library(5, "export f() => timeframe.period")}
     cpp = transpile(source, libraries=libraries)
-    assert "pf_ta_length_choice_1_selected = n;" in cpp
-
-    program = Parser(Lexer(source).tokenize()).parse()
-    linked = inline_libraries(program, source, libraries=libraries)
-    assert _all_bound_names(linked) == {"Rules_v1__f", "n", "peak"}
+    # The engine header pine_ta_length.hpp: "A series length re-windows every
+    # call: SeriesHighest, SeriesLowest, ...".
+    assert re.search(r"pineforge::source::SeriesHighest\s+_ta_highest_\d+;", cpp)
+    assert "pineforge::source::ta_number(n)" in cpp

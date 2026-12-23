@@ -98,10 +98,16 @@ def test_refuses_series_atr_period(prefix, arguments):
 
     diagnostic, = caught.value.diagnostics
     assert (diagnostic.level, diagnostic.phase, diagnostic.code) == (
-        Level.ERROR, Phase.CODEGEN, "PF-E5009",
+        Level.ERROR, Phase.ANALYZER, "PF-E2080",
     )
-    assert diagnostic.args == {"a": "p", "class_name": "ta::Supertrend"}
-    # The registered call's span is its opening parenthesis.
+    # TradingView takes a series factor but points to the value of atrPeriod.
+    assert diagnostic.args == {
+        "function_name": "ta.supertrend", "argument_qualifier": "series",
+        "parameter_qualifier": "simple", "name": "atrPeriod",
+    }
+    assert diagnostic.message == (
+        "Cannot call 'ta.supertrend' with a series argument for simple parameter 'atrPeriod'.")
+    assert diagnostic.hint is None
     line = source.splitlines().index(call) + 1
-    col = call.index("(") + 1
+    col = call.rindex("p") + 1
     assert diagnostic.location == SourceLocation(FILENAME, line, col, col + 1)

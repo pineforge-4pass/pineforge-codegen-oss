@@ -75,7 +75,6 @@ plot(hi)
 
 
 @pytest.mark.parametrize("element, family", [
-    ("color.red", "color"),
     ("array.from(src)", "void"),
 ])
 def test_non_scalar_helper_tuple_elements_stay_refused(element, family):
@@ -116,6 +115,52 @@ plot(c)
 """
     with pytest.raises(CompileError, match=r"inferred 2 element\(s\) \[float, unknown\]"):
         transpile(src)
+
+
+def test_a_missing_whole_number_stays_missing_in_a_requested_tuple():
+    """Hourly bars, read at noon, when the chart has the day before. The days
+    close at 4, 9 and 2: one number is there on the day above 5 alone, the
+    other from that day on."""
+    src = """//@version=6
+strategy("missing whole numbers in a requested tuple")
+marked() =>
+    int once = na
+    var int kept = na
+    if close > 5
+        once := 3
+        kept := 8
+    [close, once, kept]
+[price, single, held] = request.security(syminfo.tickerid, "D", marked())
+"""
+    closes = (4,) * 47 + (9,) + (2,) * 24 + (1,) * 13
+    driver = per_bar_driver(("price", "single", "held"), closes=closes, minutes=60)
+    bars = compile_env.run_emitted_tu(
+        transpile(src), driver, opt="-O0", label="security-missing-integer-tuple").splitlines()
+    assert [bars[noon] for noon in (12, 36, 60, 84)] == [
+        "na na na", "4 na na", "9 3 8", "2 na 8"]
+
+
+def test_a_missing_number_read_out_of_a_functions_array_or_map_stays_missing():
+    """Hourly bars, read at noon, when the chart has the day before. The days
+    close at 4 and 9: only the second finds a number in the array. The map has
+    one of the two keys."""
+    src = """//@version=6
+strategy("numbers read out of an array and a map in a requested tuple")
+picked() =>
+    numbers = array.new<int>()
+    numbers.push(na)
+    numbers.push(5)
+    counts = map.new<string, int>()
+    counts.put("here", 6)
+    [close, numbers.get(close > 5.0 ? 1 : 0), counts.get("here"), counts.get("gone")]
+[price, number, here, gone] = request.security(syminfo.tickerid, "D", picked())
+"""
+    closes = (4,) * 47 + (9,) + (4,) * 13
+    driver = per_bar_driver(("price", "number", "here", "gone"), closes=closes, minutes=60)
+    bars = compile_env.run_emitted_tu(
+        transpile(src), driver, opt="-O0", label="security-array-element-tuple").splitlines()
+    assert [bars[noon] for noon in (12, 36, 60)] == [
+        "na na na na", "4 na 6 na", "9 5 6 na"]
 
 
 def test_what_a_method_of_an_array_gives_back_is_an_element():

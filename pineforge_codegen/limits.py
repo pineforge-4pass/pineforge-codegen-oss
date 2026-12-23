@@ -45,6 +45,14 @@ MAX_SECURITY_TIMEFRAME_VALUES = 128
 # Deterministic interpreter work, including Cartesian products of operands.
 MAX_SECURITY_TIMEFRAME_WORK = 16384
 
+# The C++ of the copies of functions. A function that keeps a value between its
+# calls has one copy for each path of calls that leads to it, so helpers that
+# each call the next one twice double them at every step: 16 steps are 262,142
+# copies and 42 MB of C++. TradingView documents no limit of its own for this.
+MAX_FUNCTION_COPIES_CHARS = 64 * 1024 * 1024
+# The shortest of those copies; their number is known before they are written.
+MIN_FUNCTION_COPY_CHARS = 160
+
 # The parser's recursive descent spends up to 12 Python frames per nesting
 # level (a nested call), the later passes a few per tree level; this is more
 # than three times the most either needs.
@@ -73,6 +81,17 @@ def limit_error(message: str, location: SourceLocation, phase: Phase) -> Compile
     # script another way (codegen/security.py re-raises it).
     error.limit = True
     return error
+
+
+def check_function_copies(name: str, copies: int, chars: int,
+                          location: SourceLocation) -> None:
+    """Refuse the call that needs one copy of a function more than fits."""
+    if max(chars, copies * MIN_FUNCTION_COPY_CHARS) > MAX_FUNCTION_COPIES_CHARS:
+        raise limit_error(
+            f"Too many copies of functions: this call of '{name}' needs number {copies}, "
+            f"and their C++ exceeds {MAX_FUNCTION_COPIES_CHARS} characters.",
+            location, Phase.CODEGEN,
+        )
 
 
 def check_source_size(source: str, filename: str) -> None:

@@ -175,9 +175,10 @@ bools := na
 bool resetNull = na(floats) and na(ints) and na(strings) and na(bools)
 '''
     cpp = transpile(source)
+    # Recorded on TradingView: a whole number has 64 bits, in a map too.
     expected = {
         "floats": "PineMatrix",
-        "ints": "PineGenericMatrix<int>",
+        "ints": "PineGenericMatrix<int64_t>",
         "strings": "PineGenericMatrix<std::string>",
         "bools": "PineGenericMatrix<bool>",
     }
@@ -221,7 +222,7 @@ switchValue := switch bar_index
     => matrix.new<bool>(0, 0)
 '''
     cpp = transpile(source)
-    assert "PineGenericMatrix<int>{}" in cpp
+    assert "PineGenericMatrix<int64_t>{}" in cpp
     assert "PineGenericMatrix<std::string>{}" in cpp
     assert "PineGenericMatrix<bool>{}" in cpp
     assert not re.search(
@@ -257,7 +258,7 @@ bool startedNull = na(defaulted.state) and na(provided.state)
         assert "#include <pineforge/matrix.hpp>" in cpp
         if label.startswith("generic"):
             assert "#include <pineforge/generic_matrix.hpp>" in cpp
-            assert "PineGenericMatrix<int>{}" in cpp
+            assert "PineGenericMatrix<int64_t>{}" in cpp
         assert not re.search(r"(?:state|\.state) = na<double>\(\)", cpp)
         compile_cpp(cpp, label=f"matrix-na-{label}")
 
@@ -270,7 +271,7 @@ state := matrix.new<float>(1, 1, 0.0)
 '''
     with pytest.raises(
         CompileError,
-        match=r"element type mismatch.*expected PineGenericMatrix<int>.*got PineMatrix",
+        match=r"element type mismatch.*expected PineGenericMatrix<int64_t>.*got PineMatrix",
     ):
         transpile(source)
 
@@ -310,7 +311,7 @@ matrix<float> other = matrix.new<float>(1, 1, 0.0)
 '''
     with pytest.raises(
         CompileError,
-        match=r"element type mismatch.*expected PineGenericMatrix<int>.*got PineMatrix",
+        match=r"element type mismatch.*expected PineGenericMatrix<int64_t>.*got PineMatrix",
     ):
         transpile(source)
 
@@ -327,7 +328,7 @@ value = probe()
 '''
     with pytest.raises(
         CompileError,
-        match=r"element type mismatch.*expected PineGenericMatrix<int>.*got PineMatrix",
+        match=r"element type mismatch.*expected PineGenericMatrix<int64_t>.*got PineMatrix",
     ):
         transpile(source)
 
@@ -355,7 +356,7 @@ matrix<float> other = matrix.new<float>(1, 1, 0.0)
 '''
     with pytest.raises(
         CompileError,
-        match=r"element type mismatch.*expected PineGenericMatrix<int>.*got PineMatrix",
+        match=r"element type mismatch.*expected PineGenericMatrix<int64_t>.*got PineMatrix",
     ):
         transpile(source)
 
@@ -387,7 +388,7 @@ selected = bar_index > 0 ? na : base
 selectedNull = na(selected)
 '''
     cpp = transpile(source)
-    assert "PineGenericMatrix<int> selected;" in cpp
+    assert "PineGenericMatrix<int64_t> selected;" in cpp
     assert "selected = na<double>();" not in cpp
     compile_cpp(cpp, label="matrix-na-inferred-global")
     driver = r'''
@@ -427,7 +428,7 @@ mode2 = probe(2)
     cpp = transpile(source)
     for name in ("ternaryValue", "ifValue", "switchValue"):
         assert re.search(
-            rf"^\s+PineGenericMatrix<int> {name}(?: =|;)", cpp, re.M
+            rf"^\s+PineGenericMatrix<int64_t> {name}(?: =|;)", cpp, re.M
         )
         assert f"{name} = na<double>();" not in cpp
     compile_cpp(cpp, label="matrix-na-inferred-callable")
@@ -459,7 +460,7 @@ switchNull = na(switchValue)
 '''
     cpp = transpile(source)
     expected = {
-        "ternaryValue": "PineGenericMatrix<int>",
+        "ternaryValue": "PineGenericMatrix<int64_t>",
         "ifValue": "PineGenericMatrix<std::string>",
         "switchValue": "PineGenericMatrix<bool>",
     }
@@ -508,8 +509,8 @@ matrixIsNull = na(matrixState)
 mapIsNull = na(mapState)
 '''
     cpp = transpile(source)
-    assert "matrixState = PineGenericMatrix<int>{};" in cpp
-    assert "mapState = PineMap<std::string, int>{};" in cpp
+    assert "matrixState = PineGenericMatrix<int64_t>{};" in cpp
+    assert "mapState = PineMap<std::string, int64_t>{};" in cpp
     compile_cpp(cpp, label="nullable-collection-unmatched-reset")
     driver = r'''
 #include <iostream>
@@ -547,9 +548,9 @@ temporaryKeyword = Carrier.new(3.0).isNull(state = na)
 temporaryOmitted = Carrier.new(4.0).isNull()
 '''
     cpp = transpile(source)
-    assert "PineGenericMatrix<int> state" in cpp
+    assert "PineGenericMatrix<int64_t> state" in cpp
     assert "na<double>()" not in cpp
-    assert cpp.count("PineGenericMatrix<int>{}") >= 6
+    assert cpp.count("PineGenericMatrix<int64_t>{}") >= 6
     compile_cpp(cpp, label="matrix-na-udt-method-arguments")
     driver = r'''
 #include <iostream>
@@ -643,8 +644,8 @@ missingMapNull = na(missingMap)
 '''
     cpp = transpile(source)
     assert "/* unknown */" not in cpp
-    assert "missingMatrix = PineGenericMatrix<int>{};" in cpp
-    assert "missingMap = PineMap<std::string, int>{};" in cpp
+    assert "missingMatrix = PineGenericMatrix<int64_t>{};" in cpp
+    assert "missingMap = PineMap<std::string, int64_t>{};" in cpp
     for name in (
         "explicitMatrix",
         "explicitMap",
@@ -711,8 +712,8 @@ if bar_index == 2
 '''
     cpp = transpile(source)
     assert "/* unknown */" not in cpp
-    assert "this->missingMatrix = PineGenericMatrix<int>{};" in cpp
-    assert "this->missingMap = PineMap<std::string, int>{};" in cpp
+    assert "this->missingMatrix = PineGenericMatrix<int64_t>{};" in cpp
+    assert "this->missingMap = PineMap<std::string, int64_t>{};" in cpp
     for name in (
         "explicitMatrix",
         "explicitMap",

@@ -45,8 +45,7 @@ What each tape shows:
   n + 1` (`l60`), a `var` never reassigned (`k60`), `p += 2` over `int p = 3`
   (`p60`, a length of 5) and a local an if arm rebinds on the requested bars'
   candles (`q60`). With `lookahead_on` (`hon`) TradingView reads the completed
-  requested bar from its first chart bar, which the engine reproduces under
-  its `historical_security_lookahead_projection` run flag.
+  requested bar from its first chart bar, and so does the engine.
 - `cgs_series_var_init`: a `var` read with history initializes once, in
   statement order, on the first bar: `var int signal = direction.neutral`
   reads the field of the `Label` object declared before it (0), `var float

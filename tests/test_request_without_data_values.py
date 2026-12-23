@@ -61,6 +61,11 @@ if bar_index >= 3
     price := nz(price, 1.0)
     seen := price
 """,
+    # The other request runs on the chart's own bars.
+    "in_the_expression_of_another_request": f"""
+price = request.security({SYMBOL}, "60", close)
+float seen = request.security(syminfo.tickerid, timeframe.period, bar_index >= 3 ? price : close * 10.0)
+""",
 }
 ORDER = 'if seen < 0.0\n    strategy.entry("L", strategy.long)\n'
 

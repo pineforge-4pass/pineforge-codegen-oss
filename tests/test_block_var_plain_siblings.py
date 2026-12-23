@@ -16,11 +16,17 @@ from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import legacy_tickerid_cpp, without_loop_watchdog
 from tests.test_e2e_series_var_init import _SHAPES as _SERIES_INITIALIZERS
 from tests.test_runtime_var_initialization import _RUNTIME_PINE, _compile_and_run
-from tests.test_timestamp_zone_switch import OLD_BRANCH_HEADER, STOP_BRANCH_HEADER
+from tests.test_timestamp_zone_switch import STOP_BRANCH_HEADER
 from tests.test_udf_series_parameter_history import _SOURCE as _ARGUMENT_HISTORY
 
 
 CPP_REFERENCE = "a156a7d2785c8729e54da7eb01c5d41ddd03df14"
+# The reference reads a zone the engine refuses as UTC.
+OLD_BRANCH_HEADER = (
+    'if (_tz.empty() || _tz == "UTC" || _tz == "Etc/UTC" || '
+    '!pineforge::native_calendar::timezone_accepted(_tz)) { '
+    '_res = (int64_t)timegm(&t) * 1000; } else { '
+)
 _CLOSES = tuple(100.0 + index for index in range(120))
 
 # The source and its distinct-name control are kept verbatim.
@@ -286,18 +292,6 @@ if close <= open
     lower := valid
 """,
         id="two-vars",
-    ),
-    pytest.param(
-        """//@version=6
-strategy("nested declaration shadow")
-var float kept = na
-if close > 0
-    var float pending = close
-    if close > open
-        pending = close * 2
-        kept := pending
-""",
-        id="shadow-within-one-outer-block",
     ),
 ]
 

@@ -1,10 +1,14 @@
-"""A request needs data only if the script can reach its function."""
+"""A request needs data only where a trade reads its value.
+
+A function that the script never calls reads nothing, so a request in it never
+stops the script. The call still has to be valid Pine.
+"""
 
 import math
 
 import pytest
 
-from pineforge_codegen import render_diagnostic, transpile, transpile_full
+from pineforge_codegen import transpile, transpile_full
 from pineforge_codegen.errors import CompileError, Level
 from tests._e2e import build_strategy_library, chart_feed_head, skip_unless_e2e_env
 from tests._requests import run, same
@@ -16,88 +20,45 @@ LIVE = (
     'value = request.security(syminfo.tickerid, "60", close)\n'
     'if value > close\n    strategy.entry("L", strategy.long)\n'
 )
+ECONOMIC = 'request.economic("US", "GDP")'
 QUANDL = 'request.quandl("FRED/GDP", barmerge.gaps_off, 0)'
-TEXT = 'request.security_lower_tf(syminfo.tickerid, "15", str.tostring(close))'
-OTHER = TEXT.replace("syminfo.tickerid", '"OTHER:SYMBOL"')
 # TradingView runs each source as if the uncalled definition were absent.
 CASES = {
-    "economic": ('request.economic("US", "GDP")', "PF-E1047"),
-    "quandl": (QUANDL, "PF-E1026"),
-    "seed": ('request.seed("source", "symbol", close)', "PF-E1027"),
-    "security_lower_tf": (TEXT, "PF-E2037"),
+    "economic": ECONOMIC,
+    "quandl": QUANDL,
+    "seed": 'request.seed("source", "symbol", close)',
+    "security_lower_tf": 'request.security_lower_tf(syminfo.tickerid, "15", str.tostring(close))',
 }
+
+
+def _notes(result) -> list[tuple]:
+    """The notes that a request gives na, with their places."""
+    return [(d.level, d.location.file, d.location.line) for d in result["diagnostics"]
+            if d.code == "PF-W1532"]
 
 
 @pytest.mark.parametrize("name", CASES)
 @pytest.mark.parametrize("body", [PLOT, LIVE], ids=["alone", "beside-security"])
-def test_uncalled_request_leaves_only_a_located_warning(name, body):
-    call, code = CASES[name]
-    result = transpile_full(HEAD + f"unused() => {call}\n" + body, filename="unused.pine")
-    reference = transpile_full(HEAD + "\n" + body, filename="unused.pine")
-    for key in ("cpp", "requests", "inputs"):
-        assert result[key] == reference[key]
-    [warning] = [d for d in result["diagnostics"] if d.code == "PF-W1556"]
-    assert warning.level == Level.WARNING
-    assert (warning.location.file, warning.location.line) == ("unused.pine", 3)
-    assert warning.args["function"] == "unused"
-    # The reason comes from the same diagnostic as a call that runs.
-    args = {"element_label": "string"} if code == "PF-E2037" else {"full": f"request.{name}"}
-    message, hint = render_diagnostic(code, args)
-    assert message in warning.args["reason"]
-    if hint:
-        assert hint in warning.args["reason"]
+def test_uncalled_request_is_only_noted(name, body):
+    result = transpile_full(HEAD + f"unused() => {CASES[name]}\n" + body, filename="unused.pine")
+    # The chart's own symbol has bars, so nothing is missing for the texts of them.
+    noted = [] if name == "security_lower_tf" else [(Level.NOTE, "unused.pine", 3)]
+    assert _notes(result) == noted
 
 
-@pytest.mark.parametrize("call", [QUANDL, TEXT], ids=["external", "text"])
-def test_omit_the_uncalled_chain_but_keep_an_independent_helper(call):
-    keep = ('ordinary() => request.security(syminfo.tickerid, "60", close)\n'
-            'value = ordinary()\n')
-    chain = f'a() => {call}\nb() => a()\n'
-    expected = transpile(HEAD + keep + "\n\n" + PLOT)
-    assert "ordinary" in expected
-    assert transpile(HEAD + keep + chain + PLOT) == expected
-
-
-def test_each_request_warns_at_its_own_line_even_in_a_shared_helper():
+def test_each_request_is_noted_at_its_own_line_even_in_a_shared_helper():
     source = (
         "readBoth() =>\n"
         f"    first = {QUANDL}\n"
-        f"    labels = {TEXT}\n"
-        "    first + array.size(labels)\n"
+        f"    second = {ECONOMIC}\n"
+        "    first + second\n"
         "left() => readBoth()\n"
         "right() => readBoth()\n"
         "both() => left() + right()\n"
     )
     result = transpile_full(HEAD + source + LIVE)
-    assert result["cpp"] == transpile(HEAD + "\n" * source.count("\n") + LIVE)
-    # Both written requests would fail, regardless of the number of callers.
-    assert sorted((d.location.line, d.args["function"]) for d in result["diagnostics"]
-                  if d.code == "PF-W1556") == [(4, "readBoth"), (5, "readBoth")]
-
-
-def test_a_request_of_another_symbol_is_left_out_as_well():
-    result = transpile_full(HEAD + f"unused() => {OTHER}\n" + PLOT)
-    assert result["cpp"] == transpile(HEAD + "\n" + PLOT)
-    assert [d.location.line for d in result["diagnostics"] if d.code == "PF-W1556"] == [3]
-
-
-@pytest.mark.parametrize("calls", [
-    f"a() => {OTHER}\nx = a()\n",
-    # The outer request reads no data, so its expression is never emitted.
-    f'a() => {TEXT}\nx = request.security("OTHER:SYMBOL", "60", array.size(a()))\n',
-], ids=["another-symbol", "inside-another-request"])
-def test_a_called_function_keeps_its_error_when_no_data_is_read(calls):
-    with pytest.raises(CompileError) as caught:
-        transpile(HEAD + calls + PLOT)
-    assert any(d.code == "PF-E2037" and d.location.line == 3 for d in caught.value.diagnostics)
-
-
-@pytest.mark.parametrize("name", CASES)
-def test_called_chain_keeps_the_error_at_the_request(name):
-    call, code = CASES[name]
-    with pytest.raises(CompileError) as caught:
-        transpile(HEAD + f'a() => {call}\nb() => a()\nx = b()\n' + PLOT)
-    assert any(d.code == code and d.location.line == 3 for d in caught.value.diagnostics)
+    # Both written requests have no data, regardless of the number of callers.
+    assert sorted(line for _, _, line in _notes(result)) == [4, 5]
 
 
 @pytest.mark.parametrize("call", [
@@ -114,24 +75,15 @@ def test_uncalled_request_must_still_be_valid_pine(call):
     assert any(d.level == Level.ERROR and d.location.line == 3 for d in caught.value.diagnostics)
 
 
+def test_a_parameter_is_not_held_to_the_kind_of_the_built_in_with_its_name():
+    result = transpile_full(HEAD + 'unused(close) => request.economic(close, "GDP")\n' + PLOT)
+    assert [line for _, _, line in _notes(result)] == [3]
+
+
 def test_invalid_call_in_an_uncalled_caller_is_not_hidden():
     with pytest.raises(CompileError) as caught:
         transpile(HEAD + f"a() => {QUANDL}\nb() => a() + request.foo(1)\n" + PLOT)
     assert any(d.code == "PF-E1047" and d.location.line == 4 for d in caught.value.diagnostics)
-
-
-@pytest.mark.parametrize("caller", ["", "v = close.readData()\n"], ids=["uncalled", "called"])
-@pytest.mark.parametrize("call", [QUANDL, TEXT], ids=["external", "text"])
-@pytest.mark.parametrize("indirect", [False, True], ids=["direct", "through-helper"])
-def test_a_method_is_a_root_even_without_a_call(call, caller, indirect):
-    helper = f"readIt() => {call}\n" if indirect else ""
-    body = "readIt()" if indirect else call
-    if call == TEXT:
-        body = f"array.size({body})"
-    with pytest.raises(CompileError) as caught:
-        transpile(HEAD + helper + f"method readData(float x) => x + {body}\n" + caller + PLOT)
-    code = "PF-E2037" if call == TEXT else "PF-E1026"
-    assert any(d.code == code and d.location.line == 3 for d in caught.value.diagnostics)
 
 
 @pytest.fixture(scope="module")
@@ -159,7 +111,7 @@ def live_reference(tmp_path_factory):
 @pytest.mark.parametrize("name", CASES)
 def test_live_security_values_match_the_script_without_the_function(name, live_reference):
     trace, reference = live_reference
-    values = trace(name, f"unused() => {CASES[name][0]}")
+    values = trace(name, f"unused() => {CASES[name]}")
     assert values.keys() == reference.keys()
     for time, expected in reference.items():
         assert same(values[time], expected), (time, values[time], expected)

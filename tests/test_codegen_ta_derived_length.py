@@ -18,12 +18,16 @@ and the guardrail: a genuinely-unresolvable computed length raises instead of
 silently emitting period 1.
 """
 
+import math
 import re
 
 import pytest
 
 from pineforge_codegen import transpile, transpile_full
 from pineforge_codegen.errors import CompileError
+from tests import _series_sma_oracle as oracle
+from tests._compile import run_emitted_tu
+from tests.test_codegen_ta_dynamic_length import _members, _set_up
 
 
 def _ctor_period(cpp: str, member: str) -> str:
@@ -68,7 +72,9 @@ plot(src)
     assert 'get_input_int("RSI Length", 14)' in reset
     # Reset lowers through the expression visitor, which parenthesizes operands
     # (grouping preserved: ``(rsiLen * 2) - 1``, not a flattened infix string).
-    assert '(get_input_int("RSI Length", 14) * 2) - 1' in reset
+    # 32 bits may not hold the product. Recorded on TradingView: a whole number
+    # has 64 bits, 100000 * 100000 is exact.
+    assert '(static_cast<int64_t>(get_input_int("RSI Length", 14)) * 2) - 1' in reset
     assert "pineforge::source::PineEma(1)" not in reset  # must NOT be the silent no-op
 
 
@@ -97,7 +103,8 @@ plot(out)
     for m in sized:
         reset = _reset_line(cpp, m)
         assert 'get_input_int("Smooth EMA Length", 5)' in reset
-        assert '(get_input_int("Smooth EMA Length", 5) * 2) - 1' in reset
+        # In 64 bits, as in test_class_scope_arithmetic_over_input_length.
+        assert '(static_cast<int64_t>(get_input_int("Smooth EMA Length", 5)) * 2) - 1' in reset
     assert "pineforge::source::PineEma(1)" not in cpp
 
 
@@ -370,13 +377,11 @@ plot(out)
 
 
 # ---------------------------------------------------------------------------
-# Bounded series choice: Highest/Lowest can select between two fixed,
-# input-backed histories even when the selector changes from bar to bar.
-# Both histories must exist; rebuilding one fixed object would lose the older
-# bars needed when the choice grows again.
+# A length chosen between two inputs by a condition that changes from bar to
+# bar is a series length: Highest/Lowest read it on every bar.
 # ---------------------------------------------------------------------------
 
-def test_series_dependent_finite_choice_extrema_length_expands():
+def test_series_dependent_choice_of_an_extrema_length_is_read_on_every_bar():
     src = """//@version=6
 strategy("series-dep-ternary")
 normalSwingLookback = input.int(10, "Normal", minval=1)
@@ -388,9 +393,10 @@ x = ta.lowest(low, activeSwingLookback)
 plot(x)
 """
     cpp = transpile(src)
-    members = re.findall(r"(_ta_lowest_\d+)\(", cpp)
-    assert len(members) == 2
-    assert sorted(_ctor_period(cpp, member) for member in members) == ["10", "20"]
+    # The engine header pine_ta_length.hpp: "A series length re-windows every
+    # call: SeriesHighest, SeriesLowest, ...".
+    assert "pineforge::source::SeriesLowest " in cpp
+    assert "ta_number(activeSwingLookback)" in cpp
 
 
 # ---------------------------------------------------------------------------
@@ -463,8 +469,8 @@ plot(pivHi)
 
 
 # ---------------------------------------------------------------------------
-# A genuinely reassigned scalar whose value depends on a series stays outside
-# the bounded, expression-level finite-choice route: it is a series length.
+# A genuinely reassigned scalar whose value depends on a series is a series
+# length too.
 # ---------------------------------------------------------------------------
 
 def test_series_reassigned_ternary_length_takes_the_series_route():
@@ -622,8 +628,9 @@ plot(ta.ema(close, lenv))
     assert "(double)(" in reset
     # The difference (a - b) survives as one grouped divisor unit — NOT
     # reassociated so that `+ b` and `- b` become sibling additive terms.
-    assert '(get_input_int("A", 10) - get_input_int("B", 3))' in reset
-    assert '(get_input_int("A", 10) + get_input_int("B", 3))' in reset
+    # Both are worked out in 64 bits, as in test_class_scope_arithmetic_over_input_length.
+    assert '(static_cast<int64_t>(get_input_int("A", 10)) - get_input_int("B", 3))' in reset
+    assert '(static_cast<int64_t>(get_input_int("A", 10)) + get_input_int("B", 3))' in reset
     # The pre-fix flattened form would place the sum's `+ ... /` and a trailing
     # `- get_input_int("B", 3)` as siblings of the top-level division.
     assert '+ get_input_int("B", 3) /' not in reset
@@ -659,7 +666,7 @@ plot(ta.ema(close, lenv))
 #
 # Two false-positive shapes were hard-rejected by the stable-length guard even
 # though the length is a bar-invariant scalar (gonzowiththewind-sisyphus):
-#   GAP-1  a single-expression user function over stable args
+#   GAP-1  a user function over stable args
 #          (``swingBars = f_bars(swingMinutes)``,
 #           ``f_bars(m) => math.max(1, math.round(m*60.0/_tfSec))``) — the UDF
 #          boundary blocked length-stability analysis.
@@ -667,11 +674,13 @@ plot(ta.ema(close, lenv))
 #          and NEVER reassigned (``var int _tfSec = timeframe.in_seconds()``)
 #          was treated as mutable persistent state.
 #
-# Arbitrary series-dynamic lengths still stay rejected.  The one accepted
-# exception is the bounded Highest/Lowest ternary whose leaves are fixed input
-# lengths (covered above and in ``test_codegen_ta_finite_choice_length``).
+# Arbitrary series-dynamic lengths still stay rejected here, where the function
+# takes a simple length; Highest/Lowest read theirs on every bar (covered above
+# and in ``test_codegen_ta_finite_choice_length``).
 # Reassigned-series, UDF-over-series, and reassigned-var-body guards below keep
-# the broader constructor boundary intact.
+# the broader constructor boundary intact. A function of any number of lines is
+# asked one question (does any part of it take a bar?), and its fixed value is
+# worked out by calling it once, when the run is set up.
 # ---------------------------------------------------------------------------
 
 
@@ -690,15 +699,15 @@ plot(ta.ema(close, n))
     member = members[0]
     # ctor placeholder; the runtime reset overwrites it on the first bar.
     assert _ctor_period(cpp, member) == "1"
-    reset = _reset_line(cpp, member)
-    assert reset, "no runtime reset emitted for UDF-wrapped length"
-    # The UDF body is inlined and expanded to an override-aware input read.
-    assert 'get_input_int("Swing Bars", 7)' in reset
-    assert "std::max" in reset
-    # No dangling UDF call spelling / bare param may survive.
-    assert "f_len" not in reset
-    assert " m " not in reset and "= m;" not in reset
-    assert "pineforge::source::PineEma(1)" not in reset  # must NOT collapse to the silent no-op
+    # The run's set-up calls the function with the override-aware input read,
+    # and the reset takes its answer: not the silent no-op of a period 1. (The
+    # text moved with the rule, no value did: the function's body used to be
+    # written into the reset.)
+    set_up = _set_up(cpp)
+    assert 'get_input_int("Swing Bars", 7)' in set_up
+    assert re.search(r"\bf_len\w*\(", set_up)
+    assert _reset_line(cpp, member) == (
+        f"{member} = pineforge::source::PineEma(_pf_ta_arg0{member});")
 
 
 # R2 — never-reassigned ``var`` scalar stable-init used in a length (isolates
@@ -747,22 +756,23 @@ plot(recentLow)
     assert members, "no Lowest member emitted"
     member = members[0]
     assert _ctor_period(cpp, member) == "1"
-    reset = _reset_line(cpp, member)
-    assert reset, "no runtime reset emitted for UDF-over-var length"
-    # Both the input (via the UDF arg) and the timeframe var expand into the
-    # reset — override-aware and referencing no dangling locals. (Pine ``float``
-    # inputs lower to the engine's ``get_input_double`` accessor.)
-    assert 'get_input_double("Swing Minutes", 3' in reset
-    assert "tf_to_seconds(script_tf_)" in reset
-    assert "std::max" in reset
-    assert "std::round" in reset
-    assert "f_bars" not in reset
-    assert "_tfSec" not in reset
-    assert "swingBars" not in reset
+    # The run's set-up reads the input (the UDF arg) and gives the script's own
+    # variable its timeframe value before it calls the function that reads it.
+    # (Pine ``float`` inputs lower to the engine's ``get_input_double``
+    # accessor. The text moved with the rule, no value did: the function's body
+    # used to be written into the reset.)
+    set_up = _set_up(cpp)
+    assert 'get_input_double("Swing Minutes", 3' in set_up
+    stored = set_up.index("this->_tfSec = ", set_up.index("tf_to_seconds(script_tf_)"))
+    assert re.search(r"\bf_bars\w*\(", set_up[stored:])
+    assert _reset_line(cpp, member) == (
+        f"{member} = pineforge::source::PineFixedLowest(_pf_ta_arg0{member});")
 
 
-# G1 — a UDF call whose ARG is a series value stays rejected: the args must be
-# stable for the inlined body to be a stable length.
+# TradingView requires a simple EMA length even when a function supplies it.
+_SERIES_LENGTH = "'ta.ema' with a series argument for simple parameter 'length'"
+
+
 def test_udf_over_series_arg_length_rejected():
     src = """//@version=6
 strategy("udf-series-arg")
@@ -772,7 +782,7 @@ plot(ta.ema(close, n))
 """
     with pytest.raises(CompileError) as ei:
         transpile(src)
-    assert "Unsupported TA constructor length" in str(ei.value)
+    assert _SERIES_LENGTH in str(ei.value)
 
 
 # G2 — a single-expr UDF whose body reads a REASSIGNED var (genuinely mutable
@@ -793,7 +803,7 @@ plot(ta.ema(close, n))
 
 
 # G3 — a self-recursive UDF is refused without hanging (Pine forbids recursion;
-# the inliner must break the cycle and reject rather than loop forever).
+# the walk must break the cycle and reject rather than loop forever).
 def test_recursive_udf_length_refused_without_hang():
     src = """//@version=6
 strategy("udf-recursive")
@@ -806,9 +816,11 @@ plot(ta.ema(close, n))
         transpile(src)
 
 
-# G4 — a MULTI-statement UDF used as a class-scope length is conservatively
-# rejected (only single-expression UDFs are inlined for length stability).
-def test_multi_statement_udf_length_rejected():
+# G4 — a function of several lines fixes a length for the run as a one-line
+# one does, and the same way (R1). The source is the engine's
+# pine_ta_length.hpp: "A simple length is fixed for the whole run: TradingView
+# answers exactly the const-length call".
+def test_multi_statement_udf_length_is_worked_out_when_the_run_is_set_up():
     src = """//@version=6
 strategy("udf-multi-stmt")
 inp = input.int(5, "Len")
@@ -818,6 +830,140 @@ f_multi(int m) =>
 n = f_multi(inp)
 plot(ta.ema(close, n))
 """
+    cpp = transpile(src)
+    # The text moved with the rule, no value did: the length used to be read
+    # on the call's first execution.
+    set_up = _set_up(cpp)
+    assert 'get_input_int("Len", 5)' in set_up
+    assert re.search(r"\bf_multi\w*\(", set_up)
+    assert _reset_line(cpp, "_ta_ema_1") == (
+        "_ta_ema_1 = pineforge::source::PineEma(_pf_ta_arg0_ta_ema_1);")
+
+
+# Prices and history make the result a series. The analyzer cannot tell that
+# the local counter changes, so the generator still refuses that length.
+@pytest.mark.parametrize("body, call, message", [
+    ("    x = m + int(close)\n    x + 1\n", "f_multi(inp)", _SERIES_LENGTH),
+    ("    x = m * 2\n    x + 1\n", "f_multi(int(close))", _SERIES_LENGTH),
+    ("    var int x = 0\n    x := x + m\n    x\n", "f_multi(inp)",
+     "Unsupported TA constructor length"),
+    ("    x = m * 2\n    nz(x[1]) + 1\n", "f_multi(inp)", _SERIES_LENGTH),
+], ids=["price-in-the-body", "price-as-argument", "kept-local", "earlier-bar"])
+def test_multi_statement_udf_that_takes_a_bar_length_rejected(body, call, message):
+    src = f"""//@version=6
+strategy("udf-multi-stmt-bar")
+inp = input.int(5, "Len")
+f_multi(int m) =>
+{body}n = {call}
+plot(ta.ema(close, n))
+"""
     with pytest.raises(CompileError) as ei:
         transpile(src)
-    assert "Unsupported TA constructor length" in str(ei.value)
+    assert message in str(ei.value)
+
+
+# G6 — a length kept in a local of a function or of a block is the length it
+# holds, however the script makes it. Each of these keeps three times the input
+# in ``n`` before the call that takes it.
+_KEPT_HEAD = """//@version=6
+strategy("kept-len")
+inp = input.int(1, "Len")
+tripled(int m) =>
+    x = m * 2
+    x + m
+"""
+_KEPT_LENGTHS = {
+    "called": """ofCalled(int m) =>
+    n = tripled(m)
+    ta.ema(close, n)
+called = ofCalled(inp)
+""",
+    "filled": """ofFilled(int m) =>
+    n = nz(m, 1) * 3
+    ta.ema(close, n)
+filled = ofFilled(inp)
+""",
+    "chosen": """ofChosen(int m) =>
+    n = if m > 1
+        m * 3
+    else
+        3
+    ta.ema(close, n)
+chosen = ofChosen(inp)
+""",
+    "switched": """ofSwitched(int m) =>
+    n = switch m
+        1 => 3
+        => m * 3
+    ta.ema(close, n)
+switched = ofSwitched(inp)
+""",
+    "paired": """ofPaired(int m) =>
+    [n, same] = if m > 1
+        [m * 3, m]
+    else
+        [3, 1]
+    ta.ema(close, n)
+paired = ofPaired(inp)
+""",
+    "nested": """ofNested(int m) =>
+    float seen = na
+    if m > 0
+        n = tripled(m)
+        seen := ta.ema(close, n)
+    seen
+nested = ofNested(inp)
+""",
+    "gated": """float gated = na
+if inp > 0
+    n = tripled(inp)
+    gated := ta.ema(close, n)
+""",
+}
+
+
+@pytest.mark.parametrize("kept", _KEPT_LENGTHS)
+def test_a_length_kept_in_a_local_takes_the_class_of_a_constant_one(kept):
+    # docs/reference/support-contracts.md, the row on lengths: "A length that
+    # never changes answers the fixed-length call's values". These used to be
+    # refused: the constructor saw a name and not what it holds.
+    cpp = transpile(_KEPT_HEAD + _KEPT_LENGTHS[kept])
+    assert len(_members(cpp, "pineforge::source::PineEma")) == 1
+
+
+@pytest.mark.parametrize("inputs, length", [
+    ((), 3),  # 1 * 3
+    ((("Len", "2"),), 6),  # 2 * 3
+], ids=["default", "override"])
+def test_a_length_kept_in_a_local_gives_the_values_of_that_length(inputs, length):
+    members = tuple(_KEPT_LENGTHS)
+    rows = oracle.per_bar_rows(
+        run_emitted_tu(transpile(_KEPT_HEAD + "".join(_KEPT_LENGTHS.values())),
+                       oracle.per_bar_driver(members, inputs),
+                       opt="-O0", label="kept_lengths"),
+        len(members))
+    # docs/reference/support-contracts.md, "Chart EMA warmup": na for the first
+    # ``length - 1`` bars, then the average of the first ``length`` closes, and
+    # the recursion from there.
+    average = sum(oracle.CLOSES[:length]) / length
+    expected = [math.nan] * (length - 1) + [average]
+    for close in oracle.CLOSES[length:]:
+        average += (close - average) * 2 / (length + 1)
+        expected.append(average)
+    for index, member in enumerate(members):
+        assert oracle.column(rows, index) == pytest.approx(expected, nan_ok=True), member
+
+
+def test_a_local_declared_series_holds_no_constant_length():
+    # The same row of support-contracts.md: "a value declared ``series`` is
+    # series". A window takes such a length on every call, and ta.ema, which
+    # needs a simple one, is refused.
+    source = _KEPT_HEAD + """ofSeries(int m) =>
+    series int n = m * 2
+    {}
+out = ofSeries(inp)
+"""
+    assert _members(transpile(source.format("ta.sma(close, n)")), "_PFSeriesSma")
+    with pytest.raises(CompileError) as caught:
+        transpile(source.format("ta.ema(close, n)"))
+    assert _SERIES_LENGTH in str(caught.value)

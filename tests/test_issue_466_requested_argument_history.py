@@ -4,10 +4,7 @@ import pytest
 
 from pineforge_codegen import transpile
 from tests._checked_ta_cpp import without_ordered_na_predicate
-from tests._compile import (
-    historical_security_lookahead_projection_setup,
-    run_emitted_tu,
-)
+from tests._compile import run_emitted_tu, with_unfinished_requested_bars
 from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import legacy_request_clears, legacy_tickerid_cpp
 
@@ -33,7 +30,6 @@ _DRIVER = r"""
 #include <iomanip>
 #include <iostream>
 #include <vector>
-LOOKAHEAD_PROJECTION_DECLS
 struct Observer : GeneratedStrategy {
     void evaluate_security(int id, const Bar& bar, bool complete) override {
         GeneratedStrategy::evaluate_security(id, bar, complete);
@@ -44,7 +40,6 @@ struct Observer : GeneratedStrategy {
 };
 int main() {
     Observer strategy;
-    LOOKAHEAD_PROJECTION_SETUP
     std::cout << std::setprecision(17);
     std::vector<Bar> bars = {BARS};
     strategy.run(bars.data(), bars.size(), "5", "5");
@@ -87,9 +82,7 @@ def test_sparse_and_dense_requested_timestamps(helpers, lag, field_lag, depth):
     source = _PINE.replace("lag(time)", lag).replace("lag(int x) => x[3]", helpers)
     output = run_emitted_tu(
         transpile(source),
-        _DRIVER.replace("LOOKAHEAD_PROJECTION_DECLS", "")
-        .replace("LOOKAHEAD_PROJECTION_SETUP", "")
-        .replace("BARS", ",\n".join(bars)),
+        _DRIVER.replace("BARS", ",\n".join(bars)),
         opt="-O2", label="sparse and dense requested helper argument history",
     )
     rows = [line.split() for line in output.splitlines()]
@@ -136,7 +129,7 @@ def test_sparse_and_dense_requested_timestamps(helpers, lag, field_lag, depth):
 def test_sparse_and_dense_requested_timestamps_with_provisional_evaluations(
     helpers, lag, field_lag, depth
 ):
-    # Derivation under explicit historical_security_lookahead_projection=0 on
+    # Derivation with gaps on, so each unfinished requested bar is seen, on
     # three 5m children per 15m bucket: each bucket evaluates twice provisionally
     # (complete=0) and once on close (complete=1), with one provisional taken
     # call per bucket (child 0 on untaken buckets, child 1 on taken buckets).
@@ -151,12 +144,9 @@ def test_sparse_and_dense_requested_timestamps_with_provisional_evaluations(
         for child, take in enumerate((i not in _TAKEN, i in _TAKEN, i in _TAKEN))
     ]
     source = _PINE.replace("lag(time)", lag).replace("lag(int x) => x[3]", helpers)
-    decls, setup = historical_security_lookahead_projection_setup(False)
     output = run_emitted_tu(
-        transpile(source),
-        _DRIVER.replace("LOOKAHEAD_PROJECTION_DECLS", decls)
-        .replace("LOOKAHEAD_PROJECTION_SETUP", setup)
-        .replace("BARS", ",\n".join(bars)),
+        transpile(with_unfinished_requested_bars(source)),
+        _DRIVER.replace("BARS", ",\n".join(bars)),
         opt="-O2", label="sparse and dense requested helper argument history with provisional runs",
     )
     rows = [line.split() for line in output.splitlines()]

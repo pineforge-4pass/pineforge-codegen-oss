@@ -3,9 +3,10 @@
 TradingView's rule for function blocks: "the history of series variables used
 inside Pine functions is created through each successive call to the
 function". Inside a user function, `x[k]` on a script-scope variable (`var`
-or not) or on `bar_index` reads the history of that call site, not the
-chart's. The chart built-ins (`open`, `high`, `low`, `close`, `volume`,
-`time`, `hl2`, ...) keep the chart's history.
+or not) or on a built-in one such as `bar_index` reads the history of that
+call site, not the chart's. Eleven built-ins keep the chart's history: `open`,
+`high`, `low`, `close`, `volume`, `time`, `time_close`, `hl2`, `hlc3`, `ohlc4`
+and `hlcc4`.
 
 Each directory is one TradingView export (the export covers the whole
 requested range): `strategy.pine` and `tv_trades.csv` (times at UTC+8) byte

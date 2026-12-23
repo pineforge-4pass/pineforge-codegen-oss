@@ -43,7 +43,9 @@ def test_dispersion_uses_the_supplied_divisor(form, method, bias):
     assert bound and bound[2] == bias.split()[-1], line
     assert f"auto _pf_bool_v = ({bound[1]})" in line
     assert "?(double)_pf_n:((double)_pf_n-1.0)" in line
-    result = "std::sqrt(__pf_s/__pf_d)" if method == "stdev" else "__pf_s/__pf_d"
+    result = "__pf_s/__pf_d-_pf_sum/_pf_n*(_pf_sum/__pf_d)"
+    if method == "stdev":
+        result = f"std::sqrt({result})"
     assert f"return __pf_d>0?{result}:na<double>()" in line
     compile_cpp(cpp, label=f"{form} {method} {bias}")
 
@@ -66,8 +68,10 @@ def test_extreme_reads_the_requested_rank(form, method, order, nth):
     cpp, line = _emit(form, "values", method, nth)
     assert "_pf_idx_v=(1);" in line
     assert "std::vector _pf_out(values.begin(),values.end())" in line
-    assert "_pf_read=_pf_out.begin()+(size_t)_pf_idx_v" in line
-    assert "std::nth_element(_pf_out.begin(),_pf_read,_pf_out.end()," in line
+    # Recorded on TradingView: the requested rank stops at the last present value.
+    assert "_pf_last=std::remove_if(" in line
+    assert "std::min((size_t)_pf_idx_v," in line
+    assert "std::nth_element(_pf_out.begin(),_pf_read,_pf_last," in line
     assert f"std::{order}<>()" in line
     assert "return (double)*_pf_read" in line
     compile_cpp(cpp, label=f"{form} {method} {nth}")
@@ -83,8 +87,9 @@ def test_join_inserts_the_supplied_separator(form, separator):
 
 @pytest.mark.parametrize("form", ("namespace", "method"))
 @pytest.mark.parametrize("receiver,method,args,result_type,expected", (
-    ("values", "stdev", (), "float", "return std::sqrt(__pf_s/_pf_n);"),
-    ("values", "variance", (), "float", "return __pf_s/_pf_n;"),
+    ("values", "stdev", (), "float",
+     "return std::sqrt(__pf_s/_pf_n-_pf_sum/_pf_n*(_pf_sum/_pf_n));"),
+    ("values", "variance", (), "float", "return __pf_s/_pf_n-_pf_sum/_pf_n*(_pf_sum/_pf_n);"),
     ("values", "covariance", ("peers",), "float", "return __pf_c/__pf_n;"),
     ("values", "max", (), "float", "std::greater<>()"),
     ("values", "min", (), "float", "std::less<>()"),
@@ -118,5 +123,7 @@ def test_required_array_operands_bind_by_name(form):
 
     cpp = transpile(body(True))
     assert cpp == transpile(body(False))
-    assert "std::lower_bound(values.begin(),values.end(),5.0)" in cpp
+    # Recorded on TradingView: each search starts with the middle element.
+    assert cpp.count("_pf_needle=(5.0);") == 3
+    assert cpp.count("values[_pf_pos]") >= 3
     compile_cpp(cpp, label=f"{form} named array operands")

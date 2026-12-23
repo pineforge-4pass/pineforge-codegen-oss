@@ -12,7 +12,7 @@ from __future__ import annotations
 import pytest
 
 from pineforge_codegen import transpile
-from tests._compile import historical_security_lookahead_projection_setup, run_emitted_tu
+from tests._compile import run_emitted_tu, with_unfinished_requested_bars
 
 MULTIPLIER = 0x5DEECE66D
 STATE_BITS = (1 << 48) - 1
@@ -379,33 +379,17 @@ same = request.security(syminfo.tickerid, timeframe.period, math.random(0, 1, 17
     + TAIL
 )
 
-REQUEST_MAIN = r"""
-int main() {
-    const auto bars = chart_bars();
-    bool ok = true;
-    for (const bool open_hours : {false, true}) {
-        GeneratedStrategy strategy;
-        if (open_hours) {
-            @OPEN_HOURS@
-        }
-        strategy.run(bars.data(), 14, "15", "15");
-        ok = print_trades(open_hours ? "open" : "closed", strategy) && ok;
-    }
-    return ok ? 0 : 1;
-}
-"""
-
 
 @pytest.fixture(scope="module")
 def in_a_request():
     """The run "closed" works an hour out once. The run "open" works an hour
     with ``lookahead_on`` out on each of its four chart bars."""
-    return _runs(
-        transpile(REQUEST_SCRIPT),
-        REQUEST_MAIN.replace(
-            "@OPEN_HOURS@", historical_security_lookahead_projection_setup(False)[1]),
-        "random numbers in requests",
-    )
+    runs = {}
+    for run, source in (("closed", REQUEST_SCRIPT),
+                        ("open", with_unfinished_requested_bars(REQUEST_SCRIPT))):
+        runs |= _runs(transpile(source), ONE_RUN.replace('"run"', f'"{run}"'),
+                      f"random numbers in requests, {run}")
+    return runs
 
 
 @pytest.mark.parametrize("run", ["closed", "open"])

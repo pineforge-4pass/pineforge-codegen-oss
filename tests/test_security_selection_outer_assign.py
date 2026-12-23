@@ -233,18 +233,21 @@ def test_requested_nested_plain_writes_compile(body):
      "items_v.push(1.0)", "items_v.size()"),
     ("map<string, float> items_v = map.new<string, float>()",
      'map.put(items_v, "k", 1.0)', "map.size(items_v)"),
+    ("array<float> items_v = array.from(0.0)",
+     "items_v := array.from(1.0)", "array.get(items_v, 0)"),
 ))
 @pytest.mark.parametrize("switch", (False, True))
-def test_requested_outer_collection_mutation_is_refused(declaration, mutation, read, switch):
+def test_requested_outer_collection_mutation_keeps_both_values(declaration, mutation, read, switch):
     selection = ("chosen = switch bar_index % 2\n    0 =>\n"
                  if switch else "chosen = if bar_index % 2 == 0\n")
     indent = "        " if switch else "    "
     tail = "    => bar_index * 2\n" if switch else "else\n    bar_index * 2\n"
     pine = (HEADER + declaration + "\n" + selection + indent + mutation + "\n"
             + indent + "bar_index * 3\n" + tail + f"got_v = {REQUEST}\n"
-            + f"qty_v = 1 + (got_v + int({read})) % 5\n")
-    # A method's mutation writes its receiver just as an assignment does.
-    assert_located_refusal(pine, "PF-E3103", 6 if switch else 5, 9 if switch else 5)
+            + f"qty_v = 1 + (got_v + int({read})) % 5\n" + SCHEDULE)
+    # The request writes a collection of its own. The chart's is new on every
+    # bar, so on an even bar it holds the 1 that the chart itself put there.
+    assert run_values(pine, "outer collection write") == [outer_values(b, False) for b in range(60)]
 
 
 def test_requested_local_alias_does_not_hide_an_outer_collection_write():
@@ -256,20 +259,14 @@ def test_requested_local_alias_does_not_hide_an_outer_collection_write():
     assert_located_refusal(pine, "PF-E3103", 6, 5)
 
 
-def test_replacing_an_outer_collection_requires_requested_collection_storage():
-    pine = (HEADER + "items_v = array.from(0.0)\n"
-            "chosen = if close > open\n    items_v := array.from(close)\n"
-            "    1\nelse\n    0\n" + f"got_v = {REQUEST}\n")
-    assert_located_refusal(pine, "PF-E3103", 5, 5)
-
-
 def test_requested_helper_cannot_assign_a_global():
     pine = (HEADER + "float balance_v = 0.0\n"
             "write_v(x) =>\n    balance_v := balance_v + 1\n    x * 3\n"
             "got_v = request.security(syminfo.tickerid, timeframe.period, write_v(bar_index))\n")
-    # TradingView forbids global assignment inside a function (CE10088).
-    diagnostic = assert_located_refusal(pine, "PF-E3104", 5, 5)
-    assert "CE10088" in diagnostic.message
+    # The request adds nothing: the write itself is refused, with TradingView's
+    # words (CE10088).
+    diagnostic = assert_located_refusal(pine, "PF-E2110", 5, 5)
+    assert diagnostic.message == "Cannot modify global variable 'balance_v' in function"
 
 
 def test_requested_outer_read_keeps_its_values():

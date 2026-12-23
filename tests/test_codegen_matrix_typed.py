@@ -37,7 +37,8 @@ def test_to_cpp_matrix_float_is_pinematrix():
 def test_to_cpp_matrix_int():
     cg = _make_codegen()
     spec = TypeSpec.matrix(TypeSpec.primitive("int"))
-    assert cg._type_spec_to_cpp(spec) == "PineGenericMatrix<int>"
+    # Recorded on TradingView: a whole number has 64 bits, in a map too.
+    assert cg._type_spec_to_cpp(spec) == "PineGenericMatrix<int64_t>"
 
 
 def test_to_cpp_matrix_color_lowers_to_int64():
@@ -76,7 +77,8 @@ def test_member_access_matrix_row_returns_array_of_element():
     assert spec is not None
     assert spec.kind == "array"
     assert spec.element.kind == "primitive"
-    assert spec.element.name == "int"
+    # A matrix holds whole numbers of 64 bits, so its rows do.
+    assert spec.element.name == "int64"
 
 
 def test_member_access_matrix_copy_returns_same_spec():
@@ -116,7 +118,7 @@ var m = matrix.new<int>(3, 3, 0)
 m.set(0, 0, 7)
 '''
     cpp = _emit(src)
-    assert "PineGenericMatrix<int>::new_(3, 3, 0)" in cpp
+    assert "PineGenericMatrix<int64_t>::new_(3, 3, 0)" in cpp
 
 
 def test_matrix_new_float_unchanged():
@@ -164,7 +166,7 @@ observed = holder.nested.get(0, 0)
     assert "    PineMatrix holder;" not in cpp
     assert (
         "_pf_udt_Holder.create(_PFUdtRecord_Holder{"
-        ".nested = PineGenericMatrix<int>::new_(1, 1, 7)})"
+        ".nested = PineGenericMatrix<int64_t>::new_(1, 1, 7)})"
     ) in cpp
     compile_env.compile_cpp(cpp, label="udt-constructor-wrapping-matrix-new")
 
@@ -253,7 +255,7 @@ var m = matrix.new<int>(2, 2, 0)
 var m2 = m.copy()
 '''
     cpp = _emit(src)
-    assert "PineGenericMatrix<int>" in cpp
+    assert "PineGenericMatrix<int64_t>" in cpp
 
 
 def test_lhs_typing_var_m2_eq_m_transpose_udt():
@@ -274,7 +276,7 @@ strategy("t")
 m = matrix.new<int>(2, 2, 0)
 '''
     cpp = _emit(src)
-    assert "PineGenericMatrix<int>" in cpp
+    assert "PineGenericMatrix<int64_t>" in cpp
 
 
 # ---------------------------------------------------------------------------
@@ -299,7 +301,7 @@ var m = matrix.new<int>(2, 2, 0)
 m := matrix.new<int>(3, 3, 1)
 '''
     cpp = _emit(src)
-    assert "PineGenericMatrix<int>" in cpp
+    assert "PineGenericMatrix<int64_t>" in cpp
 
 
 # ---------------------------------------------------------------------------
@@ -356,7 +358,7 @@ strategy("t")
 var m = matrix.new<int>(0, 0, 0)
 '''
     cpp = _emit(src)
-    assert "PineGenericMatrix<int>::new_(0, 0, 0)" in cpp
+    assert "PineGenericMatrix<int64_t>::new_(0, 0, 0)" in cpp
 
 
 def test_series_matrix_history_udt():
@@ -378,7 +380,7 @@ var m = matrix.new<int>(2, 2, 0)
 var m2 = m.transpose().copy()
 '''
     cpp = _emit(src)
-    assert "PineGenericMatrix<int> m2" in cpp or "PineGenericMatrix<int>\n    m2" in cpp
+    assert "PineGenericMatrix<int64_t> m2" in cpp or "PineGenericMatrix<int64_t>\n    m2" in cpp
 
 
 def test_default_for_unregistered_udt_is_not_emitted_as_a_type_name():

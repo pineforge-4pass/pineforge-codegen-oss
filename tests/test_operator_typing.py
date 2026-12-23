@@ -6,10 +6,10 @@ import re
 
 import pytest
 
-from pineforge_codegen import transpile
+from pineforge_codegen import signatures as sigs, transpile
 from pineforge_codegen.analyzer import Analyzer
 from pineforge_codegen.analyzer.operators import (
-    fixed_builtin_result, join_value_types, resolve_operator, source_builtin_result,
+    builtin_result, join_value_types, resolve_operator,
 )
 from pineforge_codegen.ast_nodes import BinOp, VarDecl
 from pineforge_codegen.codegen import CodeGen
@@ -105,44 +105,87 @@ def test_accepted_operator_tape_compiles(row):
     compile_cpp(cpp, label=row["probe"])
 
 
-@pytest.mark.parametrize(
-    "namespace,name,arity",
-    [
-        # Each result depends on a source family or an overload, so the
-        # registry's primary result cannot constrain an operator.
-        ("ta", "change", 1),
-        ("ta", "valuewhen", 3),
-        ("ta", "highest", 2),
-        ("ta", "lowest", 2),
-        ("math", "max", 2),
-        ("math", "abs", 1),
-        ("math", "round", 2),
-        ("input", "enum", 1),
-    ],
-)
-def test_polymorphic_registry_results_remain_unresolved(namespace, name, arity):
-    assert fixed_builtin_result(namespace, name, arity) is None
+def _result(text, **types):
+    """What a built-in call gives, by the types of the variables it names."""
+    source = f'//@version=6\nstrategy("One call")\nvalue = {text}\n'
+    ast = Parser(Lexer(source).tokenize(), source=source).parse()
+    call = next(stmt.value for stmt in ast.body if isinstance(stmt, VarDecl))
+    namespace, _, name = text.partition("(")[0].rpartition(".")
+    return builtin_result(
+        sigs.get_intrinsic(namespace or None, name), call,
+        lambda value: TypeSpec.primitive(types[value.name]) if value.name in types else None,
+    )
 
 
-@pytest.mark.parametrize(
-    "namespace,name,arguments",
-    [
-        # An unresolved source cannot prove which overload returns its value.
-        ("ta", "change", (None,)),
-        ("ta", "valuewhen", (TypeSpec.primitive("bool"), None)),
-        ("ta", "highest", (None, TypeSpec.primitive("int"))),
-    ],
-)
-def test_source_dependent_overloads_require_proven_sources(namespace, name, arguments):
-    assert source_builtin_result(namespace, name, arguments) is None
+@pytest.mark.parametrize("text", [
+    # Each result has the type of an argument, so without it the table's
+    # record cannot constrain an operator.
+    "ta.change(source)", "ta.valuewhen(when, source, 0)", "input.enum(choice)",
+    "input(choice)", "nz(source)", "nz(source, other)", "fixnan(source)",
+])
+def test_polymorphic_registry_results_remain_unresolved(text):
+    assert _result(text) is None
 
 
-def test_math_result_with_an_unproven_source_is_a_number_of_open_width():
-    # Every math result is numeric whatever its sources; only int against
-    # float stays unresolved (it fits every numeric slot, no string or bool).
-    assert source_builtin_result(
-        "math", "max", (TypeSpec.primitive("int"), None),
-    ) == TypeSpec.primitive("number")
+@pytest.mark.parametrize("text,types", [
+    # A known type of another argument proves no overload.
+    ("ta.valuewhen(when, source, 0)", {"when": "bool"}),
+    ("nz(source, other)", {"other": "float"}),
+])
+def test_source_dependent_overloads_require_proven_sources(text, types):
+    assert _result(text, **types) is None
+
+
+@pytest.mark.parametrize("text,types", [
+    # The result is numeric whatever its sources; only int against float
+    # stays unresolved (it fits every numeric slot, no string or bool).
+    ("math.max(first, other)", {"first": "int"}),
+    ("math.min(first, other)", {}),
+    ("math.abs(source)", {}),
+    ("math.round(source)", {"source": "float"}),
+    # The type check calls these ints where the source is one (receipt
+    # tacarriers-2302 in for_counter_headers/tradingview_quantities.json).
+    ("ta.mode(source, 5)", {}), ("ta.range(source, 5)", {}),
+    # The median too, but between 2 and 3 it is 2.5: open for an int as well.
+    ("ta.median(source, 5)", {}), ("ta.median(source, 4)", {"source": "int"}),
+])
+def test_a_result_with_an_unproven_source_is_a_number_of_open_width(text, types):
+    assert _result(text, **types) == TypeSpec.primitive("number")
+
+
+@pytest.mark.parametrize("text", [
+    # TradingView gives a float for an int source too (the same receipt), so
+    # an unproven source leaves nothing open.
+    "ta.highest(source, 5)", "ta.lowest(source, 5)", "ta.max(source)", "ta.min(source)",
+    "ta.percentile_nearest_rank(source, 5, 50)",
+])
+def test_a_float_whatever_the_source_is_proven_without_it(text):
+    assert _result(text) == TypeSpec.primitive("float")
+
+
+# A value of each parameter type, to write a call of every function.
+ARGUMENTS = {"float": "1.5", "int": "3", "bool": "close > open", "string": '"a"'}
+
+
+def test_no_function_that_gives_one_value_is_missed_by_the_operators():
+    # A text can't be added to a number or a bool, nor a number to a text.
+    text, missed = TypeSpec.primitive("string"), []
+    for function in (*sigs.TA_FUNCTIONS.values(), *sigs.MATH_FUNCTIONS.values(),
+                     *sigs.STR_FUNCTIONS.values()):
+        form = function.primary
+        if form.returns_tuple or (form.value_type or text).kind != "primitive":
+            continue
+        values = [ARGUMENTS[item.pine_type.value] for item in form.params if item.default is None]
+        call = f"{function.name}({', '.join(values)})"
+        other = "1" if form.value_type == text else '"x"'
+        try:
+            transpile(f'//@version=6\nstrategy("One sum")\nprobe = {call} + {other}\n')
+        except CompileError as refused:
+            found = refused.diagnostics[0]
+            assert (found.code, found.location.line) == ("PF-E2066", 3), call
+        else:
+            missed.append(call)
+    assert missed == []
 
 
 @pytest.mark.parametrize("sentinel", ["unknown", "void"])
@@ -162,7 +205,7 @@ def test_callable_nonvalue_facts_do_not_refuse_value_slots(sentinel, operator, p
     ("int", "int"), ("float", "float"),
 ])
 def test_input_variants_supply_their_own_operator_domain(variant, domain):
-    assert fixed_builtin_result("input", variant, 1) == TypeSpec.primitive(domain)
+    assert _result(f"input.{variant}(start)") == TypeSpec.primitive(domain)
 
 
 @pytest.mark.parametrize("left,right", [

@@ -24,7 +24,6 @@ if strategy.closedtrades > 0
         profit = strategy.closedtrades.profit(i)
         rows += 1
         total += profit
-        // fold-body-end
 
 int marginExit = 0
 if strategy.closedtrades > 0

@@ -3,7 +3,7 @@
 TradingView builds the history of a series used inside a function through
 each successive call of it: ``gv[1]`` in ``f() => gv[1]`` is ``gv`` as the
 previous call saw it, whether ``gv`` is ``var`` or not, and the same holds
-for ``bar_index``. The chart built-ins (``close``, ``open``, ``time``, ``hl2``,
+for ``bar_index``. The prices and times of a bar (``close``, ``time``, ``hl2``,
 ...) keep the chart's history. ``fixtures/function_global_history`` holds
 TradingView's own tapes of three synthetic probes on BINANCE:ETHUSDT.P 15 (see
 its README for what each trade encodes): the r4 witness, its

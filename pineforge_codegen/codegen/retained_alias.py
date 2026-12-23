@@ -29,10 +29,10 @@ class RetainedAliasPlan:
         return bool(self.types or self.aliases)
 
     def field_cpp(self, cg, spec):
-        return f"{self.cpp_name}<{cg._type_spec_to_cpp(spec.element)}>"
+        return f"{self.cpp_name}<{cg._element_cpp_type(spec.element)}>"
 
     def manager_cpp(self, cg, spec):
-        return f"{self.manager_name}<{cg._type_spec_to_cpp(spec.element)}>"
+        return f"{self.manager_name}<{cg._element_cpp_type(spec.element)}>"
 
     def copies_manager_cpp(self, field_cpp):
         return self.manager_name + field_cpp.removeprefix(self.cpp_name)

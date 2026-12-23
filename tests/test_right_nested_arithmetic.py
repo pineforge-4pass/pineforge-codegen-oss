@@ -208,6 +208,20 @@ def test_cpp_of_an_update(update, cpp):
     assert cpp in transpile(PARTS + f"float result = px\n{update}\n")
 
 
+def test_cpp_of_an_update_in_an_arm_beside_a_request():
+    """The value of the ``if`` is used, and the request reads what an arm updates."""
+    cpp = transpile(PARTS + """float held = px
+chosen = if close > open
+    held += py + pz
+    1
+else
+    0
+asked = request.security(syminfo.tickerid, timeframe.period, held)
+plot(chosen + asked)
+""")
+    assert "held = ((held + py) + pz);" in cpp
+
+
 @pytest.mark.parametrize("expression", [
     # A whole number is the same either way, and so is a text.
     "whole + (whole - 1)",
@@ -229,3 +243,24 @@ def test_refusal_quotes_the_script_as_written():
     with pytest.raises(CompileError) as caught:
         transpile(PARTS + "result = math.sqrt(px + (py + pz)) + (close > open)\n")
     assert "math.sqrt(px + (py + pz))" in caught.value.diagnostics[0].message
+
+
+@pytest.mark.parametrize("statements,message", [
+    pytest.param("result = px + ((close > open) + py)",
+                 "Operator '+' cannot combine bool and float.", id="sum"),
+    pytest.param("float result = px\nresult += (close > open) + py",
+                 "Operator '+' cannot combine bool and float.", id="update"),
+    # These strategy values have no known qualifier, so the generator still
+    # quotes the operation. The parentheses keep the subtraction on the right.
+    pytest.param("result = ta.ema(close, int(strategy.equity + "
+                 "(strategy.netprofit - strategy.openprofit)))",
+                 "length 'int(strategy.equity + (strategy.netprofit - strategy.openprofit))' "
+                 "for ta::EMA", id="length"),
+    pytest.param('result = ta.linreg(close, 5, timeframe.change("D") ? '
+                 "int(strategy.equity + (strategy.netprofit - strategy.openprofit)) : 1)",
+                 "int(strategy.equity + (strategy.netprofit - strategy.openprofit))", id="offset"),
+])
+def test_refusal_names_the_operation_the_script_wrote(statements, message):
+    with pytest.raises(CompileError) as caught:
+        transpile(PARTS + statements + "\n")
+    assert message in caught.value.diagnostics[0].message

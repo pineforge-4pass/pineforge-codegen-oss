@@ -90,7 +90,9 @@ def test_known_timeframe_member_still_ok():
     """Sanity: a real timeframe member must NOT raise (guard is narrow)."""
     cg = _codegen()
     node = MemberAccess(object=Identifier(name="timeframe"), member="period")
-    assert cg._visit_member_access(node) == "script_tf_"
+    # expectation corrected: script_tf_ -> its text in version 6, because TradingView,
+    # recorded, gives a single day, week or month its number.
+    assert cg._visit_member_access(node) == "::_pf_period_text(script_tf_)"
 
 
 # --- F2.2: syminfo.<unknown> member access -----------------------------------

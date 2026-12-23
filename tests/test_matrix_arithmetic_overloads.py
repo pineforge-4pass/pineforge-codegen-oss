@@ -97,6 +97,10 @@ ERRORS = {
     "na_right": (HEADER + "m1 = matrix.new<float>(1, 1, 1.0)\nmatrix<float> m2 = na\nresult = matrix.sum(m1, m2)\n", "matrix operation on na ID"),
     "missing_history_sum": (HEADER + MATRICES + "result = matrix.sum(m1[1], m2)\n", "Cannot call matrix methods when id of matrix is na."),
 }
+# A product needs as many columns on its left as rows, or elements, on its
+# right. TradingView takes such a script and stops its first bar with these words.
+for name, other in (("mult_matrix_rows", "matrix.new<float>(2, 1, 2.0)"), ("mult_array_elements", "array.from(2.0, 3.0)")):
+    ERRORS[name] = (HEADER + f"m1 = matrix.new<float>(1, 1, 1.0)\nother = {other}\nresult = matrix.mult(m1, other)\n", "Number of columns in the matrix 'id1' must be equal to the number of rows in the matrix (or number of elements in the array) 'id2'.")
 # The engine failure code each case stops with (read off a run against a built
 # library): the run ends with the engine's own code, it does not crash.
 # dimension_mismatch has no engine code of its own yet and reads as unclassified.
@@ -105,6 +109,8 @@ FAILURE_CODES = {
     "na_left": "pine_na_reference",
     "na_right": "pine_na_reference",
     "missing_history_sum": "pine_na_reference",
+    "mult_matrix_rows": "pine_matrix_error",
+    "mult_array_elements": "pine_matrix_error",
 }
 
 

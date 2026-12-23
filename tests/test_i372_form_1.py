@@ -221,6 +221,14 @@ def test_moving_average_arguments_share_fixed_result_inference(average):
         pytest.param("ta.highestbars(value, 3)", "int", id="int"),
         pytest.param("ta.crossover(value, open)", "bool", id="bool"),
         pytest.param("math.sqrt(value)", "float", id="math"),
+        # Each was refused (PF-E2016) while its result stood in the signature
+        # and in no list beside it.
+        pytest.param("ta.cum(value)", "float", id="total"),
+        pytest.param("ta.mom(value, 3)", "float", id="difference"),
+        pytest.param("ta.highest(value, 3)", "float", id="highest"),
+        pytest.param("ta.percentile_nearest_rank(value, 3, 50)", "float", id="percentile"),
+        pytest.param("math.sum(value, 3)", "float", id="sum"),
+        pytest.param("math.avg(value, open)", "float", id="average"),
     ],
 )
 def test_fixed_builtin_arguments_keep_their_registered_family(

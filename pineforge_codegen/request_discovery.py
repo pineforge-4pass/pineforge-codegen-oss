@@ -17,10 +17,13 @@ another symbol that the support checker lowered onto its feed
 (``external_requests.FEED_LOWERING``), one entry per context a helper's call
 paths give it (``security_contexts``), with the feed column a footprint reads
 (``column``). A site whose value reaches display and alert sinks only is
-lowered to ``na`` and reads nothing, and a helper nothing reaches never runs:
-neither is listed. A deferred refusal -- another symbol's request whose value
-can reach a trade but which registration cannot key before the first bar --
-is listed with an ``unresolvable`` symbol: its first read stops the run.
+lowered to ``na`` and reads nothing, a helper nothing reaches never runs, and a
+text that is no timeframe registers nothing: none of them is listed. A request
+that is opened where its line is reached
+(``security_contexts.OPENED_ANNOTATION``) is listed once for each symbol,
+timeframe and currency the script names for it. A deferred refusal -- another symbol's
+request whose value can reach a trade but that no feed can serve -- is listed
+with an ``unresolvable`` symbol: its first read stops the run.
 Every other request reads no feed: the chart's symbol, ``request.*`` of
 fundamentals (recorded series, not bars) and ``request.security_lower_tf`` of
 another symbol (it stops the run where it is evaluated).
@@ -44,20 +47,21 @@ from .ast_nodes import (
     BinOp, BoolLiteral, ExprStmt, FuncCall, Identifier, MemberAccess, NaLiteral,
     NumberLiteral, StringLiteral, Subscript, SwitchStmt, Ternary, UnaryOp,
 )
+from .builtin_constants import CONSTANT_GROUPS
 from .codegen.constant_fold import fold_constant_expression
 from .errors import CompileError, Phase
 from .external_requests import FEED_LOWERING, LOWERING_ANNOTATION, _nodes, security_request_key
 from .pine_spelling import is_input_call, pine_string_literal
+from .requested_lines import authored_payload
 from .security_contexts import (
-    ScriptIndex, _fixed_input, _reached, context_key, security_arguments, ticker_symbol_arg,
+    ScriptIndex, _fixed_input, _reached, context_key, is_chart_symbol, is_ticker_new,
+    request_arguments, ticker_symbol_arg,
 )
 from .signatures import INPUT_FUNCTIONS
-from .support_checker import BARMERGE_MEMBERS
 from .symbols import PineType
 from .support_checker import PINE_TF_SUFFIXES
 
-# A deferred refusal's lowering (``support_checker._lower_no_data_request``,
-# ``external_requests.unpin_requests``).
+# A deferred refusal's lowering (``support_checker._lower_no_data_request``).
 _UNPINNED_LOWERING = "unpinned"
 # The chart's own timeframe where a fold meets ``timeframe.period``.
 _CHART = object()
@@ -84,9 +88,8 @@ _PRECEDENCE = {"or": 1, "and": 2, "==": 3, "!=": 3, "<": 4, "<=": 4, ">": 4, ">=
 def request_sites(program) -> list[FuncCall]:
     """The scalar and array requests the support checker lowered onto
     another symbol's feed or to a deferred refusal, outside the helpers
-    nothing reaches: taken before the passes that replace a refusal by its
-    ``na`` (``lower_no_data_requests``) or turn a feed back into one
-    (``unpin_requests``), which mark it so."""
+    nothing reaches: taken before the pass that replaces a refusal by its
+    ``na`` (``lower_no_data_requests``)."""
     sites = [node for node in _nodes(program)
              if isinstance(node, FuncCall) and _call_name(node) in (
                  ("request", "security"), ("request", "security_lower_tf"))
@@ -115,10 +118,16 @@ def discover_requests(gen, ctx, sites: list[FuncCall]) -> list[dict]:
 
     budget = getattr(gen, "_budget", None)
     requested = [info for info in gen._security_eval_info
-                 if info.get("foreign") or info.get("currency_node") is not None]
+                 if (info.get("foreign") and not info.get("chart_only")
+                     or info.get("currency_node") is not None)
+                 and info.get("series_tf_invalid") is None
+                 and not info.get("beside_plain")]
+    opened = {item["sec_id"] for item in gen._security_calls if item.get("opened")}
     helpers: set[str] = set()
     unreached: set[str] = set()
-    if any(getattr(calls.get(info["sec_id"]), "containing_func", "") for info in requested):
+    index = None
+    if opened or any(
+            getattr(calls.get(info["sec_id"]), "containing_func", "") for info in requested):
         # A helper nothing reaches never runs: its registration is never read.
         index = ScriptIndex(ctx.ast)
         helpers = set(index.funcs)
@@ -136,43 +145,40 @@ def discover_requests(gen, ctx, sites: list[FuncCall]) -> list[dict]:
                 "timeframe": _guarded(_registered_timeframe, gen, info, expand=expand),
                 "lookahead": (_guarded(
                     _flag, gen, info.get("lookahead_value"), expand=expand)
-                    if info.get("lookahead_expr") else bool(info.get("lookahead_on"))),
+                    if info.get("lookahead_expr") else info["lookahead_on"]),
                 "gaps": (_guarded(
                     _flag, gen, info.get("gaps_value"), expand=expand)
-                    if info.get("gaps_expr") else bool(info.get("gaps_on"))),
+                    if info.get("gaps_expr") else info["gaps_on"]),
                 "ignore_invalid_symbol": _guarded(
                     _flag, gen, info.get("ignore_invalid_node"), expand=expand),
             }
             if (currency := info.get("currency_node")) is not None:
-                item = gen._security_calls[info["sec_id"]]
                 entry["currency"] = _guarded(_currency, gen, currency, expand=expand)
-                entry["key"] = security_request_key(
-                    entry, item["expr_node"], info["gaps_value"], item["lookahead_node"],
-                    info["ignore_invalid_node"],
-                    identifier_binding_nodes=ctx.identifier_binding_nodes)
-            column = gen._security_footprint_column(info["sec_id"])
-            if column:
-                entry["column"] = column
             function = "security_lower_tf" if info.get("is_lower_tf_array") else "security"
-            add(getattr(calls.get(info["sec_id"]), "loc", None), function, entry)
+            column = gen._security_footprint_column(info["sec_id"])
+            for context in (_opened_contexts(gen, index, info, entry, expand)
+                            if info["sec_id"] in opened else (entry,)):
+                if currency is not None:
+                    item = gen._security_calls[info["sec_id"]]
+                    context["key"] = security_request_key(
+                        function, context, authored_payload(item), info["gaps_value"],
+                        item["lookahead_node"], info["ignore_invalid_node"],
+                        identifier_binding_nodes=ctx.identifier_binding_nodes)
+                if column:
+                    context["column"] = column
+                add(getattr(calls.get(info["sec_id"]), "loc", None), function, context)
         for site in sites:
             if (site.annotations or {}).get(LOWERING_ANNOTATION) != _UNPINNED_LOWERING:
                 continue
             # The C++ never registered it, so nothing expands its names here:
             # its arguments are listed as written.
-            symbol, timeframe = _request_args(site)
             function = site.callee.member
             if function == "security_lower_tf":
-                gaps = lookahead = currency = None
-                ignore = site.kwargs.get("ignore_invalid_symbol",
-                                         site.args[3] if len(site.args) > 3 else None)
+                symbol, timeframe, expression, ignore, currency = request_arguments(site)[:5]
+                gaps = lookahead = None
             else:
-                gaps, lookahead = _gaps_lookahead(site)
-                ignore = site.kwargs.get("ignore_invalid_symbol")
-                bound = security_arguments(site)
-                currency = bound[6]
-                if currency is not None:
-                    symbol, timeframe, expression, gaps, lookahead, ignore, _ = bound
+                (symbol, timeframe, expression, gaps, lookahead,
+                 ignore, currency, _) = request_arguments(site)
             entry = {
                 "symbol": {"kind": "unresolvable", "expr": _spell(symbol)},
                 "timeframe": _guarded(_timeframe, gen, timeframe, expand=False),
@@ -185,7 +191,7 @@ def discover_requests(gen, ctx, sites: list[FuncCall]) -> list[dict]:
             if currency is not None:
                 entry["currency"] = _guarded(_currency, gen, currency, expand=False)
                 entry["key"] = security_request_key(
-                    entry, expression, gaps, lookahead, ignore,
+                    function, entry, expression, gaps, lookahead, ignore,
                     identifier_binding_nodes=ctx.identifier_binding_nodes)
             add(site.loc, function, entry)
     finally:
@@ -214,6 +220,32 @@ def _within(budget) -> bool:
     return True
 
 
+def _opened_contexts(gen, index: ScriptIndex, info: dict, entry: dict, expand: bool):
+    """``entry``, a request opened where its line is reached, once for each
+    symbol, timeframe and currency the script names for it. The chart's own
+    symbol needs no feed, and is listed for its currency alone; ``na`` names it
+    as an empty text does."""
+    def named(node, classify) -> list[dict]:
+        found: list[dict] = []
+        for value in index.taken_values(node):
+            if isinstance(value, NaLiteral):
+                value = StringLiteral(value="")
+            if classify is _symbol and is_chart_symbol(value) and "currency" not in entry:
+                continue
+            listed = _guarded(classify, gen, value, expand=expand)
+            if listed not in found:
+                found.append(listed)
+        return found
+
+    contexts = [{**entry, "symbol": symbol, "timeframe": timeframe}
+                for symbol in named(info["symbol_node"], _symbol) or [entry["symbol"]]
+                for timeframe in named(info["tf_node"], _timeframe) or [entry["timeframe"]]]
+    if "currency" not in entry:
+        return contexts
+    return [{**context, "currency": currency} for context in contexts
+            for currency in named(info["currency_node"], _currency) or [entry["currency"]]]
+
+
 def _guarded(classify, gen, node, **options):
     """``classify(gen, node)``; a shape it does not know is listed as
     computed, with no value: discovery never fails a script that
@@ -236,7 +268,7 @@ def _symbol(gen, node, expand: bool = True) -> dict:
         return _input(gen, resolved)
     if not expand:
         return {"kind": "computed", "expr": _spell(node)}
-    from .security_contexts import bind_ticker_new, is_ticker_new
+    from .security_contexts import bind_ticker_new
     result = _computed(gen, node, resolved, timeframe=False)
     if is_ticker_new(resolved):
         # Feed lookup uses the plain pair, never the serialized modifiers.
@@ -245,7 +277,8 @@ def _symbol(gen, node, expand: bool = True) -> dict:
         prefix, ticker = (_fold(state, args[key]) for key in ("prefix", "ticker"))
         if (isinstance(prefix, str) and isinstance(ticker, str)
                 and len(prefix) + len(ticker) + 1 <= _MAX_VALUE_CHARS):
-            result["value"] = prefix + ":" + ticker
+            # As the engine's make_ticker_id writes it.
+            result["value"] = f"{prefix}:{ticker}" if prefix else ticker
     return result
 
 
@@ -338,8 +371,8 @@ def _expand(gen, node):
 
 
 def _passthrough(node):
-    """``ticker.inherit`` / ``ticker.standard`` render their symbol argument
-    unchanged (``visit_call``)."""
+    """A request registers the symbol that ``ticker.inherit`` /
+    ``ticker.standard`` is given unchanged (``_security_registered_symbol``)."""
     while (isinstance(node, FuncCall) and _call_name(node) in (
             ("ticker", "inherit"), ("ticker", "standard"))):
         symbol = ticker_symbol_arg(node)
@@ -404,8 +437,8 @@ def _fold(state: _Fold, node, depth: int = 0):
         return _CHART
     if (isinstance(node, MemberAccess) and isinstance(node.object, Identifier)
             and node.object.name == "barmerge"
-            and node.member in BARMERGE_MEMBERS):
-        return node.member.endswith("_on")
+            and node.member in CONSTANT_GROUPS["barmerge"]):
+        return bool(CONSTANT_GROUPS["barmerge"][node.member])
     if isinstance(node, Identifier):
         # A name registration expands (a switch's subject: the expansion
         # leaves a switch as written); one it keeps has no value here.
@@ -519,16 +552,6 @@ def _request_args(node: FuncCall):
     symbol = node.args[0] if node.args else node.kwargs.get("symbol")
     timeframe = node.args[1] if len(node.args) > 1 else node.kwargs.get("timeframe")
     return symbol, timeframe
-
-
-def _gaps_lookahead(node: FuncCall):
-    gaps = node.kwargs.get("gaps")
-    if gaps is None and len(node.args) > 3:
-        gaps = node.args[3]
-    lookahead = node.kwargs.get("lookahead")
-    if lookahead is None and len(node.args) > 4:
-        lookahead = node.args[4]
-    return gaps, lookahead
 
 
 def _barmerge(node, on: str) -> bool | None:

@@ -5,8 +5,9 @@ A library keeps its own ``//@version``, and a v6 script can import a v5 one.
 and what PineForge does with it inside a v5 library body: lower it with v5's
 rule, refuse the construct by the library's name, or nothing because it
 cannot reach a library body's lowering. The implemented rules are pinned end
-to end by ``tests/test_e2e_library_v5.py``; these tests pin each lowering and
-each refusal. The libraries are synthetic, written here.
+to end by ``tests/test_e2e_library_v5.py`` and, where that recording has no
+such line, by ``tests/test_library_v5_values.py``; these tests pin each
+lowering and each refusal. The libraries are synthetic, written here.
 """
 
 from __future__ import annotations
@@ -50,12 +51,14 @@ def _refusal(lib_body: str, call: str) -> str:
 
 def test_every_implemented_rule_is_pinned_here():
     """``tests/test_official_surface.py`` locks ``V5_RULES`` to the migration
-    guide's list; each implemented rule has a lowering test below."""
+    guide's list; each implemented rule has a lowering test below or a value
+    in ``tests/test_library_v5_values.py``."""
     implemented = {k for k, r in V5_RULES.items() if r.disposition == "implemented"}
     assert implemented == {
-        "implicit-bool-cast", "lazy-and-or", "const-int-division",
+        "implicit-bool-cast", "bool-na", "lazy-and-or", "const-int-division",
         "timeframe-period-multiplier", "negative-array-index", "default-colors",
-        "dynamic-for-boundary"}
+        "dynamic-for-boundary", "dynamic-requests", "literal-and-field-history",
+        "repeated-parameters", "mutable-const"}
 
 
 # -- implemented ---------------------------------------------------------
@@ -291,8 +294,11 @@ def test_imported_clock_history_is_not_the_callers_variable():
     cpp = transpile(source + TAIL, libraries=_lib('export previous() => hour[1]\n'))
     # The library reads the exchange clock. Its buffer has just one writer.
     (clock,) = re.findall(r"\b(\w+)\.push\(pine_hour\(", cpp)
-    assert f"{clock}[1]" in cpp
     assert len(re.findall(rf"\b{re.escape(clock)}\.push\(", cpp)) == 1
+    # Recorded on TradingView: in a function hour[1] is the hour that the
+    # function's own calls saw.
+    (own,) = set(re.findall(r"\b(\w+)\.update\([^;\n]*\bpine_hour\(", cpp)) - {clock}
+    assert f"{own}[1]" in cpp
 
 
 def test_imported_sizing_string_is_not_the_callers_record_field():
@@ -316,50 +322,27 @@ def test_imported_sizing_string_is_not_the_callers_record_field():
 
 # -- refused ------------------------------------------------------------
 
-@pytest.mark.parametrize("body, call, fragment", [
-    ('half(x) => x / 2\nexport f() => half(5)\n', 'x = F.f()\n',
-     "depends on its call"),
-    ('export f() => request.security(syminfo.tickerid, "60", close)\n', 'x = F.f()\n',
-     "request.security() in a v5 library"),
-    ('export f() => 6[1]\n', 'x = F.f()\n', "[] on a literal"),
-    ('export f() => color.red[1]\n', 'x = F.f()\n', "[] on a built-in constant"),
-    ('export type P\n    float v\nexport f(P p) => p.v[1]\n', 'x = F.f(F.P.new(close))\n',
-     "a user-defined type's field"),
-    ('export f() =>\n    var n = 5\n    n += 1\n    ta.ema(close, n)\n', 'x = F.f()\n',
-     "a reassigned variable passed as ta.ema()'s length"),
-    ('bool G = close > open and high > low\nexport f() => G ? 1 : 0\n', 'x = F.f()\n',
-     "'and' in a top-level declaration"),
-    ('int L = array.get(array.from(1, 2), -1)\nexport f() => L\n', 'x = F.f()\n',
-     "array.get() in a top-level declaration"),
-    ('export type P\n    bool b = 1 == 1\nexport f() => P.new().b ? 1 : 0\n', 'x = F.f()\n',
-     "'==' in a field's default"),
-])
-def test_what_v5_reads_differently_is_refused_by_name(body, call, fragment):
-    assert fragment in _refusal(body, call)
+def test_the_history_of_a_field_that_holds_a_collection_is_refused_by_name():
+    body = 'export type P\n    array<float> v\nexport f(P p) => array.size(p.v[1])\n'
+    assert "[] on a field that holds a collection" in _refusal(
+        body, 'x = F.f(F.P.new(array.from(close)))\n')
 
 
 @pytest.mark.parametrize("expr, what", [
-    ("na(b) ? 1 : 0", "na()"),
-    ("nz(b, true) ? 1 : 0", "nz()"),
-    ("b == false ? 1 : 0", "'=='"),
-    ("b != true ? 1 : 0", "'!='"),
-    ("str.length(str.tostring(b))", "str.tostring()"),
+    ("na(b.get(0)) ? 1 : 0", "na()"),
+    ("nz(b.get(0), true) ? 1 : 0", "nz()"),
+    ("b.get(0) == false ? 1 : 0", "'=='"),
+    ("b.get(0) != true ? 1 : 0", "'!='"),
+    ("str.length(str.tostring(b.get(0)))", "str.tostring()"),
 ])
-def test_an_observer_of_the_v5_bool_na_is_refused(expr, what):
-    body = f'export f(float v) =>\n    bool b = v > 1\n    {expr}\n'
+def test_a_look_at_an_element_of_a_collection_is_refused(expr, what):
+    """It holds no missing bool; a variable and a field do
+    (``tests/test_library_v5_values.py``)."""
+    body = f'export f(float v) =>\n    b = array.from(v > 1)\n    {expr}\n'
     with pytest.raises(CompileError) as err:
         transpile(HEAD + 'x = F.f(close)\n' + TAIL, libraries=_lib(body))
     messages = [d.message for d in err.value.diagnostics if d.level == Level.ERROR]
     assert any(f"{what} of a bool reads v5's third bool state" in m for m in messages), messages
-
-
-def test_a_repeated_keyword_argument_is_refused_in_the_library():
-    body = 'export f() => math.round(number = 2.5, number = 3.5)\n'
-    with pytest.raises(CompileError) as err:
-        transpile(HEAD + 'x = F.f()\n' + TAIL, libraries=_lib(body))
-    (diag,) = [d for d in err.value.diagnostics if d.level == Level.ERROR]
-    assert diag.location.file == "pftest/Five/1"
-    assert "duplicate keyword argument 'number'" in diag.message
 
 
 # Derived from the rule; the old value had no TradingView reading.

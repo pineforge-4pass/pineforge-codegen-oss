@@ -19,7 +19,7 @@ probe(int value) => value + 1
 PROBE = HEADER + DEFINITIONS + """identity(value) => value
 floatResult = probe(close - open)
 intResult = probe(2)
-unknownResult = probe(identity(close - open))
+passedResult = probe(identity(close - open))
 """
 
 
@@ -76,21 +76,24 @@ if bar_index % 20 == 15
     compile_cpp(cpp, label="scheduled overload strategy")
 
 
-def test_integer_call_and_unknown_argument_keep_their_own_binding() -> None:
+def test_integer_call_and_passed_float_have_their_own_definitions() -> None:
     cpp = transpile(PROBE)
-    # Literal 2 exactly matches int; identity(...) has no certain type, so both use the final name.
+    # Literal 2 is an int. A function whose parameter has no type keeps the type of each
+    # call's argument (a TradingView export: fixtures/silent2_tv, cgs2_untyped_params), so
+    # identity(...) gives a float back.
     assert "intResult = probe(" in cpp
-    assert "unknownResult = probe(" in cpp
+    assert "passedResult = pf_overload_probe_1(" in cpp
     assert "floatResult = pf_overload_probe_1(" in cpp
 
 
-def test_float_integer_and_unknown_arguments_run_on_literal_bars() -> None:
+def test_float_integer_and_passed_arguments_run_on_literal_bars() -> None:
     cpp = transpile(PROBE)
-    # 12.5-10=2.5; int 2 adds 1; the unknown call keeps int, narrowing 2.5 to 2 before adding 1.
+    # 12.5-10=2.5; int 2 adds 1; the float that identity passes on stays 2.5
+    # (fixtures/silent2_tv, cgs2_untyped_params: twice(1.25) keeps its fraction).
     assert run_emitted_tu(
-        cpp, _driver(("floatResult", "intResult", "unknownResult")),
+        cpp, _driver(("floatResult", "intResult", "passedResult")),
         opt="-O0", label="literal overload arguments",
-    ) == "2.5 3 3\n"
+    ) == "2.5 3 2.5\n"
 
 
 @pytest.mark.parametrize(
@@ -171,26 +174,28 @@ def test_single_definition_keeps_its_literal_emission(monkeypatch) -> None:
     assert cpp == transpile(source)
 
 
-def test_qualifier_only_overloads_choose_simple_for_a_literal() -> None:
+def test_qualifiers_alone_tell_two_definitions_apart() -> None:
     source = HEADER + """pick(simple int value) => value + 100
 pick(series int value) => value + 900
 result = pick(7)
 """
-    # Recorded on TradingView (fixtures/tail_f_tv/README.md): 7 + 100 = 107.
-    assert "result = pf_overload_pick_1(" in transpile(source)
+    cpp = transpile(source)
+    # TradingView's pick(7) is 107 (fixtures/tail_f_tv, overload_qualifiers): a literal
+    # goes to the simple definition, 7+100=107.
+    assert "result = pf_overload_pick_1(" in cpp
 
 
-def test_qualifier_fixture_selects_the_overload_for_each_argument() -> None:
+def test_the_recorded_qualifier_script_calls_the_recorded_definitions() -> None:
     source = (
         Path(__file__).parent / "fixtures" / "tail_f_tv" / "overload_qualifiers.pine"
     ).read_text()
     cpp = transpile(source)
-    # First exit recorded on TradingView (fixtures/tail_f_tv/README.md):
-    # 107|103|106|900|915. Only the bar number and minute vary by bar.
-    for field in ("r1", "r2", "r3"):
-        assert f"{field} = pf_overload_pick_1(" in cpp
-    for field in ("r4", "r5"):
-        assert f"{field} = pick(" in cpp
+    # TradingView's first exit reads 107|103|106|900|915: the literal, the input and the
+    # declaration of an input take the simple definition, both values of the bar the series one.
+    for name in ("r1", "r2", "r3"):
+        assert f"{name} = pf_overload_pick_1(" in cpp
+    for name in ("r4", "r5"):
+        assert f"{name} = pick(" in cpp
 
 
 def test_duplicate_signature_still_has_its_original_refusal() -> None:
@@ -260,34 +265,24 @@ typed = forward(close - open)
 fallback = untyped(close - open)
 """
     cpp = transpile(source)
-    # The float alias and typed parameter retain 2.5; the block's int 2 becomes 3; untyped forwards to 3.
+    # The float alias and typed parameter retain 2.5; the block's int 2 becomes 3; the function
+    # without types passes the float of its call on (fixtures/silent2_tv, cgs2_untyped_params:
+    # wrap(0.75) reaches twice with its fraction).
     assert "outside = pf_overload_probe_1(" in cpp
     assert "after = pf_overload_probe_1(" in cpp
     assert run_emitted_tu(
         cpp, _driver(("outside", "total", "after", "typed", "fallback")),
         opt="-O0", label="lexical overload types",
-    ) == "2.5 3 2.5 2.5 3\n"
+    ) == "2.5 3 2.5 2.5 2.5\n"
 
 
-@pytest.mark.parametrize(
-    "body",
-    [
-        # A call in the first definition is before the final definition, so the group stays unchanged.
-        "probe(float value) => probe(int(value))\n"
-        "probe(int value) => value + 1\nresult = probe(close)\n",
-        # A call between definitions retains the existing source-order analysis.
-        "probe(float value) => value\nresult = probe(close)\n"
-        "probe(int value) => value + 1\n",
-        # Methods of two types are told apart by their receiver alone.
+def test_methods_of_two_types_keep_byte_identical_output(monkeypatch) -> None:
+    # Their receiver alone tells them apart.
+    source = HEADER + (
         "type Near\n    float level\ntype Far\n    float level\n"
         "method read(Near this) => this.level\nmethod read(Far this) => this.level * 2\n"
-        "near = Near.new(close)\nfar = Far.new(open)\nresult = near.read() + far.read()\n",
-    ],
-)
-def test_unresolved_definition_groups_keep_byte_identical_output(
-    body: str, monkeypatch,
-) -> None:
-    source = HEADER + body
+        "near = Near.new(close)\nfar = Far.new(open)\nresult = near.read() + far.read()\n"
+    )
     cpp = transpile(source)
     assert "pf_overload_" not in cpp
     monkeypatch.setattr(
@@ -296,13 +291,27 @@ def test_unresolved_definition_groups_keep_byte_identical_output(
     assert cpp == transpile(source)
 
 
-def test_unproven_math_keeps_the_final_lookup() -> None:
-    source = HEADER + DEFINITIONS + """unknown = probe(math.abs(close - open))
+def test_a_call_in_the_first_definition_is_a_call_of_itself() -> None:
+    source = HEADER + (
+        "probe(float value) => probe(int(value))\n"
+        "probe(int value) => value + 1\nresult = probe(close)\n"
+    )
+    # TradingView finds no function below a call (CE10271, tests/test_function_definition_scope.py),
+    # so the first definition's own call on line 3 can mean no other one.
+    with pytest.raises(CompileError) as caught:
+        transpile(source)
+    [refusal] = caught.value.diagnostics
+    assert (refusal.code, refusal.location.line) == ("PF-E2056", 3)
+    assert refusal.message == "Function 'probe' cannot call itself."
+
+
+def test_a_float_through_math_abs_means_the_float_definition() -> None:
+    source = HEADER + DEFINITIONS + """absolute = probe(math.abs(close - open))
 exact = probe(close - open)
 """
     cpp = transpile(source)
-    # math.abs has no exact scalar proof here; the float difference does.
-    assert "unknown = probe(" in cpp
+    # math.abs has the type of its argument (type_of in signatures.py), a float.
+    assert "absolute = pf_overload_probe_1(" in cpp
     assert "exact = pf_overload_probe_1(" in cpp
 
 
@@ -312,34 +321,29 @@ count(array<string> v) => v.size()
 parts = str.split("ab,c", ",")
 found = count(parts)
 """
-    # As in the split-text control below, the unresolved call keeps the final name.
+    # str.split gives an array of strings, and a definition that names a
+    # parameter's type goes before one that leaves it open.
     assert "found = count(" in transpile(source)
 
 
-@pytest.mark.parametrize("defer_binding", [False, True])
-def test_unproven_named_math_argument_keeps_the_overload_group(
-    defer_binding: bool, monkeypatch,
-) -> None:
-    if defer_binding:
-        monkeypatch.setattr(
-            codegen, "bind_scalar_overloads", lambda program, **_kwargs: program,
-        )
+def test_a_named_math_argument_tells_the_definition() -> None:
     source = HEADER + DEFINITIONS + "result = probe(value = math.abs(close - open))\n"
-    # An unresolved math call keeps probe whether earlier definitions were renamed or left together.
-    assert "result = probe(" in transpile(source)
+    # The absolute value of a float is a float.
+    assert "result = pf_overload_probe_1(" in transpile(source)
 
 
-def test_reassigned_inferred_type_stays_unknown_but_declared_type_is_proven() -> None:
+def test_a_reassigned_variable_keeps_the_type_of_its_first_value() -> None:
     source = HEADER + DEFINITIONS + """inferred = close - open
 inferred := close
 float declared = close - open
 declared := close
-fallback = probe(inferred)
+found = probe(inferred)
 exact = probe(declared)
 """
     cpp = transpile(source)
-    # A reassigned inferred binding loses proof, while the explicit float declaration keeps its type.
-    assert "fallback = probe(" in cpp
+    # A write does not change the type that TradingView checks
+    # (fixtures/for_counter_headers/tradingview_quantities.json, widened_step_provenance).
+    assert "found = pf_overload_probe_1(" in cpp
     assert "exact = pf_overload_probe_1(" in cpp
 
 
@@ -591,8 +595,8 @@ show(array<float> v) => v.sum()
             "pick(int v) => v + 100\npick(float v) => v / 4\npick(array<float> v) => v.sum()\n"
             "exact = pick(2)\nother = pick(close)\n",
             ("exact", "other"), "102 3.125\n", id="exact-before-widened"),
-        # A literal binds to the simple parameter and a series to the other one, as in
-        # ``library_inline``: 4+100=104, and on bar 0 (0+3)/2=1.5.
+        # A literal binds to the simple parameter and a series to the other one: 4+100=104,
+        # and on bar 0 (0+3)/2=1.5.
         pytest.param(
             "slot(simple int v) => v + 100\nslot(float v) => v / 2\n"
             "fixed = slot(4)\nmoving = slot(bar_index + 3)\n",
@@ -612,6 +616,12 @@ show(array<float> v) => v.sum()
         pytest.param(
             SHOW + "pass(v) => show(v)\nb = show(array.from(close, open))\na = pass(close)\n",
             ("a", "b"), "12.5 22.5\n", id="through-an-untyped-parameter"),
+        # No type is written, but each definition takes its own number of values:
+        # the text has four characters, and 12.5+10=22.5.
+        pytest.param(
+            "join(v) => str.length(v)\njoin(v, w) => v + w\n"
+            "one = join(\"abcd\")\ntwo = join(close, open)\n",
+            ("one", "two"), "4 22.5\n", id="by-the-number-of-values"),
         # 12.5+10+1=23.5 with the default; 12.5+22.5=35 with the array.
         pytest.param(
             "type Account\n    float base\n"
@@ -620,11 +630,36 @@ show(array<float> v) => v.sum()
             "account = Account.new(close)\npair = array.from(close, open)\n"
             "first = add(account, open)\nsecond = account.add(pair)\n",
             ("first", "second"), "23.5 35\n", id="methods-of-one-type"),
-        # The type of a split text is not told, and the last definition takes it: two parts.
+        # A split text is an array of texts: two parts.
         pytest.param(
             "count(string v) => str.length(v)\ncount(array<string> v) => v.size()\n"
             "parts = str.split(\"ab,c\", \",\")\nfound = count(parts)\n",
-            ("found",), "2\n", id="unknown-type-that-converts"),
+            ("found",), "2\n", id="split-text"),
+        # The largest of 3 and 7 is an int, 7+100=107; that of 12.5 and 10 is a float, 12.5/4=3.125.
+        pytest.param(
+            "pick(int v) => v + 100\npick(float v) => v / 4\n"
+            "whole = pick(array.max(array.from(3, 7)))\n"
+            "part = pick(array.max(array.from(close, open)))\n",
+            ("whole", "part"), "107 3.125\n", id="largest-of-an-array"),
+        # The same in a field, and at least 2: 7+100=107.
+        pytest.param(
+            "type Crate\n    array<int> held\n"
+            "pick(int v) => v + 100\npick(float v) => v / 4\n"
+            "crate = Crate.new(array.from(3, 7))\n"
+            "found = pick(math.max(crate.held.max(), 2))\n",
+            ("found",), "107\n", id="largest-of-a-field"),
+        # The cell holds 2, 2+100=102; the inverse holds 1/2 and is a matrix of floats, .5+1=1.5.
+        pytest.param(
+            "corner(matrix<int> held) => held.get(0, 0) + 100\n"
+            "corner(matrix<float> held) => held.get(0, 0) + 1\n"
+            "grid = matrix.new<int>(1, 1, 2)\n"
+            "kept = corner(grid)\nturned = corner(matrix.inv(grid))\n",
+            ("kept", "turned"), "102 1.5\n", id="inverse-of-ints"),
+        # What ta.cum adds up is a float, of ints too: 3/4=.75. The mode of ints is an int: 3+100=103.
+        pytest.param(
+            "pick(float v) => v / 4\npick(int v) => v + 100\n"
+            "total = pick(ta.cum(3))\ncommon = pick(ta.mode(3, 1))\n",
+            ("total", "common"), "0.75 103\n", id="indicators-of-ints"),
     ],
 )
 def test_a_call_means_the_definition_its_types_fit(body, fields, expected) -> None:
@@ -656,19 +691,10 @@ def test_a_request_evaluates_the_definition_its_types_fit() -> None:
     ) == "7\n"
 
 
-@pytest.mark.parametrize(
-    "calls",
-    [
-        # One untyped parameter is given a float and an array.
-        "pass(v) => show(v)\na = pass(close)\nb = pass(array.from(close, open))\n",
-        # na fits a float as well as an array.
-        "a = show(na)\nb = show(close)\n",
-    ],
-    ids=("untyped-parameter", "na"),
-)
-def test_a_call_whose_type_is_not_told_names_the_definitions(calls: str) -> None:
+def test_a_call_whose_type_is_not_told_names_the_definitions() -> None:
+    # na fits a float as well as an array.
     with pytest.raises(CompileError) as caught:
-        transpile(HEADER + SHOW + calls)
+        transpile(HEADER + SHOW + "a = show(na)\nb = show(close)\n")
     [refusal] = caught.value.diagnostics
     # Two header lines and two definitions stand above the call.
     assert (refusal.code, refusal.location.line) == ("PF-E5112", 5)

@@ -223,8 +223,10 @@ def test_numeric_literals_that_broke_cpp_are_located_errors(literal: str) -> Non
 
 
 def test_nesting_budget_admits_its_last_level() -> None:
-    # The statement's own expression is a level; its brackets fill the rest.
-    transpile(BASE + "x = " + "(" * (N - 1) + "1" + ")" * (N - 1) + "\n")
+    # Recorded on TradingView: 512 brackets around 7 give 7. The statement's own
+    # expression is no nesting.
+    nested = transpile(BASE + "x = " + "(" * N + "7" + ")" * N + "\nplot(x)\n")
+    assert nested == transpile(BASE + "x = 7\nplot(x)\n")
 
 
 def _tradingview_limits_source() -> str:
@@ -301,7 +303,7 @@ def test_slow_passes_stop_at_the_time_budget(monkeypatch, shape: str) -> None:
 def test_existing_security_rejections_and_string_escaping_still_work() -> None:
     for body in (
         "import ../../private",
-        'x = request.security(syminfo.tickerid, "D", close, currency = currency.EUR)',
+        'x = request.security("SYNTH:OTHER", "D")',
     ):
         with pytest.raises(CompileError) as caught:
             transpile(BASE + body + "\n", filename="security.pine")

@@ -1,4 +1,10 @@
-"""Constant rounding uses the scaled double; input reads still run on the bar."""
+"""Constant rounding uses the scaled double; input reads still run on the bar.
+
+The source of 250.13 and 250.12 is a TradingView recording of one script, the
+same four numbers on every bar: ``math.round(250.12499999, 2)`` gives 250.13
+written out and 250.13 where the constant is handed through a function of one
+line, and 250.12 where the number is an input's or a bar's.
+"""
 
 import pytest
 
@@ -42,10 +48,28 @@ def test_scaled_double_in_declaration_and_constructor(arguments, expected):
     ("", "math.round(250.0 + 0.12499999, 1 + 1)"),
     ("identity(float x) => x\n", "math.round(identity(250.12499999), 2)"),
     ("snap(float x) => math.round(x, 2)\n", "snap(250.12499999)"),
+    # Not recorded, derived from the function of one line: a constant stays a
+    # constant through a function, however many lines the function has.
+    ("snap(float x) =>\n    places = 2\n    math.round(x, places)\n", "snap(250.12499999)"),
+    ("snap(float x) =>\n    if x > 0\n        math.round(x, 2)\n    else\n        x\n",
+     "snap(250.12499999)"),
+    ("snap(float x) => math.round(x, 2)\nouter(float x) =>\n    y = snap(x)\n    y\n",
+     "outer(250.12499999)"),
 ])
 def test_chart_emits_the_proven_value(prefix, expression):
     cpp = transpile(_HEADER + prefix + f"pf_result = {expression}\nplot(pf_result)\n")
     assert "pf_result = 250.13;" in cpp
+
+
+@pytest.mark.parametrize("snap", [
+    "snap(float x) => math.round(x, 2)\n",
+    "snap(float x) =>\n    places = 2\n    math.round(x, places)\n",
+])
+def test_an_input_handed_to_a_function_is_no_constant(snap):
+    cpp = transpile(_HEADER + "amount = input.float(250.12499999)\n" + snap
+                    + "pf_result = snap(amount)\nplot(pf_result)\n")
+    assert "::_pf_round_digits(" in cpp
+    assert "250.13" not in cpp
 
 
 def test_requested_expression_folds_a_constant_inside_bar_arithmetic():

@@ -1,33 +1,38 @@
-"""The history of an array or a matrix variable (``a[k]``, ``m[k]``).
+"""The history of an array, a matrix or a map variable (``a[k]``, ``m[k]``).
 
 TradingView (``tests/fixtures/array_history_tv``) reads ``a[k]`` as a copy of
-the collection as the variable left it at the end of its scope's execution k
-executions back -- the bar k bars back, for a variable of the script's top
-level -- not as the array the variable holds now: a ``var`` array's history
-is one element shorter than the array it keeps growing. The copy is
-read-only: a change to it, to a slice of it or through a variable or a
-parameter bound to it stops the run (RE10051), and a method on it before the
+the collection as the variable left it k bars back -- a bar that skipped the
+declaration, in a block or a function, shows the copy left last
+(``tests/fixtures/call_memory``) -- not as the array the variable holds now: a
+``var`` array's history is one element shorter than the array it keeps
+growing. The copy is read-only: a change to it, to a slice of it or through a
+variable or a parameter bound to it stops the run (RE10051), and a method on it before the
 variable has a history stops the run too (RE10052 for an array, RE10053 for a
 matrix). A ``for...in`` loop over ``a[k]`` iterates the array the variable
-holds now.
+holds now. A map's past is a copy too: a key put in since is not in it, and one
+taken out since still is.
 
-The codegen keeps such a variable's own ``std::vector`` or matrix, so every
+The codegen keeps such a variable's own ``std::vector``, matrix or map, so every
 operation on the variable keeps its C++, and beside it the copies its
-executions left (``COLLECTION_HISTORY_CPP``): each execution of the
-declaration -- each bar, for a ``var`` -- opens a slot, and the end of the bar
+bars left (``COLLECTION_HISTORY_CPP``): each bar that runs the declaration --
+each bar, for a top-level ``var`` -- opens a slot, and the end of the bar
 (or the next declaration of the same name, in a sibling block) closes it with
 a copy of the value. ``a[1]`` used to lower to the current array's element 1
 and ``m[1]`` to a ``Series<double>``; neither compiled where the script reads
 an array or a matrix.
 
+An expression with a history mark (``(c ? a : b)[1]``, ``f()[1]``) is a variable
+of the block its statement stands in, without a name: ``[k]`` reads the array it
+gave k bars back, not the past of the array it gives now.
+
 ``CollectionHistoryChecker.decide`` gives every read one of three outcomes:
 
-* ``SUPPORTED``: a variable of the script's top level or of one of its blocks,
-  read where a built-in reads or changes it, by ``na()``, as a ``for...in``
-  iterable, bound for reads or concat, or given to a function that only reads it.
-  Chart callables keep local array snapshots and typed collection data
-  reads per written call. A dimension alone does not establish an external
-  snapshot.
+* ``SUPPORTED``: a variable, wherever it is declared, a tuple's names included,
+  or an expression, read where a built-in reads or changes it, by ``na()``, as a
+  ``for...in`` iterable, bound for reads or concat, given to a function that only
+  reads it, or handed on through a selection's arm, a function's result, a
+  tuple or a field. Chart callables keep the history of what they declare, of
+  their parameters and of the script variables they read per written call.
   The analyzer annotates the read (``COLLECTION_HISTORY_ANNOTATION``).
 * ``LEGACY``: an element-compatible use outside the tracked histories
   keeps the current-element lowering and its warning, as does an unused
@@ -36,8 +41,8 @@ an array or a matrix.
   CE10009, CE10013), and the TradingView-valid uses whose earlier lowering
   could not compile (it read an element where the script needs the
   collection, or the current collection where it needs a value): an unchecked
-  write through a history binding or slice, or an untracked expression
-  whose consumer needs the collection.
+  write through a history binding, a slice or a field, and a read in a request
+  or in a function that a request calls.
 """
 
 from __future__ import annotations
@@ -57,8 +62,8 @@ from .symbols import SCALAR_TYPE_NAMES, TypeSpec, is_collection_count, method_re
 
 
 # Set on a ``Subscript`` the checker supports: a dict with the variable
-# (``var``), its history member (``member``), its kind (``array`` /
-# ``matrix``) and TypeSpec (``spec``), and how the value is used (``use``):
+# (``var``), its history member (``member``), its kind (``array``, ``matrix``
+# or ``map``) and TypeSpec (``spec``), and how the value is used (``use``):
 # ``read`` (a built-in reads it), ``change`` (a built-in changes it: the run
 # stops), ``copy`` (a value copy), ``reference`` (a nullable array ID),
 # ``loop`` (a for...in iterable: the variable's current array, as
@@ -85,7 +90,7 @@ CONCAT_NA_SUFFIX = ": Cannot call array methods when id of array is na."
 CONCAT_HISTORY_PREFIX = "Error on bar "
 CONCAT_HISTORY_SUFFIX = ": Cannot modify the elements of a historical array or any slices of that array. Instead of modifying an array referenced by an ID retrieved with the `[]` operator, create a shallow copy of the array with `array.copy()`, then modify the copy or a slice of that copy."
 
-# The built-ins that change the array or matrix they are called on (method
+# The built-ins that change the collection they are called on (method
 # syntax) or given first (namespace syntax).
 ARRAY_CHANGING_METHODS = frozenset({
     "set", "push", "unshift", "insert", "pop", "shift", "remove", "clear",
@@ -95,14 +100,20 @@ MATRIX_CHANGING_METHODS = frozenset({
     "set", "fill", "add_row", "add_col", "remove_row", "remove_col",
     "swap_rows", "swap_columns", "reshape", "reverse", "sort", "concat",
 })
+MAP_CHANGING_METHODS = frozenset({"put", "put_all", "remove", "clear"})
+_CHANGING_METHODS = {
+    "array": ARRAY_CHANGING_METHODS, "matrix": MATRIX_CHANGING_METHODS,
+    "map": MAP_CHANGING_METHODS,
+}
 
-# The parameters (namespace positions) of the array and matrix built-ins that
+# The parameters (namespace positions) of the collections' built-ins that
 # take a collection besides the first: every other one takes a value, where
 # TradingView refuses an array (CE10123: fixtures/array_history_tv README).
 _COLLECTION_SLOTS = {
     "array": {"concat": {1}, "covariance": {1}},
     "matrix": {"concat": {1}, "sum": {1}, "diff": {1}, "mult": {1},
                "kron": {1}, "add_row": {2}, "add_col": {2}},
+    "map": {"put_all": {1}},
 }
 
 # Built-in namespaces whose functions share a name with an array method
@@ -167,9 +178,6 @@ struct _PFCollectionTraits<std::vector<E, A>> {
     }
     [[noreturn]] static void history_stop() {
         _PF_COLLECTION_STOP("historical_modified", "array", "@HISTORICAL_CHANGE_MESSAGE@");
-#ifndef PINEFORGE_HAS_RUN_FAILURE_CODES_V1
-        throw 0;
-#endif
     }
 };
 """
@@ -194,9 +202,6 @@ struct _PFCollectionTraits<PineMatrix> {
     }
     [[noreturn]] static void history_stop() {
         _PF_COLLECTION_STOP("historical_modified", "matrix", "@HISTORICAL_CHANGE_MESSAGE@");
-#ifndef PINEFORGE_HAS_RUN_FAILURE_CODES_V1
-        throw 0;
-#endif
     }
 };
 """
@@ -220,9 +225,28 @@ struct _PFCollectionTraits<PineGenericMatrix<E>> {
     }
     [[noreturn]] static void history_stop() {
         _PF_COLLECTION_STOP("historical_modified", "matrix", "@HISTORICAL_CHANGE_MESSAGE@");
-#ifndef PINEFORGE_HAS_RUN_FAILURE_CODES_V1
-        throw 0;
-#endif
+    }
+};
+"""
+
+# The map traits: a map can be na by itself, as a matrix can, and a method on
+# one that is na stops with the words the runtime's own map has.
+COLLECTION_HISTORY_MAP_CPP = r"""
+template <typename K, typename V>
+struct _PFCollectionTraits<PineMap<K, V>> {
+    static std::shared_ptr<const PineMap<K, V>> freeze(const PineMap<K, V>& value) {
+        if (value.is_na()) return nullptr;
+        return std::make_shared<const PineMap<K, V>>(value.copy());
+    }
+    static PineMap<K, V> copy(const PineMap<K, V>& value) {
+        return value.is_na() ? PineMap<K, V>{} : value.copy();
+    }
+    static bool is_na(const PineMap<K, V>& value) { return value.is_na(); }
+    static void na_stop() {
+        _PF_NA_STOP("map", "map operation on na ID");
+    }
+    [[noreturn]] static void history_stop() {
+        _PF_ARRAY_STOP("historical_modified", nullptr, "@HISTORICAL_CHANGE_MESSAGE@");
     }
 };
 """
@@ -279,9 +303,6 @@ struct _PFCollectionTraits<_PFArrayHistoryValue<T>> {
     }
     [[noreturn]] static void history_stop() {
         _PF_COLLECTION_STOP("historical_modified", "array", "@HISTORICAL_CHANGE_MESSAGE@");
-#ifndef PINEFORGE_HAS_RUN_FAILURE_CODES_V1
-        throw 0;
-#endif
     }
 };
 """
@@ -378,6 +399,7 @@ def _with_messages(text: str) -> str:
 COLLECTION_HISTORY_CPP = _with_messages(COLLECTION_HISTORY_CPP)
 COLLECTION_HISTORY_MATRIX_CPP = _with_messages(COLLECTION_HISTORY_MATRIX_CPP)
 COLLECTION_HISTORY_GENERIC_MATRIX_CPP = _with_messages(COLLECTION_HISTORY_GENERIC_MATRIX_CPP)
+COLLECTION_HISTORY_MAP_CPP = _with_messages(COLLECTION_HISTORY_MAP_CPP)
 COLLECTION_HISTORY_ARRAY_VALUE_CPP = _with_messages(COLLECTION_HISTORY_ARRAY_VALUE_CPP)
 COLLECTION_HISTORY_CLASS_CPP = _with_messages(COLLECTION_HISTORY_CLASS_CPP)
 
@@ -416,18 +438,22 @@ def collection_hint(hint) -> str | None:
 
 @dataclass
 class HistoryRead:
-    """A history read of an array or a matrix variable the analyzer met."""
+    """A history read of an array, a matrix or a map that the analyzer met."""
     node: Subscript
     name: str
-    kind: str                      # "array" | "matrix"
+    kind: str                      # "array" | "matrix" | "map"
     spec: object                   # its TypeSpec
     in_callable: bool              # read inside a function or method body
     is_parameter: bool             # the variable is a parameter
     is_global: bool                # the variable belongs to the top level
     is_var: bool
-    decl_node_id: int | None
+    decl_node_id: int | None       # a marked expression declares itself
     scope_name: str = "global"     # the analyzer's scope of the variable
     owner: str | None = None       # chart function with a distinct history per call
+
+
+# The name of what a marked expression keeps: no Pine name is spelled so.
+EXPRESSION_NAME = "(...)"
 
 
 @dataclass
@@ -444,6 +470,11 @@ class HistoryVariable:
     # block's ``x``): each closes this history before it writes.
     closed_by: set[int] = field(default_factory=set)
     owner: str | None = None
+    # What lives in a C++ block alone, a loop's variable for one: its slot
+    # closes where the block ends, not at the end of the bar.
+    local: bool = False
+    # The marked read whose expression has no declaration (``(c ? a : b)[1]``).
+    marked: Subscript | None = None
 
 
 @dataclass
@@ -457,25 +488,27 @@ class Decision:
 
 @dataclass
 class Use:
-    """How a value of an array or a matrix is used.
+    """How a value of an array, a matrix or a map is used.
 
     ``how``: ``read`` / ``change`` (a built-in reads or changes it), ``loop``
     (a for...in iterable), ``na``, ``render`` (``str.tostring``,
     ``str.format``: an element renders in the earlier lowering), ``copy``
     (bound to a name or given to a parameter, whose uses ``names`` sums up),
     ``slice`` (a slice of it, whose uses ``names`` sums up), ``flow`` (a
-    selection's arm, a function's result, a request's payload: ``names``
-    sums up its consumer), ``discard`` (a value nothing reads), ``reject``
-    (TradingView refuses it) and ``other``. ``needs_collection`` marks an
-    ``other`` or a ``copy`` that only a collection fits (an array-typed
-    parameter or field, a history of the history)."""
+    selection's arm, a function's result, a tuple's place, an object's field,
+    a request's payload: ``names`` sums up its consumer), ``discard`` (a value
+    nothing reads), ``reject`` (TradingView refuses it) and ``other``.
+    ``needs_collection`` marks an ``other``, a ``copy`` or a ``flow`` that only
+    a collection fits (an array-typed parameter or field, a history of the
+    history)."""
     how: str
     node: object = None
     message: str | None = None
     hint: str | None = None
     names: "NameUses | None" = None
     needs_collection: bool = False
-    form: str | None = None        # history operand, parameter, selection or render form
+    form: str | None = None        # history operand, parameter, render form, or
+                                    # a flow's: selection, result, tuple, field
     crosses_callable: bool = False  # a copy given to a user function's or
                                     # method's parameter (a method's receiver
                                     # is its first)
@@ -494,6 +527,8 @@ class NameUses:
     reject: Use | None = None
     other: Use | None = None
     crosses_parameter: bool = False
+    # A function's result, a tuple's place or a field holds it by value.
+    crosses_value: bool = False
     nullable_array_parameters: set[tuple[str, int]] = field(default_factory=set)
     consumers: set[str] = field(default_factory=set)
     concat_calls: set[int] = field(default_factory=set)
@@ -503,6 +538,7 @@ class NameUses:
         if other is None:
             return
         self.crosses_parameter |= other.crosses_parameter
+        self.crosses_value |= other.crosses_value
         self.nullable_array_parameters.update(other.nullable_array_parameters)
         self.concat_calls.update(other.concat_calls)
         self.other_write |= other.other_write
@@ -539,6 +575,7 @@ class NameUses:
                     self.merge(NameUses(other=use.names.element or use.names.other))
         elif how in ("copy", "flow"):
             self.crosses_parameter |= use.crosses_callable
+            self.crosses_value |= use.form in ("result", "tuple", "field")
             self.merge(use.names)
             if how == "flow" and use.form != "selection" and use.names is not None:
                 self.other_write |= use.names.change is not None
@@ -560,7 +597,7 @@ def _a(kind: str) -> str:
 
 def _spelling(node: Subscript) -> str:
     obj = node.object
-    name = obj.name if isinstance(obj, Identifier) else "x"
+    name = obj.name if isinstance(obj, Identifier) else EXPRESSION_NAME
     offset = literal_offset(node)
     index = (str(offset) if offset is not None
              else node.index.name if isinstance(node.index, Identifier) else "k")
@@ -607,19 +644,19 @@ def _declares(stmt, name: str) -> bool:
 
 
 class CollectionHistoryChecker:
-    """Decides every array or matrix history read (see the module
+    """Decides every array, matrix or map history read (see the module
     docstring): ``decide`` gives a read its outcome, memoized by node."""
 
     def __init__(self, program: Program, name_kind=None):
         """``name_kind(name)`` answers ``array``, ``matrix``, ``map`` or
         ``scalar`` for a script variable the analyzer typed, else None."""
         from .ast_nodes import TypeDecl
-        from .codegen.tables import ARRAY_METHODS, MATRIX_METHODS
+        from .codegen.tables import ARRAY_METHODS, MAP_METHODS, MATRIX_METHODS
 
         self._name_kind = name_kind or (lambda name: None)
         self._types = {stmt.name: stmt for stmt in program.body if isinstance(stmt, TypeDecl)}
-        self._array_methods = frozenset(ARRAY_METHODS)
-        self._matrix_methods = frozenset(MATRIX_METHODS)
+        self._builtin_methods = {
+            "array": ARRAY_METHODS, "matrix": MATRIX_METHODS, "map": MAP_METHODS}
         self._parent: dict[int, object] = {}
         self._nodes_by_id: dict[int, object] = {}
         self._program = program
@@ -644,6 +681,7 @@ class CollectionHistoryChecker:
         self._declaring: dict[tuple[int, str], list[int]] = {}
         self._reads_by_name: dict[str, list[Identifier]] = {}
         self._calls_by_name: dict[tuple[bool, str], list[FuncCall]] = {}
+        self._accesses_by_member: dict[str, list[MemberAccess]] = {}
         for node in self._nodes_by_id.values():
             for body in _body_lists(node):
                 for index, stmt in enumerate(body):
@@ -659,6 +697,8 @@ class CollectionHistoryChecker:
                     self._calls_by_name.setdefault((False, callee.name), []).append(node)
                 elif isinstance(callee, MemberAccess):
                     self._calls_by_name.setdefault((True, callee.member), []).append(node)
+            elif isinstance(node, MemberAccess):
+                self._accesses_by_member.setdefault(node.member, []).append(node)
         # Every read of a name, under each statement list holding it at any
         # depth: a region's candidates are its own list's, so sibling blocks
         # declaring one name do not scan each other's reads.
@@ -720,12 +760,15 @@ class CollectionHistoryChecker:
     def declaration_scope(self, decl_node_id: int | None) -> str:
         """``top`` for a declaration statement of the script's top level,
         ``block`` for one in an if or switch block of it, ``loop`` inside a
-        loop, ``callable`` inside a function or method, ``unknown`` without a
-        declaration statement (a tuple's, a loop binder's)."""
+        loop, ``callable`` inside a function or method, ``expression`` for a
+        marked expression, ``unknown`` without a declaration statement (a
+        loop binder's)."""
         if decl_node_id is None:
             return "unknown"
         decl = self._nodes_by_id.get(decl_node_id)
-        if not isinstance(decl, VarDecl):
+        if isinstance(decl, Subscript):
+            return "expression"
+        if not isinstance(decl, (VarDecl, TupleAssign)):
             return "unknown"
         if id(decl) in self._top_level_ids:
             return "top"
@@ -818,6 +861,21 @@ class CollectionHistoryChecker:
             current = parent
         return None
 
+    def _names_array(self, value) -> bool:
+        """Whether ``value`` is a variable that surely holds an array: its
+        type is written, ``array.new`` or ``array.from`` makes it, or the
+        analyzer has typed it already."""
+        decl = (self._declaration_of(value.name, value)
+                if isinstance(value, Identifier) else None)
+        if not isinstance(decl, VarDecl):
+            return False
+        made = decl.value
+        return (collection_hint(decl.type_hint) == "array"
+                or (isinstance(made, FuncCall) and self._call_namespace(made) == "array"
+                    and made.callee.member.startswith(("new", "from")))
+                or (id(decl) in self._top_level_ids
+                    and self._name_kind(decl.name) == "array"))
+
     # -- uses ----------------------------------------------------------------
 
     def _call_namespace(self, call: FuncCall) -> str | None:
@@ -828,17 +886,23 @@ class CollectionHistoryChecker:
             return ValueBindings.namespace_name(callee.object)
         return None
 
-    def _builtin_methods(self, kind: str) -> frozenset[str]:
-        return self._array_methods if kind == "array" else self._matrix_methods
+    def _builtin_owners(self, member: str, kind: str) -> list[str]:
+        """The collections with a built-in method ``member`` that an argument
+        of this kind may stand in: a map stands beside maps alone, and no
+        other collection does."""
+        return [owner for owner in (("map",) if kind == "map" else ("array", "matrix"))
+                if member in self._builtin_methods[owner]]
 
-    def _changing(self, kind: str, method: str) -> bool:
-        table = ARRAY_CHANGING_METHODS if kind == "array" else MATRIX_CHANGING_METHODS
-        return method in table
+    @staticmethod
+    def _takes_second(owner: str, member: str, position, keyword) -> bool:
+        """Whether this argument of a built-in is a second collection."""
+        return (keyword in ("id2", "array_id")
+                or position in _COLLECTION_SLOTS[owner].get(member, ()))
 
     def use(self, node, kind: str, label: str) -> Use:
-        """How the value of ``node`` -- an array or a matrix: a history
-        read, a name bound to one, a call or a selection holding one -- is
-        used. Memoized."""
+        """How the value of ``node`` -- a collection: a history read, a name
+        bound to one, a call or a selection holding one -- is used.
+        Memoized."""
         key = (id(node), kind, self._spec)
         cached = self._uses.get(key)
         if cached is not None:
@@ -928,7 +992,7 @@ class CollectionHistoryChecker:
             return Use("copy", node, names=self._parameter_uses(
                 definitions, 0, None, kind), needs_collection=True,
                 crosses_callable=True)
-        if method in self._builtin_methods(kind):
+        if method in self._builtin_methods[kind]:
             return self._builtin_receiver_use(call, node, kind, label)
         return Use("other", node,
                    f"{label}.{method}(): no array or matrix method of that name.",
@@ -943,7 +1007,7 @@ class CollectionHistoryChecker:
         method = call.callee.member
         if is_collection_count(kind, method):
             return Use("read", node, form="dimension")
-        if self._changing(kind, method):
+        if method in _CHANGING_METHODS[kind]:
             return Use("change", node, concat_call=(
                 call if kind == "array" and method == "concat" else None))
         result = array_result_spec(method, self._spec)
@@ -988,13 +1052,12 @@ class CollectionHistoryChecker:
         if not isinstance(callee, MemberAccess):
             return Use("other", node, f"{label} is not supported in PineForge here.")
         member = callee.member
-        if namespace in ("array", "matrix"):
-            methods = self._array_methods if namespace == "array" else self._matrix_methods
+        if namespace in ("array", "matrix") or namespace == kind:
             if member == "from" and namespace == "array":
                 return self._reject(
                     node, f"{label} is {_a(kind)}, which TradingView refuses as an "
                     "element of array.from (CE10122).")
-            if member in methods:
+            if member in self._builtin_methods[namespace]:
                 return self._builtin_slot_use(
                     namespace, member, positional, keyword, node, kind, label)
             return self._reject(
@@ -1002,13 +1065,17 @@ class CollectionHistoryChecker:
                 f"argument of {namespace}.{member} (CE10123).")
         if namespace in self._types or namespace in ("chart",):
             if member == "new":
+                target = self._field_at(namespace, positional, keyword)
+                hint = collection_hint(target.type_name) if target is not None else None
+                if hint == kind:
+                    return self._field_use(target.name, node, kind, label)
                 return Use("other", node,
                            f"{label} as a field of a new {namespace} is not supported "
                            "in PineForge: the field would hold a changeable copy, "
                            "where TradingView's holds the read-only history.",
-                           needs_collection=self._field_is_collection(
-                               namespace, positional, keyword))
-        if namespace == "str":
+                           needs_collection=hint is not None)
+        # No text is made of a map: the last answer here is the one for it.
+        if namespace == "str" and kind != "map":
             if member == "tostring" and (positional == 0 or keyword == "value"):
                 return self._render_use(node, kind, label, "str.tostring")
             if member == "format" and positional not in (None, 0):
@@ -1016,7 +1083,7 @@ class CollectionHistoryChecker:
             return self._reject(
                 node, f"{label} is {_a(kind)}, which TradingView refuses as an "
                 f"argument of str.{member} (CE10123).")
-        if namespace == "log":
+        if namespace == "log" and kind != "map":
             if positional not in (None, 0):
                 return self._render_use(node, kind, label, f"log.{member}")
             return self._reject(
@@ -1030,33 +1097,31 @@ class CollectionHistoryChecker:
                 f"argument of {namespace}.{member} (CE10123).")
         if namespace not in _BUILTIN_NAMESPACES and member in self._methods:
             # A user method called on another receiver: a parameter after it.
-            if len(self._methods[member]) > 1:
+            receiver = self._object_type(callee.object, call)
+            methods = [d for d in self._methods[member]
+                       if receiver in (None, d.type_name)] or self._methods[member]
+            if len(methods) > 1:
                 # Overloads: the earlier lowering passed the element to the
                 # one taking a number, which compiled.
                 return Use("other", node, f"{label} as an argument of the "
                            f"overloaded method {member} is not supported in "
                            "PineForge.")
             position = None if positional is None else positional + 1
-            definitions = self._definitions_for(
-                self._methods[member], position, keyword, kind)
+            definitions = self._definitions_for(methods, position, keyword, kind)
             return Use("copy", node, names=self._parameter_uses(
                 definitions, position, keyword, kind),
                 needs_collection=self._parameter_is_collection(
                     definitions, position, keyword), crosses_callable=True)
-        if (namespace not in _BUILTIN_NAMESPACES and namespace not in self._types
-                and (member in self._array_methods or member in self._matrix_methods)):
+        spaces = self._builtin_owners(member, kind)
+        if spaces and namespace not in _BUILTIN_NAMESPACES and namespace not in self._types:
             # A built-in method on another collection (``c.concat(a[1])``,
             # ``m.add_row(0, a[1])``): its namespace position is one more.
-            spaces = [ns for ns, table in (("array", self._array_methods),
-                                           ("matrix", self._matrix_methods))
-                      if member in table]
             receiver_kind = (self._name_kind(callee.object.name)
                              if isinstance(callee.object, Identifier) else None)
             if receiver_kind in spaces:
                 spaces = [receiver_kind]
             position = None if positional is None else positional + 1
-            if any(position in _COLLECTION_SLOTS.get(ns, {}).get(member, set())
-                   for ns in spaces):
+            if any(self._takes_second(ns, member, position, keyword) for ns in spaces):
                 return Use("read", node)
             return self._reject(
                 node, f"{label} is {_a(kind)}, which TradingView refuses as a "
@@ -1074,8 +1139,8 @@ class CollectionHistoryChecker:
                     node, f"{label} is {_a(kind)}, which TradingView refuses as an "
                     f"argument of {namespace}.{member} (CE10123).")
             return self._builtin_receiver_use(self._parent[id(node)], node, kind, label)
-        slots = _COLLECTION_SLOTS.get(namespace, {}).get(member, set())
-        if positional in slots or keyword in ("id2", "array_id"):
+        if (namespace in self._builtin_owners(member, kind)
+                and self._takes_second(namespace, member, positional, keyword)):
             return Use("read", node)
         return self._reject(
             node, f"{label} is {_a(kind)}, which TradingView refuses as a value "
@@ -1118,6 +1183,12 @@ class CollectionHistoryChecker:
                 return self._reject(
                     node, f"{label} is {_a(kind)}, which TradingView refuses for "
                     f"the {field_type} field {target.member} (CE10173).")
+            if isinstance(target, MemberAccess):
+                hints = ([field_type] if field_type is not None else
+                         [f.type_name for t in self._types.values() for f in t.fields
+                          if f.name == target.member])
+                if hints and all(collection_hint(hint) == kind for hint in hints):
+                    return self._field_use(target.member, node, kind, label)
             return Use("other", node,
                        f"{label} assigned to a field is not supported in PineForge: "
                        "the field would hold a changeable copy, where TradingView's "
@@ -1145,12 +1216,36 @@ class CollectionHistoryChecker:
         return Use("other", node, f"{label} assigned to {target.name} is not "
                    "supported in PineForge here.")
 
+    def _field_use(self, name: str, node, kind: str, label: str) -> Use:
+        """An object's field takes the collection: what changes a field of
+        that name, in whatever object, can change it."""
+        names = NameUses()
+        for access in self._accesses_by_member.get(name, ()):
+            parent = self._parent.get(id(access))
+            if ((isinstance(parent, Assignment) and parent.target is access)
+                    or (isinstance(parent, FuncCall) and parent.callee is access)):
+                continue
+            uses = NameUses()
+            uses.add(self.use(access, kind, label))
+            names.merge(NameUses(change=uses.change))
+        return Use("flow", node, names=names, needs_collection=True, form="field")
+
     def _field_type(self, target, at) -> str | None:
         """The declared type of ``obj.field`` when ``obj`` is a variable
         whose declaration names its user-defined type, else None."""
-        if not (isinstance(target, MemberAccess) and isinstance(target.object, Identifier)):
+        if not isinstance(target, MemberAccess):
             return None
-        decl = self._declaration_of(target.object.name, at)
+        type_decl = self._types.get(self._object_type(target.object, at))
+        if type_decl is None:
+            return None
+        return next((f.type_name for f in type_decl.fields if f.name == target.member), None)
+
+    def _object_type(self, obj, at) -> str | None:
+        """The user-defined type that the declaration of the variable ``obj``
+        names, else None."""
+        if not isinstance(obj, Identifier):
+            return None
+        decl = self._declaration_of(obj.name, at)
         type_name = None
         if isinstance(decl, VarDecl):
             type_name = decl.type_hint
@@ -1164,10 +1259,7 @@ class CollectionHistoryChecker:
             definition, index = decl
             hints = (definition.annotations or {}).get("param_type_hints") or []
             type_name = hints[index] if index < len(hints) else None
-        type_decl = self._types.get(type_name) if isinstance(type_name, str) else None
-        if type_decl is None:
-            return None
-        return next((f.type_name for f in type_decl.fields if f.name == target.member), None)
+        return type_name if isinstance(type_name, str) and type_name in self._types else None
 
     def _statement_use(self, stmt: ExprStmt, node, kind: str, label: str) -> Use:
         located = self._containing_list(stmt)
@@ -1205,8 +1297,12 @@ class CollectionHistoryChecker:
                 return Use("discard", node)
         names = NameUses()
         names.add(self.use(holder, kind, label))
-        return Use("flow", node, names=names,
-                   form="selection" if isinstance(holder, (Ternary, IfStmt, SwitchStmt)) else None)
+        selection = isinstance(holder, (Ternary, IfStmt, SwitchStmt))
+        if selection and kind == "array" and any(
+                self._names_array(arm) for arm in history_sources(holder) if arm is not node):
+            # All arms of a selection have one type.
+            names.consumers.add("array arm")
+        return Use("flow", node, names=names, form="selection" if selection else None)
 
     def _tuple_flow(self, tuple_node: TupleLiteral, node, kind: str, label: str) -> Use:
         """An element of a function's result tuple: each tuple declaration
@@ -1234,7 +1330,7 @@ class CollectionHistoryChecker:
                 lambda n=name, b=body, i=at, top=isinstance(holder, Program):
                     self._region_reads(n, b, i + 1, top),
                 kind))
-        return Use("flow", node, names=names)
+        return Use("flow", node, names=names, form="tuple")
 
     def _result_use(self, definition, kind: str, label: str, node) -> Use:
         """A function's or a method's result: each call's use."""
@@ -1277,16 +1373,17 @@ class CollectionHistoryChecker:
                 return True
         return False
 
-    def _field_is_collection(self, type_name: str, index, keyword) -> bool:
+    def _field_at(self, type_name: str, index, keyword):
+        """The field that an argument of ``Type.new()`` fills, else None."""
         decl = self._types.get(type_name)
         if decl is None:
-            return False
+            return None
         fields_ = list(decl.fields)
         position = next((i for i, f in enumerate(fields_) if f.name == keyword),
                         index)
         if position is None or position >= len(fields_):
-            return False
-        return collection_hint(fields_[position].type_name) is not None
+            return None
+        return fields_[position]
 
     def _parameter_uses(self, definitions, index, keyword, kind: str) -> NameUses:
         names = NameUses()
@@ -1345,33 +1442,25 @@ class CollectionHistoryChecker:
     # -- decisions -------------------------------------------------------------
 
     def _scope_refusal(self, read: HistoryRead, use: Use) -> str | None:
-        """Why PineForge keeps no history of the variable read, else None."""
+        """Why PineForge keeps no history of what is read, else None."""
         label = _spelling(read.node)
         if self._in_request(read.node):
             return requested_history_refusal(read.node)
         scope = self.declaration_scope(read.decl_node_id)
         if read.in_callable:
-            # Only an array declaration has a local snapshot slot. External
-            # bindings need a collection data consumer, not a dimension or
-            # an operand of a scalar operator.
+            # A function keeps the history of what it declares, of its
+            # parameters and of the script variables it reads. An operand of
+            # a scalar operator is no read of a collection.
             if read.owner is not None and (
-                    (scope == "callable" and read.kind == "array" and not read.is_var)
-                    or ((read.is_parameter or scope == "top")
-                        and use.form not in ("history", "dimension"))):
+                    scope in ("callable", "loop", "expression")
+                    or ((read.is_parameter or scope == "top") and use.form != "history")):
                 return None
             what = ("parameter" if read.is_parameter
                     else "script variable read in a function" if read.is_global
                     else "variable declared in a function")
             return (f"{label}: history for {_a(read.kind)} {what} is not "
                     "supported in PineForge.")
-        if scope == "loop":
-            return (f"{label}: the history of {_a(read.kind)} declared in a loop "
-                    "is not supported in PineForge.")
-        if read.scope_name.startswith("top_"):
-            return (f"{label}: the history of {_a(read.kind)} declared in a block "
-                    "that redeclares a script variable is not supported in "
-                    "PineForge (such a block's declarations are C++ locals).")
-        if scope in ("callable", "unknown") or not read.is_global:
+        if scope in ("callable", "unknown"):
             return (f"{label}: the history of this {read.kind} is not supported "
                     "in PineForge (only a variable the script's top level or one "
                     "of its blocks declares keeps one).")
@@ -1398,16 +1487,21 @@ class CollectionHistoryChecker:
         if self.is_dead(read.node):
             # No slot is emitted here. An argument can still supply the type
             # of a formal in another, emitted function.
-            if (use.how == "copy" and use.form == "parameter"
+            if (isinstance(read.node.object, Identifier)
+                    and use.how == "copy" and use.form == "parameter"
                     and not use.needs_collection and uses.needs_collection()):
                 return Decision(REFUSED, node=read.node,
                                 message=f"{label} is not supported in PineForge here.")
             return Decision(LEGACY)
+        if "array arm" in uses.consumers:
+            # An element does not fit beside the array of another arm.
+            uses.merge(NameUses(collection=use))
         if uses.reject is not None:
             return Decision(REFUSED, node=uses.reject.node or read.node,
                             message=uses.reject.message, hint=uses.reject.hint)
         if (read.kind == "array" and read.is_global and use.how == "read"
                 and use.form not in ("history", "dimension")
+                and isinstance(self._nodes_by_id.get(read.decl_node_id), VarDecl)
                 and self.declaration_scope(read.decl_node_id) == "top"
                 and self._in_request(read.node)):
             # Only the requested evaluator can establish that the entire
@@ -1452,16 +1546,19 @@ class CollectionHistoryChecker:
                 return self._change_refusal(read, label, uses.change, "a name bound to it")
             nullable = "na" in uses.consumers and "render" not in uses.consumers
             # A declared array or an array operation establishes the parameter's
-            # type. A purely scalar use of an untyped parameter stays scalar.
+            # type. A purely scalar use of an untyped parameter stays scalar
+            # for an array alone: a matrix and a map have no scalar reading.
             if (nullable and uses.other is None
-                    and (not uses.crosses_parameter or (kind == "array" and uses.needs_collection()))):
+                    and (kind != "array" or not uses.crosses_parameter or uses.needs_collection())):
                 self.nullable_array_parameters.update(uses.nullable_array_parameters)
                 return Decision(SUPPORTED, "reference" if kind == "array" else "copy")
-            # An unused matrix binding has no scalar representation. An
-            # untyped array alias without a collection consumer instead
-            # retains the checked element read and its warning.
+            # An unused binding of a matrix, or of an array of objects or
+            # drawings, has no scalar representation. An untyped alias of
+            # another array without a collection consumer instead retains the
+            # checked element read and its warning.
             if uses.needs_collection() or (
-                    kind == "matrix" and uses.element is None and uses.other is None):
+                    (kind != "array" or _element_name(self._spec) == "udt")
+                    and uses.element is None and uses.other is None):
                 if uses.element is not None:
                     return Decision(
                         REFUSED, node=read.node,
@@ -1476,7 +1573,21 @@ class CollectionHistoryChecker:
                 reference = kind == "array" and not uses.crosses_parameter
                 return Decision(SUPPORTED, "reference" if reference else "copy")
             return None
-        if kind == "matrix" and use.how == "discard":
+        if use.how == "flow":
+            if uses.change is not None:
+                return self._change_refusal(read, label, uses.change, "a name bound to it")
+            if uses.other is not None or "render" in uses.consumers:
+                return None
+            if kind != "array":
+                return Decision(SUPPORTED, "copy")
+            if use.form == "selection" and not uses.crosses_parameter and not uses.crosses_value:
+                return Decision(SUPPORTED, "reference")
+            # A result, a tuple's place and a field hold an array by value:
+            # they hold no na array.
+            if uses.crosses_parameter or "na" in uses.consumers or not uses.needs_collection():
+                return None
+            return Decision(SUPPORTED, "copy")
+        if kind != "array" and use.how == "discard":
             return Decision(SUPPORTED, "copy")
         return None
 
@@ -1492,10 +1603,27 @@ class CollectionHistoryChecker:
     def _decide_earlier(self, read: HistoryRead, uses: NameUses, label: str,
                         why: str | None) -> Decision:
         """Untracked bindings have no snapshot to supply a collection slot."""
+        value = read.node.object
+        if not isinstance(value, Identifier):
+            if (isinstance(value, Ternary) and read.kind == "array"
+                    and self._element_fits(uses)):
+                return Decision(LEGACY, "element")
+            kind = read.kind
+            what = ("a call's" if isinstance(value, FuncCall)
+                    else "a selection's" if isinstance(value, Ternary)
+                    else "an expression's")
+            return Decision(
+                REFUSED, node=read.node,
+                message=(f"The history of {what} {kind} is not supported in "
+                         "PineForge here: TradingView reads the copy that expression "
+                         "produced that many bars back, which PineForge does not "
+                         "keep."),
+                hint="Bind the expression to a variable and read the variable's history.")
         if read.is_parameter:
             return Decision(REFUSED, node=read.node, message=why or (
                 f"{label}: history for {_a(read.kind)} parameter is not supported in PineForge."))
-        if read.kind == "matrix":
+        if read.kind != "array":
+            # A map comes here with a reason of its own alone.
             specific = uses.other.message if uses.other is not None else None
             return Decision(REFUSED, node=read.node, message=why or specific or (
                 f"{label} is not supported in PineForge here: the history of a "
@@ -1510,42 +1638,6 @@ class CollectionHistoryChecker:
             "array is supported as the receiver or an argument of an array "
             "function, a for...in iterable, na(), and the value of a variable "
             "or a function's argument that reads it."))
-
-    def decide_expression(self, node: Subscript, spec) -> Decision:
-        """The history of an expression whose value is a collection (a
-        selection's, a call's): the earlier lowering read an element of a
-        selection's current array, where it compiled; a call's never
-        compiled. Memoized by node."""
-        cached = self._decisions.get(id(node))
-        if cached is None:
-            cached = self._decisions[id(node)] = self._decide_expression(node, spec)
-        return cached
-
-    def _decide_expression(self, node: Subscript, spec) -> Decision:
-        kind = spec.kind
-        what = ("a call's" if isinstance(node.object, FuncCall)
-                else "a selection's" if isinstance(node.object, Ternary)
-                else "an expression's")
-        label = "(...)[k]"
-        self._spec = spec
-        use = self.use(node, kind, label)
-        uses = NameUses()
-        uses.add(use)
-        if self.is_dead(node):
-            return Decision(LEGACY)
-        if uses.reject is not None:
-            return Decision(REFUSED, node=uses.reject.node or node,
-                            message=uses.reject.message, hint=uses.reject.hint)
-        if (isinstance(node.object, Ternary) and kind == "array"
-                and self._element_fits(uses)):
-            return Decision(LEGACY, "element")
-        return Decision(
-            REFUSED, node=node,
-            message=(f"The history of {what} {kind} is not supported in "
-                     "PineForge here: TradingView reads the copy that expression "
-                     "produced that many bars back, which PineForge does not "
-                     "keep."),
-            hint="Bind the expression to a variable and read the variable's history.")
 
     def _change_refusal(self, read: HistoryRead, label: str, change: Use,
                         through: str) -> Decision:
@@ -1583,9 +1675,17 @@ class CollectionHistoryChecker:
             if decision is None or decision.outcome != SUPPORTED or annotation is None:
                 continue
             offset = literal_offset(read.node)
+            scope = self.declaration_scope(read.decl_node_id)
+            # What a C++ block holds: a loop's variable, one that hides a
+            # script variable, a tuple's, and what has no name.
+            local = read.owner is None and (
+                scope in ("loop", "expression") or read.scope_name.startswith("top_")
+                or (scope == "block"
+                    and isinstance(self._nodes_by_id[read.decl_node_id], TupleAssign)))
             # A local read at zero needs no previous slot, but does need its
             # declaration's nullable ID (na versus a valid empty array).
-            if decision.use in ("loop", "requested") or (offset == 0 and read.owner is None):
+            if (decision.use in ("loop", "requested")
+                    or (offset == 0 and read.owner is None and not local)):
                 continue
             key = (read.name, read.decl_node_id, read.owner)
             entry = by_declaration.get(key)
@@ -1593,7 +1693,8 @@ class CollectionHistoryChecker:
                 entry = by_declaration[key] = HistoryVariable(
                     name=read.name, kind=read.kind, spec=read.spec,
                     is_var=read.is_var, capacity=0, decl_node_id=read.decl_node_id,
-                    owner=read.owner)
+                    owner=read.owner, local=local,
+                    marked=read.node if scope == "expression" else None)
             if entry.capacity is not None:
                 entry.capacity = (None if offset is None
                                   else max(entry.capacity, offset + 1))

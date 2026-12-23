@@ -110,6 +110,19 @@ def integer_arithmetic(left: str, op: str, right: str, operation: str | None = N
     )
 
 
+def wide_arithmetic(left: str, op: str, right: str) -> str:
+    """Whole numbers that 64 bits may not hold any more, worked out in binary64.
+
+    Recorded on TradingView: 9007199254741009 - 9007199254740992 is 16 there, and
+    17 in whole numbers.
+    """
+    return (
+        f"[&]() -> double {{ auto _pf_wide_l = ({left}); auto _pf_wide_r = ({right}); "
+        "return (is_na(_pf_wide_l) || is_na(_pf_wide_r)) ? na<double>() "
+        f": (static_cast<double>(_pf_wide_l) {op} static_cast<double>(_pf_wide_r)); }}()"
+    )
+
+
 def integer_store(value: str, cpp_type: str = "int") -> str:
     if cpp_type != "int":
         return (
@@ -132,6 +145,43 @@ def require_numeric_hunk(cpp: str, previous: str, expected: str) -> str:
             f"EXPECTED: {expected}\nACTUAL: {actual}"
         )
     return cpp.replace(expected, previous, 1)
+
+
+def prior_int_widths(cpp: str, *operands: str, names: tuple[str, ...] = ()) -> str:
+    """Require 64 bits where they are due, then write the older 32 for a comparison.
+
+    32 bits may not hold the value of an operation that begins with one of ``operands``,
+    nor what ``names`` (regular expressions) keep. Recorded on TradingView: a whole
+    number has 64 bits, 100000 * 100000 is exact.
+    """
+    for operand in operands:
+        wide = f"(static_cast<int64_t>({operand}) "
+        assert wide in cpp, f"NOT COMPARED: no 64 bits for an operation that begins with {operand}"
+        cpp = cpp.replace(wide, f"({operand} ")
+    for name in names:
+        cpp, count = re.subn(rf"\bint64_t (?=(?:{name})\b)", "int ", cpp)
+        assert count, f"NOT COMPARED: {name} does not keep 64 bits"
+        # A value is stored in the width of what keeps it.
+        cpp = re.sub(
+            rf"(?m)^.*\b(?:{name}) = .*$",
+            lambda line: line[0].replace(INT64_STORE_BRANCHES, INT_STORE_BRANCHES), cpp)
+    return cpp
+
+
+def prior_held_widths(cpp: str, *names: str, arrays: tuple[str, ...] = ()) -> str:
+    """The same for the whole numbers a map or a matrix holds. ``names`` keep a
+    number that was read from one, ``arrays`` its values or a row.
+
+    Recorded on TradingView: 5000000000 in a map is exact.
+    """
+    cpp, count = re.subn(
+        r"\b(PineMap<[^<>]+, |PineGenericMatrix<)int64_t>", r"\1int>", cpp)
+    assert count, "NOT COMPARED: no map or matrix holds whole numbers of 64 bits"
+    for name in arrays:
+        cpp, count = re.subn(
+            rf"\bstd::vector<int64_t> (?={name}\b)", "std::vector<int> ", cpp)
+        assert count, f"NOT COMPARED: {name} does not keep numbers of 64 bits"
+    return prior_int_widths(cpp, names=names)
 
 
 def prior_float_loop_header(cpp: str) -> str:

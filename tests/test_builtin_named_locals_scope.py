@@ -15,7 +15,6 @@ import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.analyzer.tables import BUILTIN_VARS
 from pineforge_codegen.codegen.tables import BAR_BUILTINS, BAR_FIELDS, TIME_FIELD_EXPRS
-from pineforge_codegen.codegen.visit_expr import _REALTIME_ONLY_VARS
 from pineforge_codegen.errors import CompileError
 from pineforge_codegen.lexer import KEYWORDS
 from pineforge_codegen.signatures import BUILTIN_VARIABLES
@@ -33,7 +32,7 @@ from tests.test_variables_named_like_namespaces import rows
 
 _BARE_BUILTINS = (
     set(BUILTIN_VARS) | set(BAR_BUILTINS) | set(BAR_FIELDS)
-    | set(TIME_FIELD_EXPRS) | set(_REALTIME_ONLY_VARS)
+    | set(TIME_FIELD_EXPRS)
     | {name for name in BUILTIN_VARIABLES if "." not in name}
 )
 # Literal tokens cannot declare identifiers; dotted members are not bare names.
@@ -163,13 +162,14 @@ def _normalize_local(cpp, name, control):
         rf"(?P<prefix>(?:_sec[0-9]+_[A-Za-z_][A-Za-z_0-9]*?_[0-9]+_"
         rf"|_pf_var_init_)?)"
         rf"(?:pf_safe_{spelling}|_{spelling}_|{spelling})"
-        rf"(?:__pfhist[0-9]+)?(?P<suffix>(?:_cs[0-9]+)?)"
+        rf"(?:__pfhist[0-9]+)?(?P<suffix>(?:__pf(?:ctx|req)[0-9]+)?(?:_cs[0-9]+)?)"
     )
     identifiers = re.compile(
         r"(?P<qualified>(?:->|\.|::)\s*(?P<member>[A-Za-z_][A-Za-z_0-9]*))"
         r"|[A-Za-z_][A-Za-z_0-9]*"
     )
-    storage_owner = re.compile(r"\b(?:this|GeneratedStrategy)\s*$")
+    # A calculation of a request reaches the members through _pf_script.
+    storage_owner = re.compile(r"\b(?:this|GeneratedStrategy|_pf_script)\s*$")
 
     def rename(match):
         member = match["member"]
@@ -272,6 +272,16 @@ def test_normalizer_accepts_escaped_local_spellings(spelling):
     cpp = f"double {spelling};\nauto value = _sec0_h_1_{spelling}_cs1;\n"
     control = "double aa;\nauto value = _sec0_h_1_aa_cs1;\n"
     assert _normalize_local(cpp, "time_close", control) == control
+
+
+def test_normalizer_renames_the_copies_that_a_request_has():
+    # The copy of a function and the function made for its request add a mark
+    # of their own to the names of the locals.
+    cpp = ("Series<double> second__pfctx1;\nSeries<double> second__pfreq1;\n"
+           "swap(_pf_value_0, _pf_script.second__pfreq1_cs1);\n")
+    control = ("Series<double> aa__pfctx1;\nSeries<double> aa__pfreq1;\n"
+               "swap(_pf_value_0, _pf_script.aa__pfreq1_cs1);\n")
+    assert _normalize_local(cpp, "second", control) == control
 
 
 @pytest.mark.parametrize("cpp,control", [
@@ -680,7 +690,7 @@ def _capabilities_manifest_literal(cpp):
 def _assert_captured_local_request(name, control, subject):
     import json
 
-    from pineforge_codegen.support_checker import DIVERGENT_VARS, DIVERGENT_VARS_ERROR
+    from pineforge_codegen.support_checker import DIVERGENT_VARS
 
     assert _normalize_local(subject["cpp"], name, control["cpp"]) == control["cpp"]
     expected_messages = [diagnostic.message for diagnostic in control["diagnostics"]]
@@ -691,7 +701,6 @@ def _assert_captured_local_request(name, control, subject):
     # to (a global or a parameter of that name gets the same warning). Those
     # warnings are the only difference allowed, and only for those names.
     divergence = f"{name} diverges from TradingView semantics in PineForge."
-    assert not DIVERGENT_VARS_ERROR
     assert (divergence in messages) == (name in DIVERGENT_VARS)
     messages = [message for message in messages if message != divergence]
     assert messages == _replace_neutral_name(expected_messages, name)
@@ -882,9 +891,8 @@ def _drop_divergence_warnings(name, source, status, diagnostics):
     silent. A script refused after the support check reports only its own
     error, so the warning can only be required of an accepted script.
     """
-    from pineforge_codegen.support_checker import DIVERGENT_VARS, DIVERGENT_VARS_ERROR
+    from pineforge_codegen.support_checker import DIVERGENT_VARS
 
-    assert not DIVERGENT_VARS_ERROR
     divergence = name + _DIVERGENCE_SUFFIX
     warned = any(message == divergence for message, _hint in diagnostics)
     if name not in DIVERGENT_VARS:

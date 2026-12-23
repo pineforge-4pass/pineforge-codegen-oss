@@ -47,10 +47,6 @@ KNOWN_CONSTANTS = {
         "'right_visible_bar_time')"),
     "timeframe.isticks": (
         "visit_expr.py", "_visit_member_access", "node.member == 'isticks'"),
-    "barstate.isrealtime": (
-        "visit_expr.py", "_visit_member_access", "node.member == 'isrealtime'"),
-    "strategy.commission.percent": (
-        "visit_expr.py", "_visit_member_access", "node.member == 'percent'"),
     "strategy.closedtrades.first_index is zero because trades are not trimmed": (
         "visit_expr.py", "_visit_member_access",
         "sub == 'closedtrades' and node.member == 'first_index'"),
@@ -86,7 +82,7 @@ OPEN_GAPS = {
         "func_name in SKIP_FUNC_NAMES and namespace is None"),
     "request.* returns na for a declared feed without data": (
         "visit_call.py", "_visit_func_call",
-        "func_name in NO_DATA_REQUEST_FUNCS or func_name in ('economic', 'quandl', 'seed')"),
+        "func_name in NO_DATA_REQUEST_FUNCS or func_name in ABSENT_REQUEST_FUNCS"),
     "color.new(color) of an older library": (
         "visit_call.py", "_visit_color_call", "func_name == 'new'"),
 }

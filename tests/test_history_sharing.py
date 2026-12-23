@@ -105,7 +105,7 @@ FALLBACKS = [
     # A requested global also reaches the owner through its definition.
     (HEADER + SEED + 's = a.size()\nr = request.security(syminfo.tickerid, "60", s)\n'
      + HISTORY, OLD_MEMBER),
-    # A map keeps the existing handle-aware policy; map history itself is unsupported.
+    # A map keeps the existing handle-aware policy.
     (HEADER + SEED + "var m = map.new<string, int>()\nm.put(\"x\", 1)\n" + HISTORY, OLD_MEMBER),
     # Matrix payloads are outside primitive-array ownership.
     (HEADER + "var a = matrix.new<int>(1, 1, 2)\nr = na(a[3]) ? -1 : (a[3]).rows()\n", OLD_MEMBER),
@@ -779,8 +779,9 @@ def test_dynamic_changed_zero_writes_live_array_and_nonzero_keeps_error_order(op
 if bar_index == 2
     {operation}
 ''' + HISTORY)
-    # Four slots retain offsets 0..3; at bar 2, slot 3 has not been populated.
-    _shared(cpp)
+    # The offset comes from the settings, so the list keeps TradingView's limit of
+    # 5000 bars back; at bar 2, slot 3 has not been populated.
+    _shared(cpp, capacity=5001)
     # One authored set has one dirty site in either receiver spelling.
     assert cpp.count(WRITER + ".save_set(__pf_array, (size_t)__pf_array_index)") == 1
     # Offset 0 writes [2,9]; offset 1 is immutable; offset 3 is missing before any write.
@@ -1012,6 +1013,8 @@ if armed
     _shared(cpp)
     assert cpp.count(WRITER + ".push(a,") == 2  # Both callable instances share the one global owner.
     # Independent counters add 1: [3,6] on one branch and [10,8] on the restored branch.
+    # The sum value + count may not fit in 32 bits, so the array holds 64. Recorded on
+    # TradingView: a whole number has 64 bits, in an array too.
     _native(cpp, r'''
     GeneratedStrategy strategy;
     auto feed = bars(3);
@@ -1023,7 +1026,7 @@ if armed
     open_history(strategy, true, 0);
     close_history(strategy, 0);
     open_history(strategy, true, 0);
-    assert((strategy._pf_collection_hist_a.at(1) == std::vector<int>{3, 6}));
+    assert((strategy._pf_collection_hist_a.at(1) == std::vector<int64_t>{3, 6}));
     close_history(strategy, 0);
     strategy.restore_script_state();
     strategy.step_cs1(9);
@@ -1031,7 +1034,7 @@ if armed
     open_history(strategy, true, 0);
     close_history(strategy, 0);
     open_history(strategy, true, 0);
-    assert((strategy._pf_collection_hist_a.at(1) == std::vector<int>{10, 8}));
+    assert((strategy._pf_collection_hist_a.at(1) == std::vector<int64_t>{10, 8}));
     close_history(strategy, 0);
     assert(pf_test_freezes == 3);
     assert(pf_test_copied_elements == 4);

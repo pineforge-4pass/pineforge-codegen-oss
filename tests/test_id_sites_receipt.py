@@ -109,32 +109,6 @@ def receipt_text(source: str) -> str:
     return json.loads(call.group(1))
 
 
-def settings_block(cpp: str, name: str):
-    """Line opening the live ``#ifdef PF_SETTINGS_API_VERSION`` group around ``name``'s definition.
-
-    None when the definition sits outside one, in an ``#else`` / ``#elif`` branch of it, or is absent.
-    """
-    groups = []
-    for number, line in enumerate(cpp.splitlines(), 1):
-        stripped = line.strip()
-        if stripped.startswith("#"):
-            words = stripped[1:].split()
-            if not words:
-                continue
-            if words[0] in ("if", "ifdef", "ifndef"):
-                groups.append([words[:2], True, number])
-            elif words[0] in ("else", "elif") and groups:
-                groups[-1][1] = False
-            elif words[0] == "endif" and groups:
-                groups.pop()
-        elif re.search(rf"\b{name}\s*\(", line):
-            for words, live, opened in groups:
-                if words == ["ifdef", "PF_SETTINGS_API_VERSION"] and live:
-                    return opened
-            return None
-    return None
-
-
 COMPUTED_ENTRY = 'strategy.entry("L" + str.tostring(bar_index), strategy.long)\n'
 
 LITERAL_IDS = '''strategy.entry("L", strategy.long)
@@ -252,16 +226,16 @@ def test_computed_order_id_function_rejects_forward_call():
         transpile(HEADER + FORWARD_CALL_FUNCTION, filename="forward-id.pine")
     assert len(caught.value.diagnostics) == 1
     diagnostic = caught.value.diagnostics[0]
-    assert diagnostic.code == "PF-E5034"
+    # TradingView's words (CE10271) for a function called above its definition.
+    assert diagnostic.code == "PF-E5108"
     assert diagnostic.message == (
-        "Unknown function 'countdown_next(...)' — not a PineForge "
-        "builtin or a user-defined function."
+        "Could not find function or function reference 'countdown_next'"
     )
     assert diagnostic.level is Level.ERROR
-    assert diagnostic.phase is Phase.CODEGEN
+    assert diagnostic.phase is Phase.ANALYZER
     assert diagnostic.location.file == "forward-id.pine"
-    # Header, signature and entry take four lines; 17 prefix + 14 name columns put "(" at 32.
-    assert (diagnostic.location.line, diagnostic.location.col) == (5, 32)
+    # Header, signature and entry take four lines; "    n <= 0 ? 0 : " is 17 columns.
+    assert (diagnostic.location.line, diagnostic.location.col) == (5, 18)
 
 
 NESTED_FUNCTIONS = '''inner(float price) =>
@@ -319,17 +293,17 @@ def test_receipt_ignores_comments_and_layout():
     assert receipt_text(commented) == plain == expected_receipt(1)
 
 
-def test_exports_are_emitted_once_in_the_block_of_the_order_shapes_receipt():
+def test_exports_are_emitted_once_after_the_order_shapes_receipt():
     cpp = transpiled(HEADER + THREE_COMPUTED_SITES)
     require_export(cpp, "strategy_id_sites_receipt", RECEIPT_DEFINITION)
     require_export(cpp, "strategy_id_sites_api_version", API_VERSION_NAME)
     assert API_VERSION_DEFINITION.search(cpp), "strategy_id_sites_api_version must return 1u"
     for name in ("strategy_id_sites_api_version", "strategy_id_sites_receipt"):
         assert len(re.findall(rf"\b{name}\b", cpp)) == 1, f"{name} must appear exactly once"
-    block = settings_block(cpp, "strategy_order_shapes_receipt")
-    assert block is not None, "strategy_order_shapes_receipt is expected inside #ifdef PF_SETTINGS_API_VERSION"
-    assert settings_block(cpp, "strategy_id_sites_api_version") == block
-    assert settings_block(cpp, "strategy_id_sites_receipt") == block
+    exports = cpp.split('extern "C" {', 1)[1]
+    order_shapes = exports.index("strategy_order_shapes_receipt(")
+    assert order_shapes < exports.index("strategy_id_sites_api_version(")
+    assert order_shapes < exports.index("strategy_id_sites_receipt(")
 
 
 # The cost algebra. A site counts once per static call of the function that holds it and
@@ -387,13 +361,9 @@ FOR_IN_LOOP_WITH_LITERAL_ID = '''for price in array.from(close, open)
     strategy.entry("F", strategy.long)
 '''
 
-# b is defined first, so the call of a inside it is the one reference to a later definition.
-MUTUAL_RECURSION = '''b(int n) =>
-    n <= 0 ? 0 : a(n - 1)
-a(int n) =>
-    strategy.entry("A" + str.tostring(n), strategy.long)
-    n <= 0 ? 0 : b(n - 1)
-total = a(2)
+# a and b of the library call each other, which two functions of a script cannot do.
+MUTUAL_RECURSION = '''import examples/ReceiptCycles/1 as cycles
+total = cycles.a(2)
 '''
 
 IF_ELSE_ARMS = '''if close > open
@@ -596,6 +566,11 @@ export countdown(int n) =>
     n <= 0 ? 0 : countdown(n - 1)
 export quiet(int n) =>
     n <= 0 ? 0 : quiet(n - 1)
+export b(int n) =>
+    n <= 0 ? 0 : a(n - 1)
+export a(int n) =>
+    strategy.entry("A" + str.tostring(n), strategy.long)
+    n <= 0 ? 0 : b(n - 1)
 ''',
 }
 

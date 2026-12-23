@@ -238,10 +238,15 @@ def object_memory(cg, declarations: list[str]) -> str | None:
     if not all(_can_walk(cpp, forms) for cpp in (
             *holders.values(), *(cpp for held in fields.values() for _, cpp in held))):
         return None
+    # The copies that the lines of a request have (codegen/requested_run.py).
+    requested = {sec_id: held for sec_id, run in cg._requested_runs.items()
+                 if (held := [(index, name) for index, name in enumerate(run.members)
+                              if name in holders])}
     # The engine keeps the copies of a request whose timeframe only the run
     # knows, so the class does not reach what they hold.
     if any(item.get("runtime_context")
-           and not holders.keys().isdisjoint(cg._runtime_security_member_names(item["sec_id"]))
+           and (item["sec_id"] in requested or not holders.keys().isdisjoint(
+               cg._runtime_security_member_names(item["sec_id"])))
            for item in cg._security_calls):
         return None
 
@@ -275,8 +280,13 @@ def object_memory(cg, declarations: list[str]) -> str | None:
     lines.extend([
         f"inline void GeneratedStrategy::{cg._object_collect_cpp_name}() {{",
         f"    if (!{undo}.collection_due({every_store('used')})) return;",
+        # An open bar of a request can still go back to them.
+        *(f"    if (this->_pf_requested_kept_{sec_id}_) return;" for sec_id in requested),
         *(f"    {reach}<decltype(GeneratedStrategy::{name})>::walk(this->{name}, *this);"
           for name in holders),
+        *(f"    if (this->_pf_requested_now_{sec_id}_) {reach}<decltype(GeneratedStrategy::{name})>"
+          f"::walk(this->_pf_requested_now_{sec_id}_->_pf_value_{index}, *this);"
+          for sec_id, held in requested.items() for index, name in held),
     ])
     if fields:
         lines.extend([

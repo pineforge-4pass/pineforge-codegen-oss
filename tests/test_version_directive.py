@@ -52,8 +52,8 @@ from pathlib import Path
 import pytest
 
 from pineforge_codegen import render_diagnostic, transpile
+from pineforge_codegen.dialects import source_version
 from pineforge_codegen.errors import CompileError, Level, SourceLocation
-from pineforge_codegen.parser import Parser
 
 
 FIXTURE = Path(__file__).parent / "fixtures" / "popfix_tv" / "version_directive_spellings.json"
@@ -161,7 +161,7 @@ def test_pineforge_reads_the_directive_as_tradingview_does(probe):
     verdict = probe["tradingview"]["verdict"]
     if probe["name"] in LEXER_REFUSES:
         assert verdict == "v6"
-        assert Parser([], source=_source(probe))._extract_version() == 6
+        assert source_version(_source(probe)) == 6
         with pytest.raises(CompileError, match=LEXER_REFUSES[probe["name"]]):
             transpile(_source(probe))
     elif verdict == "v6":
@@ -178,7 +178,7 @@ def test_pineforge_reads_the_directive_as_tradingview_does(probe):
         # both as v1, even if the next line is malformed.
         source = _source(probe)
         lf = source.replace("\r\n", "\n").replace("\r", "\n")
-        assert Parser([], source=source)._extract_version() is None
+        assert source_version(source) is None
         with pytest.raises(CompileError) as expected:
             transpile(lf)
         with pytest.raises(CompileError) as actual:
@@ -205,5 +205,5 @@ CANONICAL_BODY = _source(_by_name("t07-main-period-canonical")).split("\n", 1)[1
 ])
 def test_a_carriage_return_ends_the_directive_line(before, after):
     source = before + "//@version=6" + after + "\n" + CANONICAL_BODY
-    assert Parser([], source=source)._extract_version() == 6
+    assert source_version(source) == 6
     assert "strategy_entry(" in transpile(source)

@@ -78,5 +78,60 @@
     "end_bounds": ["i", "i + 1", "i - 1"],
     "break_at": 100000,
     "entry_quantity": 1.1
+  },
+  "moving_end": {
+    "chart": {
+      "minutes": 15,
+      "first_bar_ms": 1760486400000,
+      "first_entry_bar": 48,
+      "last_entry_bar": 142
+    },
+    "runs": {
+      "moving_end_unread": {
+        "entries": 48,
+        "tape_sha256": "b28faa95d38438e6ba5e8bf22bb7fe86233c14404b6a919b8b049736d8866a01",
+        "source_sha256": "fd6d93acdf47f40760a1d63e731285cd557e6a74f9e85ce2c73ee0bb86e3878a"
+      },
+      "moving_end_one_variable": {
+        "entries": 48,
+        "tape_sha256": "b28faa95d38438e6ba5e8bf22bb7fe86233c14404b6a919b8b049736d8866a01",
+        "source_sha256": "45ea37b496548a57b59c506e6d82aa20c755438dfdd386e56162e5e86622ae6c"
+      },
+      "moving_end_chain": {
+        "entries": 48,
+        "tape_sha256": "b28faa95d38438e6ba5e8bf22bb7fe86233c14404b6a919b8b049736d8866a01",
+        "source_sha256": "78ce48ed0aeb3b96d44e5529423c2410677fd12f087e46951eab7331aed6a626"
+      },
+      "moving_end_dropped_call": {
+        "entries": 48,
+        "tape_sha256": "b28faa95d38438e6ba5e8bf22bb7fe86233c14404b6a919b8b049736d8866a01",
+        "source_sha256": "bc21e6be4d394e002381b48a8e78705128f9c4c8d8d77952c02567e5de6edfe8"
+      },
+      "moving_end_call_in_update": {
+        "entries": 48,
+        "tape_sha256": "b28faa95d38438e6ba5e8bf22bb7fe86233c14404b6a919b8b049736d8866a01",
+        "source_sha256": "f1f14f4635fecd060340103e5e93e384511fc977748a1c79ea4aa235a5376275"
+      },
+      "moving_end_array": {
+        "entries": 48,
+        "tape_sha256": "b28faa95d38438e6ba5e8bf22bb7fe86233c14404b6a919b8b049736d8866a01",
+        "source_sha256": "ed6b993091fd1615f3164a961d8f08555600cd138fe325712b23a7541c48b16d"
+      }
+    },
+    "stops": {
+      "moving_end_hidden_plot": {
+        "error_sha256": "2d11e3a1a910063a76cffb97e07eb3a142f9eff0e08bdb1bf316e9eb1f20510f",
+        "source_sha256": "e1b5c5b351276af860b804571624f6526f85f3e7fb4000ae0f0987d1cbfc14f5"
+      },
+      "moving_end_order_comment": {
+        "error_sha256": "2d11e3a1a910063a76cffb97e07eb3a142f9eff0e08bdb1bf316e9eb1f20510f",
+        "source_sha256": "e9f6f1f7daa0e0a4e7faa5bfce66da6254696a3e3ca24f91a78423909213e514"
+      }
+    },
+    "stop": {
+      "code": "RE10022",
+      "bar_index": 0,
+      "maxTimeMs": 500
+    }
   }
 }

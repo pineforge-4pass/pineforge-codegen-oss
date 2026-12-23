@@ -1,19 +1,17 @@
-"""Closed-trade folds preserve every binary64 value and avoid repeated prefixes.
+"""A loop over the closed trades reads all of them again at each calculation.
 
-The plain twin adds a final ``continue`` to each loop body. It executes the
-same statements in the same order, while falling outside the fold grammar.
-Both twins pass through the JSON glue and the shared native build recipe.
+Each script adds up its own closed trades. The recorded trades and totals hold
+with both settings of calc_on_order_fills. The scripts pass through the JSON
+glue and the shared native build recipe.
 """
 
 from __future__ import annotations
 
-import ctypes
 import importlib.util
 import re
 import struct
 import sys
 from collections import Counter, defaultdict
-from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -22,8 +20,6 @@ from tests._e2e import build_strategy_library, skip_unless_e2e_env, transpile_js
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "closed_trade_fold"
-FOLD_MARKER = "// closed-trade fold:"
-BODY_END = "        // fold-body-end\n"
 START_MS = 1735689600000  # 2025-01-01 00:00 UTC, on a two-minute boundary.
 
 
@@ -57,11 +53,6 @@ def _source(name: str, coof: bool = False) -> str:
     return source
 
 
-def _plain(source: str, folds: int) -> str:
-    assert source.count(BODY_END) == folds
-    return source.replace(BODY_END, "        continue\n" + BODY_END)
-
-
 def _write_feed(path: Path, bars: int, *, kind: str = "ordinary",
                 native_per_bar: int = 1) -> Path:
     # Each six-trade cycle yields +1.25, +1.25, -1.25, -1.25, 0, 0.
@@ -87,35 +78,15 @@ def _write_feed(path: Path, bars: int, *, kind: str = "ordinary",
     return path
 
 
-@dataclass
-class Compiled:
-    strategy: object
-    cpp: str
-
-
-def _build(native_runner, source: str, directory: Path, *, fast: bool,
-           folds: int = 1, verify: bool = True, count_steps: bool = False) -> Compiled:
+def _run(native_runner, source: str, directory: Path, feed: Path, **kwargs) -> dict:
     directory.mkdir()
     pine = directory / "strategy.pine"
     pine.write_text(source, encoding="utf-8")
     result = transpile_json(pine)
     assert result.get("ok"), result.get("diagnostics")
-    cpp = result["cpp"]
-    # A differential must exercise one optimized twin and one ordinary loop.
-    assert cpp.count(FOLD_MARKER) == (folds if fast else 0)
-    if fast and verify:
-        assert "PINEFORGE_CLOSED_TRADE_FOLD_VERIFY" in cpp
-        compiled_cpp = "#define PINEFORGE_CLOSED_TRADE_FOLD_VERIFY\n" + cpp
-    else:
-        compiled_cpp = "#undef PINEFORGE_CLOSED_TRADE_FOLD_VERIFY\n" + cpp
-    if count_steps:
-        compiled_cpp = _instrument_steps(compiled_cpp)
-    build_strategy_library(compiled_cpp, directory)
-    return Compiled(native_runner.Strategy(directory / "strategy.so"), cpp)
-
-
-def _run(compiled: Compiled, feed: Path, **kwargs) -> dict:
-    report = compiled.strategy.run(
+    build_strategy_library(result["cpp"], directory)
+    strategy = native_runner.Strategy(directory / "strategy.so")
+    report = strategy.run(
         feed, trace_enabled=True, syminfo_mintick=0.01, syminfo_pointvalue=1.0,
         **kwargs)
     try:
@@ -142,30 +113,14 @@ def _last(report: dict, name: str) -> float:
     return _trace(report, name)[-1]["value"]
 
 
-def _assert_same(fast: dict, plain: dict, source: str, bars: int) -> None:
+def _assert_every_bar(report: dict, source: str, bars: int) -> None:
     expected_names = set(re.findall(r"^// @pf-trace (\w+)=", source, re.MULTILINE))
     assert expected_names
-    for report in (fast, plain):
-        assert {row["name"] for row in report["trace"]} == expected_names
-        for name in expected_names:
-            # Every declared series must cover all chart bars, including zero trades.
-            assert {row["bar_index"] for row in _trace(report, name)} == set(range(bars))
-        assert not any(trade.get("open_at_end") for trade in report["trades"])
-    assert len(fast["trace"]) == len(plain["trace"])
-    for index, (actual, expected) in enumerate(zip(fast["trace"], plain["trace"])):
-        assert (actual["name"], actual["bar_index"], actual["timestamp"]) == (
-            expected["name"], expected["bar_index"], expected["timestamp"]), index
-        assert _bits(actual["value"]) == _bits(expected["value"]), (
-            actual["name"], actual["bar_index"],
-            f'{_bits(actual["value"]):016x}', f'{_bits(expected["value"]):016x}')
-    assert len(fast["trades"]) == len(plain["trades"])
-    for index, (actual, expected) in enumerate(zip(fast["trades"], plain["trades"])):
-        assert actual.keys() == expected.keys(), index
-        for key in actual:
-            if isinstance(actual[key], float):
-                assert _bits(actual[key]) == _bits(expected[key]), (index, key)
-            else:
-                assert actual[key] == expected[key], (index, key)
+    assert {row["name"] for row in report["trace"]} == expected_names
+    for name in expected_names:
+        # Every declared series must cover all chart bars, including zero trades.
+        assert {row["bar_index"] for row in _trace(report, name)} == set(range(bars))
+    assert not any(trade.get("open_at_end") for trade in report["trades"])
 
 
 def _assert_last_literals(report: dict, expected: dict[str, float]) -> None:
@@ -187,7 +142,7 @@ def _assert_witnesses(name: str, report: dict, coof: bool) -> None:
             "rows": 1203.0,  # 3 + 600 * 2.
             "fraction": 74.75,  # -0.25 + 600 * 0.125.
         })
-        # Reads before the guard see the per-bar literals, never the cached prefix.
+        # Reads before the loop see the literals of this bar, never the last bar's sums.
         assert {row["value"] for row in _trace(report, "beforeRows")} == {3.0}
         assert {_bits(row["value"]) for row in _trace(report, "beforeFraction")} == {
             _bits(-0.25),
@@ -305,125 +260,73 @@ def _assert_witnesses(name: str, report: dict, coof: bool) -> None:
 
 
 @pytest.mark.parametrize("coof", [False, True], ids=["bar_close", "order_fills"])
-@pytest.mark.parametrize("name,bars,trades,folds", [
-    ("summation_loop", 2400, 600, 1),  # 2400 / 4 single-lot closes; one six-accumulator fold.
-    ("literal_updates", 2400, 600, 1),  # 2400 / 4 closes; literal updates without row reads.
-    ("grammar", 2400, 600, 1),  # 2400 / 4 closes; every comparison shares one fold.
-    ("two_folds", 2400, 600, 2),  # 2400 / 4 closes; disjoint long and short folds.
-    ("brackets", 2400, 1800, 1),  # 2400 / 4 * (two bracket slices + one spare).
-    ("partial_close", 3000, 1200, 1),  # 3000 / 5 * two slices per entry.
-    ("close_all", 2400, 1200, 1),  # 2400 / 4 * two pyramided entry IDs.
-    ("reversals", 2400, 600, 1),  # 599 reversals and one immediate final flatten.
-    ("immediate_close", 2400, 600, 1),  # 2400 / 4 closes, each booked after its calculation.
-    ("margin", 2408, None, 1),  # 600 regular closes, then a variable number of margin slices.
+@pytest.mark.parametrize("name,bars,trades", [
+    ("summation_loop", 2400, 600),  # 2400 / 4 single-lot closes.
+    ("literal_updates", 2400, 600),  # 2400 / 4 closes; literal updates without row reads.
+    ("grammar", 2400, 600),  # 2400 / 4 closes; every comparison in one loop.
+    ("two_folds", 2400, 600),  # 2400 / 4 closes; separate long and short loops.
+    ("brackets", 2400, 1800),  # 2400 / 4 * (two bracket slices + one spare).
+    ("partial_close", 3000, 1200),  # 3000 / 5 * two slices per entry.
+    ("close_all", 2400, 1200),  # 2400 / 4 * two pyramided entry IDs.
+    ("reversals", 2400, 600),  # 599 reversals and one immediate final flatten.
+    ("immediate_close", 2400, 600),  # 2400 / 4 closes, each booked after its calculation.
+    ("margin", 2408, None),  # 600 regular closes, then a variable number of margin slices.
 ])
-def test_closed_trade_folds_match_plain_at_every_calculation(
-        native_runner, tmp_path, name, bars, trades, folds, coof):
+def test_closed_trade_loop_keeps_the_recorded_values(
+        native_runner, tmp_path, name, bars, trades, coof):
     source = _source(name, coof)
     feed = _write_feed(tmp_path / "bars.csv", bars, kind=name)
-    fast = _build(native_runner, source, tmp_path / "fast", fast=True, folds=folds)
-    plain = _build(native_runner, _plain(source, folds), tmp_path / "plain", fast=False,
-                   folds=folds)
-    actual, expected = _run(fast, feed), _run(plain, feed)
-    _assert_same(actual, expected, source, bars)
-    for report in (actual, expected):
-        if trades is not None:
-            assert len(report["trades"]) == trades
-        _assert_witnesses(name, report, coof)
+    report = _run(native_runner, source, tmp_path / "loop", feed)
+    _assert_every_bar(report, source, bars)
+    if trades is not None:
+        assert len(report["trades"]) == trades
+    _assert_witnesses(name, report, coof)
 
 
-def test_fold_matches_plain_on_an_aggregated_chart(native_runner, tmp_path):
+def test_closed_trade_loop_on_an_aggregated_chart(native_runner, tmp_path):
     source = _source("summation_loop")
     # Two 1m inputs per chart bar yield 2400 two-minute bars and 600 closes.
     feed = _write_feed(tmp_path / "minute_bars.csv", 2400, native_per_bar=2)
-    fast = _build(native_runner, source, tmp_path / "fast", fast=True)
-    plain = _build(native_runner, _plain(source, 1), tmp_path / "plain", fast=False)
-    actual = _run(fast, feed, input_tf="1", script_tf="2")
-    expected = _run(plain, feed, input_tf="1", script_tf="2")
-    _assert_same(actual, expected, source, 2400)
-    assert len(actual["trades"]) == 600  # One close per four aggregated chart bars.
-    _assert_witnesses("summation_loop", actual, False)
+    report = _run(native_runner, source, tmp_path / "loop", feed, input_tf="1", script_tf="2")
+    _assert_every_bar(report, source, 2400)
+    assert len(report["trades"]) == 600  # One close per four aggregated chart bars.
+    _assert_witnesses("summation_loop", report, False)
 
 
 def test_trailing_exit_order_stays_without_a_new_trade(native_runner, tmp_path):
     source = _source("exit_key_change")
     feed = _write_feed(tmp_path / "bars.csv", 2400, kind="exit_key_change")
-    fast = _build(native_runner, source, tmp_path / "fast", fast=True)
-    plain = _build(native_runner, _plain(source, 1), tmp_path / "plain", fast=False)
-    actual, expected = _run(fast, feed), _run(plain, feed)
-    _assert_same(actual, expected, source, 2400)
-    assert len(actual["trades"]) == 601  # Three initial slices + (2400 - 8) / 4 closes.
-    for report in (actual, expected):
-        for bar in (2, 3, 4):
-            assert _at(report, "closedCount", bar) == 2.0  # No fill joins the trailing pair.
-        assert _at(report, "firstExit", 2) == 1.0  # The global X was placed before paired Y.
-        assert _at(report, "firstExit", 3) == 1.0  # X is reissued after this publication.
-        # X (101) closes before Y (102) on the way up, and a closed row keeps its place.
-        assert _at(report, "firstExit", 4) == 1.0  # The reissued X works on the open rest only.
-        # ((2**53 + 1) + 2) rounds to 2**53 + 2, whose low mantissa bit is one.
-        assert _bits(_at(report, "seededProfit", 3)) == 0x4340000000000001
-        assert _bits(_at(report, "seededProfit", 4)) == 0x4340000000000001  # Same rows, same order.
-        assert _at(report, "total", 4) == 3.0  # Profit 1 + 2.
-    # No checks on a cursor that settles every previously seen row: the closed rows never swap,
-    # so such a cursor gives the same values as the fold, and only the comparison above holds.
+    report = _run(native_runner, source, tmp_path / "loop", feed)
+    _assert_every_bar(report, source, 2400)
+    assert len(report["trades"]) == 601  # Three initial slices + (2400 - 8) / 4 closes.
+    for bar in (2, 3, 4):
+        assert _at(report, "closedCount", bar) == 2.0  # No fill joins the trailing pair.
+    assert _at(report, "firstExit", 2) == 1.0  # The global X was placed before paired Y.
+    assert _at(report, "firstExit", 3) == 1.0  # X is reissued after this publication.
+    # X (101) closes before Y (102) on the way up, and a closed row keeps its place.
+    assert _at(report, "firstExit", 4) == 1.0  # The reissued X works on the open rest only.
+    # ((2**53 + 1) + 2) rounds to 2**53 + 2, whose low mantissa bit is one.
+    assert _bits(_at(report, "seededProfit", 3)) == 0x4340000000000001
+    assert _bits(_at(report, "seededProfit", 4)) == 0x4340000000000001  # Same rows, same order.
+    assert _at(report, "total", 4) == 3.0  # Profit 1 + 2.
 
 
-def _instrument_steps(cpp: str) -> str:
-    # Count the identical first body statement in the lambda and the plain loop.
-    cpp, replacements = re.subn(
-        r"(?m)^([ \t]*)std::string entryId = closed_trade_entry_id\(i\);$",
-        r"\1++pf_ctf_test_steps;\n\1std::string entryId = closed_trade_entry_id(i);",
-        cpp)
-    assert replacements == 1, "the step counter must instrument exactly one loop body"
-    return (
-        "#include <cstdint>\n"
-        "static std::uint64_t pf_ctf_test_steps = 0;\n"
-        + cpp
-        + '\nextern "C" std::uint64_t pf_ctf_test_step_count() {\n'
-          "    return pf_ctf_test_steps;\n"
-          "}\n"
-          'extern "C" void pf_ctf_test_reset_steps() {\n'
-          "    pf_ctf_test_steps = 0;\n"
-          "}\n"
-    )
-
-
-@pytest.mark.parametrize("bars,plain_steps,fold_steps,trades", [
-    (8, 12, 10, 4),  # Plain: 0+0+1+1+2+2+3+3; fold: 0+0+1+1+2+2+2+2.
-    (1000, 249500, 1994, 500),  # Plain: (B/2)(B/2-1); fold: 2B-6; trades: B/2.
-])
-def test_fold_step_count_is_linear(native_runner, tmp_path, bars, plain_steps,
-                                   fold_steps, trades):
+@pytest.mark.parametrize("bars,trades", [(8, 4), (1000, 500)])  # Trades: B/2.
+def test_closed_trade_loop_sees_a_close_at_the_next_calculation(
+        native_runner, tmp_path, bars, trades):
     source = _source("performance")
     feed = _write_feed(tmp_path / "bars.csv", bars, kind="flat")
-    fast = _build(native_runner, source, tmp_path / "fast", fast=True,
-                  verify=False, count_steps=True)
-    plain = _build(native_runner, _plain(source, 1), tmp_path / "plain", fast=False,
-                   verify=False, count_steps=True)
-    reports = []
-    for compiled, expected_steps in ((fast, fold_steps), (plain, plain_steps)):
-        counter = compiled.strategy.lib.pf_ctf_test_step_count
-        counter.argtypes = []
-        counter.restype = ctypes.c_uint64
-        reset = compiled.strategy.lib.pf_ctf_test_reset_steps
-        reset.argtypes = []
-        reset.restype = None
-        reset()
-        report = _run(compiled, feed)
-        rows = report["trades"]
-        assert len(rows) == trades
-        # Close orders fill after odd bars' calculations, at bars 1, 3, ..., B-1.
-        assert [(row["exit_time"] - START_MS) // 60000 for row in rows] == list(
-            range(1, bars, 2))
-        assert [(row["entry_time"] - START_MS) // 60000 for row in rows] == list(
-            range(0, bars, 2))
-        assert {row["qty"] for row in rows} == {1.0}  # One unit per even-bar entry.
-        assert {_bits(row["pnl"]) for row in rows} == {0}  # Flat prices and no fees.
-        for row in _trace(report, "rows"):
-            # At t, floor(t/2) closes were published before that script calculation.
-            assert row["value"] == row["bar_index"] // 2
-        assert counter() == expected_steps
-        # Check work first: without the optimization this must fail as 12 != 10.
-        assert compiled.cpp.count(FOLD_MARKER) == (1 if compiled is fast else 0)
-        reports.append(report)
-    _assert_same(reports[0], reports[1], source, bars)
+    report = _run(native_runner, source, tmp_path / "loop", feed)
+    _assert_every_bar(report, source, bars)
+    rows = report["trades"]
+    assert len(rows) == trades
+    # Close orders fill after odd bars' calculations, at bars 1, 3, ..., B-1.
+    assert [(row["exit_time"] - START_MS) // 60000 for row in rows] == list(
+        range(1, bars, 2))
+    assert [(row["entry_time"] - START_MS) // 60000 for row in rows] == list(
+        range(0, bars, 2))
+    assert {row["qty"] for row in rows} == {1.0}  # One unit per even-bar entry.
+    assert {_bits(row["pnl"]) for row in rows} == {0}  # Flat prices and no fees.
+    for row in _trace(report, "rows"):
+        # At t, floor(t/2) closes were published before that script calculation.
+        assert row["value"] == row["bar_index"] // 2

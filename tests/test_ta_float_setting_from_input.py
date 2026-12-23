@@ -11,7 +11,7 @@ import pytest
 
 from pineforge_codegen import transpile
 from pineforge_codegen.codegen import CodeGen
-from pineforge_codegen.errors import CompileError
+from pineforge_codegen.errors import CompileError, Phase
 from pineforge_codegen.symbols import PineType
 from tests._checked_ta_cpp import (
     with_checked_ta, with_pine_source_ta, without_nonfinite_float_forms,
@@ -19,6 +19,7 @@ from tests._checked_ta_cpp import (
 )
 from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import legacy_request_clears, legacy_tickerid_cpp, without_udt_namespace
+from tests._numeric_expected import prior_int_widths
 from tests.test_runtime_var_initialization import _compile_and_run
 
 
@@ -713,16 +714,29 @@ lv2 = ta.sar(0.02, 0.02, 0.2)
         ("Maximum", "0.4"),
         ("lv2 = ta.sar(0.02, 0.02, 0.2)", "lv2 = ta.sar(0.02, 0.02, 0.08)"),
     ),
-)
-_REFUSED_CASES = (
-    pytest.param(
+    # No bar changes it, so it is worked out when the run is set up. The source
+    # is the engine's pine_ta_length.hpp: a simple argument "is fixed for the
+    # whole run: TradingView answers exactly the const-length call".
+    SettingCase(
+        "bb-replacement-division",
         _HEADER + '''m = input.float(3, "Mult")
 [mid, up, lo] = ta.bb(close, 20, nz(m) / 2)
 [mid2, up2, lo2] = ta.bb(close, 20, 1.5)
 // @pf-trace a=up
 // @pf-trace b=up2
 ''',
-        "nz(m) / 2", id="replacement-division",
+        ("Mult", "5.0"),
+        ("[mid2, up2, lo2] = ta.bb(close, 20, 1.5)", "[mid2, up2, lo2] = ta.bb(close, 20, 2.5)"),
+    ),
+)
+_REFUSED_CASES = (
+    pytest.param(
+        _HEADER + '''[mid, up, lo] = ta.bb(close, 20, nz(close) / 2)
+[mid2, up2, lo2] = ta.bb(close, 20, 1.5)
+// @pf-trace a=up
+// @pf-trace b=up2
+''',
+        "nz(close) / 2", id="price-replacement-division",
     ),
 )
 _IDENTITY_CASES = (
@@ -997,18 +1011,17 @@ def test_float_setting_matches_literal_indicator(source, override):
 
 @pytest.mark.parametrize("source,expression", _REFUSED_CASES)
 def test_unrenderable_float_setting_keeps_its_diagnostic(source, expression):
+    # TradingView requires a simple multiplier, even when nz wraps the price.
     with pytest.raises(CompileError) as caught:
         transpile(source)
     (diagnostic,) = caught.value.diagnostics
-    assert diagnostic.code == "PF-E5009"
+    assert diagnostic.code == "PF-E2080"
+    assert diagnostic.phase is Phase.ANALYZER
     assert diagnostic.message == (
-        f"Unsupported TA constructor length '{expression}' for ta::BB: "
-        "it is neither a compile-time constant nor derived from an input, "
-        "so PineForge cannot size the indicator buffer."
-    )
-    assert diagnostic.hint == (
-        "Use a literal, an input.*() value, or arithmetic over those for TA lengths."
-    )
+        "Cannot call 'ta.bb' with a series argument for simple parameter 'mult'.")
+    assert diagnostic.hint is None
+    line = source.splitlines()[diagnostic.location.line - 1]
+    assert diagnostic.location.col == line.index(expression) + 1
 
 
 @pytest.fixture(scope="module")
@@ -1018,7 +1031,16 @@ def reference():
     return tree
 
 
-def _assert_reference_cpp(source, reference, tmp_path, *, checked=None):
+# Lengths 32 bits may not hold: the C++ of the settings they begin with, and the
+# names that keep them.
+_LENGTHS_OF_64_BITS = {
+    "integer-arithmetic": (("rsiLen", 'get_input_int("RSI Length", 14)'), ("wilderLen",)),
+    "function-derived-integer": (('get_input_int("Smooth EMA Length", 5)',), ("wp",)),
+    "input-integer-product": (('get_input_int("N", 10)',), ()),
+}
+
+
+def _assert_reference_cpp(source, reference, tmp_path, *, checked=None, wide=((), ())):
     pine = tmp_path / "strategy.pine"
     pine.write_text(source, encoding="utf-8")
     before = transpile_json(pine, root=reference)
@@ -1032,7 +1054,9 @@ def _assert_reference_cpp(source, reference, tmp_path, *, checked=None):
     # reference predates (the sar-plain-inputs and literal-float-settings
     # cases). Every other byte stays the reference's.
     expected = with_pine_source_ta(expected)
-    projected = without_udt_namespace(without_ordered_na_predicate(after["cpp"]), source)
+    operands, names = wide
+    projected = prior_int_widths(after["cpp"], *operands, names=names)
+    projected = without_udt_namespace(without_ordered_na_predicate(projected), source)
     projected = legacy_request_clears(projected, expected)
     assert legacy_tickerid_cpp(without_nonfinite_float_forms(projected)) == expected
 
@@ -1047,8 +1071,10 @@ def test_other_ta_and_input_scripts_keep_complete_cpp(source, reference, tmp_pat
         "requested-integer-history": {"precalc": True},
         "supertrend-plain-factor-input": {"precalc": True, "supertrend": True},
     }
+    name = request.node.callspec.id
     _assert_reference_cpp(
-        source, reference, tmp_path, checked=checked.get(request.node.callspec.id),
+        source, reference, tmp_path, checked=checked.get(name),
+        wide=_LENGTHS_OF_64_BITS.get(name, ((), ())),
     )
 
 
@@ -1058,8 +1084,10 @@ def test_other_ta_and_input_scripts_keep_complete_cpp(source, reference, tmp_pat
 def test_integer_lengths_keep_complete_cpp_and_values(
     source, control, override_control, member, override, reference, tmp_path, request,
 ):
-    checked = {"precalc": True} if request.node.callspec.id == "rounded-integer-length" else None
-    _assert_reference_cpp(source, reference, tmp_path, checked=checked)
+    name = request.node.callspec.id
+    checked = {"precalc": True} if name == "rounded-integer-length" else None
+    _assert_reference_cpp(source, reference, tmp_path, checked=checked,
+                          wide=_LENGTHS_OF_64_BITS.get(name, ((), ())))
     actual = _observe(source, (member,), override)
     (expected,) = _observe(control, (member,))
     (expected_override,) = _observe(override_control, (member,))
@@ -1068,9 +1096,12 @@ def test_integer_lengths_keep_complete_cpp_and_values(
     _assert_override_moves_values(actual)
 
 
-@pytest.mark.parametrize("expression", ["int(m)"], ids=["explicit-int"])
-def test_integer_missing_setting_becomes_float_na(expression):
-    source = _HEADER + f'''m = input.int(3, "Setting")
+@pytest.mark.parametrize("function,expression", [
+    ("", "int(m)"),
+    ("keep(int value) =>\n    kept = value\n    kept\n", "keep(m)"),
+], ids=["explicit-int", "function-int"])
+def test_integer_missing_setting_becomes_float_na(function, expression):
+    source = _HEADER + function + f'''m = input.int(3, "Setting")
 a = ta.bbw(close, 20, {expression})
 b = ta.bbw(close, 20, na)
 c = ta.bbw(close, 20, 3.0)
@@ -1140,13 +1171,20 @@ a = request.security(syminfo.tickerid, "15", width(m))
     _assert_override_moves_values(runs)
 
 
-def test_dynamic_plan_preserves_input_derived_float_factor():
-    source = _HEADER + '''m = input.float(3.0, "Setting")
-period = syminfo.type == "crypto" ? 10 : 14
-[a, direction] = ta.supertrend(m / 2, period)
+@pytest.mark.parametrize("before,after,selected", [
+    # The class moved with the rule, no value did: a period from the symbol is
+    # worked out when the run is set up, no longer on the first execution.
+    pytest.param('period = syminfo.type == "crypto" ? 10 : 14\n', "",
+                 "pineforge::source::PineFixedSupertrend", id="period-of-the-run"),
+    # Read between two writes of its name: the first execution reads it.
+    pytest.param("int period = 14\nperiod := 10\n", "period := 12\n",
+                 "pineforge::source::PineSupertrend", id="period-of-the-call"),
+])
+def test_dynamic_plan_preserves_input_derived_float_factor(before, after, selected):
+    source = _HEADER + 'm = input.float(3.0, "Setting")\n' + before + '''[a, direction] = ta.supertrend(m / 2, period)
 [b, controlDirection] = ta.supertrend(1.5, period)
-'''
-    assert "pineforge::source::PineSupertrend" in transpile(source)
+''' + after
+    assert selected + " " in transpile(source)
     runs = _observe(source, ("a", "b"), ("Setting", "5.0"))
     _assert_equal_values(_column(runs[0], 0), _column(runs[0], 1))
     control = source.replace("ta.supertrend(1.5, period)", "ta.supertrend(2.5, period)")

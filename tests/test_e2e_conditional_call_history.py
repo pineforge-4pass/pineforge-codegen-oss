@@ -1,4 +1,11 @@
-"""Conditional history samples local state before choosing what to read."""
+"""Conditional history samples local state before choosing what to read.
+
+A history mark makes a call a variable of the block its statement stands in
+(docs/reference/known-codegen-quirks.md; read off TradingView in
+``fixtures/call_memory``): the call runs whenever the block does, right before
+the statement and whatever the called function reads or writes, and the
+condition gates only the read of its history.
+"""
 
 from __future__ import annotations
 
@@ -27,8 +34,7 @@ COUNTER = """cnt(float step) =>
     o := na(o[1]) ? 0 : o[1] + step
     o
 """
-BANNER = ("// Pine v6 lazy operand: a call read at an offset runs on every "
-          "execution, only the read is gated.")
+BANNER = "// A call with a history mark is a variable of this block."
 
 
 def _ternary(offset):
@@ -153,22 +159,10 @@ def test_control_plain_calls_run_only_on_selected_bars(engine, tmp_path):
     ]
 
 
-@pytest.mark.parametrize(
-    "body",
-    [
-        pytest.param(
-            """x = take ? placing(close)[1] : -1.0
-if bar_index == 4
-    strategy.close("L")
-""",
-            id="control-order-stays-in-its-branch",
-        ),
-    ],
-)
-def test_control_order_stays_in_its_branch(engine, tmp_path, body):
-    # CONTROL: a callee that places an order keeps its in-branch lowering, so
-    # the bar-1 entry is never reached. Sampling it on every bar would submit
-    # the entry. TradingView behavior for such a callee is not measured.
+def test_marked_call_places_its_order_on_every_bar(engine, tmp_path):
+    # The call runs on bar 1 too, though the condition doesn't take its arm
+    # there, and places its entry. The entry fills at the open of bar 2, the
+    # close of bar 4 at the open of bar 5: one trade.
     placing = """placing(float x) =>
     float seen = na
     seen := nz(seen[1]) + 1.0
@@ -176,11 +170,15 @@ def test_control_order_stays_in_its_branch(engine, tmp_path, body):
         strategy.entry("L", strategy.long, qty = 1)
     x
 """
+    body = """x = take ? placing(close)[1] : -1.0
+if bar_index == 4
+    strategy.close("L")
+"""
     bars = 8
     feed = _feed(tmp_path / "chart.csv", [100.0 + 2 * i for i in range(bars)],
                  [i % 2 == 0 for i in range(bars)])
     runs = execute_all(engine, feed, tmp_path, {"ordering": _build(placing, body)})
-    assert _e2e.trade_count(ok(runs, "ordering").trades["override"]) == 0
+    assert _e2e.trade_count(ok(runs, "ordering").trades["override"]) == 1
 
 
 @pytest.mark.parametrize(
@@ -226,14 +224,13 @@ def test_control_read_after_mutation_stays(engine, tmp_path, body, call_first):
     assert missed == 0, first
 
 
-def test_control_shared_collection_reader_stays_in_its_arm(engine, tmp_path):
-    # CONTROL: the condition writes the buffer that the callee iterates, so
-    # the read keeps its in-arm lowering and gives the plain call's values.
-    # A plain call runs only on the selected bars, after the write, so each
-    # of them adds its own close: 100, 100 + 104, 204 + 108 and 312 + 112;
-    # the other bars read -1. Sampling the call before the statement would
-    # add what the buffer held before the write. TradingView's order for
-    # this shape is not measured.
+def test_marked_call_reads_a_shared_list_before_its_statement(engine, tmp_path):
+    # The condition writes the list that the called function adds up. With the
+    # mark the call runs on every bar, before the write, so it adds the close
+    # of the bar before: 0 on bar 0, 0 + 100 + 102 on bar 2, 202 + 104 + 106 on
+    # bar 4 and 412 + 108 + 110 on bar 6; the other bars read -1. Without the
+    # mark it runs only on the selected bars, after the write, and adds their
+    # own close: 100, 100 + 104, 204 + 108 and 312 + 112.
     definitions = """var array<float> buf = array.new<float>(1, 0.0)
 stamp() =>
     array.set(buf, 0, close)
@@ -248,29 +245,24 @@ total() =>
     feed = _feed(tmp_path / "chart.csv", [100.0 + 2 * i for i in range(bars)],
                  [i % 2 == 0 for i in range(bars)])
     runs = execute_all(engine, feed, tmp_path, {
-        "boundary": _build(definitions, "x = stamp() ? total()[0] : -1.0\n"),
+        "marked": _build(definitions, "x = stamp() ? total()[0] : -1.0\n"),
         "plain": _build(definitions, "x = stamp() ? total() : -1.0\n"),
     })
-    subject = _trace(runs, "boundary", bars)
-    control = _trace(runs, "plain", bars)
-    assert [row["value"] for row in control] == [
+    assert [row["value"] for row in _trace(runs, "marked", bars)] == [
+        0.0, -1.0, 202.0, -1.0, 412.0, -1.0, 630.0, -1.0,
+    ]
+    assert [row["value"] for row in _trace(runs, "plain", bars)] == [
         100.0, -1.0, 204.0, -1.0, 312.0, -1.0, 424.0, -1.0,
     ]
-    compared, missed, first = per_bar_mismatches(subject, control)
-    assert compared == bars
-    assert missed == 0, first
 
 
-def test_control_strategy_state_reader_stays_in_its_arm(engine, tmp_path):
-    # CONTROL: the condition closes the position at once and the callee reads
-    # the closed trade count, so the read keeps its in-arm lowering and gives
-    # the plain call's values. The entries of bars 0 and 4 fill at the next
-    # bar's open. An immediate close trades right after the calculation that
-    # sends it, not inside it, so on bars 2 and 6 the call still reads the
-    # count from before the close: 0, then 0 + 1; the other bars read -1.
-    # Because the count is the same before and after the statement, this
-    # control shows the read stays in its arm but cannot tell it from a read
-    # sampled before the statement. The order is not measured on the platform.
+def test_marked_call_adds_the_trade_count_of_every_bar(engine, tmp_path):
+    # The entries of bars 0 and 4 fill at the next bar's open. An immediate
+    # close trades right after the calculation that sends it, not inside it, so
+    # the count of closed trades is 0 on bars 0 to 2 and 1 on bars 3 to 6. With
+    # the mark the call adds it on every bar: 0 on bar 2, 0 + 1 + 1 + 1 + 1 on
+    # bar 6; the other bars read -1. Without the mark only bars 2 and 6 add it:
+    # 0, then 0 + 1.
     definitions = """flatten() =>
     strategy.close("L", immediately = true)
     true
@@ -285,17 +277,15 @@ count() =>
     feed = _feed(tmp_path / "chart.csv", [100.0 + 2 * i for i in range(bars)],
                  [i % 2 == 0 for i in range(bars)])
     runs = execute_all(engine, feed, tmp_path, {
-        "boundary": _build(definitions, entry + f"x = {condition} ? count()[0] : -1.0\n"),
+        "marked": _build(definitions, entry + f"x = {condition} ? count()[0] : -1.0\n"),
         "plain": _build(definitions, entry + f"x = {condition} ? count() : -1.0\n"),
     })
-    subject = _trace(runs, "boundary", bars)
-    control = _trace(runs, "plain", bars)
-    assert [row["value"] for row in control] == [
+    assert [row["value"] for row in _trace(runs, "marked", bars)] == [
+        -1.0, -1.0, 0.0, -1.0, -1.0, -1.0, 4.0, -1.0,
+    ]
+    assert [row["value"] for row in _trace(runs, "plain", bars)] == [
         -1.0, -1.0, 0.0, -1.0, -1.0, -1.0, 1.0, -1.0,
     ]
-    compared, missed, first = per_bar_mismatches(subject, control)
-    assert compared == bars
-    assert missed == 0, first
 
 
 def _every_execution(bar, offset=0):
@@ -390,13 +380,15 @@ def test_local_call_history_push_precedes_return():
                      "observed = inner()", id="strategy-state-default-read"),
     ],
 )
-def test_control_excluded_calls_stay_in_their_arm(prefix, effect):
+def test_marked_call_leaves_its_arm_whatever_the_function_does(prefix, effect):
     cpp = transpile(
         HEADER + prefix + "producer() =>\n"
         + "    float state = na\n    state := nz(state[1]) + 1.0\n"
         + f"    {effect}\n    state\n"
         + "pick() => close > open ? producer()[1] : -1.0\nx = pick()\n"
     )
-    body = _pick_body(cpp)
-    assert BANNER not in cpp
-    assert re.search(r"\?.*\[&\].*\bproducer(?:_cs\d+)?\(", body)
+    before, result = _pick_body(cpp).split("return ", 1)
+    write = re.search(r"\b(_hist_call_\d+)\.push\(producer(?:_cs\d+)?\(", before)
+    assert write is not None
+    assert f"{write[1]}[" in result
+    assert not re.search(r"\bproducer(?:_cs\d+)?\(", result)

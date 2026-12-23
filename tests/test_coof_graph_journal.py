@@ -59,7 +59,9 @@ def _source(declaration, seed, parameters, body, call, extra=""):
             + "armed = input.bool(false)\nif armed\n    mutate(" + call + ")\n")
 
 
-def _vector(values, cpp_type="int"):
+# Recorded on TradingView: a whole number has 64 bits, in a map too. The drivers below
+# compare what maps and matrices hold in that width.
+def _vector(values, cpp_type="int64_t"):
     return "std::vector<" + cpp_type + ">{" + ", ".join(
         json.dumps(value) if isinstance(value, str) else str(value) for value in values
     ) + "}"
@@ -307,10 +309,10 @@ int main() {{
     auto independent = strategy.m.copy();
     auto baseline = [&]() {{
         assert((strategy.m.keys() == std::vector<std::string>{{"a", "b", "c"}}));
-        assert((strategy.m.values() == std::vector<int>{{2, 5, 7}}));
+        assert((strategy.m.values() == std::vector<int64_t>{{2, 5, 7}}));
         assert((held.keys() == std::vector<std::string>{{"a", "b", "c"}}));
-        assert((held.values() == std::vector<int>{{2, 5, 7}}));
-        assert((independent.values() == std::vector<int>{{2, 5, 7}}));
+        assert((held.values() == std::vector<int64_t>{{2, 5, 7}}));
+        assert((independent.values() == std::vector<int64_t>{{2, 5, 7}}));
     }};
     baseline();
     strategy.snapshot_script_state();
@@ -410,7 +412,7 @@ int main() {{
     assert(strategy.mutate("b", 9) == 4);
     // Removing b then appending b=9 and tail=10 retains a,c in their original order.
     assert((strategy.m.keys() == std::vector<std::string>{{"a", "c", "b", "tail"}}));
-    assert((strategy.m.values() == std::vector<int>{{2, 7, 9, 10}}));
+    assert((strategy.m.values() == std::vector<int64_t>{{2, 7, 9, 10}}));
     assert(strategy._pf_graph_journal.entry_count() == 1);
     strategy.{boundary}_script_state();
     auto baseline = [&]() {{
@@ -480,14 +482,14 @@ int main() {{
     strategy.restore_script_state();
     // Full preimages recover the intermediate writes before the older deltas recover 5 and 1.
     assert((strategy.m.keys() == std::vector<std::string>{{"a", "b", "c"}}));
-    assert((strategy.m.values() == std::vector<int>{{2, 5, 7}}));
+    assert((strategy.m.values() == std::vector<int64_t>{{2, 5, 7}}));
     assert((held.keys() == std::vector<std::string>{{"a", "b", "c"}}));
-    assert((held.values() == std::vector<int>{{2, 5, 7}}));
+    assert((held.values() == std::vector<int64_t>{{2, 5, 7}}));
     assert(strategy.grid.rows() == 2 && strategy.grid.columns() == 2);
-    assert((strategy.grid.row(0) == std::vector<int>{{1, 2}}));
-    assert((strategy.grid.row(1) == std::vector<int>{{3, 4}}));
-    assert((grid.row(0) == std::vector<int>{{1, 2}}));
-    assert((grid.row(1) == std::vector<int>{{3, 4}}));
+    assert((strategy.grid.row(0) == std::vector<int64_t>{{1, 2}}));
+    assert((strategy.grid.row(1) == std::vector<int64_t>{{3, 4}}));
+    assert((grid.row(0) == std::vector<int64_t>{{1, 2}}));
+    assert((grid.row(1) == std::vector<int64_t>{{3, 4}}));
     assert(strategy._pf_graph_journal.entry_count() == 0);
     std::cout << "ok\\n";
 }}
@@ -516,33 +518,33 @@ int main() {
     auto grid = strategy.grid;
     auto baseline = [&]() {
         assert((strategy.m.keys() == std::vector<std::string>{"a", "b", "c"}));
-        assert((held.values() == std::vector<int>{2, 5, 7}));
+        assert((held.values() == std::vector<int64_t>{2, 5, 7}));
         assert(grid.rows() == 1 && grid.columns() == 3);
-        assert((grid.row(0) == std::vector<int>{2, 2, 2}));
+        assert((grid.row(0) == std::vector<int64_t>{2, 2, 2}));
     };
     strategy.snapshot_script_state();
     // Three writes per three-element root remain six deltas; the last writes are 11 and 12.
     assert(strategy.mutate(3, 9) == 11);
-    assert((held.values() == std::vector<int>{11, 5, 7}));
-    assert((grid.row(0) == std::vector<int>{12, 2, 2}));
+    assert((held.values() == std::vector<int64_t>{11, 5, 7}));
+    assert((grid.row(0) == std::vector<int64_t>{12, 2, 2}));
     assert(strategy._pf_graph_journal.entry_count() == 6);
     // The fourth write takes one full preimage per root before writing 15 and 16.
     assert(strategy.mutate(1, 15) == 15);
-    assert((held.values() == std::vector<int>{15, 5, 7}));
-    assert((grid.row(0) == std::vector<int>{16, 2, 2}));
+    assert((held.values() == std::vector<int64_t>{15, 5, 7}));
+    assert((grid.row(0) == std::vector<int64_t>{16, 2, 2}));
     assert(strategy._pf_graph_journal.entry_count() == 8);
     // Four more writes end at 24 and 25 and retain the same six deltas plus two full preimages.
     assert(strategy.mutate(4, 21) == 24);
-    assert((held.values() == std::vector<int>{24, 5, 7}));
-    assert((grid.row(0) == std::vector<int>{25, 2, 2}));
+    assert((held.values() == std::vector<int64_t>{24, 5, 7}));
+    assert((grid.row(0) == std::vector<int64_t>{25, 2, 2}));
     assert(strategy._pf_graph_journal.entry_count() == 8);
     strategy.restore_script_state();
     baseline();
     assert(strategy._pf_graph_journal.entry_count() == 0);
     // Restore clears both latches and delta counts, so eight fresh writes end at 14 and 15 with eight records.
     assert(strategy.mutate(8, 7) == 14);
-    assert((held.values() == std::vector<int>{14, 5, 7}));
-    assert((grid.row(0) == std::vector<int>{15, 2, 2}));
+    assert((held.values() == std::vector<int64_t>{14, 5, 7}));
+    assert((grid.row(0) == std::vector<int64_t>{15, 2, 2}));
     assert(strategy._pf_graph_journal.entry_count() == 8);
     strategy.restore_script_state();
     baseline();
@@ -551,16 +553,16 @@ int main() {
     strategy.commit_script_state();
     assert(strategy._pf_graph_journal.entry_count() == 0);
     assert(strategy.mutate(3, 7) == 9);
-    assert((held.values() == std::vector<int>{9, 5, 7}));
-    assert((grid.row(0) == std::vector<int>{10, 2, 2}));
+    assert((held.values() == std::vector<int64_t>{9, 5, 7}));
+    assert((grid.row(0) == std::vector<int64_t>{10, 2, 2}));
     assert(strategy._pf_graph_journal.entry_count() == 6);
     assert(strategy.mutate(1, 15) == 15);
     assert(strategy._pf_graph_journal.entry_count() == 8);
     strategy.restore_script_state();
-    assert((strategy.m.values() == std::vector<int>{11, 5, 7}));
-    assert((held.values() == std::vector<int>{11, 5, 7}));
-    assert((strategy.grid.row(0) == std::vector<int>{12, 2, 2}));
-    assert((grid.row(0) == std::vector<int>{12, 2, 2}));
+    assert((strategy.m.values() == std::vector<int64_t>{11, 5, 7}));
+    assert((held.values() == std::vector<int64_t>{11, 5, 7}));
+    assert((strategy.grid.row(0) == std::vector<int64_t>{12, 2, 2}));
+    assert((grid.row(0) == std::vector<int64_t>{12, 2, 2}));
     assert(strategy._pf_graph_journal.entry_count() == 0);
     std::cout << "ok\n";
 }
@@ -630,8 +632,8 @@ def test_matrix_mutations_restore_shape_order_and_original_handles(row):
 #include <cassert>
 #include <iostream>
 template <typename H>
-static std::vector<int> cells(const H& matrix) {{
-    std::vector<int> values;
+static std::vector<int64_t> cells(const H& matrix) {{
+    std::vector<int64_t> values;
     for (int row = 0; row < matrix.rows(); ++row)
         for (int column = 0; column < matrix.columns(); ++column)
             values.push_back(matrix.get(row, column));
@@ -703,7 +705,7 @@ int main() {
     strategy.mutate("b", 9);
     strategy.restore_script_state();
     assert((strategy.m.keys() == std::vector<std::string>{"a"}));
-    assert((strategy.m.values() == std::vector<int>{7}));
+    assert((strategy.m.values() == std::vector<int64_t>{7}));
     assert(strategy.grid.get(0, 0) == 7);
     strategy.snapshot_script_state();
     strategy.mutate("c", 11);
@@ -712,7 +714,7 @@ int main() {
     strategy.restore_script_state();
     strategy.restore_script_state();
     assert((strategy.m.keys() == std::vector<std::string>{"a", "c"}));
-    assert((strategy.m.values() == std::vector<int>{7, 11}));
+    assert((strategy.m.values() == std::vector<int64_t>{7, 11}));
     assert(strategy.grid.get(0, 0) == 11);
     strategy.mutate("e", 17);
     strategy.run(&bar, 1);
@@ -787,7 +789,7 @@ public:
         GeneratedStrategy::on_source_bar(bar);
         // The engine's first bar has index 0: n=2, then fill 7 and set the first cell to 9.
         assert(n == 2 && m.rows() == 2 && m.columns() == 1);
-        assert((m.col(0) == std::vector<int>{9, 7}));
+        assert((m.col(0) == std::vector<int64_t>{9, 7}));
         assert(_var_initialized && _pf_var_init_m);
         auto held = m;
         // Initialization saves the na binding before fill saves its one payload preimage.
@@ -795,22 +797,22 @@ public:
         restore_script_state();
         assert(m.is_na() && !_var_initialized && !_pf_var_init_m);
         assert(held.rows() == 2 && held.columns() == 1);
-        assert((held.col(0) == std::vector<int>{0, 0}));
+        assert((held.col(0) == std::vector<int64_t>{0, 0}));
         assert(_pf_graph_journal.entry_count() == 0);
         restore_script_state();
         assert(m.is_na() && !_var_initialized && !_pf_var_init_m);
         GeneratedStrategy::on_source_bar(bar);
         assert(n == 2 && m.rows() == 2 && m.columns() == 1);
-        assert((m.col(0) == std::vector<int>{9, 7}));
+        assert((m.col(0) == std::vector<int64_t>{9, 7}));
         assert(_var_initialized && _pf_var_init_m);
         assert(_pf_graph_journal.entry_count() == 2);
-        assert((held.col(0) == std::vector<int>{0, 0}));
+        assert((held.col(0) == std::vector<int64_t>{0, 0}));
         auto second = m;
         restore_script_state();
         // The second initialization owns a new backing; each held backing returns to its zero seed.
         assert(m.is_na() && !_var_initialized && !_pf_var_init_m);
-        assert((held.col(0) == std::vector<int>{0, 0}));
-        assert((second.col(0) == std::vector<int>{0, 0}));
+        assert((held.col(0) == std::vector<int64_t>{0, 0}));
+        assert((second.col(0) == std::vector<int64_t>{0, 0}));
         assert(_pf_graph_journal.entry_count() == 0);
     }
 };
@@ -853,16 +855,16 @@ int main() {
     auto held = strategy.m;
     auto baseline = [&]() {
         assert((strategy.m.keys() == std::vector<std::string>{"a", "b", "c"}));
-        assert((strategy.m.values() == std::vector<int>{2, 5, 7}));
+        assert((strategy.m.values() == std::vector<int64_t>{2, 5, 7}));
         assert((held.keys() == std::vector<std::string>{"a", "b", "c"}));
-        assert((held.values() == std::vector<int>{2, 5, 7}));
+        assert((held.values() == std::vector<int64_t>{2, 5, 7}));
     };
     strategy.snapshot_script_state();
     strategy.step_cs0("a", 2);
     strategy.step_cs1("b", 5);
     // Each counter first contributes 1; removing and appending a then b leaves c,a,b.
     assert((held.keys() == std::vector<std::string>{"c", "a", "b"}));
-    assert((held.values() == std::vector<int>{7, 3, 6}));
+    assert((held.values() == std::vector<int64_t>{7, 3, 6}));
     assert(strategy._pf_graph_journal.entry_count() == 1);
     strategy.restore_script_state();
     baseline();
@@ -870,7 +872,7 @@ int main() {
     strategy.step_cs0("a", 7);
     // Restore resets each counter to 0; reversing the calls appends b=10 then a=8 after c.
     assert((held.keys() == std::vector<std::string>{"c", "b", "a"}));
-    assert((held.values() == std::vector<int>{7, 10, 8}));
+    assert((held.values() == std::vector<int64_t>{7, 10, 8}));
     assert(strategy._pf_graph_journal.entry_count() == 1);
     strategy.restore_script_state();
     baseline();
@@ -879,12 +881,12 @@ int main() {
     strategy.step_cs0("a", 2);
     // Commit retains count 1 and a=3; the next call uses count 2 and temporarily writes a=4.
     assert((held.keys() == std::vector<std::string>{"b", "c", "a"}));
-    assert((held.values() == std::vector<int>{5, 7, 4}));
+    assert((held.values() == std::vector<int64_t>{5, 7, 4}));
     assert(strategy._pf_graph_journal.entry_count() == 1);
     strategy.restore_script_state();
     assert((strategy.m.keys() == std::vector<std::string>{"b", "c", "a"}));
-    assert((strategy.m.values() == std::vector<int>{5, 7, 3}));
-    assert((held.values() == std::vector<int>{5, 7, 3}));
+    assert((strategy.m.values() == std::vector<int64_t>{5, 7, 3}));
+    assert((held.values() == std::vector<int64_t>{5, 7, 3}));
     assert(strategy._pf_graph_journal.entry_count() == 0);
     std::cout << "ok\n";
 }
@@ -924,8 +926,8 @@ int main() {
     assert(strategy.last_error().empty());
     auto baseline = [&]() {
         assert(strategy.m.rows() == 2 && strategy.m.columns() == 2);
-        assert((strategy.m.row(0) == std::vector<int>{1, 2}));
-        assert((strategy.m.row(1) == std::vector<int>{3, 4}));
+        assert((strategy.m.row(0) == std::vector<int64_t>{1, 2}));
+        assert((strategy.m.row(1) == std::vector<int64_t>{3, 4}));
         assert(!strategy.empty.is_na());
         // The checkpoint predates the first insertion into the 0x0 matrix.
         assert(strategy.empty.rows() == 0 && strategy.empty.columns() == 0);
@@ -935,9 +937,9 @@ int main() {
     strategy.snapshot_script_state();
     assert(strategy.mutate(0, 9, true) == 0);
     assert(strategy.m.rows() == 3 && strategy.m.columns() == 3);
-    assert((strategy.m.row(0) == std::vector<int>{-2147483648, -2147483648, 9}));
-    assert((strategy.m.row(1) == std::vector<int>{1, 2, 9}));
-    assert((strategy.m.row(2) == std::vector<int>{3, 4, 9}));
+    assert((strategy.m.row(0) == std::vector<int64_t>{na<int64_t>(), na<int64_t>(), 9}));
+    assert((strategy.m.row(1) == std::vector<int64_t>{1, 2, 9}));
+    assert((strategy.m.row(2) == std::vector<int64_t>{3, 4, 9}));
     // Adding [9, 10] makes a 1x2 matrix. Removing its only row keeps both
     // columns. Removing the only column of the 2x1 matrix keeps both rows.
     assert(strategy.empty.rows() == 0 && strategy.empty.columns() == 2);
@@ -946,16 +948,16 @@ int main() {
     assert(strategy.refill() == 1);
     assert(strategy.empty.rows() == 1 && strategy.empty.columns() == 2);
     // Both cells of the added row are na; the start value 0 is not used.
-    assert((strategy.empty.row(0) == std::vector<int>{-2147483648, -2147483648}));
+    assert((strategy.empty.row(0) == std::vector<int64_t>{na<int64_t>(), na<int64_t>()}));
     strategy.restore_script_state();
     baseline();
     strategy.restore_script_state();
     assert(strategy.mutate(2, 7, false) == 1);
-    assert((strategy.m.row(0) == std::vector<int>{1, 2, 7}));
-    assert((strategy.m.row(1) == std::vector<int>{3, 4, 7}));
-    assert((strategy.m.row(2) == std::vector<int>{-2147483648, -2147483648, 7}));
+    assert((strategy.m.row(0) == std::vector<int64_t>{1, 2, 7}));
+    assert((strategy.m.row(1) == std::vector<int64_t>{3, 4, 7}));
+    assert((strategy.m.row(2) == std::vector<int64_t>{na<int64_t>(), na<int64_t>(), 7}));
     assert(strategy.empty.rows() == 1 && strategy.empty.columns() == 2);
-    assert((strategy.empty.row(0) == std::vector<int>{7, 8}));
+    assert((strategy.empty.row(0) == std::vector<int64_t>{7, 8}));
     strategy.restore_script_state();
     baseline();
     std::cout << "ok\n";
@@ -1079,7 +1081,7 @@ int main() {
     auto held = strategy.words;
     auto baseline = [&]() {
         assert(strategy.m.rows() == 2 && strategy.m.columns() == 1);
-        assert((strategy.m.col(0) == std::vector<int>{2, 5}));
+        assert((strategy.m.col(0) == std::vector<int64_t>{2, 5}));
         assert(strategy.mask.rows() == 2 && strategy.mask.columns() == 1);
         assert((strategy.mask.col(0) == std::vector<bool>{true, false}));
         assert(held.rows() == 1 && held.columns() == 2);
@@ -1088,7 +1090,7 @@ int main() {
     };
     strategy.snapshot_script_state();
     assert(strategy.mutate(9, true, "new") == 0);
-    assert((strategy.m.col(0) == std::vector<int>{9, 10}));
+    assert((strategy.m.col(0) == std::vector<int64_t>{9, 10}));
     assert((strategy.mask.col(0) == std::vector<bool>{false, true}));
     assert((held.row(0) == std::vector<std::string>{"new!", "new"}));
     strategy.restore_script_state();
@@ -1096,7 +1098,7 @@ int main() {
     strategy.restore_script_state();
     baseline();
     assert(strategy.mutate(7, false, "again") == 0);
-    assert((strategy.m.col(0) == std::vector<int>{7, 8}));
+    assert((strategy.m.col(0) == std::vector<int64_t>{7, 8}));
     assert((strategy.mask.col(0) == std::vector<bool>{true, false}));
     assert((held.row(0) == std::vector<std::string>{"again!", "again"}));
     strategy.restore_script_state();
@@ -1253,7 +1255,7 @@ int main() {
         assert(std::string(error.what()) == "matrix.set: row index out of range");
     }
     assert((strategy.m.keys() == std::vector<std::string>{"7"}));
-    assert((strategy.m.values() == std::vector<int>{8}));
+    assert((strategy.m.values() == std::vector<int64_t>{8}));
     assert(strategy.grid.get(0, 0) == 2);
     strategy.restore_script_state();
     assert(strategy.m.size() == 0);
@@ -1262,12 +1264,12 @@ int main() {
         assert(std::string(error.what()) == "operand stopped");
     }
     assert((strategy.m.keys() == std::vector<std::string>{"9"}));
-    assert((strategy.m.values() == std::vector<int>{10}));
+    assert((strategy.m.values() == std::vector<int64_t>{10}));
     assert(strategy.grid.get(0, 0) == 2);
     strategy.restore_script_state();
     assert(strategy.m.size() == 0);
     assert(strategy.mutate(0, 11, false) == 11);
-    assert((strategy.m.values() == std::vector<int>{12}));
+    assert((strategy.m.values() == std::vector<int64_t>{12}));
     strategy.restore_script_state();
     assert(strategy.m.size() == 0 && strategy.grid.get(0, 0) == 2);
     assert(strategy._pf_graph_journal.empty());
@@ -1331,22 +1333,22 @@ int main() {
     strategy.snapshot_script_state();
     assert(strategy.mutate(0, 9) == 9);
     assert(strategy.m.rows() == 1 && strategy.m.columns() == 2);
-    assert((strategy.m.row(0) == std::vector<int>{9, 2}));
+    assert((strategy.m.row(0) == std::vector<int64_t>{9, 2}));
     strategy.restore_script_state();
     assert(strategy.m.rows() == 2 && strategy.m.columns() == 2);
-    assert((strategy.m.row(0) == std::vector<int>{1, 2}));
-    assert((strategy.m.row(1) == std::vector<int>{3, 4}));
+    assert((strategy.m.row(0) == std::vector<int64_t>{1, 2}));
+    assert((strategy.m.row(1) == std::vector<int64_t>{3, 4}));
     strategy.restore_script_state();
     try { strategy.mutate(1, 7); assert(false); }
     catch (const std::exception& error) {
         assert(std::string(error.what()) == "matrix.set: row index out of range");
     }
     assert(strategy.m.rows() == 1 && strategy.m.columns() == 2);
-    assert((strategy.m.row(0) == std::vector<int>{1, 2}));
+    assert((strategy.m.row(0) == std::vector<int64_t>{1, 2}));
     strategy.restore_script_state();
     assert(strategy.m.rows() == 2 && strategy.m.columns() == 2);
-    assert((strategy.m.row(0) == std::vector<int>{1, 2}));
-    assert((strategy.m.row(1) == std::vector<int>{3, 4}));
+    assert((strategy.m.row(0) == std::vector<int64_t>{1, 2}));
+    assert((strategy.m.row(1) == std::vector<int64_t>{3, 4}));
     assert(strategy._pf_graph_journal.empty());
     std::cout << "ok\n";
 }

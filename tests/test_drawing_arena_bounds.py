@@ -10,10 +10,13 @@ KIND_FIELDS = [
     pytest.param("max_lines_count", "LineRec", "line.new(bar_index, close, bar_index + 1, close)", id="line"),
     pytest.param("max_boxes_count", "BoxRec", "box.new(bar_index, high, bar_index + 1, low)", id="box"),
     pytest.param("max_labels_count", "LabelRec", 'label.new(bar_index, close, "x")', id="label"),
+    pytest.param("max_polylines_count", "_PFPolylineRec",
+                 "polyline.new(array.from(chart.point.from_index(bar_index, close)))", id="polyline"),
 ]
 
 
-ARENAS = {"LineRec": "_pf_lines_", "BoxRec": "_pf_boxes_", "LabelRec": "_pf_labels_"}
+ARENAS = {"LineRec": "_pf_lines_", "BoxRec": "_pf_boxes_", "LabelRec": "_pf_labels_",
+          "_PFPolylineRec": "_pf_polylines_"}
 
 
 def _count_source(field, written, call, prefix=""):

@@ -41,8 +41,8 @@ Mixin contract — host class must provide the following attributes
 - ``self._reads_trade_history`` (``bool``): set when emitted code reads a
   ``strategy.closedtrades.*`` accessor; drives the deferred retention policy
   and the exported reader bit.
-- ``self._timeframe_period_vars`` (``set[str]``): identifiers that
-  resolve to ``script_tf_`` in ``configure_security_evaluators``.
+- ``self._timeframe_period_vars`` (``dict[str, MemberAccess]``): identifiers
+  that resolve to ``script_tf_`` in ``configure_security_evaluators``.
 - ``self._udt_defs`` (``dict[str, list]``): UDT name -> field info,
   used to detect UDT-typed var initialisers in ``_emit_on_bar``.
 - ``self._func_cs_var_remap``
@@ -83,7 +83,6 @@ and ``..analyzer``.
 
 from __future__ import annotations
 
-import math
 import re
 
 from ..signatures import STRATEGY_SIZING_CONSTANTS
@@ -92,7 +91,7 @@ from .run_stops import RUN_STOP_SHIMS_CPP, TIMEZONE_STOP_SHIM_CPP, constant_hist
 from ..ast_nodes import (
     BoolLiteral, ExprStmt, ForInStmt, ForStmt, FuncCall, Identifier, IfStmt,
     MemberAccess, NumberLiteral, StringLiteral, SwitchStmt, Ternary, TupleAssign,
-    TupleLiteral, VarDecl, WhileStmt,
+    VarDecl, WhileStmt,
 )
 from ..pine_spelling import is_input_call
 from ..analyzer import FuncInfo, TACallSite
@@ -102,24 +101,27 @@ from ..cpp_names import cpp_identifier_fragment
 from ..symbols import PineType, method_receiver_cpp_token
 from .tables import (
     BAR_SERIES_PUSH,
-    TA_CHART_PREV_CLOSE_ARG,
     DRAWING_TYPE_TO_CPP,
     PINE_TYPE_TO_CPP,
     PINE_V6_STRATEGY_DEFAULTS,
     ROUND_STEPS_CPP,
     ROUND_STEPS_MARKER,
-    RUNTIME_REGISTER_SECURITY_CHART_EVAL_FN,
     RUNTIME_REGISTER_SECURITY_EVAL_FN,
     RUNTIME_REGISTER_SECURITY_LOWER_TF_EVAL_FN,
 )
 from ..library_inline import definition_dialect
 from ..limits import iter_ast_nodes
-from ..session_reads import exit_alert_texts
+from ..loop_types import has_int_type
+from ..security_contexts import (
+    asks_for_chart_symbol, timeframe_known_at_start,
+)
 from .date_text import DATE_TEXT_MARKER, date_text_cpp
-from .drawing import DRAWING_LIFETIME_CPP, POLYLINE_HANDLE_CPP
+from .drawing import DRAWING_LIFETIME_CPP, LINEFILL_CPP, POINT_HANDLE_CPP, POLYLINE_HANDLE_CPP
+from .heikinashi import HEIKINASHI_BAR_CPP, HEIKINASHI_ID_CPP, program_forms_candles
 from .helpers import SECURITY_SERIES_MARK, cpp_code_only
 from .memory_sites import note_list
 from .object_memory import object_lines
+from .period_text import PERIOD_TEXT_MARKER, period_text_cpp
 from .timeframe_from_seconds import TIMEFRAME_FROM_SECONDS_MARKER, timeframe_from_seconds_cpp
 from .tv_number_format import TV_NUMBER_FORMAT_CPP, TV_NUMBER_FORMAT_MARKER
 from .tv_string_trim import TV_STRING_TRIM_CPP, TV_STRING_TRIM_MARKER, TV_STRING_TRIM_NAME
@@ -170,100 +172,6 @@ LOOP_WATCHDOG_CPP = """struct @TYPE@ {
 };"""
 _TRADE_HISTORY_POLICY_MARKER = "        /* __PINEFORGE_TRADE_HISTORY_POLICY__ */"
 
-# ta.pivothigh / ta.pivotlow with a series leftbars or rightbars
-# (``TaSiteHelper._ta_plan_for``, kind ``series_pivot``). The classes take the
-# marker's place only when a member is declared with one of them
-# (``_settle_ta_series_pivot``): a request.security copy may be the only user,
-# and its lowering is decided after the include block is written.
-#
-# Every compute() keeps the call's source; recompute() replaces the last one.
-# The candidate is the source ``rightbars`` calls back. It is the pivot when
-# the ``leftbars`` sources before it and the ``rightbars`` sources after it
-# pass ta::PivotHigh / ta::PivotLow's own comparisons: an equal value on the
-# left is allowed, an equal value on the right is not, and an na value on
-# either side or at the candidate answers na. Both strengths are those of the
-# current call, truncated toward zero. A call whose strengths are na or
-# negative, or reach past the sources kept so far, answers na. With strengths
-# that never change the answers are ta::PivotHigh / ta::PivotLow's.
-#
-# The sources are kept for the whole run in the engine's
-# ``pineforge::source::HeldHistory`` (copy-on-write, so a rollback checkpoint
-# copies no values), numbered from 0 in call order.
-#
-# The C++ below carries no comment and names every local ``_pf_*``:
-# ``scripts/gen_host_members.py`` reads each word a string constant of this
-# package spells, and a new bare word that is also a host member would change
-# the derived ``HOST_MEMBER_NAMES``.
-_TA_SERIES_PIVOT_MARKER = "/* __PINEFORGE_TA_SERIES_PIVOT__ */"
-_TA_SERIES_PIVOT_CPP = r"""class _PFSeriesPivot {
-    pineforge::source::HeldHistory _pf_history_;
-
-public:
-    double _pf_step(double _pf_src, double _pf_left, double _pf_right, bool _pf_advance,
-                    bool _pf_high) {
-        const long long _pf_last = _pf_history_.empty()
-            ? 0 : _pf_history_.last_bar() + (_pf_advance ? 1 : 0);
-        _pf_history_.write(_pf_last, _pf_src, 0);
-        const long long _pf_count = _pf_last + 1;
-        _pf_left = std::trunc(_pf_left);
-        _pf_right = std::trunc(_pf_right);
-        if (!(_pf_left >= 0.0) || !(_pf_right >= 0.0)) return pineforge::na<double>();
-        if (_pf_left >= static_cast<double>(_pf_count)
-                || _pf_right >= static_cast<double>(_pf_count))
-            return pineforge::na<double>();
-        const long long _pf_before = static_cast<long long>(_pf_left);
-        const long long _pf_after = static_cast<long long>(_pf_right);
-        if (_pf_before + _pf_after + 1 > _pf_count) return pineforge::na<double>();
-        const long long _pf_at = _pf_last - _pf_after;
-        const double _pf_pivot = _pf_history_.at(_pf_at);
-        if (pineforge::is_na(_pf_pivot)) return pineforge::na<double>();
-        for (long long _pf_i = _pf_at - _pf_before; _pf_i < _pf_at; ++_pf_i) {
-            const double _pf_value = _pf_history_.at(_pf_i);
-            if (pineforge::is_na(_pf_value)
-                    || (_pf_high ? _pf_value > _pf_pivot : _pf_value < _pf_pivot))
-                return pineforge::na<double>();
-        }
-        for (long long _pf_i = _pf_at + 1; _pf_i <= _pf_last; ++_pf_i) {
-            const double _pf_value = _pf_history_.at(_pf_i);
-            if (pineforge::is_na(_pf_value)
-                    || (_pf_high ? _pf_value >= _pf_pivot : _pf_value <= _pf_pivot))
-                return pineforge::na<double>();
-        }
-        return _pf_pivot;
-    }
-    void observe_owned_storage(pineforge::OwnedStorage& _pf_out) const noexcept {
-        _pf_history_.observe_owned_storage(_pf_out);
-    }
-};
-class _PFSeriesPivotHigh {
-    _PFSeriesPivot _pf_impl_;
-
-public:
-    double compute(double _pf_src, double _pf_left, double _pf_right) {
-        return _pf_impl_._pf_step(_pf_src, _pf_left, _pf_right, true, true);
-    }
-    double recompute(double _pf_src, double _pf_left, double _pf_right) {
-        return _pf_impl_._pf_step(_pf_src, _pf_left, _pf_right, false, true);
-    }
-    void observe_owned_storage(pineforge::OwnedStorage& _pf_out) const noexcept {
-        _pf_impl_.observe_owned_storage(_pf_out);
-    }
-};
-class _PFSeriesPivotLow {
-    _PFSeriesPivot _pf_impl_;
-
-public:
-    double compute(double _pf_src, double _pf_left, double _pf_right) {
-        return _pf_impl_._pf_step(_pf_src, _pf_left, _pf_right, true, false);
-    }
-    double recompute(double _pf_src, double _pf_left, double _pf_right) {
-        return _pf_impl_._pf_step(_pf_src, _pf_left, _pf_right, false, false);
-    }
-    void observe_owned_storage(pineforge::OwnedStorage& _pf_out) const noexcept {
-        _pf_impl_.observe_owned_storage(_pf_out);
-    }
-};"""
-
 
 class TopLevelEmitter:
     """Mixin owning the top-level C++ section emitters and the
@@ -272,12 +180,11 @@ class TopLevelEmitter:
 
     Mixed into ``CodeGen``; not intended to be instantiated standalone."""
 
-    # The text behind the header and feature-macro columns of
+    # The text behind the header column of
     # ``_TA_PINE_LAYER_CLASSES`` and ``_TA_SERIES_LENGTH_CLASSES``
     # (codegen/ta.py). Each line is one whole literal of this module: the
     # generated-C++ allowlist's table (cpp_allowlist_table.py) lists its
-    # ``#include`` names and ``#error`` lines as they are spelled here, and a
-    # message is C++ text only inside its quotes (scripts/gen_host_members.py).
+    # ``#include`` names as they are spelled here.
     #
     # The include line of every engine header a Pine-layer type is declared
     # in, by the key the class tables name it with, in the order the lines
@@ -293,243 +200,29 @@ class TopLevelEmitter:
         "pine_ta_series_osc": "#include <pineforge/source/pine_ta_series_osc.hpp>",
     }
 
-    # The guard a translation unit carries after a header's include, by the
-    # feature macro a class table names, when the unit declares a member of
-    # the type: for a fixed type, a member of the type or a FirstCallBound of
-    # it (``_ta_fixed_type_classes``, codegen/ta.py); for a series type, a
-    # call lowered to it. An engine header older than the type is then
-    # reported by the macro's name, and a unit that declares no such member
-    # requires nothing of that header. A feature macro without an entry here
-    # is reserved only, and an engine header without its type fails at the
-    # type's name.
-    _TA_PINE_LAYER_GUARDS = {
-        "PINEFORGE_HAS_PINE_FIXED_SUPERTREND": (
-            "#ifndef PINEFORGE_HAS_PINE_FIXED_SUPERTREND",
-            '#error "ta.supertrend requires the paired pineforge-engine fixed-argument adapter (PINEFORGE_HAS_PINE_FIXED_SUPERTREND)"',
-            "#endif",
-        ),
-        # One macro for the twelve checked fixed-length types (ta.rma,
-        # ta.sma, ta.rsi, ta.atr, ta.hma, ta.vwma, ta.mfi, ta.highest,
-        # ta.lowest, ta.highestbars, ta.lowestbars and ta.dmi).
-        "PINEFORGE_HAS_PINE_FIXED_LENGTH": (
-            "#ifndef PINEFORGE_HAS_PINE_FIXED_LENGTH",
-            '#error "generated code requires the paired pineforge-engine fixed-length adapters (PINEFORGE_HAS_PINE_FIXED_LENGTH)"',
-            "#endif",
-        ),
-        "PINEFORGE_HAS_PINE_FLAT_RANGE": (
-            "#ifndef PINEFORGE_HAS_PINE_FLAT_RANGE",
-            '#error "ta.iii and ta.wvad require the paired pineforge-engine flat-range adapters (PINEFORGE_HAS_PINE_FLAT_RANGE)"',
-            "#endif",
-        ),
-        # The Pine-layer types of ta.sar and ta.rci (the length header) and
-        # of ta.cci (its own header): PineSar, PineRci and PineCci.
-        "PINEFORGE_HAS_PINE_SAR": (
-            "#ifndef PINEFORGE_HAS_PINE_SAR",
-            '#error "ta.sar requires the paired pineforge-engine Pine-layer adapter (PINEFORGE_HAS_PINE_SAR)"',
-            "#endif",
-        ),
-        "PINEFORGE_HAS_PINE_RCI": (
-            "#ifndef PINEFORGE_HAS_PINE_RCI",
-            '#error "ta.rci requires the paired pineforge-engine Pine-layer adapter (PINEFORGE_HAS_PINE_RCI)"',
-            "#endif",
-        ),
-        "PINEFORGE_HAS_PINE_CCI": (
-            "#ifndef PINEFORGE_HAS_PINE_CCI",
-            '#error "ta.cci requires the paired pineforge-engine Pine-layer adapter (PINEFORGE_HAS_PINE_CCI)"',
-            "#endif",
-        ),
-        # The series classes of pine_ta_series_ma.hpp.
-        "PINEFORGE_HAS_PINE_SERIES_WMA": (
-            "#ifndef PINEFORGE_HAS_PINE_SERIES_WMA",
-            '#error "ta.wma requires the paired pineforge-engine series adapter (PINEFORGE_HAS_PINE_SERIES_WMA)"',
-            "#endif",
-        ),
-        "PINEFORGE_HAS_PINE_SERIES_VWMA": (
-            "#ifndef PINEFORGE_HAS_PINE_SERIES_VWMA",
-            '#error "ta.vwma requires the paired pineforge-engine series adapter (PINEFORGE_HAS_PINE_SERIES_VWMA)"',
-            "#endif",
-        ),
-        "PINEFORGE_HAS_PINE_SERIES_ALMA": (
-            "#ifndef PINEFORGE_HAS_PINE_SERIES_ALMA",
-            '#error "ta.alma requires the paired pineforge-engine series adapter (PINEFORGE_HAS_PINE_SERIES_ALMA)"',
-            "#endif",
-        ),
-        "PINEFORGE_HAS_PINE_SERIES_LINREG": (
-            "#ifndef PINEFORGE_HAS_PINE_SERIES_LINREG",
-            '#error "ta.linreg requires the paired pineforge-engine series adapter (PINEFORGE_HAS_PINE_SERIES_LINREG)"',
-            "#endif",
-        ),
-        "PINEFORGE_HAS_PINE_SERIES_BB": (
-            "#ifndef PINEFORGE_HAS_PINE_SERIES_BB",
-            '#error "ta.bb requires the paired pineforge-engine series adapter (PINEFORGE_HAS_PINE_SERIES_BB)"',
-            "#endif",
-        ),
-        "PINEFORGE_HAS_PINE_SERIES_BBW": (
-            "#ifndef PINEFORGE_HAS_PINE_SERIES_BBW",
-            '#error "ta.bbw requires the paired pineforge-engine series adapter (PINEFORGE_HAS_PINE_SERIES_BBW)"',
-            "#endif",
-        ),
-        "PINEFORGE_HAS_PINE_SERIES_VWAPBANDS": (
-            "#ifndef PINEFORGE_HAS_PINE_SERIES_VWAPBANDS",
-            '#error "ta.vwap requires the paired pineforge-engine series adapter (PINEFORGE_HAS_PINE_SERIES_VWAPBANDS)"',
-            "#endif",
-        ),
-        # The series classes of pine_ta_series_stats.hpp.
-        "PINEFORGE_HAS_PINE_SERIES_STDEV": (
-            "#ifndef PINEFORGE_HAS_PINE_SERIES_STDEV",
-            '#error "ta.stdev requires the paired pineforge-engine series adapter (PINEFORGE_HAS_PINE_SERIES_STDEV)"',
-            "#endif",
-        ),
-        "PINEFORGE_HAS_PINE_SERIES_VARIANCE": (
-            "#ifndef PINEFORGE_HAS_PINE_SERIES_VARIANCE",
-            '#error "ta.variance requires the paired pineforge-engine series adapter (PINEFORGE_HAS_PINE_SERIES_VARIANCE)"',
-            "#endif",
-        ),
-        "PINEFORGE_HAS_PINE_SERIES_DEV": (
-            "#ifndef PINEFORGE_HAS_PINE_SERIES_DEV",
-            '#error "ta.dev requires the paired pineforge-engine series adapter (PINEFORGE_HAS_PINE_SERIES_DEV)"',
-            "#endif",
-        ),
-        "PINEFORGE_HAS_PINE_SERIES_RANGE": (
-            "#ifndef PINEFORGE_HAS_PINE_SERIES_RANGE",
-            '#error "ta.range requires the paired pineforge-engine series adapter (PINEFORGE_HAS_PINE_SERIES_RANGE)"',
-            "#endif",
-        ),
-        "PINEFORGE_HAS_PINE_SERIES_MEDIAN": (
-            "#ifndef PINEFORGE_HAS_PINE_SERIES_MEDIAN",
-            '#error "ta.median requires the paired pineforge-engine series adapter (PINEFORGE_HAS_PINE_SERIES_MEDIAN)"',
-            "#endif",
-        ),
-        "PINEFORGE_HAS_PINE_SERIES_MODE": (
-            "#ifndef PINEFORGE_HAS_PINE_SERIES_MODE",
-            '#error "ta.mode requires the paired pineforge-engine series adapter (PINEFORGE_HAS_PINE_SERIES_MODE)"',
-            "#endif",
-        ),
-        "PINEFORGE_HAS_PINE_SERIES_PERCENTRANK": (
-            "#ifndef PINEFORGE_HAS_PINE_SERIES_PERCENTRANK",
-            '#error "ta.percentrank requires the paired pineforge-engine series adapter (PINEFORGE_HAS_PINE_SERIES_PERCENTRANK)"',
-            "#endif",
-        ),
-        "PINEFORGE_HAS_PINE_SERIES_PERCENTILELINEAR": (
-            "#ifndef PINEFORGE_HAS_PINE_SERIES_PERCENTILELINEAR",
-            '#error "ta.percentile_linear_interpolation requires the paired pineforge-engine series adapter (PINEFORGE_HAS_PINE_SERIES_PERCENTILELINEAR)"',
-            "#endif",
-        ),
-        "PINEFORGE_HAS_PINE_SERIES_CORRELATION": (
-            "#ifndef PINEFORGE_HAS_PINE_SERIES_CORRELATION",
-            '#error "ta.correlation requires the paired pineforge-engine series adapter (PINEFORGE_HAS_PINE_SERIES_CORRELATION)"',
-            "#endif",
-        ),
-        "PINEFORGE_HAS_PINE_SERIES_MATHSUM": (
-            "#ifndef PINEFORGE_HAS_PINE_SERIES_MATHSUM",
-            '#error "math.sum requires the paired pineforge-engine series adapter (PINEFORGE_HAS_PINE_SERIES_MATHSUM)"',
-            "#endif",
-        ),
-        # The series classes of pine_ta_series_osc.hpp.
-        "PINEFORGE_HAS_PINE_SERIES_STOCH": (
-            "#ifndef PINEFORGE_HAS_PINE_SERIES_STOCH",
-            '#error "ta.stoch requires the paired pineforge-engine series adapter (PINEFORGE_HAS_PINE_SERIES_STOCH)"',
-            "#endif",
-        ),
-        "PINEFORGE_HAS_PINE_SERIES_CCI": (
-            "#ifndef PINEFORGE_HAS_PINE_SERIES_CCI",
-            '#error "ta.cci requires the paired pineforge-engine series adapter (PINEFORGE_HAS_PINE_SERIES_CCI)"',
-            "#endif",
-        ),
-        "PINEFORGE_HAS_PINE_SERIES_MFI": (
-            "#ifndef PINEFORGE_HAS_PINE_SERIES_MFI",
-            '#error "ta.mfi requires the paired pineforge-engine series adapter (PINEFORGE_HAS_PINE_SERIES_MFI)"',
-            "#endif",
-        ),
-        "PINEFORGE_HAS_PINE_SERIES_MOM": (
-            "#ifndef PINEFORGE_HAS_PINE_SERIES_MOM",
-            '#error "ta.mom requires the paired pineforge-engine series adapter (PINEFORGE_HAS_PINE_SERIES_MOM)"',
-            "#endif",
-        ),
-        "PINEFORGE_HAS_PINE_SERIES_ROC": (
-            "#ifndef PINEFORGE_HAS_PINE_SERIES_ROC",
-            '#error "ta.roc requires the paired pineforge-engine series adapter (PINEFORGE_HAS_PINE_SERIES_ROC)"',
-            "#endif",
-        ),
-        "PINEFORGE_HAS_PINE_SERIES_CMO": (
-            "#ifndef PINEFORGE_HAS_PINE_SERIES_CMO",
-            '#error "ta.cmo requires the paired pineforge-engine series adapter (PINEFORGE_HAS_PINE_SERIES_CMO)"',
-            "#endif",
-        ),
-        "PINEFORGE_HAS_PINE_SERIES_WPR": (
-            "#ifndef PINEFORGE_HAS_PINE_SERIES_WPR",
-            '#error "ta.wpr requires the paired pineforge-engine series adapter (PINEFORGE_HAS_PINE_SERIES_WPR)"',
-            "#endif",
-        ),
-        "PINEFORGE_HAS_PINE_SERIES_COG": (
-            "#ifndef PINEFORGE_HAS_PINE_SERIES_COG",
-            '#error "ta.cog requires the paired pineforge-engine series adapter (PINEFORGE_HAS_PINE_SERIES_COG)"',
-            "#endif",
-        ),
-        "PINEFORGE_HAS_PINE_SERIES_RISING": (
-            "#ifndef PINEFORGE_HAS_PINE_SERIES_RISING",
-            '#error "ta.rising requires the paired pineforge-engine series adapter (PINEFORGE_HAS_PINE_SERIES_RISING)"',
-            "#endif",
-        ),
-        "PINEFORGE_HAS_PINE_SERIES_FALLING": (
-            "#ifndef PINEFORGE_HAS_PINE_SERIES_FALLING",
-            '#error "ta.falling requires the paired pineforge-engine series adapter (PINEFORGE_HAS_PINE_SERIES_FALLING)"',
-            "#endif",
-        ),
-    }
-
     def _ta_pine_layer_include_lines(self) -> list[str]:
         """The include line of every engine header this script's ``ta.*``
-        objects are declared in, each followed by the guards of the types
-        the translation unit declares from that header, in the tables' order.
+        objects are declared in, in the table's order.
 
         A fixed type's header is written for every call site of its class
-        identity, a dead chart member included. Its feature macro is
-        required only when a member is declared with the type
-        (``_ta_fixed_type_classes``): a site with a per-bar length, one that
-        keeps an execution window and a dead one declare another type or
-        none, and their header is then written without that guard. A series
-        type counts, header and guard, where a live chart site is lowered to
-        it (``_ta_series_length_rows``). The length header is also written
-        for a site or request.security copy that takes the dynamic-length
-        lowering, whatever its class, and for a chart site that keeps an
-        execution window (``_is_block_extreme``): ``_PFExecutedExtreme``
-        checks a per-call length with that header's ``simple_ta_length``."""
+        identity, a dead chart member included. A series type counts where a
+        live chart site or a request.security copy is lowered to it
+        (``_ta_series_length_rows``). The length header is also written for a
+        site or request.security copy that takes the dynamic-length lowering,
+        whatever its class."""
         used = {site.class_name for site in self.ctx.ta_call_sites}
-        dynamic = self._ta_uses_dynamic_lengths() or any(
-            self._is_block_extreme(site) for site in self.ctx.ta_call_sites
-        )
-        named = self._ta_fixed_type_classes()
-        # (header, feature macro) of every type the script has: the macro of
-        # a fixed type only where a member names the type.
+        dynamic = self._ta_uses_dynamic_lengths()
+        # The header of every type the script has.
         declared = [
-            (row[1], row[2] if class_name in named else None)
+            row[1]
             for class_name, row in self._TA_PINE_LAYER_CLASSES.items()
             if class_name in used
         ]
-        if any(
-            index not in self._dead_ta_indices and site.uses_fixed_call_window
-            and self._ta_cached_plan(site) is None
-            for index, site in enumerate(self.ctx.ta_call_sites)
-        ):
-            declared.append((self._TA_LENGTH_HEADER, None))
-        declared.extend((row[1], row[2]) for row in self._ta_series_length_rows())
-        lines: list[str] = []
-        for header, include in self._TA_PINE_LAYER_INCLUDES.items():
-            needed = dynamic and header == self._TA_LENGTH_HEADER
-            features: list[str] = []
-            for declared_header, feature in declared:
-                if declared_header != header:
-                    continue
-                needed = True
-                if feature in self._TA_PINE_LAYER_GUARDS and feature not in features:
-                    features.append(feature)
-            if not needed:
-                continue
-            lines.append(include)
-            for feature in features:
-                lines.extend(self._TA_PINE_LAYER_GUARDS[feature])
-        return lines
+        declared.extend(row[1] for row in self._ta_series_length_rows())
+        return [
+            include for header, include in self._TA_PINE_LAYER_INCLUDES.items()
+            if header in declared or (dynamic and header == self._TA_LENGTH_HEADER)
+        ]
 
     def _emit_includes(self, lines: list[str]) -> None:
         roots = [self.ctx.ast] + [
@@ -558,21 +251,11 @@ class TopLevelEmitter:
         )
         lines.append('#include <pineforge/source/pine_strategy_host.hpp>')
         if any(item.get("runtime_context") for item in self._security_calls):
-            lines.extend((
-                "#ifndef PINEFORGE_HAS_RUNTIME_CONTEXT_SERVICE_V1",
-                '#error "Runtime request templates require the paired runtime-context engine"',
-                "#endif",
-                "#include <utility>",
-            ))
+            lines.append("#include <utility>")
         lines.append('#include <pineforge/ta.hpp>')
-        lines.extend(['#if __has_include(<pineforge/checked_settings.hpp>)',
-                      '#include <pineforge/checked_settings.hpp>', '#endif'])
-        if any(self._is_block_extreme(site) for site in self.ctx.ta_call_sites):
-            # _PFExecutedExtreme keeps a conditional extreme's executions in
-            # a std::deque (``_emit_ta_compat_shims``).
-            lines.append("#include <deque>")
+        lines.append('#include <pineforge/checked_settings.hpp>')
         lines.extend(self._ta_pine_layer_include_lines())
-        if self._has_checked_precalculated_ta():
+        if self._has_checked_precalculated_ta() or self._requests_in_currency():
             lines.extend(('#include <pineforge/run_failure.hpp>', '#include <exception>'))
         lines.append('#include <pineforge/math.hpp>')
         lines.append('#include <pineforge/series.hpp>')
@@ -616,35 +299,15 @@ class TopLevelEmitter:
         lines.append('#include <pineforge/log.hpp>')
         lines.append('#include <pineforge/str_utils.hpp>')
         lines.append('#include <pineforge/session_time.hpp>')
-        # Feature-guarded argument tails (lab experiment cells build the
-        # candidate codegen against the BASE engine too): the symbol clock
-        # (syminfo tz + session) reaches time()/time_close() and ta.vwap only
-        # when the engine header advertises the overloads; otherwise the
-        # macros expand to nothing and the calls collapse to the legacy
-        # 5-arg pine_time / 3-arg VWAP::compute shapes (session filter in
-        # UTC, UTC-day VWAP anchor — the honest "factor absent" behaviour).
-        # Gated on the pre-scans so scripts without such calls stay
-        # byte-identical. The expansion carries no extra parentheses so the
-        # preprocessed call is byte-identical to the plain 7-arg form.
+        # The symbol clock (syminfo tz + session) reaches time()/time_close()
+        # and ta.vwap through these argument tails. Gated on the pre-scans so
+        # scripts without such calls stay byte-identical. The expansion carries
+        # no extra parentheses so the preprocessed call is byte-identical to
+        # the plain 7-arg form.
         if getattr(self, "_uses_pine_time", False):
-            lines.append("#ifdef PF_PINE_TIME_HAS_SESSION_DAY")
             lines.append("#define PF_PINE_TIME_SESSION_DAY_ARGS(tz, sess) , tz, sess")
-            lines.append("#else")
-            lines.append("#define PF_PINE_TIME_SESSION_DAY_ARGS(tz, sess)")
-            lines.append("#endif")
         if getattr(self, "_uses_vwap_anchor", False):
-            lines.append("#ifdef PF_VWAP_HAS_SESSION_ANCHOR")
             lines.append("#define PF_VWAP_SESSION_ANCHOR_ARGS(tz, sess) , tz, sess")
-            lines.append("#else")
-            lines.append("#define PF_VWAP_SESSION_ANCHOR_ARGS(tz, sess)")
-            lines.append("#endif")
-        # Variadic, because the C++ of a text can hold commas.
-        if any(exit_alert_texts(call) for call in self._strategy_calls(("exit",))):
-            lines.append("#ifdef PINEFORGE_HAS_EXIT_ALERT_TEXTS_V1")
-            lines.append("#define PF_EXIT_ALERT_TEXT_ARGS(...) , __VA_ARGS__")
-            lines.append("#else")
-            lines.append("#define PF_EXIT_ALERT_TEXT_ARGS(...)")
-            lines.append("#endif")
         if self._uses_matrix:
             # Unconditional include when matrix API is used — do not gate on
             # __has_include(<Eigen/Dense>) (can differ between runtime build and this TU).
@@ -660,17 +323,14 @@ class TopLevelEmitter:
         # byte-identical — mirrors the matrix.hpp gating above.
         if getattr(self, "_uses_drawing", False):
             lines.append('#include <pineforge/drawing.hpp>')
+        # The one question about the engine: a converter release is made for the
+        # engine release of the same number.
         lines.extend([
-            "#ifndef PINEFORGE_HAS_NATIVE_LOWERING_V1",
-            '#error "generated code requires pineforge-engine native lowering v1 (PINEFORGE_HAS_NATIVE_LOWERING_V1)"',
+            "#ifndef PINEFORGE_HAS_EXIT_ALERT_TEXTS_V1",
+            '#error "compile this file with the pineforge-engine of the same release as the pineforge-codegen that wrote it"',
+            'static_assert(false, "this pineforge-engine is " PINEFORGE_VERSION_FULL);',
             "#endif",
         ])
-        if any(info.get("chart_publication") for info in self._security_eval_info):
-            lines.extend([
-                "#ifndef PINEFORGE_HAS_SECURITY_CHART_PUBLICATION_V1",
-                '#error "historical request.security chart publication requires the paired PineForge engine (PINEFORGE_HAS_SECURITY_CHART_PUBLICATION_V1)"',
-                "#endif",
-            ])
         lines.append("")
         # Compatibility shim for the namespace-wrap refactor: unqualified
         # references to BacktestEngine / Bar / na<T>() / ta::* / etc. resolve
@@ -679,22 +339,27 @@ class TopLevelEmitter:
         lines.append("using namespace pineforge;")
         lines.append("")
         from .endless_for import plan_endless_for_loops
-        self._endless_for_actions = plan_endless_for_loops(self.ctx.ast)
+        self._endless_for_actions = plan_endless_for_loops(
+            self.ctx.ast, [pragma.expr_node for pragma in self.ctx.pf_trace_pragmas or ()],
+            self._budget,
+        )
         if "stop" in self._endless_for_actions.values():
             lines.extend((self._loop_timeout_constant(), ""))
         lines.append(RUN_STOP_SHIMS_CPP)
         if self._uses_timestamp_calendar:
             lines.append(TIMEZONE_STOP_SHIM_CPP)
         self._emit_ta_compat_shims(lines)
-        # The per-bar pivot classes of a series leftbars / rightbars. Which
-        # members are declared with them (a request.security copy among them)
-        # is known only after the body is generated, so this place holds a
-        # marker that ``_settle_ta_series_pivot`` resolves.
-        lines.extend((_TA_SERIES_PIVOT_MARKER, ""))
-        if getattr(self, "_uses_drawing", False):
+        if self._makes_linefills:
+            # Every other script that draws keeps its text to the byte.
+            lines.append(DRAWING_LIFETIME_CPP.replace(
+                "Linefills are never collected.", "Linefills go by the count of lines."))
+            lines.append(LINEFILL_CPP)
+        elif getattr(self, "_uses_drawing", False):
             lines.append(DRAWING_LIFETIME_CPP)
         if self._uses_polyline:
             lines.append(POLYLINE_HANDLE_CPP)
+        if self._points_have_names:
+            lines.append(POINT_HANDLE_CPP)
         lines.append(TV_NUMBER_FORMAT_CPP if self._uses_tv_number_format
                      else TV_NUMBER_FORMAT_MARKER)
         lines.append("")
@@ -709,12 +374,14 @@ class TopLevelEmitter:
         lines.append("")
         lines.extend((ROUND_STEPS_MARKER, ""))
         lines.extend((TIMEFRAME_FROM_SECONDS_MARKER, ""))
+        lines.extend((PERIOD_TEXT_MARKER, ""))
         lines.extend((DATE_TEXT_MARKER, ""))
-        # Emit the prefix and ticker helpers before the optional request overload.
-        from .helpers_syminfo import REQUEST_MAIN_TICKERID_CPP, emit_syminfo_helpers
+        from .helpers_syminfo import emit_syminfo_helpers
         lines.extend(emit_syminfo_helpers())
-        if self._chart_tickerid_member:
-            lines.extend((REQUEST_MAIN_TICKERID_CPP, ""))
+        if self._marks_candles:
+            lines.extend((HEIKINASHI_ID_CPP, ""))
+        if any(program_forms_candles(item) for item in self._security_calls):
+            lines.extend((HEIKINASHI_BAR_CPP, ""))
 
     def _loop_timeout_constant(self) -> str:
         return f"inline constexpr int kLoopTimeLimitMs = {self._loop_timeout_ms};"
@@ -722,62 +389,13 @@ class TopLevelEmitter:
     def _emit_ta_compat_shims(self, lines: list[str]) -> None:
         """Emit source-level adapters for TA1 arguments and anchored forms.
 
-        Keltner calls require the paired checked source API. Other TA1
-        adapters retain their existing feature-macro compatibility branches.
+        Keltner calls require the paired checked source API.
         """
         classes = {
             site.class_name for site in getattr(self.ctx, "ta_call_sites", ())
         }
 
-        if any(self._is_block_extreme(site) for site in self.ctx.ta_call_sites):
-            lines.append("""template<bool High, bool Bars = false>
-class _PFExecutedExtreme {
-    struct Sample { int bar; double value; };
-    std::deque<Sample> samples_;
-    int length_ = 0;
-public:
-    _PFExecutedExtreme() = default;
-    explicit _PFExecutedExtreme(int length) : length_(length) {}
-    double compute(int bar, double src) {
-        return update(bar, src, length_);
-    }
-    double compute(int bar, double src, double length) {
-        const char* name = High ? (Bars ? "highestbars" : "highest")
-                                : (Bars ? "lowestbars" : "lowest");
-        return update(bar, src, pineforge::source::simple_ta_length(length, name, "length"));
-    }
-    template<class... Args> double recompute(Args... args) {
-        return compute(args...);
-    }
-private:
-    double update(int bar, double src, int n) {
-        if (n <= 0) return na<double>();
-        if (!samples_.empty() && samples_.back().bar == bar)
-            samples_.pop_back();
-        if (!is_na(src))
-            samples_.push_back({bar, src});
-        // A series length (no constructor length) may grow past all previous lengths.
-        // A fixed window needs one spare: the open bar may be recomputed as na.
-        if (length_ > 0 && samples_.size() > static_cast<std::size_t>(n) + 1)
-            samples_.pop_front();
-        if (bar < n - 1) return na<double>();
-
-        const auto count = std::min(samples_.size(), static_cast<std::size_t>(n));
-        const Sample* best = nullptr;
-        for (auto it = samples_.end() - count; it != samples_.end(); ++it) {
-            if (!best || (High ? it->value >= best->value : it->value <= best->value))
-                best = &*it;
-        }
-        if (!best) return na<double>();
-        return Bars ? static_cast<double>(best->bar - bar) : best->value;
-    }
-};
-""")
-        if any(
-            self._ta_member_cpp_type(site) == "_PFSeriesSma"
-            for index, site in enumerate(getattr(self.ctx, "ta_call_sites", ()))
-            if index not in getattr(self, "_dead_ta_indices", set())
-        ):
+        if any(row[0] == "_PFSeriesSma" for row in self._ta_series_length_rows()):
             # ta.sma with a series length: the engine's SeriesSma, which
             # takes the length on every call (``_ta_dynamic_plan``).
             lines.extend([
@@ -791,29 +409,6 @@ private:
                 "    void observe_owned_storage(pineforge::OwnedStorage& out) const noexcept"
                 " { impl_.observe_owned_storage(out); }",
                 "};",
-                "",
-            ])
-        if "_PFALMA" in classes:
-            lines.extend([
-                "#ifdef PF_ALMA_HAS_FLOOR",
-                "class _PFALMA {",
-                "    ta::ALMA impl_;",
-                "public:",
-                "    _PFALMA(int length, double offset, double sigma, bool floor = false)"
-                " : impl_(length, offset, sigma, floor) {}",
-                "    double compute(double src) { return impl_.compute(src); }",
-                "    double recompute(double src) { return impl_.recompute(src); }",
-                "};",
-                "#else",
-                "class _PFALMA {",
-                "    ta::ALMA impl_;",
-                "public:",
-                "    _PFALMA(int length, double offset, double sigma, bool = false)"
-                " : impl_(length, offset, sigma) {}",
-                "    double compute(double src) { return impl_.compute(src); }",
-                "    double recompute(double src) { return impl_.recompute(src); }",
-                "};",
-                "#endif",
                 "",
             ])
 
@@ -851,7 +446,6 @@ private:
 
         if "_PFAnchoredVWAP" in classes:
             lines.extend([
-                "#ifdef PF_VWAP_HAS_ANCHOR_INPUT",
                 "class _PFAnchoredVWAP {",
                 "    ta::AnchoredVWAP impl_;",
                 "public:",
@@ -866,36 +460,11 @@ private:
                 "        return impl_.recompute(src, volume, anchor);",
                 "    }",
                 "};",
-                "#else",
-                "class _PFAnchoredVWAP {",
-                "    ta::VWAP impl_;",
-                "public:",
-                "    double compute(double src, double volume, int64_t timestamp,"
-                " const std::string& tz, const std::string& session, bool) {",
-                "#ifdef PF_VWAP_HAS_SESSION_ANCHOR",
-                "        return impl_.compute(src, volume, timestamp, tz, session);",
-                "#else",
-                "        (void)tz; (void)session;",
-                "        return impl_.compute(src, volume, timestamp);",
-                "#endif",
-                "    }",
-                "    double recompute(double src, double volume, int64_t timestamp,"
-                " const std::string& tz, const std::string& session, bool) {",
-                "#ifdef PF_VWAP_HAS_SESSION_ANCHOR",
-                "        return impl_.recompute(src, volume, timestamp, tz, session);",
-                "#else",
-                "        (void)tz; (void)session;",
-                "        return impl_.recompute(src, volume, timestamp);",
-                "#endif",
-                "    }",
-                "};",
-                "#endif",
                 "",
             ])
 
         if "_PFAnchoredVWAPBands" in classes:
             lines.extend([
-                "#ifdef PF_VWAP_HAS_ANCHOR_INPUT",
                 "class _PFAnchoredVWAPBands {",
                 "    ta::AnchoredVWAPBands impl_;",
                 "public:",
@@ -911,38 +480,11 @@ private:
                 "        return impl_.recompute(src, volume, anchor);",
                 "    }",
                 "};",
-                "#else",
-                "class _PFAnchoredVWAPBands {",
-                "    ta::VWAP impl_;",
-                "    double mult_;",
-                "public:",
-                "    explicit _PFAnchoredVWAPBands(double mult) : mult_(mult) {}",
-                "    ta::VWAPBandsResult compute(double src, double volume, int64_t timestamp,"
-                " const std::string& tz, const std::string& session, bool) {",
-                "#ifdef PF_VWAP_HAS_SESSION_ANCHOR",
-                "        return impl_.compute_bands(src, volume, timestamp, mult_, tz, session);",
-                "#else",
-                "        (void)tz; (void)session;",
-                "        return impl_.compute_bands(src, volume, timestamp, mult_);",
-                "#endif",
-                "    }",
-                "    ta::VWAPBandsResult recompute(double src, double volume, int64_t timestamp,"
-                " const std::string& tz, const std::string& session, bool) {",
-                "#ifdef PF_VWAP_HAS_SESSION_ANCHOR",
-                "        return impl_.recompute_bands(src, volume, timestamp, mult_, tz, session);",
-                "#else",
-                "        (void)tz; (void)session;",
-                "        return impl_.recompute_bands(src, volume, timestamp, mult_);",
-                "#endif",
-                "    }",
-                "};",
-                "#endif",
                 "",
             ])
 
         if "_PFPivotPointLevels" in classes:
             lines.extend([
-                "#ifdef PF_PIVOT_LEVELS_HAS_ANCHOR",
                 "class _PFPivotPointLevels {",
                 "    ta::PivotPointLevels impl_;",
                 "public:",
@@ -955,19 +497,6 @@ private:
                 "        return impl_.recompute(type, anchor, developing, open_price, high, low, close);",
                 "    }",
                 "};",
-                "#else",
-                "class _PFPivotPointLevels {",
-                "public:",
-                "    std::vector<double> compute(const std::string& type, bool, bool,"
-                " double, double high, double low, double close) {",
-                "        return ta::pivot_point_levels(type, high, low, close);",
-                "    }",
-                "    std::vector<double> recompute(const std::string& type, bool, bool,"
-                " double, double high, double low, double close) {",
-                "        return ta::pivot_point_levels(type, high, low, close);",
-                "    }",
-                "};",
-                "#endif",
                 "",
             ])
 
@@ -1092,6 +621,22 @@ private:
         a new run still resets them (``prepare_script_run``).
         """
         names: set[str] = set()
+        for node_id, storages in self._varip_storages().items():
+            names |= storages
+            for storage in storages:
+                flag = self._runtime_var_init_flags.get((node_id, storage))
+                if flag is not None:
+                    names.add(flag)
+        if self._varip_first_bar_members():
+            names.add("_varip_initialized")
+        if self._varip_histories:
+            names.add("_varip_bar")
+        return names
+
+    def _varip_storages(self) -> dict[int, set[str]]:
+        """The members of each ``varip`` declaration, one for each place that
+        calls the function it stands in."""
+        found: dict[int, set[str]] = {}
         metadata = getattr(self.ctx, "var_member_metadata_by_node", {}) or {}
         for node_id, meta in metadata.items():
             decl = meta[0]
@@ -1106,12 +651,46 @@ private:
                 clone = (instance.get("var_remap") or {}).get(base)
                 if clone is not None:
                     storages.add(clone)
-            names |= storages
-            for storage in storages:
-                flag = self._runtime_var_init_flags.get((node_id, storage))
-                if flag is not None:
-                    names.add(flag)
+            found[node_id] = storages
+        return found
+
+    def _varip_first_bar_members(self) -> set[str]:
+        """The ``varip`` members whose first value stands in the first-bar
+        block. Any other one gets it from the constructor or under a flag of
+        its own at the declaration."""
+        names: set[str] = set()
+        metadata = getattr(self.ctx, "var_member_metadata_by_node", {}) or {}
+        for decl, name, *_ptype_and_text, in_callable in metadata.values():
+            if not (isinstance(decl, VarDecl) and decl.is_varip) or in_callable:
+                continue
+            info = self._runtime_scalar_var_init_by_member.get(name)
+            if info is not None:
+                if info["is_series"]:
+                    names.add(name)
+            elif (name in self._array_vars or name in self._matrix_specs
+                    or name in self._map_vars
+                    or self._member_udt_type(name) in self._udt_defs
+                    or self._binding_is_series(name, self._safe_name(name))):
+                names.add(name)
         return names
+
+    def _varip_can_hold_object(self) -> bool:
+        """Whether a ``varip``, a variable or a field, can hold an object of a
+        type the script declares, by itself or in a collection."""
+        specs = getattr(self.ctx, "var_member_type_specs_by_node", {}) or {}
+        metadata = getattr(self.ctx, "var_member_metadata_by_node", {}) or {}
+        held = [self._type_spec_from_hint_name(field.type_name)
+                for fields in self._udt_defs.values() for field in fields if field.is_varip]
+        for node_id, (decl, *_rest) in metadata.items():
+            if not (isinstance(decl, VarDecl) and decl.is_varip):
+                continue
+            spec = specs.get(node_id)
+            if spec is None:
+                spec = (self._type_spec_from_hint_name(decl.type_hint) if decl.type_hint
+                        else self._type_spec_from_expr(decl.value))
+            held.append(spec)
+        return any(f"::{self._UDT_NAMESPACE}::" in self._type_spec_to_cpp(spec)
+                   for spec in held)
 
     def _emit_script_run_prepare(self, lines: list[str], declarations: list[str]) -> int:
         """Reset every declared script member, then prepare this run's cache.
@@ -1134,9 +713,6 @@ private:
             udt_state.add(self._udt_undo_coordinator_member_name)
 
         lines.extend([
-            "#ifndef PINEFORGE_HAS_SCRIPT_RUN_PREPARE_V1",
-            '#error "Generated lifecycle reset requires a matching PineForge engine; rebuild with script-run preparation support"',
-            "#endif",
             "    void prepare_script_run(const Bar* bars, int n, bool allow_precalculation) override {",
             "        _pf_require_settings_ok();",
             "        _pf_script_state_checkpoint_.reset();",
@@ -1189,7 +765,7 @@ private:
             lines.append(resets[name])
         if not set(constructor_values).issubset(seen) or not udt_state.issubset(seen):
             raise AssertionError("generated lifecycle reset does not cover all constructor/UDT state")
-        self._emit_risk_rule_setup(lines, resets)
+        self._emit_run_setup(lines, resets)
         if self._has_precalculated_ta():
             lines.append("        if (allow_precalculation) precalculate(bars, n);")
         else:
@@ -1197,17 +773,26 @@ private:
         lines.append("    }")
         return watchdog_reset_at
 
-    def _emit_risk_rule_setup(self, lines: list[str], resets: dict[str, str]) -> None:
+    def _emit_run_setup(self, lines: list[str], resets: dict[str, str]) -> None:
         # Input overrides are available now, but the chart declarations have
-        # not run. Evaluate only the rules' dependencies in setup locals. A
-        # function or a block reads the script's own variable, which holds the
-        # value too until the rules are set.
-        setup, shared = risk_rule_setup(
+        # not run. Evaluate only what the risk rules and the indicators' fixed
+        # arguments are made of, in setup locals. A function or a block reads
+        # the script's own variable, which holds the value too until all of
+        # them are set.
+        rules, shared = risk_rule_setup(
             self.ctx.ast.body, self.ctx.identifier_decl_bindings,
             self._writes_by_decl, self._is_stable_inline_input, self._budget,
         )
-        if not setup:
+        needed = {id(stmt) for stmt in rules}
+        arguments = self._ta_run_arguments()
+        for _, _, node in arguments:
+            dependencies, read_inside = self._ta_fixed_value_parts(node)
+            needed |= dependencies
+            shared |= read_inside
+        if not needed and not arguments:
             return
+        setup = self._in_run_order(
+            [stmt for stmt in self.ctx.ast.body if id(stmt) in needed])
 
         def storage(stmt, name: str) -> tuple[str, bool, str | None]:
             """The member of a script name, whether it keeps history, its type."""
@@ -1228,7 +813,10 @@ private:
                 if isinstance(stmt, ExprStmt):
                     self._visit_stmt(stmt, lines, indent=2)
                     continue
-                local = self._allocate_generated_cpp_name(f"_pf_risk_arg_{index}", used)
+                # A written name holds its final value from the start.
+                final = self._final_values.get((id(stmt), getattr(stmt, "name", None)))
+                source = stmt.value if final is None else final
+                local = self._allocate_generated_cpp_name(f"_pf_fixed_{index}", used)
                 if isinstance(stmt, TupleAssign):
                     elements = [
                         storage(stmt, name)[2] or cpp if name != "_" else cpp
@@ -1239,21 +827,21 @@ private:
                              for position, name in enumerate(stmt.names) if name != "_"}
                 else:
                     cpp_type = self._type_for_decl(stmt)
-                    if (id(stmt), stmt.name) in shared:
+                    if final is not None or (id(stmt), stmt.name) in shared:
                         cpp_type = storage(stmt, stmt.name)[2] or cpp_type
                     parts = {stmt.name: local}
-                if isinstance(stmt.value, (IfStmt, SwitchStmt)):
+                if isinstance(source, (IfStmt, SwitchStmt)):
                     # A block can declare a name of its own over an alias.
                     self._pending_decl_outer_alias = saved
                     value = self._selection_value_expr(
-                        stmt.value, None if isinstance(stmt, TupleAssign) else cpp_type,
+                        source, None if isinstance(stmt, TupleAssign) else cpp_type,
                     ).replace("\n", "\n        ")
                 elif isinstance(stmt, TupleAssign):
-                    value = self._visit_rhs_value(stmt.value, None, cpp_type)
+                    value = self._visit_rhs_value(source, None, cpp_type)
                 else:
-                    value = self._visit_rhs_value(stmt.value, stmt.name, cpp_type)
+                    value = self._visit_rhs_value(source, stmt.name, cpp_type)
                     value = self._coerce_int_slot(
-                        value, stmt.value, self._int_slot_cpp_type(stmt.name, cpp_type)
+                        value, source, self._int_slot_cpp_type(stmt.name, cpp_type)
                     )
                 lines.append(f"        const {cpp_type} {local} = {value};")
                 aliases.update(parts)
@@ -1265,6 +853,11 @@ private:
                         lines.append(f"        this->{member}.push({part});" if series
                                      else f"        this->{member} = {part};")
                         held.append(resets[member])
+            self._pending_decl_outer_alias = aliases
+            for member, cpp_type, node in arguments:
+                value = self._ta_run_argument_cpp(
+                    self._visit_rhs_value(node, None, cpp_type), node, cpp_type)
+                lines.append(f"        this->{member} = {value};")
         finally:
             self._pending_decl_outer_alias = saved
         lines.extend(held)
@@ -1304,6 +897,22 @@ private:
                 "    static void restore(coordinator_type& value,",
                 "                        const snapshot_type& snapshot) {",
                 "        value.restore(snapshot);",
+                "    }",
+                "};",
+                "",
+            ])
+
+        if self._points_have_names:
+            lines.extend([
+                "template <>",
+                f"struct {checkpoint_traits}<_PFPoints> {{",
+                "    struct snapshot_type {};",
+                "    static snapshot_type take(_PFPoints& points) {",
+                "        points.begin();",
+                "        return {};",
+                "    }",
+                "    static void restore(_PFPoints& points, const snapshot_type&) {",
+                "        points.take_back();",
                 "    }",
                 "};",
                 "",
@@ -1471,14 +1080,14 @@ private:
         # into another record.  This makes self/cyclic object graphs finite;
         # each arena snapshots every owned record exactly once. Shared-ID map
         # and matrix fields still enter their specialized recursive traits.
+        # A ``varip`` field is never taken back, so no snapshot holds it.
         for type_name, fields in self._udt_defs.items():
             record_type = self._udt_record_cpp_type(type_name)
-            # A varip field starts like its neighbours but keeps writes
-            # made during earlier calculations of the same bar.
             checkpoint_fields = [
                 self._safe_name(field.name)
                 for field in fields
-                if not field.is_varip and field.name not in self._udt_omitted_fields.get(type_name, ())
+                if not field.is_varip
+                and field.name not in self._udt_omitted_fields.get(type_name, set())
             ]
             lines.append("template <>")
             lines.append(f"struct {checkpoint_traits}<{record_type}> {{")
@@ -1554,10 +1163,13 @@ private:
                 names.update(self._security_sparse_clock_members(info["sec_id"]))
                 names.update(self._security_loop_copies(info["sec_id"], cells=True))
         for info in self._security_eval_info:
+            # Every bar forms one candle, wherever the expression runs.
+            names.update(self._security_candle_members(info["sec_id"]))
             if info.get("chart_fallback", True):
                 continue
             sec_id = info["sec_id"]
             names.update(self._security_owned_ta_clock_members(sec_id))
+            names.update(self._security_period_members(sec_id))
             names.update(self._security_loop_copies(sec_id, cells=False))
             names.update(
                 self._security_ohlc_hist_series_cpp(sec_id, field)
@@ -1607,6 +1219,7 @@ private:
             or getattr(self, "_udt_defs", {})
             or getattr(self, "_uses_array_slice_views", False)
             or getattr(self, "_retained_alias_plan", None)
+            or self._points_have_names
         )
         journal_members = getattr(self, "_array_journal_members", {})
         journal = (f"this->{self._array_journal_member_name}" if journal_members else None)
@@ -1767,8 +1380,8 @@ private:
             if ta_idx in self._dead_ta_indices:
                 continue
             if self._ta_dynamic_plan(site) is not None:
-                # A simple or series length is read on the bar
-                # (``_ta_dynamic_plan``): the member is default-constructed.
+                # A length read where the call runs (``_ta_dynamic_plan``):
+                # the member is default-constructed.
                 continue
             refusal = self._ta_dynamic_refusal(site)
             if site.ctor_args:
@@ -1780,17 +1393,15 @@ private:
                 # DO expand to a runtime expr (input-backed / arithmetic-over-input,
                 # incl. function-derived lengths) are safe: the `!_ta_initialized_`
                 # reset overwrites the placeholder before the first compute.
-                ctor_nodes = list(getattr(site, "ctor_nodes", None) or ())
-                ctor_nodes += [None] * (len(site.ctor_args) - len(ctor_nodes))
+                ctor_nodes = self._ta_handed_ctor_args(site)
+                set_up = self._ta_set_up_args(site)
                 for arg_pos, a in enumerate(site.ctor_args):
+                    if arg_pos in set_up:
+                        continue  # The run's set-up works it out.
                     r = self._resolve_ta_ctor_arg(a, ctor_nodes[arg_pos])
-                    # An argument ``_ta_arg_takes_plan`` sends to the lowering
-                    # of ``_ta_dynamic_plan`` that it cannot spell is refused
-                    # here, as before string literals were spelled.
                     if ((refusal is not None and arg_pos in refusal["refused"])
                             or (not self._is_compile_time_value(r)
-                                and (self._runtime_ctor_arg_for_reset(a) is None
-                                     or self._ta_arg_takes_plan(site, arg_pos)))):
+                                and self._runtime_ctor_arg_for_reset(a) is None)):
                         # A TA source reached through request.security can have
                         # several helper-bound constructor variants. Validate
                         # only variants of this exact source node before the
@@ -1816,6 +1427,7 @@ private:
                                 # Keep this proof on the chart; a requested
                                 # variant has its own binding and validation.
                                 continue
+                        a = site.shown_ctor_args[arg_pos]
                         if is_bool:
                             message = (
                                 f"Unsupported TA constructor flag '{a}' for "
@@ -1828,7 +1440,7 @@ private:
                                     "arithmetic over those for TA constructor "
                                     "arguments.")
                         else:
-                            tv_name = self._ta_tradingview_series_length_name(site)
+                            tv_name = self._ta_tradingview_series_length_name(site, refusal)
                             if tv_name is None:
                                 message = (
                                     f"Unsupported TA constructor length '{a}' for "
@@ -1938,19 +1550,12 @@ private:
         # Engine configuration in the constructor body is deliberately excluded.
         self._script_constructor_initializers = tuple(init_parts)
 
-        # New engines default to an independent native constructor. Select
-        # Pine compatibility before strategy_create returns and before any
-        # host metadata setter. The adapter currently owns cap and retained-
-        # parent priority only. Cap-only engines retain their legacy priority
-        # default; older headers need neither hook. Always compile/link with
-        # matching engine headers and runtime. This is not a binary ABI bridge.
+        # The engine's default constructor is the native one. Attach the source
+        # execution adapter before strategy_create returns and before any host
+        # metadata setter.
         # This is configuration, deliberately outside script-state reset.
         ctor_body: list[str] = [
-            "#if defined(PINEFORGE_HAS_EXPLICIT_PINE_EXECUTION_ADAPTER_V1)",
             "        pineforge::source::PineStrategyHost::attach_pine_execution_adapter();",
-            "#elif defined(PINEFORGE_HAS_EXPLICIT_PINE_CAP_V1)",
-            "        pineforge::source::PineStrategyHost::enable_pine_intraday_cap();",
-            "#endif",
             "        pineforge::source::PineStrategyConfig cfg{};",
         ]
         # Strategy params that map to the source host's config surface.
@@ -1962,26 +1567,17 @@ private:
         if sp.get("calc_on_order_fills") is True:
             ctor_body.append("        cfg.calc_on_order_fills = true;")
 
-        # The engine runs the script on each history tick of a bar and
-        # restores the generated checkpoint between those executions; varip
-        # state lives outside it (_varip_state_member_names).
+        # The checkpoint that the engine restores between two executions of a
+        # bar never holds varip state (_varip_state_member_names).
+        ctor_body.append(
+            "        cfg.varip_storage = decltype(cfg.varip_storage)::OutsideStore;"
+        )
         if sp.get("calc_on_every_history_tick") is True:
-            ctor_body.append(
-                "        cfg.varip_storage = decltype(cfg.varip_storage)::OutsideStore;"
-            )
             ctor_body.append("        cfg.calc_on_every_history_tick = true;")
 
         bfla = sp.get("backtest_fill_limits_assumption")
-        if (
-            (type(bfla) is int and bfla > 0)
-            or (
-                type(bfla) is float
-                and math.isfinite(bfla)
-                and bfla > 0
-                and bfla == int(bfla)
-            )
-        ):
-            ctor_body.append(f"        cfg.backtest_fill_limits_assumption = {int(bfla)};")
+        if type(bfla) is int and bfla > 0:
+            ctor_body.append(f"        cfg.backtest_fill_limits_assumption = {bfla};")
 
         # An omitted initial_capital / default_qty_type / default_qty_value is
         # TradingView's Pine v6 default, not the host's (see
@@ -2008,7 +1604,7 @@ private:
         if isinstance(qty_value, (int, float)):
             ctor_body.append(f"        cfg.default_qty_value = {float(qty_value)};")
 
-        if "pyramiding" in sp and isinstance(sp["pyramiding"], int):
+        if type(sp.get("pyramiding")) is int:
             ctor_body.append(f"        cfg.pyramiding = {sp['pyramiding']};")
 
         # commission_type: strategy.commission.percent / .cash_per_order / .cash_per_contract
@@ -2026,8 +1622,8 @@ private:
         if "commission_value" in sp and isinstance(sp["commission_value"], (int, float)):
             ctor_body.append(f"        cfg.commission_value = {float(sp['commission_value'])};")
 
-        if "slippage" in sp and isinstance(sp["slippage"], (int, float)):
-            ctor_body.append(f"        cfg.slippage = {int(sp['slippage'])};")
+        if type(sp.get("slippage")) is int:
+            ctor_body.append(f"        cfg.slippage = {sp['slippage']};")
 
         # margin_long / margin_short: percent of position value required as
         # equity (default 100 = 1x leverage). When required_margin exceeds
@@ -2054,18 +1650,12 @@ private:
         ctor_body.append(_TRADE_HISTORY_POLICY_MARKER)
         ctor_body.append("        this->configure_pine_strategy(cfg);")
 
-        if init_parts and ctor_body:
+        if init_parts:
             lines.append(f"    explicit GeneratedStrategy() : {', '.join(init_parts)} {{")
-            lines.extend(ctor_body)
-            lines.append("    }")
-        elif init_parts:
-            lines.append(f"    explicit GeneratedStrategy() : {', '.join(init_parts)} {{}}")
-        elif ctor_body:
-            lines.append("    explicit GeneratedStrategy() {")
-            lines.extend(ctor_body)
-            lines.append("    }")
         else:
-            lines.append("    explicit GeneratedStrategy() {}")
+            lines.append("    explicit GeneratedStrategy() {")
+        lines.extend(ctor_body)
+        lines.append("    }")
 
         lines.append("")
         lines.append("    void set_strategy_override(const std::string& key, const std::string& value) {")
@@ -2080,6 +1670,8 @@ private:
         lines.append("            overrides.pyramiding = std::stoi(value);")
         lines.append('        } else if (key == "slippage") {')
         lines.append("            overrides.slippage = std::stoi(value);")
+        lines.append('        } else if (key == "backtest_fill_limits_assumption") {')
+        lines.append("            overrides.backtest_fill_limits_assumption = std::stoi(value);")
         lines.append('        } else if (key == "process_orders_on_close") {')
         lines.append('            overrides.process_orders_on_close = (value == "true" || value == "1");')
         lines.append('        } else if (key == "calc_on_order_fills") {')
@@ -2103,12 +1695,10 @@ private:
         lines.append('            else if (value == "cash_per_contract" || value == "strategy.commission.cash_per_contract" || value == "2") overrides.commission_type = static_cast<int>(CommissionType::CASH_PER_CONTRACT);')
         lines.append("            else return;")
         lines.extend([
-            "#ifdef PINEFORGE_HAS_MAX_UNFILLED_ORDERS_V1",
             '        } else if (key == "max_unfilled_orders") {',
             '            if (value.empty() || value.find_first_not_of("0123456789") != std::string::npos)',
             '                throw std::invalid_argument("max_unfilled_orders must be a nonnegative integer");',
             "            overrides.max_unfilled_orders = std::stoll(value);",
-            "#endif",
         ])
         lines.append("        } else {")
         lines.append("            return;")
@@ -2122,7 +1712,6 @@ private:
         if self._uses_recorded_requests():
             lines.extend([
                 "",
-                "#ifdef PINEFORGE_HAS_SYMBOL_SECURITY_EVAL_V1",
                 "    // request.earnings / dividends / splits / financial: the series the requests",
                 "    // manifest records under the request's key, TradingView's value on the chart",
                 "    // bar opening at this bar's time (na where it has no row). A key nobody",
@@ -2132,15 +1721,10 @@ private:
                 "        missing = recorded_series_.count(key) == 0;",
                 "        return missing ? na<double>() : recorded_series_value(key);",
                 "    }",
-                "#else",
-                "    double _pf_recorded(const std::string&, bool& missing) const {",
-                "        missing = true;",
-                "        return na<double>();",
-                "    }",
-                "#endif",
             ])
         if self._security_eval_info:
             lines.append("")
+            self._emit_last_chart_bars(lines)
             if any(info.get("foreign") for info in self._security_eval_info):
                 self._emit_foreign_security_lookups(lines)
             if self._chart_tickerid_member:
@@ -2151,7 +1735,19 @@ private:
                 lines.append(f"        this->{self._chart_tickerid_member} = syminfo_.tickerid;")
             if any(info.get("runtime_context") for info in self._security_eval_info):
                 lines.append("        runtime_contexts().enable_history();")
+            if self._opens_symbol_feeds():
+                lines.extend([
+                    "        _pf_symbol_feed_names.clear();",
+                    "        for (const auto& feed : symbol_feeds_)",
+                    "            _pf_symbol_feed_names.emplace_back(feed.instrument, feed.tf);",
+                ])
             lines.extend(self._security_tf_replay_prologue())
+            for sec_id in self._requests_in_currency():
+                info = self._security_eval_info[sec_id]
+                if not info.get("runtime_context"):
+                    currency = self._security_tf_runtime_expr(info["currency_node"])
+                    lines.append(f"        _pf_sec_currency_{sec_id} = {currency};")
+                lines.append(f"        _pf_sec_rate_{sec_id} = nullptr;")
             for info in self._security_eval_info:
                 if info.get("runtime_context"):
                     continue
@@ -2186,16 +1782,9 @@ private:
                     # the bare identifier in an f-string here (the editor's
                     # built-in security scanner blocks file moves whose
                     # source text contains certain keywords as substrings).
-                    from ..security_contexts import is_ticker_new
-                    source = info["symbol_node"]
-                    ticker = None
-                    if is_ticker_new(source):
-                        ticker = self._ticker_new(source, request=True)
-                        if not info.get("foreign"):
-                            lines.append(f"        (void){ticker};")
                     if info.get("foreign"):
                         self._emit_foreign_security_registration(
-                            info, tf_expr, la, go, lines, ticker)
+                            info, tf_expr, la, go, lines)
                     elif info.get("is_lower_tf_array"):
                         if (info["tf_node"] is None and info["symbol_node"] is None
                                 and self._security_calls[sec_id].get("dead")):
@@ -2204,12 +1793,6 @@ private:
                         lines.append(
                             f"        {RUNTIME_REGISTER_SECURITY_LOWER_TF_EVAL_FN}"
                             f"({sec_id}, {tf_expr}, input_tf_);"
-                        )
-                    elif info.get("chart_publication"):
-                        lines.append(
-                            f"        {RUNTIME_REGISTER_SECURITY_CHART_EVAL_FN}"
-                            f"({sec_id}, {tf_expr}, input_tf_, {la}, {go}, "
-                            f"{'true' if info.get('heikinashi') else 'false'});"
                         )
                     else:
                         lines.append(
@@ -2227,35 +1810,83 @@ private:
                             mark = f"pineforge::source::PineStrategyHost::{mark}"
                         lines.append(f"        {mark}({sec_id});")
             lines.append("    }")
+            from .capabilities import requested_periods_member
+            lines.extend(requested_periods_member(self))
+
+    def _emit_last_chart_bars(self, lines: list[str]) -> None:
+        """What each request says about the chart's last bars, when one of them
+        gives a number: is it one of the chart's symbol, its timeframe, its
+        number. The run judges it: only the run knows the chart's timeframe.
+
+        The number in ``strategy()`` alone changes nothing. It is the least that
+        the requests must ask for."""
+        index = self._security_tf_inventory().index
+        numbers = {}
+        for info in self._security_eval_info:
+            count = info["count_expr"]
+            # A written na is no number.
+            if count is not None and has_int_type(
+                    index.immutable_source(self._security_calls[info["sec_id"]]["count_node"]),
+                    self._numeric_sources(), self.ctx.identifier_decl_bindings, None):
+                numbers[info["sec_id"]] = (
+                    count if count.isdigit() else f"static_cast<std::int64_t>({count})")
+        if not numbers:
+            return
+        said = []
+        for info in self._security_eval_info:
+            if self._security_calls[info["sec_id"]].get("dead") or info["is_lower_tf_array"]:
+                continue
+            number = numbers.get(info["sec_id"], "std::nullopt")
+            timeframe = None
+            if not info["heikinashi"] and asks_for_chart_symbol(index, info["symbol_node"]):
+                if (info["series_selected_timeframe"] or info["runtime_context"]
+                        or not timeframe_known_at_start(index, info["tf_node"])):
+                    # It can turn out to be the chart's own, so it may need every bar.
+                    said.append('{true, "", std::nullopt}')
+                else:
+                    timeframe = (info["tf_expr"] if info["tf"] is None
+                                 else self._security_tf_literal(info["tf"]))
+            if timeframe is not None:
+                said.append(f"{{true, {timeframe}, {number}}}")
+            elif info["sec_id"] in numbers:
+                said.append(f'{{false, "", {number}}}')
+        declared = self.ctx.strategy_params.get("calc_bars_count")
+        least = declared if type(declared) is int else 0
+        lines.extend([
+            "    int last_chart_bars() const override {",
+            "        return chart_bars_asked_for({",
+            *(f"            {request}," for request in dict.fromkeys(said)),
+            f"        }}, {least});",
+            "    }",
+        ])
+
+    def _opens_symbol_feeds(self) -> bool:
+        """Whether a request asks for another symbol's feed while the bars run."""
+        return any(info.get("runtime_context") and self._security_foreign(info["sec_id"])
+                   for info in self._security_eval_info)
 
     def _emit_foreign_security_lookups(self, lines: list[str]) -> None:
         """The run-time lookups of another symbol's request:
         whether its symbol string is the chart's, and whether its data is
-        installed (``strategy_set_symbol_feed`` / ``_facts``). An engine
-        without the symbol-keyed registration has neither. Both find the
+        installed (``strategy_set_symbol_feed`` / ``_facts``). Both find the
         symbol's facts and feeds under the key the engine resolves the
-        written string to (``resolve_symbol_key``, where the engine defines
-        ``PINEFORGE_HAS_SYMBOL_KEY_RESOLVE_V1``), as its own site lookups
-        do; on an engine without the resolver the written string is the key."""
+        written string to (``resolve_symbol_key``), as its own site lookups
+        do. A request opened while the bars run asks for an invalid symbol and
+        for a feed's name on their own: the feeds are out of reach then."""
         from ..support_checker import PINE_TF_SUFFIXES
         bare_units = " || ".join(f"tf[0] == '{unit}'" for unit in PINE_TF_SUFFIXES)
-        # One resolution step, the same text in both lookups. The call is
+        # One resolution step, the same text in each lookup. The call is
         # qualified so that a script name cannot hide the host's member.
         symbol_key = [
-            "#ifdef PINEFORGE_HAS_SYMBOL_KEY_RESOLVE_V1",
             "        const std::string _pf_symbol_key ="
             " pineforge::source::PineStrategyHost::resolve_symbol_key(symbol);",
-            "#else",
-            "        const std::string& _pf_symbol_key = symbol;",
-            "#endif",
         ]
         lines.extend([
-            "#ifdef PINEFORGE_HAS_SYMBOL_SECURITY_EVAL_V1",
             "    // A request of another symbol reads the chart when its symbol string is the",
             "    // chart's: the one the requests manifest resolves it to, else the chart's",
             "    // ticker id or ticker (syminfo.ticker reads the chart). The symbol's facts",
             "    // and feeds are found under the key the engine resolves the written string",
-            "    // to, the written string itself on an engine without the resolver.",
+            "    // to.",
             "    bool _pf_symbol_is_chart(const std::string& symbol) const {",
             *symbol_key,
             "        const auto facts = symbol_facts_.find(_pf_symbol_key);",
@@ -2263,16 +1894,11 @@ private:
             "            return facts->second.canonical == syminfo_.tickerid;",
             # The chart's bare ticker reads the chart only when the engine says
             # the chart is that ticker's pro_name listing. The call is qualified
-            # as the resolver's is; without the engine's macro the comparison
-            # is the written-string one it was.
-            "#ifdef PINEFORGE_HAS_SYMBOL_PRO_NAME_V1",
+            # as the resolver's is.
             "        // The chart's ticker reads the chart unless the chart's pro_name fact",
             "        // names another listing of it.",
             "        return symbol == syminfo_.tickerid || (symbol == syminfo_.ticker",
             "            && pineforge::source::PineStrategyHost::chart_reads_bare_ticker());",
-            "#else",
-            "        return symbol == syminfo_.tickerid || symbol == syminfo_.ticker;",
-            "#endif",
             "    }",
             "    // Otherwise it reads the feed installed for (symbol, timeframe), in the",
             "    // engine's timeframe spelling (\"D\" is \"1D\"), holding the named",
@@ -2307,16 +1933,76 @@ private:
             "        _PFForeignEmaSeeding& operator=(const _PFForeignEmaSeeding&) = delete;",
             "    };",
         ])
+        if any(info.get("foreign") and (info.get("runtime_context") or info.get("chart_only"))
+               for info in self._security_eval_info):
+            lines.extend([
+                "    // The symbol's facts say that it is invalid.",
+                "    bool _pf_symbol_invalid(const std::string& symbol) const {",
+                *symbol_key,
+                "        const auto facts = symbol_facts_.find(_pf_symbol_key);",
+                "        return facts != symbol_facts_.end() && facts->second.valid",
+                "            && !*facts->second.valid;",
+                "    }",
+            ])
+        if self._opens_symbol_feeds():
+            lines.extend([
+                "    // The installed feeds as (symbol, timeframe). The engine holds the feeds",
+                "    // themselves while the bars run, so configure_security_evaluators() notes",
+                "    // which ones there are.",
+                "    std::vector<std::pair<std::string, std::string>> _pf_symbol_feed_names;",
+                "    bool _pf_symbol_feed_named(const std::string& symbol,",
+                "                               const std::string& timeframe) const {",
+                *symbol_key,
+                "        std::string tf = timeframe;",
+                f"        if (tf.size() == 1 && ({bare_units}))",
+                "            tf = \"1\" + tf;",
+                "        for (const auto& feed : _pf_symbol_feed_names)",
+                "            if (feed.first == _pf_symbol_key && feed.second == tf) return true;",
+                "        return false;",
+                "    }",
+            ])
         if any(self._security_footprint_column(info["sec_id"]) for info in self._security_eval_info):
             lines.extend([
                 "    // A footprint's delta: the named column of the requested bar.",
                 "    double _pf_symbol_column(int sec_id, const char* name) const {",
                 "        return security_column_value(sec_id, name);",
                 "    }",
-                "#else",
-                "    double _pf_symbol_column(int, const char*) const { return na<double>(); }",
             ])
-        lines.append("#endif")
+
+    def _emit_request_currencies(self, lines: list[str]) -> None:
+        """The currency each request asks for, why a bar of it has no price
+        there, and the conversion of a bar.
+
+        A bar is converted before the expression reads it, so what the
+        expression keeps from bar to bar counts in that currency too. A bar
+        the run has no rate for has no price. Only a read of the request stops
+        the run for it (``_request_rates_missing``), and one of a later bar
+        does too: its value can rest on the bar without a price."""
+        requests = self._requests_in_currency()
+        if not requests:
+            return
+        for sec_id in requests:
+            lines.append(f"    std::string _pf_sec_currency_{sec_id};")
+            lines.append(f"    std::exception_ptr _pf_sec_rate_{sec_id};")
+        lines.extend([
+            "    // The requested bar with its prices in the wanted currency. Without a rate",
+            "    // the bar has no price, and _pf_failure holds the reason for the first one.",
+            "    Bar _pf_bar_in_currency(const Bar& _pf_requested, const std::string& _pf_wanted,",
+            "                            std::exception_ptr& _pf_failure) {",
+            "        try {",
+            "            return pineforge::source::PineStrategyHost::request_bar_in_currency(",
+            f"                _pf_requested, _pf_wanted, {self._strategy_account_currency_expr()});",
+            "        } catch (const pineforge::RunFailureInfo& _pf_fx_error) {",
+            "            if (_pf_fx_error.run_failure_code()",
+            "                != pineforge::RunFailureCode::currency_conversion_rate_unavailable) throw;",
+            "            if (!_pf_failure) _pf_failure = std::current_exception();",
+            "        }",
+            "        Bar _pf_unpriced = _pf_requested;",
+            "        _pf_unpriced.open = _pf_unpriced.high = na<double>();",
+            "        _pf_unpriced.low = _pf_unpriced.close = na<double>();",
+            "        return _pf_unpriced;",
+            "    }",
+        ])
 
     def _security_symbol_may_be_empty(self, node) -> bool:
         """Whether the symbol string the run computes for ``node`` can be empty:
@@ -2341,15 +2027,18 @@ private:
                    for part in parts)
 
     def _emit_foreign_security_registration(
-            self, info: dict, tf_expr: str, la: str, go: str, lines: list[str],
-            ticker: str | None = None) -> None:
+            self, info: dict, tf_expr: str, la: str, go: str, lines: list[str]) -> None:
         """Register a request of another symbol by its symbol string as the
         run computes it before the first bar: on the chart when the string
         is the chart's, on the symbol's installed feed otherwise, and not at
         all without one -- its reads then stop the run
-        (``_pf_sec_missing_N``), never reading the chart instead."""
+        (``_pf_sec_missing_N``), never reading the chart instead. A feed has
+        plain candles only: a request on its Heikin-Ashi ones has no data
+        either. A footprint isn't made of candles. A request that no other
+        symbol's bars can serve (``chart_only``) has none; an invalid symbol
+        gives it na under ignore_invalid_symbol too."""
         sec_id = info["sec_id"]
-        symbol = ticker or self._security_tf_runtime_expr(info["symbol_node"])
+        symbol = self._security_registered_symbol(info["symbol_node"])
         column = self._security_footprint_column(sec_id)
         column = f', "{self._cpp_string_escape(column)}"' if column else ""
         chart_args = f"{sec_id}, {tf_expr}, input_tf_"
@@ -2379,7 +2068,16 @@ private:
             f"                {register}({chart_args});",
             f"                _pf_sec_missing_{sec_id} = false;",
         ]
-        feed = f"if (_pf_symbol_data_installed(_pf_symbol, {tf_expr}{column})) {{"
+        chart_only = info.get("chart_only")
+        feed = [] if chart_only or info.get("heikinashi") and not column else [
+            ("            } else " if chart else "            ")
+            + f"if (_pf_symbol_data_installed(_pf_symbol, {tf_expr}{column})) {{",
+            f"                {register}({feed_args});",
+            f"                _pf_sec_missing_{sec_id} = false;",
+        ]
+        missing = "true"
+        if chart_only and ignore != "false":
+            missing = f"!({ignore} && _pf_symbol_invalid(_pf_symbol))"
         named = [f"            const std::string _pf_symbol = {symbol};"]
         if self._security_symbol_may_be_empty(info["symbol_node"]):
             named = [
@@ -2388,26 +2086,15 @@ private:
                 "            if (_pf_symbol.empty()) _pf_symbol = syminfo_.tickerid;",
             ]
         lines.extend([
-            "#ifdef PINEFORGE_HAS_SYMBOL_SECURITY_EVAL_V1",
             "        {",
             *named,
             *chart,
-            ("            } else " if chart else "            ") + feed,
-            f"                {register}({feed_args});",
-            f"                _pf_sec_missing_{sec_id} = false;",
+            *feed,
             "            } else {",
-            f"                _pf_sec_missing_{sec_id} = true;",
+            f"                _pf_sec_missing_{sec_id} = {missing};",
             "            }",
             "        }",
-            "#else",
-            f"        _pf_sec_missing_{sec_id} = true;",
-            "#endif",
         ])
-        if ticker:
-            lines.append(
-                f"        if (_pf_sec_missing_{sec_id}) "
-                'pine_runtime_error(std::string("request.security: no data for ticker.new symbol"));'
-            )
 
     def _emit_history_series_write(
             self, lines: list[str], pad: str, member: str, value: str) -> None:
@@ -2425,21 +2112,22 @@ private:
         reach of the bar opens the slot and later reaches update it, told
         apart by a flag local to the outermost loop's execution
         (``_loop_scoped_history_flags``).
+
+        A bar that is calculated again takes every slot back first, except a
+        ``varip``'s: that one is still open, and ``_varip_bar`` says so.
         """
+        opens = ("_varip_bar != bar_index_" if member in self._varip_histories
+                 else "history_advances_new_bar()")
         flags = self._loop_history_flags
         if flags is None:
-            lines.append(
-                f"{pad}if (history_advances_new_bar()) {member}.push({value});"
-            )
+            lines.append(f"{pad}if ({opens}) {member}.push({value});")
             lines.append(f"{pad}else {member}.update({value});")
             return
         flag = flags.get(member)
         if flag is None:
             self._loop_history_flag_count += 1
             flag = flags[member] = f"_pf_slot_open_{self._loop_history_flag_count}"
-        lines.append(
-            f"{pad}if (history_advances_new_bar() && !{flag}) {member}.push({value});"
-        )
+        lines.append(f"{pad}if ({opens} && !{flag}) {member}.push({value});")
         lines.append(f"{pad}else {member}.update({value});")
         lines.append(f"{pad}{flag} = true;")
 
@@ -2449,38 +2137,15 @@ private:
         self._lexical_series_bindings = {}
         self._lexical_known_var_tombstones = set()
         lines.append("    void on_source_bar(const Bar& bar) override {")
+        opened_at = len(lines)
+        if self._arrays_have_names:
+            lines.append(f"        {self._array_bar_cpp} _pf_array_bar;")
         if self._udt_defs:
             # No local of the script is alive here. With a checkpoint the
             # objects are freed where the next one replaces it.
             lines.extend(object_lines(
                 "        if (!_pf_script_state_checkpoint_) "
                 f"this->{self._object_collect_cpp_name}();"))
-
-        # A GeneratedStrategy handle may execute multiple batch runs or
-        # streaming lifecycles. BacktestEngine resets broker/base state, but
-        # generated members survive. Reset the hold-last source clocks
-        # (change/mom/roc below a top-level lazy edge) and their held-source
-        # Series at the first genuine slot of each lifecycle, then freeze this
-        # bar's base and record it once per chart bar. This lives in on_bar
-        # rather than a generated run wrapper because stream_begin() enters the
-        # base run path directly. COOF post-close recalculations have
-        # history_advances_new_bar()==false and therefore keep the same base.
-        if self._lazy_source_clock_by_node:
-            lines.append(
-                "        if (history_advances_new_bar() && bar_index_ == 0) {"
-            )
-            for info in self._lazy_source_clock_by_node.values():
-                lines.append(f"            {info['clock']}.reset();")
-                lines.append(f"            {info['hist']}.clear();")
-            lines.append("        }")
-            for info in self._lazy_source_clock_by_node.values():
-                lines.append(f"        {info['clock']}.begin_bar(bar_index_);")
-                self._emit_history_series_write(
-                    lines,
-                    "        ",
-                    info["hist"],
-                    f"{info['clock']}.bar_base_source",
-                )
 
         # reset_run_state() owns engine/broker state, while these generated
         # Series members belong to the strategy object. Clear all of them on
@@ -2502,14 +2167,15 @@ private:
                     f"{clock} = -1;"
                 )
 
-        # A history-reading plain-UDF parameter advances on the chart clock,
-        # even when lazy control flow skips its written call on this bar.  Seed
-        # the new slot with the prior current value (``na`` before first reach);
-        # an executed call later in the bar updates this same slot with its
-        # scalar actual.  A plain UDF's history of a script variable
-        # (``fn_global_hist``) is on the same clock.  Typed-method
-        # ``series_arg`` bridges intentionally keep their existing
-        # execution-clock behavior.
+        # A history-reading parameter of a function or a method advances on the
+        # chart clock, even when lazy control flow skips its written call on
+        # this bar.  Seed the new slot with the prior current value (``na``
+        # before first reach); an executed call later in the bar updates this
+        # same slot with its scalar actual.  A body's history of a script
+        # variable (``fn_global_hist``) is on the same clock, and so is every
+        # declaration, marked call and session flag that a bar can skip: their
+        # lines follow these once the whole bar is written
+        # (``_carry_history``).
         for info in self._inline_history_members:
             if info["kind"] not in ("udf_series_arg", "fn_global_hist"):
                 continue
@@ -2518,6 +2184,7 @@ private:
                 f"        if (history_advances_new_bar()) "
                 f"{member}.push({member}.current());"
             )
+        carried_at = len(lines)
 
         # a. Push bar field series (with bar magnifier support)
         for field_name in sorted(self.ctx.series_bar_fields):
@@ -2555,14 +2222,16 @@ private:
         for svar, value in strategy_samples.items():
             self._emit_history_series_write(lines, "        ", svar, value)
 
-        # a3. Push the session.* flags the top level reads at an offset: its
-        #     history is the chart bars', whether or not the read runs on this
-        #     bar (TradingView's tapes: tests/test_e2e_session_history.py).
-        for flag in sorted(self._session_history_flags):
-            value = self._visit_expr(MemberAccess(object=Identifier(name="session"),
-                                                  member=flag))
+        # a3. Push the other built-in variables with a dot the top level reads
+        #     at an offset: their history is the chart bars', whether or not the
+        #     read runs on this bar (tests/test_e2e_session_history.py).
+        for name in sorted(self._chart_histories):
             self._emit_history_series_write(
-                lines, "        ", self._session_history_member(flag), value)
+                lines, "        ", self._session_history_member(name),
+                self._visit_expr(self._chart_histories[name]))
+
+        # a4. Move the variables such as ta.obv that this bar can leave out.
+        self._emit_ta_variables(lines)
 
         # b0. Evaluate static global inputs once, BEFORE the first-bar ``var``
         #     latch below: a ``var`` array / matrix / map / UDT initializer
@@ -2603,12 +2272,19 @@ private:
 
         # b. Var init / carry-forward
         if self.ctx.var_members:
+            # A first bar that is calculated again is taken back, this latch
+            # included: a ``var`` gets its first value again. A ``varip`` is
+            # never taken back, so its lines stand under a latch that isn't
+            # either.
+            once_in_a_run = self._varip_first_bar_members()
+            first_value_lines: list[tuple[str, int]] = []
             lines.append("        if (!_var_initialized) {")
             for name, ptype, init_expr in self.ctx.var_members:
                 # Callable-scoped ``var`` members initialize at their exact
                 # declaration statements, not in the global on_bar preamble.
                 if name in getattr(self, "_func_local_var_names", ()):
                     continue
+                first_value_lines.append((name, len(lines)))
                 # A typed array member, including a wide int array
                 # (``std::vector<int64_t>``, see ``_wide_int_array_names``),
                 # needs its first-bar constructor spelled with the same
@@ -2760,6 +2436,17 @@ private:
                                 init_emitted.add(cloned)
                                 lines.append(f"            {cloned}.push({cpp_val});")
             self._array_ctor_target_name = None
+            if once_in_a_run:
+                end = len(lines)
+                for name, start in reversed(first_value_lines):
+                    if name in once_in_a_run and start < end:
+                        lines[start:end] = [
+                            "            if (!_varip_initialized) {",
+                            *("    " + line for line in lines[start:end]),
+                            "            }",
+                        ]
+                    end = start
+                lines.append("            _varip_initialized = true;")
             lines.append("            _var_initialized = true;")
             lines.append("        } else {")
             for name, _, _ in self.ctx.var_members:
@@ -2814,6 +2501,8 @@ private:
                             f"{fresh_safe}[0]",
                         )
             lines.append("        }")
+            if self._varip_histories:
+                lines.append("        _varip_bar = bar_index_;")
 
         # c. Push non-var series (they start fresh each bar with a push)
         # (actual push happens in visit_VarDecl when the decl is visited)
@@ -2828,20 +2517,16 @@ private:
         # an input (the default-sized construction already matches Pine).
         self._emit_ta_runtime_reset(lines, indent=2)
 
-        # d. Visit each statement. A stateful ``ta.*`` site below a lazy
-        #    ``and``/``or`` RHS or ternary arm of a top-level statement is
-        #    evaluated every bar BEFORE the statement, and so is an eligible user
-        #    call read at an offset there (TV rules, see ``ta.py``).
+        # d. Visit each statement, except the traced expressions, which are
+        #    evaluated once inside the trace guard below.
         trace_expressions = {id(p.expr_node) for p in self.ctx.pf_trace_pragmas or ()}
-        for stmt in self.ctx.ast.body:
-            if isinstance(stmt, ExprStmt) and id(stmt.expr) in trace_expressions:
-                continue  # Evaluated once inside the trace guard below.
-            self._emit_lazy_edge_ta_hoists(stmt, lines, indent=2)
-            self._emit_lazy_call_history_hoists(stmt, lines, indent=2)
-            try:
-                self._visit_stmt(stmt, lines, indent=2)
-            finally:
-                self._clear_lazy_edge_ta_hoists()
+        body = [stmt for stmt in self.ctx.ast.body
+                if not (isinstance(stmt, ExprStmt) and id(stmt.expr) in trace_expressions)]
+        marks = []
+        for stmt, written in self._statements(body, lines, indent=2):
+            marks.append((len(lines), stmt))
+            self._visit_stmt(stmt, written, indent=2)
+        marks.append((len(lines), None))
 
         # d2. Close pending retained bindings after all authored statements.
         #     Collection history then keeps its established end-of-bar value.
@@ -2862,6 +2547,18 @@ private:
         #    for legacy scripts).
         self._emit_pf_trace_block(lines, indent=2)
 
+        # f. What the calls of the bar opened, a traced one's included.
+        self._emit_script_variable_history_closes(lines, "        ")
+
+        # Every history the script reads this way is known now.
+        carried = [
+            f"        if (history_advances_new_bar()) {member}.push({member}.current());"
+            for member in self._carried_histories
+        ]
+        lines[carried_at:carried_at] = carried
+        if self._security_calls:
+            self._take_requested_lines(
+                lines, opened_at, [(at + len(carried), stmt) for at, stmt in marks])
         lines.append("    }")
 
     def _emit_pf_trace_block(self, lines: list[str], indent: int = 2) -> None:
@@ -2872,11 +2569,12 @@ private:
 
             trace(std::string("name"), (double)(<expr_cpp>));
 
+        (a whole number that can be missing is traced as a missing number)
         wrapped in a single ``if (trace_enabled_)`` guard so the entire
         block compiles to a predictable-branch zero-overhead read of one
         bool when tracing is off. ``trace_enabled_`` and the
-        ``trace(name, value)`` overloads live on the engine base class
-        (parallel agent owns that wiring).
+        ``trace(name, value)`` overloads live on the engine's base class,
+        not in the generated program.
 
         The expression is lowered through the standard expression
         visitor (``self._visit_expr``) — exactly the same machinery
@@ -2898,13 +2596,20 @@ private:
             return
         pad = "    " * indent
         inner = pad + "    "
+        # An expression with a call is a statement of the script's body too
+        # (the analyzer adds it), so a marked call in it has its place.
+        statements = {id(stmt.expr): stmt for stmt in self.ctx.ast.body
+                      if isinstance(stmt, ExprStmt)}
         lines.append(f"{pad}if (trace_enabled_) {{")
         for pragma in pragmas:
-            cpp_expr = self._visit_expr(pragma.expr_node)
-            lines.append(
-                f'{inner}trace(std::string("{self._cpp_string_escape(pragma.name)}"), '
-                f"(double)({cpp_expr}));"
-            )
+            statement = statements.get(id(pragma.expr_node), pragma.expr_node)
+            for _statement, written in self._statements([statement], lines, indent + 1):
+                cpp_expr = self._coerce_int_slot(
+                    self._visit_expr(pragma.expr_node), pragma.expr_node, "double")
+                written.append(
+                    f'{inner}trace(std::string("{self._cpp_string_escape(pragma.name)}"), '
+                    f"(double)({cpp_expr}));"
+                )
         lines.append(f"{pad}}}")
 
     def _settle_trade_history_policy(self, lines: list[str]) -> None:
@@ -2921,36 +2626,8 @@ private:
             return
 
         lines[marker:marker + 1] = [
-            "#if defined(PINEFORGE_HAS_TRADE_HISTORY_POLICY_V1)",
             "        this->set_trade_history_streamable(true);",
-            "#endif",
         ]
-
-    def _settle_ta_series_pivot(self, lines: list[str]) -> None:
-        """Resolve the marker that holds the place of the per-bar pivot classes.
-
-        The classes take the marker's place when a chart site or a
-        request.security copy is declared with one of them. Otherwise the
-        marker and the blank line after it go, so a script without a series
-        pivot strength has the text it had before."""
-        try:
-            marker = lines.index(_TA_SERIES_PIVOT_MARKER)
-        except ValueError as exc:  # pragma: no cover - generation invariant
-            raise AssertionError(
-                "generated file lost the place of its series pivot helpers"
-            ) from exc
-        # A plan may be built for a site whose member is never declared.
-        declared = False
-        if getattr(self, "_uses_ta_series_pivot", False):
-            code = cpp_code_only("\n".join(lines))
-            declared = any(
-                re.search(rf"\b{re.escape(name)}\b", code)
-                for name in self._TA_SERIES_PIVOT_CLASSES.values()
-            )
-        if declared:
-            lines[marker] = _TA_SERIES_PIVOT_CPP
-        else:
-            del lines[marker:marker + 2]
 
     def _settle_tv_number_format(self, lines: list[str]) -> None:
         """An array of floats that is joined can be the only user of the formatter."""
@@ -3030,6 +2707,14 @@ private:
         else:
             del lines[marker:marker + 2]
 
+    def _settle_period_text(self, lines: list[str]) -> None:
+        marker = lines.index(PERIOD_TEXT_MARKER)
+        name = self._period_text_name
+        if name is not None and f"::{name}(" in cpp_code_only("\n".join(lines)):
+            lines[marker] = period_text_cpp(name)
+        else:
+            del lines[marker:marker + 2]
+
     def _settle_date_text(self, lines: list[str]) -> None:
         marker = lines.index(DATE_TEXT_MARKER)
         name = self._date_text_name
@@ -3042,33 +2727,20 @@ private:
 
     def _emit_extern_c(self, lines: list[str]) -> None:
         lines.append('extern "C" {')
-        lines.append("#if defined(PINEFORGE_HAS_RUN_FAILURE_CODES_V1) && defined(PF_SETTINGS_API_VERSION)")
         lines.append("    int strategy_create_checked(const char* params_json, void** out, char* error, size_t error_capacity);")
-        lines.append("#endif")
         lines.append("    void* strategy_create(const char* params_json) {")
-        lines.append("#if defined(PINEFORGE_HAS_RUN_FAILURE_CODES_V1) && defined(PF_SETTINGS_API_VERSION)")
         lines.append("        void* out = nullptr;")
         lines.append("        strategy_create_checked(nullptr, &out, nullptr, 0);")
         lines.append("        return out;")
-        lines.append("#else")
-        lines.append("        try { return new GeneratedStrategy(); } catch (...) { return nullptr; }")
-        lines.append("#endif")
         lines.append("    }")
         lines.append("    void run_backtest(void* s, Bar* bars, int n, ReportC* out) {")
         lines.append("        try {")
         lines.append("        auto* strat = static_cast<GeneratedStrategy*>(s);")
-        lines.append("#ifndef PF_SETTINGS_API_VERSION")
-        lines.append("        if (strat->_pf_refuse_failed_setting(out)) return;")
-        lines.append("#endif")
         if self._security_calls:
             # If there are security calls, use the full run path. Pass empty strings
             # so the C++ runtime auto-detects input_tf from bar timestamps.
             # This entry has no magnifier argument: -1 says that none was given.
-            lines.append("#ifdef PINEFORGE_HAS_BAR_MAGNIFIER_NOT_GIVEN_V1")
             lines.append('        strat->run(bars, n, "", "", -1, 4, MagnifierDistribution::ENDPOINTS);')
-            lines.append("#else")
-            lines.append('        strat->run(bars, n, "", "", false, 4, MagnifierDistribution::ENDPOINTS);')
-            lines.append("#endif")
         else:
             lines.append("        strat->run(bars, n);")
         lines.append("        if (!strat->_pf_refuse_failed_setting(out)) strat->fill_report(out);")
@@ -3086,19 +2758,14 @@ private:
         lines.append("                           int magnifier_dist,")
         lines.append("                           ReportC* out) {")
         lines.append('        auto* strat = static_cast<GeneratedStrategy*>(s);')
-        lines.append("#ifndef PF_SETTINGS_API_VERSION")
-        lines.append("        if (strat->_pf_refuse_failed_setting(out)) return;")
-        lines.append("#endif")
         lines.append('        std::string itf = input_tf ? input_tf : "";')
         lines.append('        std::string stf = script_tf ? script_tf : "";')
-        # An engine with this mark takes the number as it is: 0 is off, a
-        # positive number is on, a negative number means that none was given,
-        # and only then does the script's own declaration count. There
-        # run(bars, n) means "none was given" too, so for a script that
-        # declares the magnifier the short call has to say 0 itself. Either
-        # way an off run without timeframes ignores the sample arguments.
-        # An older engine takes a bool, and a negative number is 0 for it.
-        lines.append("#ifdef PINEFORGE_HAS_BAR_MAGNIFIER_NOT_GIVEN_V1")
+        # The engine takes the number as it is: 0 is off, a positive number is
+        # on, a negative number means that none was given, and only then does
+        # the script's own declaration count. run(bars, n) means "none was
+        # given" too, so for a script that declares the magnifier the short
+        # call has to say 0 itself. Either way an off run without timeframes
+        # ignores the sample arguments.
         if not self._security_calls:
             if self._declares_bar_magnifier():
                 lines.append('        if (bar_magnifier == 0 && itf.empty() && stf.empty()) '
@@ -3107,43 +2774,6 @@ private:
                 lines.append("        if (bar_magnifier <= 0 && itf.empty() && stf.empty()) strat->run(bars, n); else")
         lines.append("        strat->run(bars, n, itf, stf, bar_magnifier, magnifier_samples,")
         lines.append("                   static_cast<MagnifierDistribution>(magnifier_dist));")
-        lines.append("#else")
-        lines.append("        if (bar_magnifier < 0) bar_magnifier = 0;")
-        if self._security_calls:
-            # Pass empty strings through — the C++ runtime auto-detects input_tf from bar timestamps.
-            # script_tf defaults to input_tf in the runtime if empty.
-            lines.append("        strat->run(bars, n, itf, stf, bar_magnifier != 0, magnifier_samples,")
-            lines.append("                   static_cast<MagnifierDistribution>(magnifier_dist));")
-        else:
-            # The magnifier-aware run() overload handles ratio=1 (no
-            # aggregation), empty itf (auto-detect from bar timestamps),
-            # and empty stf (default-to-input) entirely on its own, so we
-            # route through it whenever ANY TF/magnifier knob is set. We
-            # only fall back to the simple ``run(bars, n)`` path when the
-            # caller passed NO magnifier AND NO timeframe at all.
-            #
-            # The previous guard ``(!itf.empty() && !stf.empty() && itf != stf)``
-            # required BOTH timeframes to be present before aggregating.
-            # The cloud caller passes ``input_tf=""`` (auto-detect) with a
-            # concrete ``script_tf="240"``; that made the guard false and
-            # the chosen ``script_tf`` was silently ignored — the strategy
-            # ran on raw 1m bars with no aggregation. It also dropped the
-            # bar_magnifier flag whenever the host passed empty TFs,
-            # producing 0.21% exit-price drift on the magnifier probes.
-            #
-            # Over-approximating to ``!itf.empty() || !stf.empty()`` is
-            # always correct: the TF-aware overload is a no-op when the
-            # ratio resolves to 1, so the only thing lost in that case is
-            # the precalc optimization — never correctness.
-            lines.append("        bool needs_full_run = (bar_magnifier != 0)")
-            lines.append("            || !itf.empty() || !stf.empty();")
-            lines.append("        if (!needs_full_run) {")
-            lines.append("            strat->run(bars, n);")
-            lines.append("        } else {")
-            lines.append("            strat->run(bars, n, itf, stf, bar_magnifier != 0, magnifier_samples,")
-            lines.append("                       static_cast<MagnifierDistribution>(magnifier_dist));")
-            lines.append("        }")
-        lines.append("#endif")
         lines.append("        if (!strat->_pf_refuse_failed_setting(out)) strat->fill_report(out);")
         lines.append("    }")
         lines.extend([
@@ -3168,11 +2798,8 @@ private:
         lines.append("    }")
         lines.append("    void strategy_set_override(void* s, const char* key, const char* value) {")
         lines.append("        if (!s || !key || !value) return;")
-        lines.append("        try { static_cast<GeneratedStrategy*>(s)->set_strategy_override(key, value); }")
-        lines.append('#ifdef PINEFORGE_HAS_RUN_FAILURE_CODES_V1')
-        lines.append('        catch (const std::invalid_argument& _pf_error) { _PF_SETTING_FAILURE(static_cast<GeneratedStrategy*>(s), "strategy_set_override", _pf_error.what(), "unparseable_value"); }')
-        lines.append('        catch (const std::out_of_range& _pf_error) { _PF_SETTING_FAILURE(static_cast<GeneratedStrategy*>(s), "strategy_set_override", _pf_error.what(), "unparseable_value"); }')
-        lines.append('#endif')
+        lines.append("        try { static_cast<GeneratedStrategy*>(s)->_pf_apply_override(key, value); }")
+        lines.append('        catch (const ::pineforge::checked_settings::Error& _pf_error) { _PF_SETTING_FAILURE(static_cast<GeneratedStrategy*>(s), "strategy_set_override", _pf_error.message, "unparseable_value"); }')
         lines.append('        catch (const std::exception& _pf_error) { _PF_SETTING_FAILURE(static_cast<GeneratedStrategy*>(s), "strategy_set_override", _pf_error.what(), nullptr); }')
         lines.append('        catch (...) { _PF_SETTING_FAILURE(static_cast<GeneratedStrategy*>(s), "strategy_set_override", "unknown C++ exception", nullptr); }')
         lines.append("    }")
@@ -3297,35 +2924,23 @@ private:
             call_site_idx if call_site_idx is not None
             else (instance or {}).get("type_call_site_idx")
         )
+        given = (instance or {}).get("param_specs")
+        own_return = None
         if type_call_site_idx is not None:
             from dataclasses import replace
-            incoming = getattr(
-                self.ctx, "func_callsite_param_specs", {}
-            ).get((fi.name, type_call_site_idx), ())
-            if (instance or {}).get("param_specs") is not None:
-                incoming = instance["param_specs"]
-            declared = getattr(
-                self.ctx, "func_declared_param_type_specs", {}
-            ).get(fi.name, ())
-            specs = list(fi.param_type_specs)
-            while len(specs) < len(node.params):
-                specs.append(None)
-            for index, spec in enumerate(incoming):
-                if (index < len(specs) and spec is not None
-                        and (spec.kind != "primitive" or spec.name == "string")
-                        and (index >= len(declared) or declared[index] is None)):
-                    specs[index] = spec
-            exact_return = getattr(
+            specs = [self._call_param_spec(fi, index, type_call_site_idx, given)
+                     for index in range(len(node.params))]
+            own_return = (instance or {}).get("return_spec") or getattr(
                 self.ctx, "func_callsite_return_specs", {}
-            ).get((fi.name, type_call_site_idx), fi.return_type_spec)
-            if (instance or {}).get("return_spec") is not None:
-                exact_return = instance["return_spec"]
+            ).get((fi.name, type_call_site_idx))
+            exact_return = own_return or fi.return_type_spec
             fi = replace(
                 fi, param_type_specs=specs, return_type_spec=exact_return,
                 udt_return_type=(
                     exact_return.name
                     if exact_return is not None and exact_return.kind == "udt"
-                    else fi.udt_return_type
+                    else fi.udt_return_type if own_return is None
+                    else None
                 ),
             )
 
@@ -3466,7 +3081,7 @@ private:
                 # This param uses history access (e.g. src[1]) — preserve its
                 # Pine scalar family instead of hard-coding Series<double>.
                 elem_cpp_t = self._series_param_element_cpp_type(
-                    fi, i, call_site_idx
+                    fi, i, type_call_site_idx, given
                 )
                 cpp_t = f"const Series<{elem_cpp_t}>&"
                 self._current_func_series_params.add(p)
@@ -3545,18 +3160,18 @@ private:
                 self._current_func_param_specs[self._safe_name(p)] = spec
 
         # Determine return type: tuple, UDT, or scalar.
-        # The UDT branch handles user functions whose body is ``T.new(...)``;
-        # without it the function would be emitted as returning ``double`` and
-        # clang errors with "no viable conversion from T to double". Probe:
-        # data/validation/udt-method-probe-20-udt-return-from-func.
+        # The UDT branch handles user functions whose body is ``T.new(...)``
+        # (``make(float v) => Sample.new(v)``); without it the function would
+        # be emitted as returning ``double`` and clang errors with
+        # "no viable conversion from T to double".
         return_udt_name = getattr(fi, "udt_return_type", None)
         return_udt = bool(return_udt_name and return_udt_name in self._udt_defs)
-        request_struct = self._security_helper_request_struct(node)
-        if request_struct is not None:
-            # A helper whose value is a request of a TA tuple
-            # (``request.security(..., ta.macd(...))``) returns the request's
-            # stored result struct, which ``[m, s, h] = htf()`` decomposes.
-            ret_type = request_struct
+        record = self._tuple_record_site(node.body[-1]) if node.body else None
+        if record is not None:
+            # A function whose value is a TA tuple, or a request of one
+            # (``request.security(..., ta.macd(...))``), returns the result
+            # struct it lies in, which ``[m, s, h] = htf()`` decomposes.
+            ret_type = self._ta_return_type(record)
         elif fi.returns_tuple:
             # Infer actual tuple element types from function body's last expression
             tuple_types_list = self._infer_tuple_types(node, fi.tuple_element_count)
@@ -3581,6 +3196,9 @@ private:
             # Exact value types also apply to history/stateful clones. Their
             # coarse primitive profile cannot represent a collection result.
             ret_type = self._type_spec_to_cpp(self._array_return_spec(fi))
+        elif own_return is not None:
+            # The call reads the result with this type (``_own_result_spec``).
+            ret_type = self._type_spec_to_cpp(own_return)
         elif (
             type_call_site_idx is not None
             and self._callsite_callable_return_pine_type(
@@ -3724,46 +3342,45 @@ private:
                     self._series_param_element_cpp_type(fi, node.params.index(param)))
                 lines.append(f"        {member}.update({value});")
 
-        # A session.* flag the body reads at an offset: its history is this
-        # call site's calls, so push the flag once per call, before a lazy
+        # A session.* flag the body reads at an offset: its history is what
+        # this call site saw, so record the flag at each call, before a lazy
         # operand or a block can skip the read (TradingView's function tape,
-        # tests/test_e2e_session_history.py).
+        # tests/test_e2e_session_history.py). A bar without a call keeps the
+        # value of the call before it.
         for flag in sorted(self._session_call_flags.get(fi.name, ())):
             member = self._inline_history_member_by_key.get(
                 ("session_call", fi.name, flag, self._current_instance_name))
             if member is not None:
                 value = self._visit_expr(MemberAccess(object=Identifier(name="session"),
                                                       member=flag))
-                self._emit_history_series_write(lines, "        ", member, value)
+                copy = self._history_copy()
+                self._emit_history_value(
+                    copy in self._chart_copies and copy not in self._every_bar_copies,
+                    lines, "        ", member, value)
 
         emitted_return = False
-        # An eligible call read at an offset below a lazy edge runs once per call
-        # of this function, before its statement (``ta.py``).
-        hoisted: list[int] = []
         if node.is_single_expr and node.body:
-            hoisted = self._emit_lazy_call_history_hoists(node.body[0], lines, indent=2)
-            expr = node.body[0].expr if isinstance(node.body[0], ExprStmt) else None
-            if expr and (self._call_is_void(expr)
-                         or (self._is_table_call(expr)
-                             and ValueBindings.is_table(expr.callee.object))):
-                # void setter, or a method of a table, as the sole body expr —
-                # emit as statement, fall through to the default return. A
-                # function of the ``table`` namespace returns its own 0 below.
-                self._visit_stmt(node.body[0], lines, indent=2)
-            elif expr:
-                ret_cpp = self._coerce_int_slot(
-                    self._visit_rhs_value(
-                        expr, target_cpp_type=rhs_return_cpp_type
-                    ),
-                    expr,
-                    self._int_slot_cpp_type(None, ret_type),
-                )
-                lines.append(f"        return {ret_cpp};")
-                emitted_return = True
+            for s, written in self._statements(node.body[:1], lines, indent=2):
+                expr = s.expr if isinstance(s, ExprStmt) else None
+                if expr and (self._call_is_void(expr)
+                             or (self._is_table_call(expr)
+                                 and ValueBindings.is_table(expr.callee.object))):
+                    # void setter, or a method of a table, as the sole body expr —
+                    # emit as statement, fall through to the default return. A
+                    # function of the ``table`` namespace returns its own 0 below.
+                    self._visit_stmt(s, written, indent=2)
+                elif expr:
+                    ret_cpp = self._coerce_int_slot(
+                        self._visit_rhs_value(
+                            expr, target_cpp_type=rhs_return_cpp_type
+                        ),
+                        expr,
+                        self._int_slot_cpp_type(None, ret_type),
+                    )
+                    written.append(f"        return {ret_cpp};")
+                    emitted_return = True
         else:
-            for i, s in enumerate(node.body):
-                self._clear_lazy_call_history_hoists(hoisted)
-                hoisted = self._emit_lazy_call_history_hoists(s, lines, indent=2)
+            for i, (s, written) in enumerate(self._statements(node.body, lines, indent=2)):
                 if i == len(node.body) - 1 and isinstance(s, ExprStmt):
                     # A void drawing setter / delete / visual-noop, or a
                     # table/polyline method call (``panel.cell(...)``), used as
@@ -3774,7 +3391,7 @@ private:
                     # function's result.
                     if (self._call_is_void(s.expr) or self._is_skip_expr(s.expr)
                             or self._is_void_table_call(s.expr)):
-                        self._visit_stmt(s, lines, indent=2)
+                        self._visit_stmt(s, written, indent=2)
                     else:
                         ret_cpp = self._coerce_int_slot(
                             self._visit_rhs_value(
@@ -3783,8 +3400,8 @@ private:
                             s.expr,
                             self._int_slot_cpp_type(None, ret_type),
                         )
-                        self._close_returned_local_array(s.expr, lines, "        ")
-                        lines.append(f"        return {ret_cpp};")
+                        self._close_returned_local_array(s.expr, written, "        ")
+                        written.append(f"        return {ret_cpp};")
                         emitted_return = True
                 elif i == len(node.body) - 1 and isinstance(s, (SwitchStmt, IfStmt)):
                     # Switch/if as last statement = return expression in PineScript
@@ -3799,11 +3416,11 @@ private:
                         default_ret = self._tuple_default_expr(tuple_types_list)
                     else:
                         default_ret = self._default_for_type(ret_type)
-                    lines.append(f"        {ret_type} _func_ret = {default_ret};")
+                    written.append(f"        {ret_type} _func_ret = {default_ret};")
                     self._visit_selection_value(
                         s,
                         "_func_ret",
-                        lines,
+                        written,
                         indent=2,
                         target_cpp_type=(
                             rhs_return_cpp_type
@@ -3813,30 +3430,17 @@ private:
                         slot_cpp_type=None if fi.returns_tuple else ret_type,
                         function_result=True,
                     )
-                    lines.append("        return _func_ret;")
-                    emitted_return = True
-                elif (i == len(node.body) - 1 and isinstance(s, TupleAssign)
-                        and fi.returns_tuple and "_" not in s.names):
-                    # ``[p, q] = pair(v)`` last returns the declared tuple.
-                    self._visit_stmt(s, lines, indent=2)
-                    declared = TupleLiteral(
-                        elements=[Identifier(name=name) for name in s.names]
-                    )
-                    declared.loc = s.loc
-                    for element in declared.elements:
-                        element.loc = s.loc
-                    lines.append(
-                        f"        return {self._visit_rhs_value(declared, target_cpp_type=rhs_return_cpp_type)};"
-                    )
+                    written.append("        return _func_ret;")
                     emitted_return = True
                 elif (i == len(node.body) - 1
                         and self._statement_value_node(s) is not None
                         and self._tail_value_fits(s, ret_type)):
-                    # ``_f := expr`` / ``y += v`` / ``b = a * 3`` last: the
+                    # ``_f := expr`` / ``y += v`` / ``b = a * 3`` /
+                    # ``[p, q] = pair(v)`` last: the
                     # function returns the value the statement leaves. It
-                    # used to fall through to the default return, so
-                    # cs-lev-tradleware's Gaussian filter was always 0.0.
-                    self._visit_stmt(s, lines, indent=2)
+                    # used to fall through to the default return, so a
+                    # filter that ends in ``_f := expr`` was always 0.0.
+                    self._visit_stmt(s, written, indent=2)
                     value = self._statement_value_node(s)
                     ret_cpp = self._coerce_int_slot(
                         self._visit_rhs_value(
@@ -3846,37 +3450,35 @@ private:
                         self._int_slot_cpp_type(None, ret_type),
                     )
                     self._close_returned_local_array(s if isinstance(s, VarDecl) else value,
-                                                     lines, "        ")
-                    lines.append(f"        return {ret_cpp};")
+                                                     written, "        ")
+                    written.append(f"        return {ret_cpp};")
                     emitted_return = True
                 elif (i == len(node.body) - 1
                         and isinstance(s, (ForStmt, ForInStmt, WhileStmt))
-                        and not fi.returns_tuple
                         and self._loop_value_cpp_type(s, ret_type) is not None):
                     # A loop last: its body's last value on the last iteration
                     # that reached it, na when none did.
-                    lines.append(
+                    written.append(
                         f"        {ret_type} _func_ret = {self._na_value_for_type(ret_type)};"
                     )
                     self._emit_loop_with_assign(
                         s,
                         "_func_ret",
-                        lines,
+                        written,
                         indent=2,
                         target_cpp_type=ret_type,
                         reset=False,
                     )
-                    lines.append("        return _func_ret;")
+                    written.append("        return _func_ret;")
                     emitted_return = True
                 else:
-                    self._visit_stmt(s, lines, indent=2)
-        self._clear_lazy_call_history_hoists(hoisted)
+                    self._visit_stmt(s, written, indent=2)
 
         # Always emit a default return if no explicit return was emitted,
         # to avoid non-void function without return value.
         if not emitted_return:
-            if request_struct is not None:
-                lines.append(f"        return {request_struct}{{}};")
+            if record is not None:
+                lines.append(f"        return {ret_type}{{}};")
             elif fi.returns_tuple:
                 default_vals = ", ".join(["0.0"] * fi.tuple_element_count)
                 lines.append(f"        return std::make_tuple({default_vals});")
@@ -3951,8 +3553,8 @@ private:
     def _has_checked_precalculated_ta(self) -> bool:
         """Whether replay can reach a fixed object that checks an argument on
         its first execution (the EMA family's lengths, a fixed
-        ta.supertrend's factor and ATR period, the length of the twelve
-        checked fixed-length types)."""
+        ta.supertrend's factor and ATR period, the length of the checked
+        fixed-length types)."""
         return any(
             self._ta_fixed_type_is_checked(site)
             and self._ta_site_uses_precalc(site)
@@ -4106,14 +3708,6 @@ private:
                 if self._ta_site_uses_precalc(site):
                     compute_args = self._ta_compute_args_for_site(site)
                     compute_args_bars = compute_args.replace("current_bar_.", "bars[i].")
-                    # issue #178: the precalc pre-pass walks the bar array
-                    # itself, so the previous CHART close is bars[i - 1]
-                    # (the engine's prev_chart_close() tracker only advances
-                    # at on_bar dispatch).
-                    compute_args_bars = compute_args_bars.replace(
-                        TA_CHART_PREV_CLOSE_ARG,
-                        "(i > 0 ? bars[i - 1].close : na<double>())",
-                    )
                     lines.append(f"            _precalc_{site.member_name}[i] = {site.member_name}.compute({compute_args_bars});")
         finally:
             self._precalc_loop_active = False

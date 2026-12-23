@@ -20,9 +20,9 @@ missing bar is more than two bars back. Built from ``ta::Mom`` / ``ta::ROC``
 the same script answers 6 (8 - 2) and 12 (16 - 4), 300 and 300 on bars 3
 and 4.
 
-A call that runs only on some bars and reads the generator's held source
-history is another lowering with its own tests
-(``tests/test_lazy_source_clock.py``).
+A call that some bars skip is built from the same objects
+(``tests/test_indicator_places.py``); there a skipped bar shows the value given
+last (``tests/test_lazy_source_clock_runtime.py``).
 """
 
 import re
@@ -120,7 +120,7 @@ def test_mom_and_roc_read_the_bar_length_bars_back_across_a_missing_bar():
 
 # One call of each kind the object is built for: a literal length, keyword
 # arguments, an input length (rebuilt per run, precalculated), a simple
-# length (built on the first call) and a request.security copy.
+# length (worked out when the run is set up) and a request.security copy.
 _CONSUMERS = (
     '//@version=6\nstrategy("momentum and rate of change consumers")\n'
     'lengthInput = input.int(5, "Length")\n'
@@ -155,13 +155,13 @@ def test_every_object_of_the_call_is_the_pine_layer_type(family):
     requested = [name for _kind, name in members if name.startswith("_sec")]
     assert len(chart) >= 4, members
     assert requested, members
-    assert {kind for kind, _name in members} == {
-        expected, f"pineforge::source::FirstCallBound<{expected}>",
-    }, members
-    # The input length's per-run reset and the simple length's first-call
-    # factory build the declared type.
+    assert {kind for kind, _name in members} == {expected}, members
+    # The per-run reset builds the declared type from the input's length and
+    # from the simple one. The simple one's text moved with the rule, no value
+    # did: its number is worked out when the run is set up, no longer by a
+    # factory on the first call.
     assert re.search(rf"= {re.escape(expected)}\(.*get_input_int", cpp)
-    assert f"return {expected}(" in cpp
+    assert re.search(rf"= {re.escape(expected)}\(_pf_ta_arg0_ta_{family}_", cpp)
     # No declaration, reset or factory names the engine class any more.
     assert _KERNEL[family] not in cpp_code_only(cpp)
 

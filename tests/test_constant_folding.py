@@ -9,7 +9,7 @@ from pineforge_codegen import Analyzer, CodeGen, Lexer, Parser, transpile, trans
 from pineforge_codegen.codegen import constant_fold
 from pineforge_codegen.errors import CompileError
 from tests._compile import compile_cpp
-from tests._numeric_expected import ROUND_WHOLE, integer_store
+from tests._numeric_expected import ROUND_WHOLE, int64_store
 
 
 def _generator(body: str = "") -> CodeGen:
@@ -56,10 +56,9 @@ def test_round_without_precision_converts_the_number_to_double():
 
 
 @pytest.mark.parametrize("inner", ["math.round(-0.25)", "math.ceil(-0.25)", "math.floor(-0.0)"])
-def test_nested_rounding_preserves_negative_zero_for_atan2(inner):
-    # A negative zero selects the negative angle on the negative x axis.
-    value, proven = _fold(f"math.round(math.atan2({inner}, -1.0), 0)")
-    assert proven and type(value) is float and value == -3.0
+def test_rounding_inside_an_expression_preserves_negative_zero(inner):
+    # One divided by a negative zero is minus infinity.
+    assert _fold(f"1.0 / {inner} < 0") == (True, True)
 
 
 @pytest.mark.parametrize("name", ["round", "floor", "ceil"])
@@ -251,9 +250,9 @@ strategy("Input default")
 amount = input.int(-math.round(9223372036854775808.0), "Amount")
 plot(amount)
 ''')
-    # Derived from the rule; the old value had no TradingView reading.
-    default = integer_store(f"(-{ROUND_WHOLE}(9.223372036854776e+18))")
-    assert f'amount = get_input_int("Amount", {default});' in cpp
+    # Recorded on TradingView: a whole number has 64 bits, not 32.
+    default = int64_store(f"(-{ROUND_WHOLE}(9.223372036854776e+18))")
+    assert f'amount = get_input_int64("Amount", {default});' in cpp
 
 
 @pytest.mark.parametrize("number, present", [
@@ -321,7 +320,9 @@ def test_declaration_division_uses_the_same_operands_as_comparison():
 ])
 def test_written_persistent_length_does_not_need_a_constructor_setup(prefix):
     gen = _generator(prefix + "sample = ta.sma(close, n)\n")
-    assert list(gen._written_var_setups.values()) == [None]
+    [average] = [site for site in gen.ctx.ta_call_sites if site.class_name == "ta::SMA"]
+    # Neither the constructor nor the set-up of the run works the length out.
+    assert gen._ta_set_up_args(average) == {}
     assert "n" not in gen._stable_var_ctor_literals
 
 
@@ -340,7 +341,8 @@ def test_literal_length_ignores_reads_of_another_declaration(body):
     "n = 5\nn := 5",
 ])
 def test_unconditional_assignment_supplies_the_final_length(setup):
-    gen = _generator(setup + "\nsample = ta.ema(close, n)\n")
+    # TradingView allows a series length for SMA, even when n once held a price.
+    gen = _generator(setup + "\nsample = ta.sma(close, n)\n")
     assert gen._resolve_ta_ctor_arg("n") == "5"
 
 
@@ -357,6 +359,11 @@ def test_literal_declaration_written_later_takes_the_value_at_the_call():
     assert gen._known_vars["n"] == 9 and "n" in gen._derived_input_expr
     site, = gen.ctx.ta_call_sites
     assert gen._ta_ctor_arg_at_line(site.ctor_nodes[0]) == "5"
+
+
+def test_a_copy_keeps_the_value_that_its_source_has_at_that_line():
+    gen = _generator("int n = 5\nint m = 1\nm := n\nn := 9\nx = m\n")
+    assert gen._known_vars["m"] == 5
 
 
 def test_trace_written_before_a_later_write_reads_the_value_after_the_body():
@@ -498,6 +505,30 @@ def test_function_length_called_after_every_write_keeps_the_final_value():
     assert sizes and set(sizes) == {"9"}, sizes
 
 
+# TradingView requires a simple EMA length. A bar number proves that the
+# length is a series; a counter alone still reaches the generator.
+_SERIES_LENGTH = "'ta.ema' with a series argument for simple parameter 'length'"
+
+
+@pytest.mark.parametrize("first, length, message", [
+    ("1", "n + bar_index", _SERIES_LENGTH),
+    ("1", "n + counted()", "Unsupported TA constructor length"),
+    ("bar_index", "n + 1", _SERIES_LENGTH),
+    ("bar_index", "n", _SERIES_LENGTH),
+    ("counted()", "n", "Unsupported TA constructor length"),
+], ids=["a-bar-number", "a-running-count", "the-name-itself", "the-name-alone",
+        "a-name-that-counts"])
+def test_a_length_that_changes_by_bar_is_refused_before_a_later_write(first, length, message):
+    # docs/reference/support-contracts.md, the row on lengths: a call above the
+    # write takes the length of its own line, once if it "is the same on every
+    # bar". These aren't, and ta.ema takes no other: the 5 comes too late.
+    with pytest.raises(CompileError) as caught:
+        transpile('//@version=6\nstrategy("a length that changes")\n'
+                  "counted() =>\n    var int bars = 0\n    bars += 1\n    bars\n"
+                  f"int n = {first}\nx = ta.ema(close, {length})\nn := 5\nplot(x)\n")
+    assert message in str(caught.value)
+
+
 def test_length_read_before_a_selected_write_sizes_and_resets_with_that_value():
     cpp = transpile('//@version=6\nstrategy("length before a selected write")\n'
                     "int n = 5\na = ta.sma(close, n)\nif timeframe.isdaily\n    n := 9\nplot(a)\n")
@@ -516,7 +547,7 @@ def test_offset_read_between_writes_is_checked_when_it_runs():
 
 def test_top_level_width_reads_a_written_name_at_its_line():
     gen = _generator("int n = 5\nbig = n * 1000000000\nn := 1\n")
-    assert gen._literal_wide_global("big")
+    assert gen._is_int64_builtin_init("big")
 
 
 def _bar_store(cpp, name):
@@ -727,17 +758,23 @@ def test_new_math_domain_does_not_disagree_with_runtime_rounding() -> None:
     # The old folder did not admit sqrt: its import rewrite failed. Adding it
     # here would newly fold round(sqrt(6.25)) to Python's 2, while runtime C++
     # std::round computes 3. The folder still declines it; the length is a
-    # simple one, so the call builds its SMA from the run-time C++ on its first
-    # execution -- 3, as Pine's math.round rounds a tie
-    # up -- and it used to be refused instead.
+    # simple one, so the run-time C++ works it out when the run is set up --
+    # 3, as Pine's math.round rounds a tie up -- and it used to be refused
+    # instead. (The text moved with the rule, no value did: the C++ used to
+    # stand at the call, for its first execution.)
     source = '''//@version=6
 strategy("keep existing math domain")
 value = ta.sma(close, math.round(math.sqrt(6.25)))
 '''
     cpp = transpile(source)
     assert "PineFixedSma(2)" not in cpp
-    assert "pineforge::source::FirstCallBound<pineforge::source::PineFixedSma>" in cpp
-    assert f"{ROUND_WHOLE}(std::sqrt(6.25))" in cpp
+    # A new run gives every declared member its default back and then sets the
+    # length up, so the member is written twice and the second value holds.
+    default, length = re.findall(
+        r"^ +this->_pf_ta_arg0_ta_sma_1 = (.*);$", cpp, re.M)
+    assert default == "1"
+    assert f"{ROUND_WHOLE}(std::sqrt(6.25))" in length
+    assert "_ta_sma_1 = pineforge::source::PineFixedSma(_pf_ta_arg0_ta_sma_1);" in cpp
 
 
 @pytest.mark.parametrize("name", ["round", "math.round"])

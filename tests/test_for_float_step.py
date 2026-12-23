@@ -15,6 +15,7 @@ from tests._for_float_step import (
     assert_float_step_refused, loop_step_source,
 )
 from tests._for_fractional_carriers import CARRIER_FAMILIES, CARRIER_SOURCES
+from tests._numeric_expected import prior_int_widths
 
 # TradingView refuses this form.
 COUNTER_DEPENDENT_STEP = """//@version=6
@@ -377,6 +378,12 @@ def test_unproved_division_uses_double_headers(prefix, start):
     assert_float_step_refused(loop_step_source(start, prefix=prefix))
 
 
+# Whole numbers 32 bits may not hold: a loop that starts at one counts in 64.
+# Recorded on TradingView: a whole number has 64 bits. By the start: the C++ of
+# the operand that is widened before it is used, if there is one.
+_STARTS_OF_64_BITS = {"math.floor(n / 2)": (), "math.round(n / 2)": (), "n * 2": ("n",)}
+
+
 @pytest.mark.parametrize("prefix,start,end", [
     pytest.param("", "2", "6", id="int-literal"),
     pytest.param("", "1 + 1", "6", id="int-addition"),
@@ -394,6 +401,9 @@ def test_unproved_division_uses_double_headers(prefix, start):
 def test_integer_counter_keeps_frozen_cpp(prefix, start, end, tmp_path):
     source = loop_step_source(start, prefix=prefix, end=end, step=None)
     cpp = transpile(source)
+    if start in _STARTS_OF_64_BITS:
+        cpp = prior_int_widths(cpp, *_STARTS_OF_64_BITS[start],
+                               names=("i", *(rf"_for_{slot}_\d+" for slot in ("start", "end", "step"))))
     assert re.search(r"\bfor \(int i = ", cpp), cpp
     for slot in ("start", "end", "step"):
         assert re.search(rf"\bint _for_{slot}_\d+ = ", cpp), cpp

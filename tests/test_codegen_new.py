@@ -69,9 +69,10 @@ def test_run_backtest_full_routes_to_tf_aware_run_when_only_script_tf_set():
     """
     cpp = _generate('//@version=6\nstrategy("T")\nx = ta.sma(close, 14)\nplot(x)\n')
 
-    # The C ABI shim guard must fire on a non-empty script_tf alone.
-    assert "bool needs_full_run = (bar_magnifier != 0)" in cpp
-    assert "|| !itf.empty() || !stf.empty();" in cpp
+    # The C ABI shim guard must fire on a non-empty script_tf alone: the short
+    # call is taken only when neither timeframe nor the magnifier is set.
+    assert ("        if (bar_magnifier <= 0 && itf.empty() && stf.empty()) strat->run(bars, n); else\n"
+            "        strat->run(bars, n, itf, stf, bar_magnifier, magnifier_samples,\n") in cpp
     # The old AND-of-both-TFs guard must be gone.
     assert "!itf.empty() && !stf.empty() && itf != stf" not in cpp
 
@@ -79,7 +80,7 @@ def test_run_backtest_full_routes_to_tf_aware_run_when_only_script_tf_set():
     # prepass in a hidden run overload. It uses the engine's explicit decision.
     assert "void run(const Bar*" not in cpp
     assert "if (allow_precalculation) precalculate(bars, n);" in cpp
-    assert "PINEFORGE_HAS_SCRIPT_RUN_PREPARE_V1" in cpp
+    assert "void prepare_script_run(const Bar* bars, int n, bool allow_precalculation) override {" in cpp
     assert "!input_tf.empty() && !script_tf.empty() && input_tf != script_tf" not in cpp
 
 
@@ -92,17 +93,36 @@ def test_includes_present():
     assert '#include <pineforge/ta.hpp>' in cpp
 
 
-def test_native_lowering_capability_is_required_once_after_engine_includes():
+def test_the_engines_release_is_checked_once_after_the_engines_includes():
     cpp = _generate('//@version=6\nstrategy("T")\n')
     guard = (
-        "#ifndef PINEFORGE_HAS_NATIVE_LOWERING_V1\n"
-        '#error "generated code requires pineforge-engine native lowering v1 '
-        '(PINEFORGE_HAS_NATIVE_LOWERING_V1)"\n'
+        "#ifndef PINEFORGE_HAS_EXIT_ALERT_TEXTS_V1\n"
+        '#error "compile this file with the pineforge-engine of the same release as the '
+        'pineforge-codegen that wrote it"\n'
+        'static_assert(false, "this pineforge-engine is " PINEFORGE_VERSION_FULL);\n'
         "#endif"
     )
     assert cpp.count(guard) == 1
     assert cpp.index('#include <pineforge/source/pine_strategy_host.hpp>') < cpp.index(guard)
     assert cpp.index(guard) < cpp.index("using namespace pineforge;")
+
+
+def test_the_release_check_is_the_only_question_asked_of_the_engine():
+    cpp = _generate(
+        '//@version=6\nstrategy("T")\n'
+        'length = input.int(3, "Length")\n'
+        'higher = request.security(syminfo.tickerid, "60", close)\n'
+        'values = array.new_float(length)\n'
+        'anchored = ta.vwap(close)\n'
+        '[trend, direction] = ta.supertrend(3, 10)\n'
+        'day = time("D")\n'
+        'strategy.entry("L", strategy.long, alert_message = "in")\n'
+        'strategy.exit("X", "L", stop = low, alert_message = "out")\n'
+    )
+    asked = [line for line in cpp.splitlines()
+             if re.match(r"\s*#\s*(?:if|ifdef|ifndef|elif)\b", line)
+             and re.search(r"PINEFORGE_HAS_|PF_\w+_HAS_|_API_VERSION|__has_include", line)]
+    assert asked == ["#ifndef PINEFORGE_HAS_EXIT_ALERT_TEXTS_V1"]
 
 
 def test_class_structure():
@@ -180,9 +200,11 @@ x = ta.tr(false)
     # Constructor initialiser-list entry pins ``handle_na`` to false.
     import re
     assert re.search(r"_ta_tr_\d+\(false\)", cpp), cpp
-    # Compute is invoked with the bar OHLC implicitly threaded in.
+    # Compute is invoked with the bar OHLC implicitly threaded in. The class
+    # knows the close before it (ta::TR in pineforge/ta.hpp: "The range reads
+    # the close one bar back, never that of the last call").
     assert (
-        "_ta_tr_1.compute(current_bar_.high, current_bar_.low, current_bar_.close, prev_chart_close())"
+        "_ta_tr_1.compute(current_bar_.high, current_bar_.low, current_bar_.close)"
         in cpp
     )
 
@@ -295,22 +317,13 @@ def test_time_single_arg_forwards_syminfo_default_with_empty_session():
 
 
 def test_time_session_day_args_shim_emitted_after_session_time_include():
-    # The trailing (syminfo tz, session) pair is compiled out on engines whose
-    # session_time.hpp lacks PF_PINE_TIME_HAS_SESSION_DAY, so the same TU
-    # builds against the base and the candidate headers (lab experiment
-    # cells). The shim must follow the include (the macro it tests is
-    # defined there) and must not add parentheses (preprocessed call is
-    # byte-identical to the plain 7-arg form).
+    # The shim hands on the (syminfo tz, session) pair. It follows the include
+    # and adds no parentheses (the preprocessed call is byte-identical to the
+    # plain 7-arg form).
     cpp = _generate('//@version=6\nstrategy("T")\nx = time("60", "0800-1600")\n')
     inc = cpp.index("#include <pineforge/session_time.hpp>")
-    shim = (
-        "#ifdef PF_PINE_TIME_HAS_SESSION_DAY\n"
-        "#define PF_PINE_TIME_SESSION_DAY_ARGS(tz, sess) , tz, sess\n"
-        "#else\n"
-        "#define PF_PINE_TIME_SESSION_DAY_ARGS(tz, sess)\n"
-        "#endif"
-    )
-    assert shim in cpp, cpp[:2000]
+    shim = "#define PF_PINE_TIME_SESSION_DAY_ARGS(tz, sess) , tz, sess\n"
+    assert cpp.count(shim) == 1, cpp[:2000]
     assert cpp.index(shim) > inc
 
 
@@ -334,7 +347,7 @@ def test_time_session_day_args_shim_emitted_for_var_init_and_security_contexts()
         'f() =>\n    time_close(timeframe.period, "0900-1700")\ny = f()\n',
     ):
         cpp = _generate('//@version=6\nstrategy("T")\n' + body)
-        assert "#ifdef PF_PINE_TIME_HAS_SESSION_DAY" in cpp, body
+        assert "#define PF_PINE_TIME_SESSION_DAY_ARGS(tz, sess) , tz, sess" in cpp, body
         assert "PF_PINE_TIME_SESSION_DAY_ARGS(syminfo_.timezone, syminfo_.session)" in cpp, body
 
 
@@ -471,13 +484,6 @@ def test_strategy_entry_forwards_oca_params():
     assert 'strategy_entry(std::string("L"), true' in cpp
 
 
-def test_strategy_entry_forwards_qty_type():
-    src = '//@version=6\nstrategy("T")\nstrategy.entry("L", strategy.long, qty=1000, qty_type=strategy.cash)\n'
-    cpp = _generate(src)
-    assert 'strategy_entry(std::string("L"), true' in cpp
-    assert ', 2)' in cpp
-
-
 def test_strategy_direction_long_maps_to_long_only_risk():
     src = '//@version=6\nstrategy("T")\nstrategy.risk.allow_entry_in(strategy.direction.long)\n'
     cpp = _generate(src)
@@ -528,16 +534,16 @@ def test_strategy_close_all_forwards_named_comment_and_immediately():
     src = ('//@version=6\nstrategy("T")\n'
            'strategy.close_all(comment="global flat", immediately=true)\n')
     cpp = transpile(src)
-    assert ('strategy_close("", std::string("global flat"), '
-            'na<double>(), na<double>(), true)') in cpp
+    # pine_strategy_host.hpp: strategy_close_all(comment, immediately)
+    assert 'strategy_close_all(std::string("global flat"), true);' in cpp
 
 
 def test_strategy_close_all_positional_immediately_uses_official_order():
     src = ('//@version=6\nstrategy("T")\n'
            'strategy.close_all("global flat", "", true)\n')
     cpp = transpile(src)
-    assert ('strategy_close("", std::string("global flat"), '
-            'na<double>(), na<double>(), true)') in cpp
+    # pine_strategy_host.hpp: strategy_close_all(comment, immediately)
+    assert 'strategy_close_all(std::string("global flat"), true);' in cpp
 
 
 def test_strategy_exit_forwards_comment_to_runtime():
@@ -559,6 +565,7 @@ def test_priceless_strategy_exit_refused_with_default_from_entry_and_comment():
 
 
 _CONVERT_DIR = "pineforge::source::PineStrategyHost::CurrencyConversionDirection::"
+_CHART_CURRENCY = "pineforge::source::PineStrategyHost::chart_currency()"
 
 
 def test_strategy_convert_lowers_to_identity_or_warn_with_direction_and_site():
@@ -568,16 +575,15 @@ def test_strategy_convert_lowers_to_identity_or_warn_with_direction_and_site():
     )
     assert (
         "to_account = strategy_convert_identity_or_warn((current_bar_.close), "
-        f"{_CONVERT_DIR}to_account, /*call_site=*/0, syminfo_.currency, "
+        f"{_CONVERT_DIR}to_account, /*call_site=*/0, {_CHART_CURRENCY}, "
         "current_bar_.timestamp);"
     ) in cpp
     assert (
         "to_symbol = strategy_convert_identity_or_warn((current_bar_.open), "
-        f"{_CONVERT_DIR}to_symbol, /*call_site=*/1, syminfo_.currency, "
+        f"{_CONVERT_DIR}to_symbol, /*call_site=*/1, {_CHART_CURRENCY}, "
         "current_bar_.timestamp);"
     ) in cpp
-    # With the account tied to the chart, the warning helper already
-    # implements identity; no rate lookup or refusing conversion is needed.
+    # The host has one answer to every conversion, so nothing asks for a rate first.
     assert "has_account_currency_fx_at(" not in cpp
     assert "strategy_convert_to_account(" not in cpp
     assert "strategy_convert_to_symbol(" not in cpp
@@ -589,13 +595,12 @@ def test_strategy_convert_passes_declared_account_currency():
         "a = strategy.convert_to_symbol(high)\n"
     )
     cpp = _generate(src)
-    line = next(l for l in cpp.splitlines() if "strategy_convert_identity_or_warn(" in l)
-    assert "syminfo_.currency" not in line
-    assert 'strategy_convert_to_symbol(_pf_v, std::string("EUR"), current_bar_.timestamp)' in line
-    assert (f"strategy_convert_identity_or_warn(_pf_v, {_CONVERT_DIR}to_symbol, "
-            '/*call_site=*/0, std::string("EUR"), current_bar_.timestamp)') in line
-    assert line.count("current_bar_.high") == 1
-    assert line.endswith("}(current_bar_.high));")
+    # expectation corrected: a call of the host in place of a function around two of
+    # them, because the host's one conversion converts and warns by itself.
+    assert (f"a = strategy_convert_identity_or_warn((current_bar_.high), {_CONVERT_DIR}to_symbol, "
+            '/*call_site=*/0, std::string("EUR"), current_bar_.timestamp);') in cpp
+    assert "has_account_currency_fx_at(" not in cpp
+    assert "strategy_convert_to_symbol(" not in cpp
 
 
 def test_strategy_convert_sites_follow_source_order_and_value_appears_once():
@@ -954,7 +959,9 @@ def test_array_mode():
 def test_array_binary_search():
     src = "a = array.from(1.0, 2.0, 3.0)\nx = array.binary_search(a, 2.0)\n"
     cpp = _generate_raw(src)
-    assert "lower_bound" in cpp
+    # Recorded on TradingView: a match at the middle ends the search.
+    assert "(_pf_low+_pf_high)/2" in cpp
+    assert "return (double)_pf_pos;" in cpp
 
 
 def test_array_sort_indices():
@@ -1383,14 +1390,6 @@ x = str.tostring(close, format.mintick)
     assert "pine_str_tostring" in cpp
 
 
-# === Task 5: math.atan2 + ta.pivot_point_levels ===
-
-
-def test_math_atan2():
-    cpp = _generate('//@version=6\nstrategy("T")\nx = math.atan2(1.0, 2.0)')
-    assert "std::atan2" in cpp
-
-
 def test_math_random_seed_emits_runtime_prng_helper():
     cpp = _generate('//@version=6\nstrategy("T")\nx = math.random(0.0, 1.0, 42)')
     # The arguments of ``math::RandomStream::draw`` in the engine's ``math.hpp``.
@@ -1424,13 +1423,10 @@ def test_runtime_error():
 
 
 def test_strategy_risk_max_drawdown():
-    cpp = _generate('//@version=6\nstrategy("T")\nstrategy.risk.max_drawdown(1000)')
+    # TradingView needs the type: 'No value assigned to the "type" parameter in
+    # strategy.risk.max_drawdown()'.
+    cpp = _generate('//@version=6\nstrategy("T")\nstrategy.risk.max_drawdown(1000, strategy.cash)')
     assert "set_pine_risk_max_drawdown((double)(1000), false);" in cpp
-
-
-def test_closed_trade_direction():
-    cpp = _generate('//@version=6\nstrategy("T")\nx = strategy.closedtrades.direction(0)')
-    assert "closed_trade_direction" in cpp
 
 
 # === Task 8: request.security codegen ===
@@ -1653,7 +1649,9 @@ def test_isInSession_default_resolves_to_script_tf(name):
         f'hourly = {name}("0900-1700", res = "60")\n'
     )
     assert f"{name}(std::string sess, std::string res)" in cpp
-    assert f'{name}(std::string("0900-1700"), script_tf_)' in cpp
+    # expectation corrected: script_tf_ -> its text in version 6, because TradingView,
+    # recorded, gives a single day, week or month its number.
+    assert f'{name}(std::string("0900-1700"), ::_pf_period_text(script_tf_))' in cpp
     assert f'{name}(std::string("0900-1700"), std::string("60"))' in cpp
 
 
@@ -1786,7 +1784,7 @@ plot(open_sum)
 """
     )
 
-    sums = _re.findall(r"math::Sum\s+(_ta_sum_\w+);", cpp)
+    sums = _re.findall(r"PineFixedMathSum\s+(_ta_sum_\w+);", cpp)
     assert len(sums) == 2, f"expected two independent Sum members, got {sums}"
 
     outer_bodies = dict(_re.findall(

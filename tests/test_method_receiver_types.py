@@ -241,8 +241,9 @@ result = values.get("answer")
 '''
 
     cpp = transpile(source)
+    # Recorded on TradingView: a whole number has 64 bits, in a map too.
     assert re.search(
-        r"_udt_map_string_int_put\(PineMap<std::string, int> self, "
+        r"_udt_map_string_int_put\(PineMap<std::string, int64_t> self, "
         r"std::string key, int value\)",
         cpp,
     )
@@ -263,8 +264,9 @@ result = values.get(0, 0)
 '''
 
     cpp = transpile(source)
+    # Recorded on TradingView: a whole number has 64 bits.
     assert re.search(
-        r"_udt_matrix_int_set\(PineGenericMatrix<int>& self, int row, "
+        r"_udt_matrix_int_set\(PineGenericMatrix<int64_t>& self, int row, "
         r"int col, int value\)",
         cpp,
     )

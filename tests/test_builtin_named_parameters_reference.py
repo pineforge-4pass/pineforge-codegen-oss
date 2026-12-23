@@ -11,7 +11,10 @@ from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import (
     legacy_request_clears, legacy_tickerid_cpp, without_loop_watchdog, without_udt_namespace,
 )
-from tests._numeric_expected import prior_array_index_checks
+from tests._numeric_expected import (
+    int64_store, integer_arithmetic, integer_store, prior_array_index_checks,
+    prior_int_widths, require_numeric_hunk,
+)
 from tests._pine_libraries import Layout, library_text
 from tests.test_builtin_named_locals_scope import (
     _builtin_history_source, _chart_local_source, _outer_binding_source,
@@ -91,7 +94,16 @@ def _cpp_pair(source, paths, reference, tmp_path):
     after = transpile_json(pine, extra_env=environment)
     assert before["ok"], before
     assert after["ok"], after
-    return before["cpp"], legacy_request_clears(legacy_tickerid_cpp(after["cpp"]), before["cpp"])
+    cpp = after["cpp"]
+    if source == NAMED_DEFAULTS:
+        # A whole number has 64 bits (TradingView gives 100000 * 100000
+        # exactly), and 100 more than any number of 32 may need them: the
+        # overload nobody calls, ``value + 100``, gives a number of 64 bits.
+        total = integer_arithmetic("value", "+", "100")
+        cpp = prior_int_widths(cpp, names=("pf_overload_probe_2",))
+        cpp = require_numeric_hunk(
+            cpp, f"return {integer_store(total)};", f"return {int64_store(total)};")
+    return before["cpp"], legacy_request_clears(legacy_tickerid_cpp(cpp), before["cpp"])
 
 
 @pytest.mark.parametrize("source,paths", _SOURCES)

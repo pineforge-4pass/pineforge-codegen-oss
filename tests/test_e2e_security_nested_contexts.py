@@ -105,19 +105,12 @@ def _value_trace(outcome, tag="default"):
     return [r for r in outcome.traces[tag] if r["name"] == "value"]
 
 
-def _execute_lookahead_builds(engine, feed, base, builds, *, historical=True):
+def _execute_lookahead_builds(engine, feed, base, builds):
     # chart_feed_head produces 15m bars. Pin that grid for the default run
     # (inputs.json) and for --inputs-json overrides, rather than depending on
     # the runner's inferred/default grid. The existing COOF witnesses use the
     # same default-run inputs.json contract.
     settings = {"input_tf": "15", "script_tf": "15"}
-    if historical:
-        # The helper-var-length/loop tape replays enable this same historical
-        # projection. Without it a request reads the bar in progress; close[1]
-        # reads completed-bar history even while that bar is recomputed.
-        settings["runtime_overrides"] = {
-            "syminfo_metadata": {"historical_security_lookahead_projection": 1},
-        }
     configured = {}
     for key, build in builds.items():
         directory = base / key
@@ -139,25 +132,13 @@ def literal_lookahead_runs(request_value_feed, tmp_path_factory):
             f'lookahead=barmerge.lookahead_{mode})\n'), trace=True)
         for mode in ("on", "off")
     }
-    return (
-        _execute_lookahead_builds(engine, feed, base / "historical", builds),
-        _execute_lookahead_builds(
-            engine, feed, base / "unprojected", builds, historical=False),
-    )
+    return _execute_lookahead_builds(engine, feed, base / "historical", builds)
 
 
 def test_literal_lookahead_native_sensitivity(literal_lookahead_runs):
     """An input-free control must distinguish the issue's exact payload."""
-    historical, unprojected = literal_lookahead_runs
-    for mode in ("on", "off"):
-        _assert_live_request_values(ok(unprojected, mode))
-    raw_compared, raw_changed, raw_first = per_bar_mismatches(
-        _value_trace(ok(unprojected, "on")), _value_trace(ok(unprojected, "off")))
-    print("unprojected literal daily close[1]: "
-          f"{raw_compared=}, {raw_changed=}, {raw_first=}")
-    assert raw_compared > 100
-    on = ok(historical, "on")
-    off = ok(historical, "off")
+    on = ok(literal_lookahead_runs, "on")
+    off = ok(literal_lookahead_runs, "off")
     _assert_live_request_values(on)
     _assert_live_request_values(off)
     compared, changed, first = per_bar_mismatches(_value_trace(on), _value_trace(off))
@@ -192,7 +173,6 @@ def test_bool_input_transport_native_values(request_value_feed, tmp_path, defaul
     )
     runtime = {
         "bar_magnifier": False,
-        "syminfo_metadata": {"historical_security_lookahead_projection": 1},
     }
     typed = {"Enabled": not default, "Periods": 7, "Weight": 1.25, "Tag": "False",
              "runtime_overrides": runtime}
@@ -299,7 +279,7 @@ def test_input_derived_lookahead_native_values(
             f"INVALID CONTROL: {tag} did not read Lookahead={enabled}; "
             f"observed input values {set(selected)}"
         )
-        literal = ok(literal_lookahead_runs[0], "on" if enabled else "off")
+        literal = ok(literal_lookahead_runs, "on" if enabled else "off")
         _assert_live_request_values(literal)
         compared, mismatched, first = per_bar_mismatches(
             _value_trace(control, tag), _value_trace(literal))

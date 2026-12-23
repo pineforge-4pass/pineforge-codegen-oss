@@ -15,6 +15,7 @@ from pineforge_codegen.security_contexts import TIMEFRAME_SOURCES_ANNOTATION
 from tests._numeric_expected import int64_store, integer_arithmetic, integer_store, integer_to_double
 from tests._private_fixtures import fixture_path
 from tests._timeframe_value_cases import CASES as SCALAR_CASES
+from tests.test_security_helper_arg_history import _assert_completed, _run_requested
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "series_timeframe"
@@ -662,8 +663,12 @@ def test_select_compares_the_registered_expression_for_each_arm_kind(
         condition = f"_pf_selected_tf == {expected}"
         comparison_pattern = r"_pf_selected_tf == (.*)"
         if expected == "script_tf_":
-            condition = f"(_pf_selected_tf.empty() || {condition})"
-            comparison_pattern = r"\(_pf_selected_tf\.empty\(\) \|\| _pf_selected_tf == (.*)\)"
+            # expectation corrected: the two texts -> their spelling with a number, because
+            # TradingView, recorded, gives a single day, week or month its number.
+            condition = ("(_pf_selected_tf.empty() || ::_pf_period_text(_pf_selected_tf)"
+                         " == ::_pf_period_text(script_tf_))")
+            comparison_pattern = (r"\(_pf_selected_tf\.empty\(\) \|\| ::_pf_period_text\("
+                                  r"_pf_selected_tf\) == ::_pf_period_text\((.*)\)\)")
         compared = re.search(
             rf"^    if \({comparison_pattern}\) return _req_sec_{sec_id};$",
             body, re.MULTILINE)
@@ -1321,100 +1326,114 @@ def test_outside_counter_value_probe_has_two_replayed_chains():
     assert not re.search(r"\b_sec\d+_runs_v\b", chart_body(cpp))
 
 
+COUNTING_PAYLOAD = (
+    "payload() =>\n    {persistent} int saved_v = 0\n    saved_v += 1\n    saved_v\n")
+# For each row lines of the script, what the request asks for, and its value at
+# the end of each hour. The hours close at 3, 6, 9, 12 and 15, above their opens.
+# What a chart of an hour counts there is one step an hour, two in the loop, three
+# in the loop over an array, and one more on its first bar where barstate.isfirst
+# adds it.
+STATE_ROWS = {
+    "a-loop": (
+        "{persistent} int count_v = 0\nfor index_v = 0 to 1\n    count_v += 1\n",
+        "count_v", (2, 4, 6, 8, 10)),
+    "a-loop-over-an-array": (
+        "{persistent} int count_v = 0\nfor step_v in array.from(1, 2)\n"
+        "    count_v += step_v\n",
+        "count_v", (3, 6, 9, 12, 15)),
+    "a-switch": (
+        "{persistent} int count_v = 0\n"
+        "switch\n    close > open => count_v += 1\n    => count_v += 2\n",
+        "count_v", (1, 2, 3, 4, 5)),
+    "a-method-that-reads-a-global": (
+        "{persistent} float saved_v = 0.0\n"
+        "method read_saved(float receiver_v) =>\n    receiver_v + saved_v\n",
+        "close.read_saved()", (3, 6, 9, 12, 15)),
+    "a-global-beside-the-first-bar": (
+        "{persistent} int count_v = 0\ncount_v += 1\nread_count() =>\n"
+        "    local_v = count_v\n    local_v + (barstate.isfirst ? 1 : 0)\n",
+        "nz(read_count())", (2, 2, 3, 4, 5)),
+    "a-function-beside-the-first-bar": (
+        COUNTING_PAYLOAD, "nz(payload() + (barstate.isfirst ? 1 : 0))", (2, 2, 3, 4, 5)),
+    "an-argument-that-nobody-reads": (
+        COUNTING_PAYLOAD + "ignore_value(float unused_v) => close\n",
+        "ignore_value(payload())", (3, 6, 9, 12, 15)),
+    "a-block-in-a-function": (
+        "payload() =>\n    result_v = 0\n    if close > open\n"
+        "        {persistent} int saved_v = 0\n        saved_v += 1\n"
+        "        result_v := saved_v\n    result_v\n",
+        "payload()", (1, 2, 3, 4, 5)),
+}
+
+
 @pytest.mark.parametrize("persistent", ("var", "varip"))
-@pytest.mark.parametrize("mutation,code", (
-    ("for index_v = 0 to 1\n    count_v += 1\n", "PF-E3041"),
-    ("switch\n    close > open => count_v += 1\n    => count_v += 2\n", "PF-E3040"),
+@pytest.mark.parametrize("mutation,updates", (
+    ("for index_v = 0 to 1\n    count_v += 1\n", ("count_v += 1;",)),
+    ("switch\n    close > open => count_v += 1\n    => count_v += 2\n",
+     ("count_v += 1;", "count_v += 2;")),
 ))
-def test_unreplayable_global_writes_keep_the_existing_series_refusal(
-        persistent, mutation, code):
-    prefix = (HEADER + f"{persistent} int count_v = 0\n" + mutation
-              + 'tf_v = close > open ? "45" : "2D"\n')
-    suffix = "count_v)\nplot(got_v)\n"
-    fixed = prefix + 'got_v = request.security(syminfo.tickerid, "45", ' + suffix
-    with pytest.raises(CompileError) as caught:
-        transpile(fixed)
-    assert caught.value.diagnostics[0].code == code
-    expanded = prefix + 'got_v = request.security(syminfo.tickerid, tf_v, ' + suffix
-    with pytest.raises(CompileError) as caught:
-        transpile(expanded)
-    assert caught.value.diagnostics[0].code == "PF-E3111"
-    assert caught.value.diagnostics[0].args == {
-        "reason": CHART_STATE_REASON}
-    assert (caught.value.diagnostics[0].location.line,
-            caught.value.diagnostics[0].location.col) == (
-                prefix.count("\n"), 8)
+def test_a_loop_and_a_switch_write_each_timeframes_own_counter(
+        persistent, mutation, updates):
+    cpp = transpile(
+        HEADER + f"{persistent} int count_v = 0\n" + mutation
+        + 'tf_v = close > open ? "45" : "2D"\n'
+        + "got_v = request.security(syminfo.tickerid, tf_v, count_v)\nplot(got_v)\n")
+    for sec_id in (0, 1):
+        body = requested_body(cpp, sec_id)
+        for update in updates:
+            assert body.count(f"_sec{sec_id}_{update}") == 1
+        assert f"_req_sec_{sec_id} = {integer_to_double(f'_sec{sec_id}_count_v')};" in body
+        assert not re.search(r"\bcount_v\b", body)
+    assert not re.search(r"\b_sec\d+_count_v\b", chart_body(cpp))
 
 
 @pytest.mark.parametrize("persistent", ("var", "varip"))
-def test_state_in_the_requesting_helper_stays_outside_the_payload(persistent):
-    pine = (HEADER + f"read_value() =>\n    {persistent} int saved_v = 0\n"
-            "    saved_v += 1\n"
-            '    tf_v = close > open ? "45" : "2D"\n'
-            '    request.security(syminfo.tickerid, tf_v, saved_v)\n'
-            'plot(read_value())\n')
-    with pytest.raises(CompileError) as caught:
-        transpile(pine)
-    assert caught.value.diagnostics[0].code == "PF-E3111"
-    assert caught.value.diagnostics[0].args == {
-        "reason": OUTSIDE_STATE_REASON}
+@pytest.mark.parametrize("name", tuple(STATE_ROWS))
+def test_each_timeframe_keeps_the_state_of_a_chart_of_its_own(name, persistent):
+    # The evaluators have no copy of such state. The script's own lines do.
+    lines, payload, values = STATE_ROWS[name]
+    cpp = transpile(HEADER + lines.replace("{persistent}", persistent)
+                    + 'tf_v = close > open ? "60" : "2D"\n'
+                    f"got_v = request.security(syminfo.tickerid, tf_v, {payload})\nplot(got_v)\n")
+    assert registrations(cpp) == [
+        '0, "60", input_tf_, false, false',
+        '1, "2D", input_tf_, false, false',
+    ]
+    _assert_completed(_run_requested(cpp)["chart15"], values)
 
 
+@pytest.mark.parametrize("around", ("", "var int saved_v = 100\n"),
+                         ids=("alone", "beside-a-global-of-its-name"))
 @pytest.mark.parametrize("persistent", ("var", "varip"))
-def test_requesting_helpers_state_cannot_borrow_a_same_named_globals_replay(persistent):
-    pine = (HEADER + "var int saved_v = 100\n"
-            f"read_value() =>\n    {persistent} int saved_v = 0\n"
-            "    saved_v += 1\n"
-            '    tf_v = close > open ? "45" : "2D"\n'
-            '    request.security(syminfo.tickerid, tf_v, saved_v)\n'
-            'plot(read_value())\n')
-    with pytest.raises(CompileError) as caught:
-        transpile(pine)
-    assert caught.value.diagnostics[0].code == "PF-E3111"
-    assert caught.value.diagnostics[0].args == {
-        "reason": OUTSIDE_STATE_REASON}
+def test_the_state_of_the_function_around_a_request_counts_the_requested_bars(persistent, around):
+    # One step an hour, from the function's own start.
+    cpp = transpile(HEADER + around
+                    + f"read_value() =>\n    {persistent} int saved_v = 0\n"
+                    "    saved_v += 1\n"
+                    '    tf_v = close > open ? "60" : "2D"\n'
+                    "    request.security(syminfo.tickerid, tf_v, saved_v)\n"
+                    "got_v = read_value()\nplot(got_v)\n")
+    _assert_completed(_run_requested(cpp)["chart15"], (1, 2, 3, 4, 5))
 
 
-@pytest.mark.parametrize("persistent", ("var", "varip"))
-def test_method_payload_cannot_hide_a_global_persistent_read(persistent):
-    pine = (HEADER + f"{persistent} float saved_v = 0.0\n"
-            "method read_saved(float receiver_v) =>\n    receiver_v + saved_v\n"
-            'tf_v = close > open ? "45" : "2D"\n'
-            'got_v = request.security(syminfo.tickerid, tf_v, close.read_saved())\n'
-            'plot(got_v)\n')
-    with pytest.raises(CompileError) as caught:
-        transpile(pine)
-    assert caught.value.diagnostics[0].code == "PF-E3111"
-    assert caught.value.diagnostics[0].args == {
-        "reason": OUTSIDE_STATE_REASON}
-
-
-@pytest.mark.parametrize("persistent", ("var", "varip"))
-def test_global_counter_read_through_a_chart_fallback_keeps_its_refusal(persistent):
-    prefix = (HEADER + f"{persistent} int count_v = 0\ncount_v += 1\n"
-              "read_count() =>\n    local_v = count_v\n    local_v\n"
-              'tf_v = close > open ? "45" : "2D"\n')
-    suffix = "nz(read_count()))\nplot(got_v)\n"
-    fixed = transpile_full(
-        prefix + 'got_v = request.security(syminfo.tickerid, "45", ' + suffix)
-    assert any("read_count" in diagnostic.message and "chart" in diagnostic.message
-               for diagnostic in fixed["diagnostics"])
-    with pytest.raises(CompileError) as caught:
-        transpile(prefix + 'got_v = request.security(syminfo.tickerid, tf_v, ' + suffix)
-    assert caught.value.diagnostics[0].code == "PF-E3111"
-    assert caught.value.diagnostics[0].args == {
-        "reason": CHART_STATE_REASON}
+def assert_arm_counter_protocol(body, sec_id, key):
+    # An evaluation can leave the arm out, so the slot opens ahead of it: with
+    # the last bar's count, and again so when the bar is worked out again.
+    ref = f'_security_helper_series_int_["{key}"]'
+    ran = f'_security_helper_series_["{key}@var_ran"]'
+    opening = (f"        if (security_series_slot_is_new({sec_id})) "
+               f"{{ {ref}.push({ref}[0]); {ran}.push({ran}[0]); }} "
+               f"else {{ {ref}.update({ref}[1]); {ran}.update({ran}[1]); }}\n")
+    first_value = (f"if (is_na({ran}[1])) {{ {ref}.update(0); {ran}.update(1.0); }} "
+                   f"else {ref}.update({ref}[1]);")
+    update = counter_update(ref, "1")
+    assert body.count(opening) == body.count(first_value) == body.count(update) == 1
+    assert body.index(opening) < body.index(first_value) < body.index(update)
+    return ref
 
 
 def assert_selection_counter_result(body, sec_id, key):
-    ref = f'_security_helper_series_int_["{key}"]'
-    seed = f'_security_helper_series_int_["{key}@var_seed"]'
-    assert f"{seed}.push(0);" in body
-    assert f"security_series_slot_is_new({sec_id})" in body
-    assert f"{ref}.push({ref}[0]);" in body
-    assert f"{ref}.update({ref}.size() > 1 ? {ref}[1] : {seed}[0]);" in body
-    update = counter_update(ref, "1")
-    assert body.count(update) == 1
+    ref = assert_arm_counter_protocol(body, sec_id, key)
     targets = re.findall(
         rf"_req_sec_{sec_id} = \[&\]\(\)\{{ auto _pf_w = \(\(\[&\]\(\) -> int \{{\n"
         r"    int (__selection_value_\d+) = na<int>\(\);", body)
@@ -1442,11 +1461,6 @@ def test_requested_selection_owns_its_persistent_declaration(persistent):
         (key,) = set(re.findall(
             rf'_security_helper_series_int_\["(_sec{sec_id}_selection_\d+_saved_v)"\]', body))
         ref = f'_security_helper_series_int_["{key}"]'
-        seed = f'_security_helper_series_int_["{key}@var_seed"]'
-        assert f"{seed}.push(0);" in body
-        assert f"security_series_slot_is_new({sec_id})" in body
-        assert f"{ref}.push({ref}[0]);" in body
-        assert f"{ref}.update({ref}.size() > 1 ? {ref}[1] : {seed}[0]);" in body
         check = lambda candidate: assert_selection_counter_result(candidate, sec_id, key)
         target = check(body)
         assert_body_mutation_rejected(
@@ -1514,71 +1528,58 @@ def test_each_helper_call_in_one_payload_keeps_its_own_counter(persistent):
 
 
 @pytest.mark.parametrize("persistent", ("var", "varip"))
-def test_stateful_payload_cannot_fall_back_to_a_chart_helper_call(persistent):
+def test_a_counter_under_a_builtin_has_a_copy_for_each_timeframe(persistent):
+    # Recorded on TradingView for one timeframe: under a built-in call a
+    # function's counter counts the requested bars, as the bare call's does.
     pine = (HEADER + f"payload() =>\n    {persistent} int saved_v = 0\n"
             "    saved_v += 1\n    saved_v\n"
             'tf_v = close > open ? "45" : "2D"\n'
             'got_v = request.security(syminfo.tickerid, tf_v, nz(payload()))\nplot(got_v)\n')
-    with pytest.raises(CompileError) as caught:
-        transpile(pine)
-    assert caught.value.diagnostics[0].code == "PF-E3111"
-    assert caught.value.diagnostics[0].args == {
-        "reason": CHART_STATE_REASON}
+    cpp = transpile(pine)
+    for sec_id in (0, 1):
+        body = requested_body(cpp, sec_id)
+        (key,) = set(re.findall(
+            rf'_security_helper_series_int_\["(_sec{sec_id}_payload_\d+_saved_v)"\]', body))
+        assert_counter_protocol(body, sec_id, key)
+        assert "payload(" not in body
 
 
-@pytest.mark.parametrize("body,reason,line,column", (
-    pytest.param(
-        "read_value() =>\n"
-        "    var int saved_v = 0\n"
-        "    saved_v += 1\n"
-        '    tf_v = close > open ? "45" : "2D"\n'
-        "    request.security(syminfo.tickerid, tf_v, saved_v)\n"
-        "plot(read_value())\n",
-        OUTSIDE_STATE_REASON, 6, 12, id="outside-state-cannot-be-replayed"),
-    pytest.param(
-        "payload() =>\n"
-        "    var int saved_v = 0\n"
-        "    saved_v += 1\n"
-        "    saved_v\n"
-        'tf_v = close > open ? "45" : "2D"\n'
-        "got_v = request.security(syminfo.tickerid, tf_v, nz(payload()))\n"
-        "plot(got_v)\n",
-        CHART_STATE_REASON, 7, 8, id="chart-evaluation-would-share-state"),
-    pytest.param(
-        "payload() =>\n"
-        "    var int saved_v = 0\n"
-        "    saved_v += 1\n"
-        "    saved_v\n"
-        "ignore_value(float unused_v) => close\n"
-        'tf_v = close > open ? "45" : "2D"\n'
-        "got_v = request.security(syminfo.tickerid, tf_v, ignore_value(payload()))\n"
-        "plot(got_v)\n",
-        UNCOPIED_STATE_REASON, 8, 8, id="unused-stateful-argument-has-no-copy"),
-))
-def test_each_persistent_refusal_cause_has_its_own_located_reason(
-        body, reason, line, column):
-    # All three rows use the public pipeline. In the last row the state
-    # inventory enters payload(), but ignore_value's result never reads its
-    # parameter, so requested emission neither falls back nor creates a cell.
+def test_the_state_of_a_loop_around_a_request_is_refused_where_the_request_stands():
+    # Each pass of the loop hands the counter on to the next one.
     with pytest.raises(CompileError) as caught:
-        transpile(HEADER + body)
+        transpile(HEADER + (
+            "read_value() =>\n"
+            "    var int saved_v = 0\n"
+            "    got_v = 0\n"
+            "    for index_v = 1 to 2\n"
+            "        saved_v += 1\n"
+            '        tf_v = close > open ? "45" : "2D"\n'
+            "        got_v := request.security(syminfo.tickerid, tf_v, saved_v)\n"
+            "    got_v\n"
+            "plot(read_value())\n"))
     (diagnostic,) = caught.value.diagnostics
     assert diagnostic.code == "PF-E3111"
     assert diagnostic.level == Level.ERROR
     assert diagnostic.phase == Phase.CODEGEN
-    assert diagnostic.args == {"reason": reason}
-    assert (diagnostic.location.line, diagnostic.location.col) == (line, column)
+    assert diagnostic.args == {"reason": OUTSIDE_STATE_REASON}
+    assert (diagnostic.location.line, diagnostic.location.col) == (8, 16)
 
 
 @pytest.mark.parametrize("persistent", ("var", "varip"))
-def test_conditional_helper_persistence_keeps_its_rollback_refusal(persistent):
+def test_a_counter_in_an_arm_has_a_cell_for_each_timeframe(persistent):
     pine = (HEADER + "payload() =>\n    result_v = 0\n    if close > open\n"
             f"        {persistent} int saved_v = 0\n"
             "        saved_v += 1\n        result_v := saved_v\n    result_v\n"
             'tf_v = close > open ? "45" : "2D"\n'
             'got_v = request.security(syminfo.tickerid, tf_v, payload())\nplot(got_v)\n')
-    with pytest.raises(CompileError, match="conditional control flow"):
-        transpile(pine)
+    cpp = transpile(pine)
+    for sec_id in (0, 1):
+        body = requested_body(cpp, sec_id)
+        (key,) = set(re.findall(
+            rf'_security_helper_series_int_\["(_sec{sec_id}_payload_\d+_saved_v)"\]', body))
+        assert_arm_counter_protocol(body, sec_id, key)
+        assert "payload(" not in body
+        assert key not in requested_body(cpp, 1 - sec_id)
 
 
 def test_fixed_and_selected_requests_own_separate_historical_varip_cells():
@@ -1606,33 +1607,20 @@ def test_fixed_and_selected_requests_own_separate_historical_varip_cells():
     'switch close > open\n    true => "{first_tf}"\n    => "180"',
 ))
 @pytest.mark.parametrize("first_tf", ("75", "banana", ""))
-def test_other_symbol_with_series_timeframe_preserves_missing_data_lowering(
-        selection, first_tf, monkeypatch):
-    # The series condition prevents feed registration; lower_no_data_requests
-    # replaces the request before analysis, so even invalid arms go unvalidated.
-    # Preservation pin against the original missing-data warning and stop on read.
+def test_other_symbol_is_opened_with_the_timeframe_that_comes(selection, first_tf):
+    # No arm is registered before the first bar, so an invalid one is no reason
+    # to refuse the script: a bar that asks for it finds no feed, and a read of
+    # its value stops the run.
     pine = (HEADER + "tf_v = " + selection.format(first_tf=first_tf) + "\n"
-            'got_v = request.security("NASDAQ:AAPL", tf_v, close)\n'
+            'got_v = request.security("AAA:YYY", tf_v, close)\n'
             'if got_v > close\n    strategy.entry("Long", strategy.long)\n')
     actual = transpile_full(pine)
-    with monkeypatch.context() as previous:
-        previous.setattr(CodeGen, "_expand_security_series_timeframes",
-                         lambda self: None, raising=False)
-        expected = transpile_full(pine)
-    assert actual["cpp"] == expected["cpp"]
-    assert actual["diagnostics"] == expected["diagnostics"]
-    assert [d.message for d in actual["diagnostics"]] == [
-        d.message for d in expected["diagnostics"]]
-    (warning,) = [d for d in actual["diagnostics"] if "no data is pinned" in d.message]
+    (warning,) = [d for d in actual["diagnostics"] if "another symbol's bars" in d.message]
     assert warning.level == Level.WARNING
-    assert warning.message.endswith(
-        ": no data is pinned for this request; the run stops with an error "
-        "where its value is read.")
-    assert "registration computes its timeframe before the first bar" in warning.hint
-    assert "strategy.entry" in warning.hint
-    assert "register_security_eval" not in actual["cpp"]
-    assert "_pf_symbol" not in actual["cpp"]
-    assert "_PF_OTHER_SYMBOL_STOP(" in actual["cpp"]
+    assert not registrations(actual["cpp"])
+    chart = chart_body(actual["cpp"])
+    assert "_runtime_request_0(" in chart
+    assert '_PF_OTHER_SYMBOL_STOP("request.security",' in chart
 
 
 @pytest.mark.parametrize("persistent", ("var", "varip"))
@@ -2008,21 +1996,35 @@ def test_literal_only_boolean_block_selections_inside_helpers_prune_dead_arms(se
     ]
 
 
-@pytest.mark.parametrize("arm,code,args,hint,column", (
-    ('str.format("{0}", 1440)', "PF-E1091",
-     {"timeframe": "1,440", "digits": "1,440"}, "non-integer timeframe magnitude '1,440'", 48),
-    ("str.tostring(0)", "PF-E1092",
-     {"timeframe": "0"}, "timeframe magnitude must be positive", 50),
+@pytest.mark.parametrize("arm,text", (
+    ('str.format("{0}", 1440)', "1,440"),
+    ("str.tostring(0)", "0"),
+    ('str.tostring(4) + "H"', "4H"),
 ))
-def test_invalid_computed_arm_emits_a_stop_at_selection(
-        arm, code, args, hint, column):
-    # Preserve both invalid expressions; inspect the generated stop branch.
+def test_invalid_computed_arm_emits_a_stop_at_selection(arm, text):
+    # Preserve the invalid expressions; inspect the generated stop branch.
     pine = (HEADER + f'chosen_tf = bar_index >= 0 ? "240" : {arm}\n'
             'got_v = request.security(syminfo.tickerid, chosen_tf, close)\nplot(got_v)\n')
     cpp = transpile(pine)
     assert registrations(cpp) == ['0, "240", input_tf_, false, false']
-    assert f'if (_pf_selected_tf == "{args["timeframe"]}")' in chart_body(cpp)
-    assert "pine_runtime_error(" in chart_body(cpp)
+    # expectation corrected: any stop -> these words, because TradingView stops with them.
+    assert (f'    if (_pf_selected_tf == "{text}") {{\n'
+            "        pine_runtime_error(std::string(\"Invalid value of the 'timeframe' argument "
+            f"('{text}') in the 'security' function.\"));\n") in chart_body(cpp)
+
+
+@pytest.mark.parametrize("function,read", (
+    ("security", "got_v"),
+    ("security_lower_tf", "array.size(got_v)"),
+))
+def test_text_outside_the_listed_ones_is_judged_on_its_bar(function, read):
+    # The emitted check knows the four letters and stops with the same words.
+    pine = (HEADER + 'chosen_tf = close > open ? "240" : "1440"\n'
+            f'got_v = request.{function}(syminfo.tickerid, chosen_tf, close)\nplot({read})\n')
+    body = chart_body(transpile(pine))
+    assert 'std::string("DWMS").find(_pf_tf_suffix)' in body
+    assert ("pine_runtime_error(std::string(\"Invalid value of the 'timeframe' argument ('\")"
+            f" + _pf_selected_tf + \"') in the '{function}' function.\");") in body
 
 
 @pytest.mark.parametrize("count", (65, 128))
@@ -2097,5 +2099,4 @@ def test_series_timeframe_catalog_lists_distinct_actionable_refusal_reasons():
         OUTSIDE_STATE_REASON,
         CHART_STATE_REASON,
         UNCOPIED_STATE_REASON,
-        "another symbol is not yet supported",
     ]}

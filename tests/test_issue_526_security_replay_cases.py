@@ -4,19 +4,22 @@ Each row mirrors tests/test_issue_520_requested_string_history.py on the same
 five-group four-hour feed (hourly children closing at start, start + 1,
 start + 2 and four-hour closes 7, 42, 316, 2024, 5).
 
-1. A joining name written inside a top-level for, while, switch or if is
-   replayed by statement replay (#528), so the request reads the requested
-   clock ([1, 2, 3]) with no PF-W2010 warning. Shapes statement replay cannot
-   emit (top-level for...in, for...in nested in a top-level if, or switch/if
-   used as a value) read the chart value ([3, 4, 5]) and emit compile-time
-   warning PF-W2010 (or PF-W2012 for an if expression) once per
-   (name, statement, request), noting that the requested value may differ from
-   TradingView's.
-2. A tuple-declared name that joins through the unread-declaration rule is
-   blocked only when the request's replayed code reads its history (offset
-   other than literal 0), keeping [5, 5, 5] instead of [0, 0, 0]. A chart-only
-   history read does not block joining, so the #520 tuple form with a chart
-   a[1] still reads the requested clock ([1, 2, 3]).
+1. The store above the request reads a name written inside a top-level for,
+   while, switch or if. The request works out the lines above it, so that
+   statement is replayed (#528) and the request reads the requested clock
+   ([1, 2, 3]) with no PF-W2010 warning.
+   A request in a function counts every line of the script, those below the
+   function too. A name that such a line reads joins the request only if
+   statement replay emits what writes it. Shapes it cannot emit (top-level
+   for...in, for...in nested in a top-level if, or switch/if used as a value)
+   read the chart value ([3, 4, 5]) and emit compile-time warning PF-W2010 (or
+   PF-W2012 for an if expression) once per (name, statement, request), noting
+   that the requested value may differ from TradingView's.
+2. A tuple-declared name that joins the request of a function through the
+   unread-declaration rule is blocked only when the request's replayed code
+   reads its history (offset other than literal 0), keeping [5, 5, 5] instead
+   of [0, 0, 0]. A chart-only history read does not block joining, so a store
+   of the name with a chart a[1] still reads the requested clock ([1, 2, 3]).
 3. The between-statements half of the unread rule prevents a tuple name read
    before its unconditional overwrite from joining ([4, 4, 4] instead of
    [3, 4, 5]).
@@ -60,7 +63,10 @@ def _replay_blocker_warnings(source: str):
     return _replay_warnings(source, "PF-W2010")
 
 
-# Case 2: a joining name written inside a top-level loop or switch.
+# Case 1: a joining name written inside a top-level loop, switch or if. Where
+# statement replay can emit it, the store that reads it stands above the
+# request. Where it cannot, the request is in a function, which counts the
+# store below it.
 _SCRIPT_TOP_LEVEL_LOOP = """\
 //@version=6
 strategy("a joining name written inside a top-level loop")
@@ -68,8 +74,8 @@ string a = "seed"
 for i = 0 to 0
     a := str.tostring(close)
 var string held = ""
-v = request.security(syminfo.tickerid, "240", str.length(held[2]))
 held := a
+v = request.security(syminfo.tickerid, "240", str.length(held[2]))
 plot(v)
 """
 
@@ -80,8 +86,8 @@ string a = "seed"
 switch 1
     1 => a := str.tostring(close)
 var string held = ""
-v = request.security(syminfo.tickerid, "240", str.length(held[2]))
 held := a
+v = request.security(syminfo.tickerid, "240", str.length(held[2]))
 plot(v)
 """
 
@@ -94,8 +100,8 @@ while i < 1
     a := str.tostring(close)
     i += 1
 var string held = ""
-v = request.security(syminfo.tickerid, "240", str.length(held[2]))
 held := a
+v = request.security(syminfo.tickerid, "240", str.length(held[2]))
 plot(v)
 """
 
@@ -106,8 +112,9 @@ string a = "seed"
 for x in array.from(1)
     a := str.tostring(close)
 var string held = ""
-v = request.security(syminfo.tickerid, "240", str.length(held[2]))
+past() => request.security(syminfo.tickerid, "240", str.length(held[2]))
 held := a
+v = past()
 plot(v)
 """
 
@@ -119,8 +126,9 @@ if close > open
     for x in array.from(1)
         a := str.tostring(close)
 var string held = ""
-v = request.security(syminfo.tickerid, "240", str.length(held[2]))
+past() => request.security(syminfo.tickerid, "240", str.length(held[2]))
 held := a
+v = past()
 plot(v)
 """
 
@@ -132,11 +140,13 @@ for x in array.from(1)
     a := str.tostring(close)
 var string held1 = ""
 var string held2 = ""
-v1 = request.security(syminfo.tickerid, "240", str.length(held1[2]))
-v2 = request.security(syminfo.tickerid, "240", str.length(held2[2]))
+past1() => request.security(syminfo.tickerid, "240", str.length(held1[2]))
+past2() => request.security(syminfo.tickerid, "240", str.length(held2[2]))
 held1 := a
 held1 := a
 held2 := a
+v1 = past1()
+v2 = past2()
 plot(v1 + v2)
 """
 
@@ -150,8 +160,9 @@ int r = switch 1
         1
     => 0
 var string held = ""
-v = request.security(syminfo.tickerid, "240", str.length(held[2]))
+past() => request.security(syminfo.tickerid, "240", str.length(held[2]))
 held := a
+v = past()
 plot(v + r)
 """
 
@@ -165,8 +176,9 @@ int r = if close > open
 else
     0
 var string held = ""
-v = request.security(syminfo.tickerid, "240", str.length(held[2]))
+past() => request.security(syminfo.tickerid, "240", str.length(held[2]))
 held := a
+v = past()
 plot(v + r)
 """
 
@@ -177,8 +189,8 @@ string a = "seed"
 if close > open
     a := str.tostring(close)
 var string held = ""
-v = request.security(syminfo.tickerid, "240", str.length(held[2]))
 held := a
+v = request.security(syminfo.tickerid, "240", str.length(held[2]))
 plot(v)
 """
 
@@ -326,7 +338,7 @@ def test_joining_name_written_in_top_level_if_replays_without_warning():
     )
 
 
-# Case 3: a tuple-declared name that becomes a series.
+# Case 2: a tuple-declared name that becomes a series.
 _SCRIPT_TUPLE_SERIES_READ = """\
 //@version=6
 strategy("a tuple name that joins through the unread rule and is a series")
@@ -334,8 +346,9 @@ pair() => ["seed", 1]
 [a, n] = pair()
 a := "const"
 var string held = ""
-v = request.security(syminfo.tickerid, "240", str.length(held[1]))
+past() => request.security(syminfo.tickerid, "240", str.length(held[1]))
 held := a[1]
+v = past()
 plot(v + n)
 """
 
@@ -346,8 +359,9 @@ pair() => ["seed", 1]
 [a, n] = pair()
 a := "const"
 var string held = ""
-v = request.security(syminfo.tickerid, "240", str.length(held[2]))
+past() => request.security(syminfo.tickerid, "240", str.length(held[2]))
 held := a
+v = past()
 plot(v + n + str.length(a[1]))
 """
 
@@ -358,8 +372,9 @@ pair() => ["seed", 1]
 [a, n] = pair()
 a := str.tostring(close)
 var string held = ""
-v = request.security(syminfo.tickerid, "240", str.length(held[2]))
+past() => request.security(syminfo.tickerid, "240", str.length(held[2]))
 held := a
+v = past()
 plot(v + n + str.length(a[1]))
 """
 
@@ -370,8 +385,9 @@ pair() => ["seed", 1]
 [a, n] = pair()
 a := "const"
 var string held = ""
-v = request.security(syminfo.tickerid, "240", str.length(held[2]))
+past() => request.security(syminfo.tickerid, "240", str.length(held[2]))
 held := a
+v = past()
 plot(v + n + str.length(a))
 """
 
@@ -416,7 +432,7 @@ def test_tuple_non_series_name_still_joins_through_unread():
     assert values == [5, 5, 5]
 
 
-# Case 4: the between-statements half of the unread rule.
+# Case 3: the between-statements half of the unread rule.
 _SCRIPT_TUPLE_READ_BEFORE_OVERWRITE = """\
 //@version=6
 strategy("later store reads a tuple name read before its overwrite")
@@ -426,8 +442,9 @@ var string early = ""
 early := a
 a := str.tostring(close)
 var string held = ""
-v = request.security(syminfo.tickerid, "240", str.length(held[2]))
+past() => request.security(syminfo.tickerid, "240", str.length(held[2]))
 held := early
+v = past()
 plot(v + n)
 """
 

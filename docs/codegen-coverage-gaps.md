@@ -12,8 +12,8 @@ and compile while implementing their semantics, as the invariant requires.
 > `request.security` follow-up is superseded: a request of another symbol
 > whose value can reach a trade now reads the feed a requests manifest pins for
 > it or stops the run where its value is read (one that reaches only plots,
-> alerts, tables or logs lowers to `na` with a warning), and a `?:` symbol that
-> can reach a trade registers the symbol the run computes (see `CHANGELOG.md`,
+> alerts, tables or logs lowers to `na` with a warning), and a symbol that the
+> run chooses reads the chart for the chart's own symbol only (see `CHANGELOG.md`,
 > "Libraries and requests for outside data"). `AGENTS.md` describes the current
 > support contracts.
 
@@ -21,8 +21,8 @@ and compile while implementing their semantics, as the invariant requires.
 
 Visitor and table locations are in `pineforge_codegen/codegen/`. They describe what
 happens **if the expression reaches emission**. The support checker can
-refuse a construct earlier, warn in a switch arm, or omit a visual statement.
-A name that is no Pine function is refused in a switch arm too.
+refuse a construct earlier, in a switch arm as anywhere else, or omit a visual
+statement.
 For example, the checker refuses an unknown color with PF-E5036, while the
 emitter reports PF-E5105 if the support pass is bypassed.
 
@@ -36,7 +36,7 @@ direct literal returns and bare `ValueError` raises in both visitors.
 | `visit_expr.py:967,1429` | Missing namespace constant or drawing member | PF-E5105, `Undeclared identifier` with the full dotted name. Declared enum members and drawing collections resolve first. |
 | `visit_expr.py:972,1415,1425` | Unknown field of `dayofweek`, `strategy.opentrades` or `strategy.closedtrades` | PF-E5106, `Object has no field` with just the field name. |
 | `visit_call.py:2962,4564,4729` | An empty array keyword binding or a trade getter missing `trade_num` | PF-E5107 names the first missing parameter and the function. The getter and direct text comparison share the same check. |
-| `visit_call.py:3029,3184,3780,4719` | Unknown function on a visual namespace without remaining methods, `request` or `timeframe` | PF-E5108, `Could not find function or function reference` with the dotted name. Table methods remain open. |
+| `visit_call.py:3029,3184,3780,4719` | Unknown function on a visual namespace without remaining methods, `request`, `ticker`, `timeframe`, `runtime`, `ta`, `math`, `str`, `syminfo` or `log` | PF-E5108, `Could not find function or function reference` with the dotted name. Table methods remain open. |
 | `visit_call.py:4903,4934`, `drawing.py:544,605,617` | A `str`, drawing or `chart.point.copy` call without a required argument | PF-E5107 names the first missing parameter and the function. |
 | `visit_call.py:4727`, `security.py:6033` | A `math` constant or a `syminfo` variable called as a function | PF-E5108, in a requested expression too. |
 
@@ -47,16 +47,15 @@ direct literal returns and bare `ValueError` raises in both visitors.
 | `visit_expr.py:279,812` | Literal or named `na` | Both spellings denote a missing value. |
 | `visit_expr.py:281,1376` | Color literals and named colors | Valid literals use packed integers. The palette supplies named colors; a miss reaches PF-E5105. |
 | `visit_expr.py:1043,1059` | Sizing and direction | `strategy.fixed` has a string value; `strategy.short` is the false direction. |
-| `visit_expr.py:1045,1429` | `order`, `size`, `position`, `line`, `label`, `box`, `table`, `polyline` | Known sort and style constants use their typed values. A missing member reaches PF-E5105. |
-| `visit_expr.py:1048`, `tables.py:687` | `backadjustment`, `settlement_as_close`, `adjustment`, `barmerge`, `display`, `dayofweek` | Only declared keys have values. In particular, only `gaps_off` and `lookahead_off` have the off value. A weekday miss reaches PF-E5106; the others reach PF-E5105. |
+| `visit_expr.py:1112,1428`, `../builtin_constants.py` | Every group of builtin constants (`order`, `size`, `barmerge`, `font`, ...) | One table gives each constant its type and its value. A weekday miss reaches PF-E5106; a miss in another group, and in `box`, `table` or `polyline`, reaches PF-E5105. |
 | `visit_expr.py:1226,1241` | `chart` | Batch bars are standard. Theme and viewport reads keep their documented defaults. Unknown names reach PF-E5105. |
 | `visit_expr.py:1267,1268,1375` | `timeframe`, `syminfo` | `isticks` is false on batch data. Unknown reads retain PF-E5036 and PF-E1081 respectively. |
-| `visit_expr.py:1282,1286` | `barstate`, `session` | Historical bars are not realtime. Unknown predicates reach PF-E5105. |
-| `visit_expr.py:1391-1416` | Nested `strategy` members | `commission.percent` has value zero. `oca` and `direction` use their declared strings; an order turns the text of `oca` into the host's number. `opentrades.capital_held` reads the host; `closedtrades.first_index` is zero without trimming. |
+| `visit_expr.py:1282,1286` | `barstate`, `session` | The engine says whether a bar is history. Unknown predicates reach PF-E5105. |
+| `visit_expr.py:1391-1416` | Nested `strategy` members | `commission`, `direction` and `oca` constants are texts of that table; an order turns the text of `oca` into the host's number. `opentrades.capital_held` reads the host; `closedtrades.first_index` is zero without trimming. |
 | `visit_call.py:579,2699` | Omitted time offset and `max_bars_back` | The offset defaults to zero. History sizing already applied the directive. |
 | `visit_call.py:2441,2635,2639` | Map and array functions | Unknown functions keep PF-E1057 and PF-E1056. An array method without arguments keeps PF-E2025 or its `array.copy` receiver diagnostic. |
 | `visit_call.py:2677-2694` | Visual calls | Chart points, polyline handles and bound script functions have separate paths. Table and plot values remain open. |
-| `visit_call.py:2829` | External data | A declared feed without data can still produce `na`. An unknown request cannot. |
+| `visit_call.py:2829` | External data | A declared feed without data can still produce `na`, and the id of another type of chart an empty text, for a value that is only shown. Where the value can reach a trade, its first read stops the run. An unknown request is refused. |
 | `visit_call.py:2984,3114` | `timestamp` and `barssince` | Numeric, timezone and date string overloads retain their lowerings and diagnostics. Bare `barssince` keeps PF-E1040. |
 | `visit_call.py:4516,4550,4562` | Trade and strategy calls | The existing PF-E1044 guard covers `strategy.opentrades.exit_time` and the other exit accessors. Unknown trade accessors and strategy calls retain PF-E1045. |
 | `visit_call.py:3002,4781,4794,4803,4807` | Color calls | Missing required arguments retain PF-E2025, unknown functions PF-E1053. Gradients interpolate packed channels. Only an unread local gradient without effects uses a zero initializer. |
@@ -85,8 +84,7 @@ is missing `id1`, while `array.covariance(id1 = a)` is missing `id2`.
 | A table field in a user-defined record (`visit_expr.py:1001`) | The backing record omits the field and a read emits zero. It needs a storable table handle. |
 | Malformed color literal | The color literal helper returns zero when it cannot decode the digits. A TradingView compile result, and the value if accepted, are needed. |
 | One-argument `color.new(c)` in an imported v5 library (`visit_call.py:4829`) | The older overload needs a confirmed transparency rule. |
-| `ta.*` function with no lowering | The support checker refuses the name in every position. Without that check the fallback emits `na` with a comment. |
-| `syminfo.*` function with no lowering | The support checker refuses the name in every position. Without that check the fallback emits `na` with a comment, except for a variable called as a function, which PF-E5108 refuses. |
+| A `ta` function or `math.sum` without a call site of its own | The emitter can copy a call, for example for a length or a timeframe. The copy keeps no state: the fallback emits `na`, or zero for `math.sum`, with a comment. |
 | Declared requests without feed data (`visit_call.py:2830`) | Each needs its own data source and result contract. |
 
 ## Fall-through sites after real lowering (2026-12-11)
@@ -96,8 +94,8 @@ This historical inventory predates the current triage above.
 `E` is `pineforge_codegen/codegen/visit_expr.py`, `C` is `pineforge_codegen/codegen/visit_call.py`.
 `L` means the value has a source; `G` means the remaining form lacks an established lowering;
 `U` means the indicated form cannot get there. “Unlisted” means any suffix left after the
-named cases in that row, not a claim that Pine declares such a suffix. A warning in a
-non-default switch arm can let a spelling reach the emitter. The last six rows are guards:
+named cases in that row, not a claim that Pine declares such a suffix. “Warned arm” stands
+for a run without the support check, which refuses a spelling in every arm. The last six rows are guards:
 reaching one produces a diagnostic, not a placeholder.
 
 | Site (file, function, condition) | Reached names or arguments | Class | What a lowering needs |
@@ -116,7 +114,7 @@ reaching one produces a diagnostic, not a placeholder.
 | E `_visit_member_access`: `display` lookup default | Members outside `DISPLAY_MAP` | G | A declared display option and value. The default is indistinguishable from `display.all`. |
 | E `_visit_member_access`: `color` miss | Members outside `COLOR_CONST_MAP` | G | A declared color and its packed channels. |
 | E `_visit_member_access`: `DRAWING_STYLE_NS` | Unlisted `line`, `box`, `label` members after known style and collection reads | G | A declared style value; the line styles used by box borders are already `line` constants. |
-| E `_visit_member_access`: `SKIP_NAMESPACES` | `table.all` and unlisted `table`, `polyline`, `size`, `position` members. `chart` and `display` dispatch earlier; `polyline.all` is refused earlier. | G | A live table collection for `table.all`; member declarations and values for the other reads. |
+| E `_visit_member_access`: `SKIP_NAMESPACES` | `table.all` and unlisted `table`, `polyline`, `size`, `position` members. `chart`, `display` and `polyline.all` dispatch earlier. | G | A live table collection for `table.all`; member declarations and values for the other reads. |
 | E `_visit_member_access`: `order` lookup default | Members other than `ascending`, `descending` | G | A declared sort direction, not the string for `ascending`. |
 | E `_visit_member_access`: nested `strategy.oca` miss | Members other than `none`, `cancel`, `reduce` | G | A declared order-group constant and value. |
 | E `_visit_member_access`: nested `strategy.direction` miss | Members outside `STRATEGY_DIRECTION_VALUES` | G | A declared direction constant and value. |
@@ -126,7 +124,7 @@ reaching one produces a diagnostic, not a placeholder.
 | C `_visit_func_call`: skipped namespace or variable type | Expression calls on `table`, `polyline`, `chart`, `display`, `size`, `position` after typed dispatch; point constructors and polyline `new`/`delete` return earlier | G | A declared operation and its result or effects. In particular, `table.new` needs a table reference. |
 | C `_visit_func_call`: bare `SKIP_FUNC_NAMES` | Bound script calls named `plotbar` or `plotarrow`; remaining built-in calls to `plot`, `plotshape`, `plotchar`, `plotcandle`, `plotbar`, `plotarrow`, `fill`, `hline`, `barcolor`, `bgcolor`, `alert`, `alertcondition` in expressions | L (bound script calls); G (remaining) | The emitter follows the analyzer's binding: it emits an ordinary script call when bound and keeps the visual path otherwise. Built-in `plot` and `hline` need reference values; void visuals and alerts need their expression-use and effect contract. |
 | C `_visit_func_call`: `request.security` without a matched payload | Missing `expression`, or a payload with no matching registered expression in this context | G | The expression, symbol, timeframe and matching registration. A missing expression has no defined requested value. |
-| C `_visit_func_call`: remaining `request` call | `economic`, `quandl`, `seed` or unlisted requests admitted in a warned arm; recorded or explicitly lowered requests take a different path | G | The request's declared inputs, data stream and result. |
+| C `_visit_func_call`: remaining `request` call | Requests without data (`economic`, `financial`, ...) in a run without the support check, which lowers each of them before codegen; recorded requests take a different path | G | The request's declared inputs, data stream and result. |
 | C `_visit_color_call`: `from_gradient` without effects | The five bound arguments, positional or named. Calls with effects also yield zero after evaluating them. | G | Channel interpolation, rounding, transparency, missing inputs and equal bounds. The argument-order evidence does not measure colors. |
 | C `_visit_color_call`: `new` with only its color | Imported v5 `color.new(c)`; v6 refuses this before emission | G (v5); U (v6) | The older signature and the resulting transparency. |
 | E `_visit_member_access`: remaining `chart` read | Unknown `chart.<member>` in a value expression | G (guard) | A declared chart property and its value source; currently `PF-E5036`. |
@@ -186,6 +184,15 @@ The 314 public corpus strategies all still transpile, and their emitted C++
 hashes are unchanged. There is no public TU or public trade tape to regrade
 for this change; the changed behavior is diagnostic or accepts a formerly
 over-rejected source.
+
+## Types in a map and a matrix
+
+A map and a matrix hold every type that an array holds: a number, a bool, a
+string, a color, a drawing, a `chart.point`, a table, and an enum or a record
+that the script declares (`pineforge_codegen/codegen/value_types.py`). A key is
+a string, a number, a bool, a color or an enum. The C++ has no table: a
+collection of tables keeps its size and its order. A map or a matrix of
+collections stays refused.
 
 ## Map values of a user-defined type
 

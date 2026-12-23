@@ -12,14 +12,14 @@ what it missed:
   (``_fold_int32_overflow_cpp``: a payload expands a global into its
   declaration); main's quirk 19 binds a binary operator's left operand first
   when the other can observe its effect (``_left_operand_first``), and v5 library
-  lowering refuses ``==`` / ``!=`` of a v5 library's bool. One expression that needs
+  lowering compares the bools of a v5 library as numbers. One expression that needs
   the order and holds such a product keeps both, on the chart and in a
   payload; a payload builtin's argument, which the chart's visitor renders
   (``nz(400 * MS)``), folds in ``_lower_binop``; and a v5 library body folds
-  its constant's product while its bool comparison stays refused.
+  its constant's product and compares its bools.
 * A top-level constant's 64-bit slot and an if without else: wide constant
   typing declares the slot a top-level constant past int32 initializes
-  ``int64_t`` (``_literal_wide_global``), and selection-value lowering gives an
+  ``int64_t`` (``_is_int64_builtin_init``), and selection-value lowering gives an
   if that runs no arm the na of its target's C++ type
   (``_visit_selection_value``): ``na<int64_t>()``, and the arm's value keeps
   64 bits.
@@ -44,7 +44,6 @@ from pathlib import Path
 import pytest
 
 from pineforge_codegen import transpile
-from pineforge_codegen.errors import CompileError, Level
 from tests._compile import compile_cpp
 from tests._numeric_expected import integer_arithmetic
 from tests._e2e import (
@@ -137,7 +136,7 @@ if p > 0
     compile_cpp(cpp)
 
 
-def test_a_v5_library_folds_its_products_and_refuses_its_bool_comparison():
+def test_a_v5_library_folds_its_products_and_compares_its_bools():
     head = '//@version=6\nstrategy("T")\nimport pftest/Five/1 as F\n'
     tail = 'if x > 0\n    strategy.entry("L", strategy.long)\n'
     lib = '//@version=5\nlibrary("Five")\n'
@@ -147,11 +146,10 @@ def test_a_v5_library_folds_its_products_and_refuses_its_bool_comparison():
                                'export wide() => 400 * MS\n'})
     assert WIDE in cpp and "(400 * 7200000)" not in cpp
     compile_cpp(cpp)
-    with pytest.raises(CompileError) as err:
-        transpile(head + 'x = F.eq(close > open, true)\n' + tail,
-                  libraries={"pftest/Five/1": lib + 'export eq(bool a, bool b) => a == b ? 1 : 0\n'})
-    (diag,) = [d for d in err.value.diagnostics if d.level == Level.ERROR]
-    assert diag.message.startswith("library 'pftest/Five/1' is //@version=5: '=='"), diag.message
+    # A comparison of bools is one of version 5's (tests/test_library_v5_values.py).
+    compile_cpp(transpile(
+        head + 'x = F.eq(close > open, true)\n' + tail,
+        libraries={"pftest/Five/1": lib + 'export eq(bool a, bool b) => a == b ? 1 : 0\n'}))
 
 
 # ---------------------------------------------------------------------------

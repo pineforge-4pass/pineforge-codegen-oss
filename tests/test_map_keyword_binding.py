@@ -235,7 +235,8 @@ def test_invalid_map_bindings_keep_current_diagnostics(call, code, message):
 
 TYPE_CASES = [
     ("float", "13.25", "double"),
-    ("int", "37", "int"),
+    # Recorded on TradingView: a whole number has 64 bits, in a map too.
+    ("int", "37", "int64_t"),
     ("bool", "true", "bool"),
     ("string", '"leaf"', "std::string"),
 ]

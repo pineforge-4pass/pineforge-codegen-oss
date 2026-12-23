@@ -1,50 +1,43 @@
 """Bind strategy declaration settings and prove their constant values once."""
 
 import json
-from collections import Counter
+import math
 from dataclasses import replace
 
 from ..ast_nodes import (
-    EnumDecl, FuncDef, Identifier, NumberLiteral, StrategyDecl, TypeDecl, UnaryOp, VarDecl,
+    EnumDecl, FuncDef, NumberLiteral, StrategyDecl, TypeDecl, UnaryOp, VarDecl,
 )
-from ..builtin_constants import ENUM_CONSTANT_VALUES
+from ..builtin_constants import CONSTANTS
+from ..diagnostic_codes import render_diagnostic
 from ..errors import CompileError, Diagnostic, Level, Phase, SourceLocation
-from ..limits import iter_ast_nodes
+from ..intrinsic_binding import number_range_refusal, signature_problem, signature_refusal
+from ..loop_types import LoopTypeSources, has_float_type
 from ..pine_spelling import expr_start
-from ..signatures import MATH_CONSTANTS, STRATEGY_PARAMETERS, STRATEGY_SIZING_CONSTANTS
+from ..signatures import (
+    MATH_CONSTANTS, STRATEGY_DECLARATION, STRATEGY_PARAMETERS, STRATEGY_SIZING_CONSTANTS,
+)
+from ..symbols import PineType
 from .constant_fold import (
     NON_CONSTANT, NamedConstant, fold_constant_binding, fold_constant_expression,
 )
-from .tables import DAYOFWEEK_MAP, NAME_ECHO_STRING_MEMBERS
 
 
 DECLARATION_VALUES = "pf_strategy_declaration_values"
 DECLARATION_CONSTANTS = "pf_strategy_declaration_constants"
-DECLARATION_ONLY_CONSTANT = "pf_strategy_declaration_only_constant"
+# Every constant a setting can be written with. The scale is the one setting
+# that takes a constant of a type of its own.
 _NAMED_CONSTANTS = {
-    f"strategy.{name}": NamedConstant(f"strategy.{name}", name.rsplit(".", 1)[-1])
-    for name in (
-        "commission.percent",
-        "commission.cash_per_order", "commission.cash_per_contract",
-        "long", "short", "oca.none", "oca.cancel", "oca.reduce",
-        "direction.all", "direction.long", "direction.short",
-    )
+    **{name: NamedConstant(name, name.rpartition(".")[2])
+       for name in ("strategy.long", "strategy.short")},
+    **{name: NamedConstant(name, item.value)
+       for name, item in STRATEGY_SIZING_CONSTANTS.items()},
+    **{name: (NamedConstant(name, constant.value)
+              if isinstance(constant.value, str) else constant.value)
+       for name, constant in CONSTANTS.items()
+       if constant.type_spec.kind == "primitive" or name.startswith("scale.")},
+    **{f"math.{name}": value for name, value in MATH_CONSTANTS.items()},
 }
-_NAMED_CONSTANTS.update({
-    name: NamedConstant(name, item.value)
-    for name, item in STRATEGY_SIZING_CONSTANTS.items()
-})
-_NAMED_CONSTANTS.update({
-    f"{namespace}.{member}": NamedConstant(f"{namespace}.{member}", member)
-    for namespace in ("currency", "format")
-    for member in NAME_ECHO_STRING_MEMBERS[namespace]
-})
-_NAMED_CONSTANTS.update({
-    f"scale.{member}": NamedConstant(f"scale.{member}", member)
-    for member in ENUM_CONSTANT_VALUES["scale"]
-})
-_NAMED_CONSTANTS.update({f"math.{name}": value for name, value in MATH_CONSTANTS.items()})
-_NAMED_CONSTANTS.update({f"dayofweek.{name}": int(value) for name, value in DAYOFWEEK_MAP.items()})
+_PARAMETERS = {parameter.name: parameter for parameter in STRATEGY_DECLARATION.primary.params}
 # Settings that take a word, and for each word the constant that holds it as its
 # own text. The text need not be the constant's name: strategy.cash is
 # "cash_per_order". The scale constants have a type of their own, so no text
@@ -67,12 +60,13 @@ POSSIBLE_VALUES = {
 }
 
 
-def _error(node, message, *, filename, location=None):
+def _error(node, message, hint=None, *, filename, location=None):
     raise CompileError([Diagnostic(
         level=Level.ERROR,
         phase=Phase.ANALYZER,
         location=location or node.loc or SourceLocation(file=filename, line=1, col=1, end_col=1),
         message=message,
+        hint=hint,
     )])
 
 
@@ -103,62 +97,14 @@ def strategy_arguments(node, filename="<input>"):
                 filename=filename,
             )
         arguments[name] = argument
+    # What is left: a name TradingView doesn't have, or no title.
+    problem = signature_problem(STRATEGY_DECLARATION, node)
+    if problem is not None:
+        _error(problem.at or node, *render_diagnostic("PF-E1088", {
+            "name": STRATEGY_DECLARATION.name, "message": signature_refusal(problem),
+            "spelled": problem.spelled,
+        }), filename=filename)
     return arguments
-
-
-def declaration_only_constants(program):
-    """Find constant carriers whose reads all end in declaration arguments.
-
-    Walk syntax once and propagate escapes back through initializer dependencies.
-    Runtime reads, including reads from a callable, retain the ordinary checks.
-    """
-    declarations = [node for node in program.body if isinstance(node, VarDecl)]
-    counts = Counter(node.name for node in declarations)
-    seeds = {node.name for statement in program.body if isinstance(statement, StrategyDecl)
-             for node, _depth in iter_ast_nodes(statement)
-             if isinstance(node, Identifier) and node.name in counts}
-    if not seeds:
-        return set()
-    known_values, candidates = {}, {}
-    for statement in program.body:
-        if isinstance(statement, VarDecl):
-            binding = fold_constant_binding(
-                statement.value, known_values, _NAMED_CONSTANTS, declaration=statement)
-            if (binding is not None and counts[statement.name] == 1
-                    and not statement.is_var and not statement.is_varip
-                    and (statement.annotations or {}).get("qualifier") not in ("series", "simple")):
-                candidates[statement.name] = statement
-                known_values[statement.name] = binding
-            else:
-                known_values[statement.name] = NON_CONSTANT
-        elif isinstance(statement, (FuncDef, EnumDecl, TypeDecl)):
-            known_values[statement.name] = NON_CONSTANT
-    dependencies, escapes = {}, set()
-    for statement in program.body:
-        reads = {node.name for node, _depth in iter_ast_nodes(statement)
-                 if isinstance(node, Identifier) and node.name in candidates}
-        if isinstance(statement, VarDecl) and candidates.get(statement.name) is statement:
-            dependencies[statement.name] = reads
-        elif not isinstance(statement, StrategyDecl):
-            escapes.update(reads)
-    allowed = set()
-    pending = list(seeds.intersection(candidates))
-    while pending:
-        name = pending.pop()
-        if name in allowed:
-            continue
-        allowed.add(name)
-        pending.extend(dependencies.get(name, ()))
-    for name, reads in dependencies.items():
-        if name not in allowed:
-            escapes.update(reads)
-    pending = list(escapes)
-    while pending:
-        for name in dependencies.get(pending.pop(), ()):
-            if name not in escapes:
-                escapes.add(name)
-                pending.append(name)
-    return {id(candidates[name]) for name in allowed - escapes}
 
 
 def _binding_value(statement, known_values, reassigned_names, **fold_context):
@@ -207,11 +153,29 @@ def resolve_strategy_declarations(ctx, bindings, reassigned_names, filename, bud
     reads = DeclarationReads(ctx, bindings, budget)
     known_values = {}
     parameters = {}
-    declaration_only = declaration_only_constants(program)
     last_declaration = max(
         (index for index, node in enumerate(program.body) if isinstance(node, StrategyDecl)),
         default=-1,
     )
+    type_sources = None
+
+    def whole_number(argument, name, value):
+        """The number of a setting that wants a whole one. TradingView goes by
+        the type: it refuses ``2.0`` and takes ``6 / 2``."""
+        nonlocal type_sources
+        written = isinstance(argument, NumberLiteral)
+        if not written and type_sources is None:
+            type_sources = LoopTypeSources(program)
+        if (isinstance(argument.value, float) if written
+                else has_float_type(argument, type_sources, bindings)):
+            kind = "literal float" if written else "const float"
+            _error(argument, *render_diagnostic("PF-E1088", {
+                "name": "strategy", "message": f"needs a whole number for '{name}'",
+                "spelled": f'CE10123: An argument of "{kind}" type was used but a "const int" '
+                           "is expected",
+            }), filename=filename, location=_range_location(argument))
+        return int(value) if math.isfinite(value) else value
+
     for index, statement in enumerate(program.body):
         if index > last_declaration:
             break
@@ -225,12 +189,6 @@ def resolve_strategy_declarations(ctx, bindings, reassigned_names, filename, bud
             known_values[statement.name] = binding
             if binding is NON_CONSTANT:
                 continue
-            value = binding.value
-            if (id(statement) in declaration_only and isinstance(value, NamedConstant)
-                    and value.spelling.startswith("scale.")):
-                statement.annotations = {
-                    **(statement.annotations or {}), DECLARATION_ONLY_CONSTANT: True,
-                }
             reads._collect_known_var(statement)
         elif isinstance(statement, (FuncDef, EnumDecl, TypeDecl)):
             known_values[statement.name] = NON_CONSTANT
@@ -246,21 +204,14 @@ def resolve_strategy_declarations(ctx, bindings, reassigned_names, filename, bud
                         f"strategy(): setting '{name}' must be a compile-time constant",
                         filename=filename,
                     )
-                if (name == "slippage" and type(value) in (int, float)
-                        and (value < 0 or value > 1_000_000)):
-                    _error(
-                        argument,
-                        'strategy() requires "slippage" between 0 and 1000000 inclusive '
-                        '(TradingView CE10041).',
-                        filename=filename, location=_range_location(argument),
-                    )
-                if (name in ("margin_long", "margin_short")
-                        and type(value) in (int, float) and value < 0):
-                    _error(
-                        argument,
-                        f'strategy() requires a nonnegative "{name}" value (TradingView CE10039).',
-                        filename=filename, location=_range_location(argument),
-                    )
+                if type(value) in (int, float):
+                    parameter = _PARAMETERS[name]
+                    if parameter.pine_type is PineType.INT:
+                        value = whole_number(argument, name, value)
+                    refusal = number_range_refusal("strategy", parameter, value)
+                    if refusal is not None:
+                        _error(argument, *refusal, filename=filename,
+                               location=_range_location(argument))
                 # A constant is its text: the value counts, not the spelling.
                 word = value.value if isinstance(value, NamedConstant) else value
                 if isinstance(word, str):
@@ -272,7 +223,8 @@ def resolve_strategy_declarations(ctx, bindings, reassigned_names, filename, bud
                             f"function. Possible values: {possible}",
                             filename=filename, location=_range_location(argument),
                         )
-                    value = _SETTING_WORDS.get(name, {}).get(word, value)
+                    if name != "scale":
+                        value = _SETTING_WORDS.get(name, {}).get(word, word)
                 constants[name] = value
                 values[name] = value.spelling if isinstance(value, NamedConstant) else value
             statement.annotations = {

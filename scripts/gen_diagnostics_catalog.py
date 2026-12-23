@@ -11,15 +11,17 @@ turns each spelling into an ICU MessageFormat template:
   ``Diagnostic(...)``/the exception types the transpiler converts, ...);
 * a placeholder that is a constant (``chr(34) * 3``) becomes its text;
 * a placeholder that looks a key up in a module-level table
-  (``HARD_REJECT_FUNC[full]``) becomes one template per distinct value;
+  (``NO_DATA_TICKER_FUNC[full]``) becomes one template per distinct value;
 * a placeholder (or a whole message) naming a local the function assigns
   string spellings to, or a parameter its callers pass string spellings for,
   becomes one template per spelling;
 * every other placeholder becomes a named argument.
 
 ``--write`` adds a code for every template the catalog lacks (the next free
-number of its area and severity) and never renumbers or removes one; the
-default ``--check`` exits 1 naming each template without a code.
+number of its area and severity) and never renumbers or removes one; it also
+writes the pages a user reads, ``docs/refusals.md`` and ``docs/warnings.md``.
+The default ``--check`` exits 1 naming each template without a code and each
+page that differs from the catalog.
 """
 
 from __future__ import annotations
@@ -49,7 +51,7 @@ AREAS = [
     ("lexer.py", 0), ("parser.py", 0), ("limits.py", 0), ("pragmas.py", 0),
     ("support_checker.py", 1), ("external_requests.py", 1),
     ("analyzer/", 2), ("method_binding.py", 2), ("block_locals.py", 2),
-    ("finite_ta_length.py", 7), ("security_contexts.py", 3), ("codegen/security.py", 3),
+    ("security_contexts.py", 3), ("codegen/security.py", 3),
     ("library_inline.py", 4), ("library_modules.py", 4), ("library_v5.py", 4),
     ("pine_libraries.py", 4),
     ("collection_history.py", 6), ("codegen/collection_history.py", 6),
@@ -60,8 +62,8 @@ AREA_NAMES = {
     0: "source", 1: "support", 2: "analysis", 3: "request-security", 4: "libraries",
     5: "codegen", 6: "collection-history", 7: "ta",
 }
-# The support checker reports what it refuses inside a switch arm as a
-# warning (``SupportChecker._err``): PF-W1nnn (nnn < 500) is PF-E1nnn there.
+# A refusal of the support checker has a warning with its number: PF-W1nnn
+# (nnn < 500) is PF-E1nnn's text as a warning.
 SWITCH_ARM_TWIN_LIMIT = 500
 
 
@@ -85,7 +87,6 @@ def emitter(name: str, path: str):
         "_note": (NOTE, 1, 2),
         "_err": (ERR, 1, 2), "_codegen_error": (ERR, 1, 2), "_codegen_warning": (WARN, 1, 2),
         "_codegen_error_diagnostic": (ERR, 1, 2), "_reject": (ERR, 1, 2),
-        "_feed_warning": (WARN, 2, 3), "pass_warning": (WARN, 1, 2),
         "limit_error": (ERR, 0, None), "_module_error": (ERR, 1, None),
         "_emit_diagnostic": (ERR, 0, 4), "LibraryResolveError": (ERR, 0, None),
         "MethodBindError": (ERR, 0, None), "ParseError": (ERR, 0, None),
@@ -1034,6 +1035,84 @@ def dump(catalog: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+# The pages a user reads: each code with its message, what it means and what to
+# do. A heading holds letters and spaces only, so its link is the same text in
+# lower case with hyphens.
+DOCS = ROOT / "docs"
+PAGE_NOTE = (
+    "<!-- Made by scripts/gen_diagnostics_catalog.py from pineforge_codegen/diagnostics_catalog.json.\n"
+    "Don't edit this page by hand. -->"
+)
+PAGES = {
+    "refusals.md": ((ERR,), (
+        "# Why a script is refused\n"
+        "\n"
+        "PineForge refuses a script that it can't convert faithfully, and names the line. Every\n"
+        "refusal has a code, such as PF-E1009. Look for the code on this page, or for a few words\n"
+        "of the message.\n"
+        "\n"
+        "The block under a code is the message; `<...>` stands for a name, a type or a number from\n"
+        "your script. Below it you read what it means and, where there is a way around it, what to do.\n"
+        "\n"
+        "Nothing here helps? [Write to us](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/new/choose)\n"
+        "with the smallest script that shows it. Messages that don't stop a script have their own\n"
+        "page, [Warnings and notes](warnings.md).\n"
+    )),
+    "warnings.md": ((WARN, NOTE), (
+        "# Warnings and notes\n"
+        "\n"
+        "A script with one of these messages is converted all the same. The message says what to\n"
+        "look out for: a value that can differ from TradingView's, or a call that does nothing in a\n"
+        "backtest.\n"
+        "\n"
+        "The block under a code is the message; `<...>` stands for a name, a type or a number from\n"
+        "your script. Messages that stop a script are on the page\n"
+        "[Why a script is refused](refusals.md).\n"
+    )),
+}
+AREA_HEADINGS = {
+    "source": "Reading the script",
+    "support": "What PineForge does not support",
+    "analysis": "Names and types",
+    "request-security": "Other symbols and timeframes",
+    "libraries": "Imported libraries",
+    "collection-history": "Earlier values of arrays and maps",
+    "ta": "Indicators",
+    "codegen": "The conversion itself",
+}
+
+
+def _shown(template: str) -> str:
+    """A template as a reader sees it: ``<name>`` where a value of the script stands."""
+    return "".join(part if isinstance(part, str) else f"<{part[0]}>" for part in parse_template(template))
+
+
+def _prose(text: str) -> str:
+    """Text as Markdown in which no character is markup."""
+    return re.sub(r"([\\`*_\[\]<>#|~$])", r"\\\1", " ".join(text.split()))
+
+
+def pages(catalog: dict) -> dict[str, str]:
+    """File name -> text of the pages in ``docs/`` that are made from the catalog."""
+    made = {}
+    for name, (severities, intro) in PAGES.items():
+        contents, entries = [], []
+        for area, heading in AREA_HEADINGS.items():
+            codes = [(code, entry) for code, entry in sorted(catalog["codes"].items())
+                     if entry["area"] == area and entry["severity"] in severities]
+            if not codes:
+                continue
+            contents.append(f"- [{heading}](#{heading.lower().replace(' ', '-')}): {len(codes)}")
+            entries += [f"## {heading}", ""]
+            for code, entry in codes:
+                entries += [f"### {code}", "", "```text", _shown(entry["message"]), "```", "",
+                            _prose(entry["explanation"]), ""]
+                if entry.get("hint"):
+                    entries += ["**What to do:** " + _prose(_shown(entry["hint"])), ""]
+        made[name] = "\n".join([PAGE_NOTE, "", intro, *contents, "", *entries[:-1]]) + "\n"
+    return made
+
+
 # The refusals of the generated-C++ allowlist (pineforge_codegen/cpp_allowlist.py),
 # raised by the translation pipeline with the checker's fixed reasons. Their
 # explanation and short sentence are authored here, once, and filled in only
@@ -1090,10 +1169,35 @@ DIAGNOSTIC_PRESENTATION = {
     ),
     "Cannot call ''{function_name}'' with an argument of type {argument_type} for "
     "{parameter_type} parameter ''{name}''.": (
-        "A non-string value cannot be used for a string parameter. Pass a string value "
-        "of the declared parameter type; a permitted generic na adopts that type.",
+        "A value goes to a parameter of its own type, and an int to a float as well. "
+        "Pass a value of the parameter's type; na fits every type but bool.",
         "Argument ''{name}'' of ''{function_name}'' has type {argument_type}, "
         "but requires {parameter_type}.",
+    ),
+    "the array ''{name}'' reads something on the chart''s bar": (
+        "An array that the requested expression fills takes a value that the script works out "
+        "on the chart's bar, and the requested bar has none. Work the value out inside the "
+        "requested expression.",
+        "The array ''{name}'' in this request takes a value of the chart''s bar.",
+    ),
+    "the payload reads ''{name}'', a collection of the script that other lines can write, "
+    "on the chart''s bar": (
+        "The requested expression reads an array, a matrix or a map of the script that other "
+        "lines change, so what it holds on the requested bar isn't known there. Fill it inside "
+        "the requested expression.",
+        "This request reads ''{name}'', which other lines of the script can write.",
+    ),
+    "an array is given the past of ''{field}'', a variable of the script called like a field "
+    "of the bar": (
+        "An array in the requested expression takes an earlier value of a variable of the script "
+        "that has the name of a price of the bar, such as close. Give the variable another name.",
+        "Give ''{field}'' another name: an array in this request reads its past, and the bar has "
+        "a field of that name.",
+    ),
+    "the payload reads ''{operand_name}'' on the chart''s bar": (
+        "The requested expression reads a variable that the script works out on the chart's bar, "
+        "and the requested bar has none. Work it out inside the requested expression.",
+        "This request reads ''{operand_name}'', which the script works out on the chart''s bar.",
     ),
 }
 
@@ -1107,7 +1211,6 @@ SERIES_TIMEFRAME_REASONS = [
     "between timeframes; use an expression that can run entirely on the requested bars",
     "the requested expression state could not receive a separate copy for each timeframe; "
     "remove unused stateful arguments or simplify the stateful helper",
-    "another symbol is not yet supported",
 ]
 
 
@@ -1154,6 +1257,8 @@ def main(argv=None) -> int:
             print(f"{len(pruned)} unpinned code(s) no source spells removed: {', '.join(pruned)}")
         write_pin(catalog)
         CATALOG_PATH.write_text(dump(catalog), encoding="utf-8")
+        for name, text in pages(catalog).items():
+            (DOCS / name).write_text(text, encoding="utf-8")
         print(f"{len(added)} code(s) added; {len(catalog['codes'])} in the catalog")
         invalid = invalid_user_messages(catalog)
         for code in invalid:
@@ -1171,7 +1276,11 @@ def main(argv=None) -> int:
     }
     if stale_reasons:
         print("PF-E3111 reason vocabulary differs from SERIES_TIMEFRAME_REASONS")
-    return 1 if missing or invalid or stale_reasons else 0
+    stale_pages = [name for name, text in pages(catalog).items()
+                   if not (DOCS / name).is_file() or (DOCS / name).read_text(encoding="utf-8") != text]
+    for name in stale_pages:
+        print(f"docs/{name} differs from the catalog")
+    return 1 if missing or invalid or stale_reasons or stale_pages else 0
 
 
 if __name__ == "__main__":

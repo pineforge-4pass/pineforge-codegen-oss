@@ -26,15 +26,8 @@ from tests._compile import run_emitted_tu
 _ADAPTER = "pineforge::source::PineFixedSupertrend"
 # The type of a call whose factor is not a constant (another lowering).
 _NOT_CONSTANT = "pineforge::source::PineSupertrend"
-# The adapter's header, then the guard for the feature macro that header
-# defines beside the adapter.
-_HEADER_AND_GUARD = (
-    "#include <pineforge/source/pine_ta_length.hpp>\n"
-    "#ifndef PINEFORGE_HAS_PINE_FIXED_SUPERTREND\n"
-    '#error "ta.supertrend requires the paired pineforge-engine fixed-argument'
-    ' adapter (PINEFORGE_HAS_PINE_FIXED_SUPERTREND)"\n'
-    "#endif\n"
-)
+# The adapter's header.
+_HEADER = "#include <pineforge/source/pine_ta_length.hpp>\n"
 _PRECALCULATE = "void precalculate(const Bar* bars, int n)"
 BARS = 10
 
@@ -109,7 +102,7 @@ def _members(cpp):
 def test_fixed_arguments_declare_the_checked_adapter(source, top_level, from_inputs):
     # Emitter shape only. What the generated code does is the hosted tests'.
     cpp = transpile(source)
-    assert _HEADER_AND_GUARD in cpp
+    assert _HEADER in cpp
     members = _members(cpp)
     assert members, "the script declares no ta.supertrend object"
     assert {kind for kind, _name in members} == {_ADAPTER}, members

@@ -23,9 +23,10 @@ import pytest
 from pineforge_codegen import transpile, transpile_full
 from pineforge_codegen.ast_nodes import ASTNode, FuncCall, MemberAccess
 from pineforge_codegen.errors import CompileError
-from pineforge_codegen.external_requests import TradeSlice, _Taint
+from pineforge_codegen.external_requests import LOWERING_ANNOTATION, TradeSlice, _Taint
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
+from pineforge_codegen.support_checker import SupportChecker
 from tests._compile import compile_cpp
 from tests._e2e import Build, closed_trades, execute_all, ok, skip_unless_e2e_env
 from tests._security_tapes import source, tape_feed
@@ -54,11 +55,11 @@ def _nodes(value):
             yield from _nodes(item)
 
 
-def _first_request(src: str):
+def _first_request(src: str, namespace: str = "request"):
     program = Parser(Lexer(src).tokenize(), source=src).parse()
     request = next(n for n in _nodes(program)
                    if isinstance(n, FuncCall) and isinstance(n.callee, MemberAccess)
-                   and getattr(n.callee.object, "name", None) == "request")
+                   and getattr(n.callee.object, "name", None) == namespace)
     return program, request
 
 
@@ -133,6 +134,22 @@ def test_payload_with_side_effects_is_not_inert():
     assert "runtime.error" in TradeSlice(program).reason(request)
 
 
+@pytest.mark.parametrize("use, lowering", [
+    # Its merge flag changes from bar to bar, so this request stops the run
+    # itself.
+    ('other = request.security(id, "60", close, gaps = close > open ? barmerge.gaps_on : '
+     'barmerge.gaps_off)\nif other > open\n', "inert"),
+    ('other = request.security(id, "60", close)\nif other > open\n', "unpinned"),
+    ('if str.length(id) > 9\n', "unpinned"),
+])
+def test_a_ticker_id_is_followed_to_a_trade_but_not_through_a_request_that_stops(use, lowering):
+    program, ticker = _first_request(
+        HEAD + 'id = switch\n    close > open => ticker.renko(syminfo.tickerid, "ATR", 10)\n'
+        "    => syminfo.tickerid\n" + use + '    strategy.entry("L", strategy.long)\n', "ticker")
+    SupportChecker(program).check()
+    assert ticker.annotations[LOWERING_ANNOTATION] == lowering
+
+
 def test_inert_requests_are_lowered_with_a_note():
     result = transpile_full(
         HEAD + WATCH + 'plot(other)\nplot(shares)\n' + TRADE)
@@ -204,10 +221,12 @@ PINNED = "no data is pinned for this request, and its value was read"
 
 def test_trade_relevant_request_is_a_deferred_refusal():
     """A value that can reach a trade, of a request no data can be read for
-    (its symbol a series here), is a deferred refusal: binding it is no read,
-    and each read stops the run with the request named."""
+    (its merge flag changes from bar to bar here), is a deferred refusal:
+    binding it is no read, and each read stops the run with the request
+    named."""
     result = transpile_full(
-        HEAD + 'other = request.security(close > open ? "A:X" : "B:Y", timeframe.period, close)\n'
+        HEAD + 'other = request.security(close > open ? "A:X" : "B:Y", timeframe.period, close, '
+        + 'gaps = close > open ? barmerge.gaps_on : barmerge.gaps_off)\n'
         + 'if other > close\n    strategy.entry("L", strategy.long)\n'
         + 'if other[1] > open\n    strategy.close("L")\n')
     (warning,) = [d for d in result["diagnostics"] if "no data is pinned" in d.message]

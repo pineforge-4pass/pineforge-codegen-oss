@@ -97,8 +97,9 @@ def test_security_bool_tuple_n4_interaction_matrix_runs_all_16_cells():
     failures: list[str] = []
     visited: list[str] = []
 
+    # The block's variable has a value of its own, of either type
+    # (docs/PUBLIC_CONTRACT.md): each cell reads the tuple's element.
     for bits in product((False, True), repeat=4):
-        wrapper, colliding_params, udf_global_read, compatible_shadow = bits
         case = "".join("1" if bit else "0" for bit in bits)
         visited.append(case)
         source, forward_wrapper = _helper_matrix_source(*bits)
@@ -108,11 +109,9 @@ def test_security_bool_tuple_n4_interaction_matrix_runs_all_16_cells():
         except CompileError as exc:
             message = str(exc)
             if forward_wrapper:
-                if "forward tuple-wrapper calls are not supported yet" not in message:
+                # TradingView's words (CE10271) for a call above the definition.
+                if "Could not find function or function reference 'four'" not in message:
                     failures.append(f"{case}: wrong forward-order error: {message}")
-            elif not compatible_shadow:
-                if "shadows a direct script binding" not in message:
-                    failures.append(f"{case}: wrong shadow-boundary error: {message}")
             else:
                 failures.append(f"{case}: unexpected CompileError: {message}")
             continue
@@ -122,9 +121,6 @@ def test_security_bool_tuple_n4_interaction_matrix_runs_all_16_cells():
 
         if forward_wrapper:
             failures.append(f"{case}: forward wrapper unexpectedly transpiled")
-            continue
-        if not compatible_shadow:
-            failures.append(f"{case}: incompatible float shadow unexpectedly transpiled")
             continue
 
         try:
@@ -441,16 +437,18 @@ def test_security_tuple_timeframe_ema_variants_reset_and_run_distinctly():
     assert len(members) == 4
     resets = set(
         re.findall(
-            r'(_sec0__ta_ema_1_v\d+) = pineforge::source::PineEma\((\(?tf_multiplier\("1"\)(?: \+ [123])?\)?)\);',
+            r'(_sec0__ta_ema_1_v\d+) = pineforge::source::PineEma\((.*?tf_multiplier\("1"\).*)\);',
             cpp,
         )
     )
     assert {member for member, _length in resets} == members
+    # 32 bits may not hold the sums: a timeframe is counted with every number of
+    # 32 bits. Recorded on TradingView: a whole number has 64 bits.
     assert {length for _member, length in resets} == {
         'tf_multiplier("1")',
-        '(tf_multiplier("1") + 1)',
-        '(tf_multiplier("1") + 2)',
-        '(tf_multiplier("1") + 3)',
+        '(static_cast<int64_t>(tf_multiplier("1")) + 1)',
+        '(static_cast<int64_t>(tf_multiplier("1")) + 2)',
+        '(static_cast<int64_t>(tf_multiplier("1")) + 3)',
     }
 
     driver = r"""
@@ -493,9 +491,13 @@ plot(a + b + c + d)
 '''
     with pytest.raises(CompileError) as exc_info:
         transpile(source)
-    message = str(exc_info.value)
-    assert "requested-context TA constructor length" in message
-    assert "not a stable per-run scalar" in message
+    # TradingView requires a simple length in every call of e, including the
+    # second tuple element, which passes a price.
+    diagnostic, = exc_info.value.diagnostics
+    assert diagnostic.code == "PF-E2080"
+    assert diagnostic.message == (
+        "Cannot call 'ta.ema' with a series argument for simple parameter 'length'.")
+    assert (diagnostic.location.line, diagnostic.location.col) == (5, len("    ta.ema(src, ") + 1)
 
 
 _DIRECT_HETEROGENEOUS_SECURITY_TUPLE = '''//@version=6

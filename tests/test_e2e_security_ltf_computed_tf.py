@@ -30,7 +30,7 @@ from tests._security_tapes import (
     END_MS, START_MS, engine_exits, mismatches, source, tape_exits, tape_feed,
 )
 from tests._numeric_expected import (
-    integer_arithmetic, integer_store, integer_to_double, require_numeric_hunk,
+    int64_store, integer_arithmetic, require_numeric_hunk, wide_arithmetic,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures" / "security_ltf_tv"
@@ -116,15 +116,13 @@ def test_registration_replays_the_first_bar_in_source_order():
 def test_a_timeframe_registration_cannot_replay_keeps_its_lowering_and_warns(tmp_path):
     from pineforge_codegen import transpile_full
 
-    helper = '''//@version=6
+    # Recorded on TradingView: a timeframe that a script's function gives is
+    # read with that value, so ``sec := f(sec)`` is computed. A loop is not.
+    looped = '''//@version=6
 strategy("replay fallback")
-f(x) =>
-    int twice = 0
-    for i = 1 to 2
-        twice += x
-    twice
 int sec = 150
-sec := f(sec)
+for i = 0 to 1
+    sec := sec + 75
 string ltf = str.tostring(sec / 60)
 a = request.security_lower_tf(syminfo.tickerid, ltf, close)
 plot(array.size(a))
@@ -138,7 +136,7 @@ plot(array.size(a))
 '''
     legacy = reference_codegen(PRE_CHANGE)
     cases = (
-        (helper, (("((double)(sec) / (double)(60))",
+        (looped, (("((double)(sec) / (double)(60))",
                    integer_arithmetic("sec", "/", "60")),)),
         # The request runs before the write, while sec holds 300: registration
         # uses 300 / 60, where earlier builds used the final value 60.
@@ -156,7 +154,7 @@ plot(array.size(a))
         path = tmp_path / f"s{i}.pine"
         path.write_text(pine, encoding="utf-8")
         # Registered as every earlier build registered it.
-        # The helper leaves an integer member read; the request before the
+        # The loop leaves an integer member read; the request before the
         # later literal write reads the initializer.
         pinned = configure
         for previous, expected in replacements:
@@ -178,9 +176,12 @@ v = request.security(syminfo.tickerid, str.tostring(snap), close)
 plot(v)
 ''')
     configure = _configure(result["cpp"])
-    # The inferred snapshot member is double; the reassigned member is int.
-    snap = integer_to_double(integer_arithmetic("mins", "*", "2"))
-    later = integer_store(integer_arithmetic("mins", "*", "4"))
+    # The inferred snapshot member is double. Nothing bounds a variable that
+    # multiplies itself, so the reassigned member has 64 bits and its products
+    # are worked out in binary64. Recorded on TradingView: a whole number has
+    # 64 bits, and beyond 2**53 the last digits go.
+    snap = wide_arithmetic("mins", "*", "2")
+    later = int64_store(wide_arithmetic("mins", "*", "4"))
     assert configure.index(f"snap = {snap};") < configure.index(f"mins = {later};")
     assert "pine_str_tostring_tv(snap," in configure
 
@@ -200,8 +201,11 @@ plot(v + w + close.htf())
 ''')
     configure = _configure(result["cpp"])
     assert 'tf = std::string("240");' in configure
-    assert 'mins = get_input_int("Minutes", 60);' in configure
-    assert f"mins = {integer_store(integer_arithmetic('mins', '*', '2'))};" in configure
+    # The member has 64 bits, as in the test above.
+    minutes = int64_store('get_input_int("Minutes", 60)')
+    later = int64_store(wide_arithmetic("mins", "*", "2"))
+    assert f"mins = {minutes};" in configure
+    assert f"mins = {later};" in configure
     assert not any("reassigns" in d.message for d in result["diagnostics"])
 
 

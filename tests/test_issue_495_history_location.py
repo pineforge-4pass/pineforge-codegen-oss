@@ -1,4 +1,9 @@
-"""#495, #514, #518: requested string history across direct reads and later stores."""
+"""#495, #514, #518: requested string history across direct reads and stores.
+
+A request works out the lines above it. A request in a function counts every
+line of the script, those below the function too: where a test needs a store
+that comes later than its request, the request stands in ``past()``.
+"""
 
 import pytest
 
@@ -15,9 +20,9 @@ from tests.test_security_helper_arg_history import _run_requested
 @pytest.mark.parametrize("name", [
     "txt", "open", "high", "low", "close", "hl2", "hlc3", "hlcc4", "ohlc4", "volume",
 ])
-def test_later_store_reads_its_own_four_hour_history(name):
+def test_store_above_the_request_reads_its_own_four_hour_history(name):
     # A different request already has a string ring. The 240-minute evaluator
-    # must sample the declaration itself, even though only its later store reads it.
+    # must sample the declaration itself, even though only a store above it reads it.
     source = f"""//@version=6
 strategy("location of requested history")
 string {name} = str.tostring(close)
@@ -26,8 +31,8 @@ h() =>
     str.length(previous)
 kept = request.security(syminfo.tickerid, "60", str.length({name}[1]))
 var int held = 0
-v = request.security(syminfo.tickerid, "240", held)
 held := h()
+v = request.security(syminfo.tickerid, "240", held)
 plot(kept + v)
 """
     assert _requested_values(source, sec_id=1, minutes=240)[2:] == [1, 2, 3]
@@ -41,18 +46,19 @@ string open = str.tostring(close)
 h() => str.length(open[2])
 kept = request.security(syminfo.tickerid, "60", str.length(open[1]))
 var int held = 0
-v = request.security(syminfo.tickerid, "240", held)
+past() => request.security(syminfo.tickerid, "240", held)
 held := h()
+v = past()
 plot(kept + v)
 """
     assert _requested_values(source, sec_id=1, minutes=240)[2:] == [1, 2, 3]
 
 
-def test_later_store_reads_the_reassigned_string_not_its_initializer():
-    # Only the later store needs history. Replaying just the global's seed
+def test_store_above_the_request_reads_the_reassigned_string_not_its_initializer():
+    # Only the store needs history. Replaying just the global's seed
     # would give length 1 every hour; chart history would see six-digit closes.
     source = """//@version=6
-strategy("reassigned string history in a later store")
+strategy("reassigned string history in a store above the request")
 string open = "x"
 if close != 42
     open := ">" + str.tostring(close)
@@ -60,8 +66,8 @@ h() =>
     previous = open[1]
     str.length(previous)
 var int held = 0
-v = request.security(syminfo.tickerid, "60", held)
 held := h()
+v = request.security(syminfo.tickerid, "60", held)
 plot(v)
 """
     # After its possible store the first four strings are ">7", "x",
@@ -83,13 +89,14 @@ var int counter = 0
 var int chartOnly = 0
 var int held = 0
 var int other = 0
-v = request.security(syminfo.tickerid, "240", held + str.length(a))
+past() => request.security(syminfo.tickerid, "240", held + str.length(a))
 w = request.security(syminfo.tickerid, "60", close)
 counter += 1
 a := str.tostring(counter)
 if str.length(guardText[1]) > 0
     held := str.length(a[1]) + chartOnly
     other := str.length(b[1])
+v = past()
 plot(v + w + other)
 """
     ast = Parser(Lexer(source).tokenize(), source=source).parse()
@@ -110,8 +117,9 @@ for i in arr
     txt := str.tostring(close + i)
 h() => str.length(txt[2])
 var int held = 0
-v = request.security(syminfo.tickerid, "240", held)
+past() => request.security(syminfo.tickerid, "240", held)
 held := h()
+v = past()
 plot(v)
 """
     result = transpile_full(source, filename="loop.pine")
@@ -131,8 +139,9 @@ if close > open
         txt := str.tostring(close + i)
 h() => str.length(txt[2])
 var int held = 0
-v = request.security(syminfo.tickerid, "240", held)
+past() => request.security(syminfo.tickerid, "240", held)
 held := h()
+v = past()
 plot(v)
 """
     assert _four_hour_values_after_warmup(source) == [5, 6, 7]
@@ -149,8 +158,9 @@ else
     0
 h() => str.length(txt[2])
 var int held = 0
-v = request.security(syminfo.tickerid, "240", held)
+past() => request.security(syminfo.tickerid, "240", held)
 held := h()
+v = past()
 plot(v + x)
 """, id="store-in-if-value"),
     pytest.param("""//@version=6
@@ -163,8 +173,9 @@ x = switch
     => 0
 h() => str.length(txt[2])
 var int held = 0
-v = request.security(syminfo.tickerid, "240", held)
+past() => request.security(syminfo.tickerid, "240", held)
 held := h()
+v = past()
 plot(v + x)
 """, id="store-in-switch-value"),
     pytest.param("""//@version=6
@@ -178,8 +189,9 @@ else
     ""
 h() => str.length(txt[2])
 var int held = 0
-v = request.security(syminfo.tickerid, "240", held)
+past() => request.security(syminfo.tickerid, "240", held)
 held := h()
+v = past()
 plot(v)
 """, id="value-writes-plain-global"),
 ])
@@ -359,8 +371,9 @@ string txt = str.tostring(close)
 pair() => [str.length(txt[2]), 1]
 [a, n] = pair()
 var int held = 0
-v = request.security(syminfo.tickerid, "240", held)
+past() => request.security(syminfo.tickerid, "240", held)
 held := a
+v = past()
 plot(v + n)
 """
     values = _four_hour_values_after_warmup(source)
@@ -383,8 +396,9 @@ u := str.tostring(close)
 method shout(string s) => s + u
 string txt = "!"
 var string held = ""
-v = request.security(syminfo.tickerid, "240", str.length(held[2]))
+past() => request.security(syminfo.tickerid, "240", str.length(held[2]))
 held := txt.shout()
+v = past()
 plot(v)
 """
     ast = Parser(Lexer(source).tokenize(), source=source).parse()
@@ -455,8 +469,9 @@ if close > open
 hourly = request.security(syminfo.tickerid, "60", str.length(txt[1]))
 h() => 10 * str.length(txt[2]) + str.length(u[1])
 var int held = 0
-v = request.security(syminfo.tickerid, "240", held)
+past() => request.security(syminfo.tickerid, "240", held)
 held := h()
+v = past()
 plot(hourly + v)
 """
     # The tens digit measures txt alone. The preceding rising chart child

@@ -59,7 +59,7 @@
     },
     {
       "name": "error_with_note",
-      "source": "//@version=6\nstrategy(\"Mixed\")\nx = ta.ema(close, 20)\ny = request.seed(\"x\", \"y\", close)\n",
+      "source": "//@version=6\nstrategy(\"Mixed\")\nx = ta.ema(close, 20)\ny = request.tape(\"x\", \"y\", close)\n",
       "ok": false,
       "controls": {"PF-W1505": {"before": "warning", "after": "note"}}
     },

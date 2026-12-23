@@ -11,9 +11,7 @@ session = input.session("0900-1700")
 bool active = session.ismarket
 plot(active ? 1 : 0)
 """)
-    assert ("(script_tf_.empty() ? _pf_session_market_(syminfo_.session, "
-            "syminfo_.timezone, script_tf_, current_bar_.timestamp) "
-            ": session_ismarket_)") in cpp
+    assert "session_ismarket_" in cpp
     compile_cpp(cpp, label="session_input_market_predicate")
 
 

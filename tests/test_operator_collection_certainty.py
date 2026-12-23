@@ -99,12 +99,15 @@ def test_numeric_width_does_not_restrict_numeric_operators(expression):
     assert isinstance(transpile(HEADER + f"probe_v = {expression}\n"), str)
 
 
-@pytest.mark.parametrize("expression", [
-    "math.round(close)", "math.avg(close, open)", "math.abs(nz(close))",
-    "math.max(close, nz(open))", "math.min(close, nz(open))",
-    "math.sign(nz(close))",
+@pytest.mark.parametrize("expression,domain", [
+    ("math.round(close)", "number"), ("math.abs(nz(close))", "number"),
+    ("math.max(close, nz(open))", "number"), ("math.min(close, nz(open))", "number"),
+    # These two have no form for ints: TradingView asks a float for each of
+    # their arguments, and an int for those of the four above (its compile
+    # answers of 23 December 2026).
+    ("math.avg(close, open)", "float"), ("math.sign(nz(close))", "float"),
 ])
-def test_math_result_retains_number_domain_when_width_is_open(expression):
+def test_math_result_retains_number_domain_when_width_is_open(expression, domain):
     # Each math result is numeric even where no exact int/float proof exists.
     source = HEADER + f"probe_v = {expression}\n"
     ast = Parser(Lexer(source).tokenize(), source=source).parse()
@@ -113,7 +116,7 @@ def test_math_result_retains_number_domain_when_width_is_open(expression):
     declaration = next(
         node for node in ast.body if isinstance(node, VarDecl) and node.name == "probe_v"
     )
-    assert analyzer._operator_operand_type(declaration.value) == TypeSpec.primitive("number")
+    assert analyzer._operator_operand_type(declaration.value) == TypeSpec.primitive(domain)
 
 
 @pytest.mark.parametrize("operator", ["+", "-", "*", "/", "%", "<", "=="])

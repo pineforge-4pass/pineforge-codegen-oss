@@ -260,7 +260,7 @@ plot(result)
 
 
 def test_endless_for_collection_read_liveness():
-    def stopped(read):
+    def kept(read):
         cpp = transpile(HEAD + f"""\
 samples = array.from(close)
 int total = 0
@@ -270,6 +270,8 @@ for i = 0 to i
         break
 plot(close)
 """)
-        return '": Loop takes too long to execute (> "' in cpp
+        return "_for_start_" in cpp
 
-    assert stopped("samples.size()") == stopped("array.size(samples)") == True
+    # TradingView leaves out unread loops with a break and with a call
+    # (dead_counter_with_break and moving_end_call_in_update in fixtures/endless_for).
+    assert kept("samples.size()") == kept("array.size(samples)") == False

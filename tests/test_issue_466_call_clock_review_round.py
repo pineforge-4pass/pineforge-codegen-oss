@@ -147,7 +147,7 @@ plot(out)
 
 
 def test_repeated_argument_reads_of_multistatement_helper_sma_history_with_provisional_bars():
-    # Derivation under explicit historical_security_lookahead_projection=0 on
+    # Derivation with gaps on, so each unfinished requested bar is seen, on
     # highs 20 + i with _TAKEN = (0, 2, 7, 8, 12, 15): provisional taken arms
     # at untaken bars 3..6 (child 0) read the two prior completed highs 20 + 22
     # = 42 without committing; bar 8 sees 22 + 27 = 49 on both provisional
@@ -165,7 +165,7 @@ plot(out)
     rows = _increasing_rows(
         source,
         "SMA history read twice in a multi-statement helper with provisional runs",
-        historical_security_lookahead_projection=False,
+        unfinished=True,
     )
     provisional_untaken_3 = [
         value for i, complete, close, _, value in rows
@@ -190,12 +190,12 @@ plot(out)
         )
 
 
-def _increasing_rows(source, label, *, historical_security_lookahead_projection=None):
+def _increasing_rows(source, label, *, unfinished=False):
     rows = _rows(
         source,
         lambda i: (20 + i,) * 3,
         label,
-        historical_security_lookahead_projection=historical_security_lookahead_projection,
+        unfinished=unfinished,
     )
     for i, complete, _, high, _ in rows:
         assert high == 20 + i, (

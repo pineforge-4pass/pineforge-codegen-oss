@@ -47,7 +47,7 @@ def _expressions(cpp, intrinsic):
     return expressions
 
 
-@pytest.fixture(params=("sqrt", "atan2"))
+@pytest.fixture(params=("sqrt", "pow"))
 def intrinsic_case(request, monkeypatch):
     """Synthetic parameters use existing dispatch without a visitor change."""
     original = signatures.MATH_FUNCTIONS[request.param]
@@ -184,20 +184,29 @@ def test_clearing_verified_names_restores_identical_bytes(
         _source(context.format(expression=_call(intrinsic, form)))
         for form in forms
     ]
-    expected = [
-        transpile(source, check_support=check_support).encode("utf-8")
-        for source in sources
-    ]
+
+    def generated():
+        results = [
+            transpile(source, check_support=check_support).encode("utf-8")
+            for source in sources[:2]
+        ]
+        if not check_support:
+            return [*results, transpile(sources[2], check_support=False).encode("utf-8")]
+        # TradingView refuses a name that no form of a function has (CE10120):
+        # the support check does so whatever the record says of its names.
+        with pytest.raises(CompileError) as caught:
+            transpile(sources[2])
+        assert [d.code for d in caught.value.diagnostics if d.level == Level.ERROR] == ["PF-E1088"]
+        return results
+
+    expected = generated()
     with with_verified_names():
         transpile(sources[0], check_support=check_support)
         transpile(sources[1], check_support=check_support)
         with pytest.raises(CompileError):
             transpile(sources[2], check_support=check_support)
     assert intrinsic.keyword_names_verified is False
-    assert [
-        transpile(source, check_support=check_support).encode("utf-8")
-        for source in sources
-    ] == expected
+    assert generated() == expected
 
 
 @pytest.mark.parametrize("verified_short_name", ("sqrt", "exp"))
@@ -262,6 +271,12 @@ def test_shared_parameter_names_resolve_each_callable_record(
                     diagnostic.location.line, diagnostic.location.col,
                     diagnostic.location.end_col,
                 ) == (line, col, col + len(unknown))
+            elif check_support:
+                # The support check refuses the name here too (CE10120).
+                with pytest.raises(CompileError) as caught:
+                    transpile(source)
+                assert [d.code for d in caught.value.diagnostics
+                        if d.level == Level.ERROR] == ["PF-E1088"]
             else:
                 before = transpile(source, check_support=check_support).encode("utf-8")
                 with monkeypatch.context() as verify:

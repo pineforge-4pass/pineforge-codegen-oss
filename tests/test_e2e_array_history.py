@@ -1,8 +1,8 @@
 """The history of an array or a matrix, end to end.
 
 TradingView's ``a[k]`` on an array or a matrix is a read-only copy of the
-collection as the variable left it at the end of its scope's execution k
-executions back: a ``var`` array's history is the array as the previous bar
+collection as the variable left it k bars back: a ``var`` array's history is
+the array as the previous bar
 left it, not the array itself (``fixtures/array_history_tv``, see its
 README). Its tapes of the synthetic probes read, through the history: a
 ``var`` array grown before and after the reads, a fresh array per bar, a
@@ -14,9 +14,10 @@ the variable holds now; an array changed after its declaration, an if
 block's local, a dynamic offset, the history bound to a variable and given
 to a function, a ``var`` array rebound every fourth bar and an array of
 objects; two sibling blocks that each declare an array of the same name,
-each reading its own block's previous run. Each probe closes its position
-with a comment spelling the values it read, and every exit Signal of a tape
-must be the engine's.
+each reading its own block's previous run; an array and a matrix parameter, a
+function's local array and what a call gave a bar before (``f(x)[1]``). Each
+probe closes its position with a comment spelling the values it read, and
+every exit Signal of a tape must be the engine's.
 
 A change to the history stops TradingView's run (RE10051), and so does a
 method on it before the variable has one (RE10052 / RE10053); the engine's
@@ -42,7 +43,7 @@ from tests._security_tapes import mismatches, replay, source, tape_exits
 
 FIXTURES = Path(__file__).parent / "fixtures" / "array_history_tv"
 TAPES = ("ahist_ref", "ahist_mtx", "ahist_field", "ahist_loop", "ahist_more",
-         "ahist_sibling")
+         "ahist_sibling", "ahist_fn")
 # Codegen main before array and matrix history (#157).
 BASE = "01b4ee3514ee57b3080f33072431bfd0699597a4"
 

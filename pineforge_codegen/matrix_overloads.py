@@ -3,13 +3,10 @@
 from collections.abc import Callable
 
 from .ast_nodes import ASTNode, FuncCall
+from .signatures import MEAN, NUMBER, collection_result, method_result
 from .symbols import TypeSpec
 
 
-# The same elements in a new matrix.
-_SAME_ELEMENTS = frozenset({"copy", "submatrix", "transpose", "concat"})
-# A matrix of floats, whatever numbers it is made from.
-_FLOAT_MATRICES = frozenset({"inv", "pinv", "eigenvectors"})
 # Sums and products: whole numbers give whole numbers.
 _ARITHMETIC = frozenset({"sum", "diff", "mult", "pow", "kron"})
 
@@ -25,6 +22,19 @@ def is_number_type(spec: TypeSpec | None) -> bool:
             and spec.name in ("int", "int64", "float"))
 
 
+def matrix_number_spec(method: str, matrix: TypeSpec | None) -> TypeSpec | None:
+    """The type of a matrix call that gives one number, None for any other.
+
+    ``avg`` of whole numbers is an int by its type. The number itself can
+    still be a fraction."""
+    if matrix is None or matrix.kind != "matrix" or not is_number_type(matrix.element):
+        return None
+    result = method_result("matrix", method)
+    if result in (NUMBER, MEAN):
+        return matrix.element
+    return result if is_number_type(result) else None
+
+
 def matrix_result_spec(
     method: str, call: FuncCall, matrix: TypeSpec | None,
     type_of: Callable[[ASTNode], TypeSpec | None], *, namespace: bool = False,
@@ -35,16 +45,9 @@ def matrix_result_spec(
     plain number or a bool among them."""
     if matrix is None or matrix.kind != "matrix":
         return None
-    if method == "get":
-        return matrix.element
-    if method in ("row", "col"):
-        return TypeSpec.array(matrix.element)
-    if method == "eigenvalues":
-        return TypeSpec.array(TypeSpec.primitive("float"))
-    if method in _SAME_ELEMENTS:
-        return matrix
-    if method in _FLOAT_MATRICES:
-        return TypeSpec.matrix(TypeSpec.primitive("float"))
+    result = method_result("matrix", method)
+    if result is not None:
+        return None if result.kind == "primitive" else collection_result(matrix, method)
     if method not in _ARITHMETIC:
         return None
     right = matrix_right_side(call, namespace=namespace) if method != "pow" else None

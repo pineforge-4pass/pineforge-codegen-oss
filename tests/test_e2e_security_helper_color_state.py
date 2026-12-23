@@ -8,7 +8,6 @@ import subprocess
 import pytest
 
 from pineforge_codegen import transpile
-from pineforge_codegen.errors import CompileError, Phase
 from tests import _compile as compile_env
 
 
@@ -284,15 +283,17 @@ def test_requested_state_forms_equal_the_recorded_release_values(form, tmp_path)
     assert _run_values(source, tmp_path / form) == RELEASE_REQUESTED_STATE
 
 
-def test_requested_helper_collection_state_is_refused():
+def test_a_requested_function_keeps_a_list_of_its_own(tmp_path):
+    # Each candle of two bars puts one number into the list. The second bar
+    # works its candle out again, from the list that the candle before it left.
     collection = (
         HEADER + "f() =>\n"
         "    var array<float> state = array.new<float>()\n"
+        "    state.push(close)\n"
         "    state.size()\n"
-        'out = request.security(syminfo.tickerid, "2", f())\n'
+        'out = request.security(syminfo.tickerid, "2", f(), '
+        "lookahead=barmerge.lookahead_on)\n"
+        "plot(out)\n"
     )
-    with pytest.raises(CompileError, match="supports only int, float, bool and string values") as caught:
-        transpile(collection)
-    assert [(d.code, d.phase) for d in caught.value.diagnostics] == [
-        ("PF-E3093", Phase.CODEGEN),
-    ]
+    assert _run_values(collection, tmp_path / "list") == [
+        1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6]

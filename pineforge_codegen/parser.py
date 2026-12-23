@@ -24,7 +24,7 @@ from .limits import MAX_NESTING_DEPTH, TimeBudget, limit_error, syntax_children
 from .method_binding import method_receiver_is_used
 from .operator_chains import chain_tree
 from .ast_nodes import (
-    HISTORY_MEMBER_ANNOTATION,
+    ELSE_IF_ANNOTATION, HISTORY_MEMBER_ANNOTATION,
     ASTNode, ArgOrder,
     Program, StrategyDecl, ImportStmt,
     VarDecl, Assignment, TupleAssign,
@@ -151,16 +151,6 @@ class Parser:
         while self._check(TokenType.NEWLINE):
             self._advance()
 
-    def _skip_expr_continuation(self) -> None:
-        """Skip NEWLINE tokens for expression continuation.
-
-        After a binary operator, skip NEWLINE tokens so the expression
-        parser sees the next operand. INDENT/DEDENT are NOT skipped here
-        — they are handled by the lexer's line continuation logic.
-        """
-        while self._check(TokenType.NEWLINE):
-            self._advance()
-
     def _loc(self, tok: Token) -> SourceLocation:
         """Build a SourceLocation from a token."""
         return SourceLocation(file=self._filename, line=tok.line, col=tok.col, end_col=tok.end_col)
@@ -210,8 +200,9 @@ class Parser:
 
     def _enter(self, tok: Token) -> None:
         """Count one syntax level (a block, an ``else if``, a prefix operator
-        or a nested expression) before recursing into it."""
-        if self._depth >= MAX_NESTING_DEPTH:
+        or a nested expression) before recursing into it. The statement's own
+        expression is counted, too, but is no nesting."""
+        if self._depth > MAX_NESTING_DEPTH:
             raise limit_error(
                 f"Nesting depth exceeds {MAX_NESTING_DEPTH} levels.",
                 self._loc(tok), Phase.PARSER,
@@ -286,10 +277,6 @@ class Parser:
             self._skip_newlines()
 
         return prog
-
-    def _extract_version(self) -> int | None:
-        """The directive already read at module entry."""
-        return self._version
 
     def _raise_syntax_error(self, error: ParseError) -> None:
         raise CompileError([Diagnostic(
@@ -459,8 +446,8 @@ class Parser:
         # the parser splits ``Sample s = ...`` into an orphan
         # ``ExprStmt(Sample)`` plus a bare ``s = ...`` VarDecl that drops the
         # UDT type annotation, so codegen ends up with ``double s = 0.0`` and
-        # ``s.score()`` lowers to namespace dispatch on a primitive. Probe:
-        # data/validation/udt-method-probe-19-array-of-udt-method.
+        # ``s.score()`` (``s`` from ``arr.get(0)``, for one) lowers to
+        # namespace dispatch on a primitive.
         if cur.type == TokenType.IDENT and self._is_ident_typed_var_decl():
             return self._parse_typed_decl()
 
@@ -540,8 +527,6 @@ class Parser:
 
         ``offset`` shifts the starting position (used to look ahead past a
         consumed type-qualifier prefix like ``const``).
-
-        Probe: data/validation/udt-method-probe-19-array-of-udt-method.
         """
         base = self.pos + offset
         if base >= len(self.tokens):
@@ -1093,8 +1078,8 @@ class Parser:
         }
         if self._library or any(param_qualifiers):
             # A library may overload a function by its parameters' qualifiers
-            # alone (TradingView/Request/3: ``simple string`` and ``series
-            # string``); ``library_inline`` picks the overload by them. Script
+            # alone (``simple string`` and ``series string``);
+            # ``library_inline`` picks the overload by them. Script
             # definitions also retain qualifiers for signature comparisons.
             node.annotations["param_qualifiers"] = param_qualifiers
         self._retain_parameter_names(node, name_tok, param_tokens)
@@ -1200,7 +1185,7 @@ class Parser:
         param_type_hints = [type_name]
         # Preserve per-param default expressions so codegen can substitute
         # them at the UDT-method call site when a caller omits trailing
-        # args. See data/validation/udt-method-probe-04-default-param.
+        # args.
         param_defaults: list = [None]
         param_qualifiers: list = [qualifier]
         while self._match(TokenType.COMMA):
@@ -1272,9 +1257,12 @@ class Parser:
                 # once per branch at one indentation.
                 self._enter(self._current())
                 try:
-                    else_body = [self._parse_if_stmt()]
+                    chained = self._parse_if_stmt()
                 finally:
                     self._depth -= 1
+                chained.annotations = {**(chained.annotations or {}),
+                                       ELSE_IF_ANNOTATION: True}
+                else_body = [chained]
             else:
                 self._consume(TokenType.NEWLINE)
                 self._consume(TokenType.INDENT)
@@ -1413,8 +1401,8 @@ class Parser:
         """The block of a ``switch`` arm written on its ``=>`` line.
 
         Pine joins one-line statements with commas, and an arm's line is such
-        a block: TradingView's ``TradingView/Request/3`` library ends an arm
-        in ``=> runtime.error(...), ""``. TradingView runs the statements left
+        a block: an arm may be ``=> runtime.error(...), ""``, the stop and then
+        a value of the arm's type. TradingView runs the statements left
         to right and the arm's value is the last one's, as for a block written
         below the arrow; a declaration or an assignment may be one of them
         (``tests/fixtures/tail_f_tv``). A lone expression is the node an arm
@@ -1578,20 +1566,6 @@ class Parser:
             return self._set_loc(node, start_tok)
         return expr
 
-    def _try_line_continuation(self, *op_types: TokenType) -> bool:
-        """Check if NEWLINE+INDENT+op is a line continuation, and consume if so.
-        Returns True if continuation was found and NEWLINE+INDENT consumed."""
-        saved = self.pos
-        if self._check(TokenType.NEWLINE):
-            self._advance()
-            if self._check(TokenType.INDENT):
-                self._advance()
-                if self._current().type in op_types:
-                    return True
-            # Not a continuation — restore position
-            self.pos = saved
-        return False
-
     def _parse_or(self):
         return self._parse_logical(TokenType.OR, self._parse_and)
 
@@ -1601,28 +1575,13 @@ class Parser:
     def _parse_logical(self, operator: TokenType, parse_operand):
         start_tok = self._current()
         operands = [(None, parse_operand())]
-        in_continuation = False
-        while True:
-            self._skip_newlines_in_continuation(in_continuation)
-            op = self._match(operator)
-            if op is None:
-                if in_continuation or not self._try_line_continuation(operator):
-                    break
-                in_continuation = True
-                op = self._advance()
+        # The lexer has joined a line that begins with the operator.
+        while (op := self._match(operator)) is not None:
             operands.append((op.value, parse_operand()))
-        if in_continuation:
-            self._match(TokenType.DEDENT)
         # A library expression can be emitted in its caller (e.g. a default
         # argument). Its control flow belongs to the source that wrote it.
         evaluation = self._dialect.grammar.operations.logical
         return self._chain(operands, start_tok, {"logical_evaluation": evaluation})
-
-    def _skip_newlines_in_continuation(self, in_continuation: bool) -> None:
-        """Inside a continuation block, skip NEWLINE tokens."""
-        if in_continuation:
-            while self._check(TokenType.NEWLINE):
-                self._advance()
 
     def _parse_not(self):
         return self._parse_unary()
@@ -1802,7 +1761,9 @@ class Parser:
                     and self._peek().type == TokenType.EQUALS
                     and self._peek(2).type != TokenType.EQUALS):
                 key_tok = self._advance()
-                if key_tok.value in kwargs:
+                repeated = key_tok.value in kwargs
+                if (repeated and
+                        self._dialect.grammar.operations.repeated_argument == "refused"):
                     raise CompileError(
                         [
                             Diagnostic(
@@ -1825,8 +1786,9 @@ class Parser:
                 val.annotations = {
                     **(val.annotations or {}), "keyword_location": self._loc(key_tok),
                 }
-                kwargs[key_tok.value] = val
-                call_arg_order.append(val)
+                if not repeated:  # The first one counts.
+                    kwargs[key_tok.value] = val
+                    call_arg_order.append(val)
             else:
                 val = self._parse_expression()
                 args.append(val)

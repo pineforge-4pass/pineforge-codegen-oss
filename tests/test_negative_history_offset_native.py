@@ -9,7 +9,9 @@ import pytest
 from pineforge_codegen import transpile
 from tests._checked_ta_cpp import with_pine_source_ta, without_ordered_na_predicate
 from tests._e2e import reference_codegen, transpile_json
-from tests._legacy_cpp import legacy_request_clears, legacy_tickerid_cpp, without_loop_watchdog
+from tests._legacy_cpp import (
+    legacy_request_clears, legacy_tickerid_cpp, with_range_loops, without_loop_watchdog,
+)
 from tests._numeric_expected import prior_array_index_checks
 from tests.test_bool_string_inference import _messages, _run_native, native_env
 
@@ -166,7 +168,7 @@ def test_negative_wide_offset_is_checked_before_narrowing(tmp_path, native_env):
 
 def test_precalculated_history_cannot_wrap_a_wide_literal_to_zero():
     cpp = transpile(HEADER + "observed = ta.highest(high, 3)[4294967296]\nplot(observed)\n")
-    assert "const int _pf_hist_offset = na<int>();" in cpp
+    assert "return _hist_call_1[na<int>()]; }())" in cpp
     assert "(int)(4294967296)" not in cpp
 
 
@@ -378,7 +380,8 @@ def test_other_scripts_keep_complete_reference_cpp(tmp_path, shape):
     assert before["ok"], before.get("diagnostics")
     cpp = transpile(source)
     if shape == "discarded_iteration_offset":
-        cpp = without_loop_watchdog(cpp)
+        # The loop asks for the array's size in each pass (issue #827).
+        cpp = with_range_loops(without_loop_watchdog(cpp))
     if shape == "collection_constant":
         cpp = prior_array_index_checks(cpp, require_all=True)
     # ``no_history`` and ``ta_constants`` build their ta.sma and ta.highest

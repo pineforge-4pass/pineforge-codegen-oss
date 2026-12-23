@@ -12,6 +12,8 @@ come from parentheses. The groups inside a long chain are not written ones:
 its operands follow each other (``operator_chains``). This pass changes the
 tree before the analysis reads it; the parts keep their written order. Whole
 numbers and text have the same value in either grouping and stay as written.
+What is changed keeps the operation that the script wrote: refusals speak of
+that one.
 """
 
 from __future__ import annotations
@@ -29,7 +31,8 @@ from .errors import Phase
 from .limits import iter_ast_nodes
 from .loop_types import _FLOAT, _INT, LoopTypeSources, _CounterQuery
 from .operator_chains import (
-    chain_operands, chain_tree, is_chain_part, is_long_chain, turn_into,
+    WRITTEN, chain_operands, chain_tree, is_chain_part, is_long_chain, keep_written,
+    turn_into,
 )
 from .symbols import PineType
 
@@ -43,7 +46,7 @@ _NO_TRACE = "no_trace"  # float(...) around a float
 _PART_BY_PART = "part_by_part"  # a field update that takes its parts one by one
 
 # What a node made here takes over from the one it stands for.
-_ORIGIN = ("lowered_from", "source_dialect")
+_ORIGIN = ("lowered_from", "source_dialect", WRITTEN)
 
 
 def _mark(node):
@@ -125,10 +128,7 @@ def update_parts(node: Assignment):
 
 
 class LeftGrouping:
-    """The change of one script's tree; ``used`` once there was one to make."""
-
-    def __init__(self):
-        self.used = False
+    """The change of one script's tree."""
 
     def apply(self, program, pragmas, filename, budget):
         traces = [pragma.expr_node for pragma in pragmas or ()]
@@ -140,7 +140,6 @@ class LeftGrouping:
         nodes = [node for root in roots for node, _depth in iter_ast_nodes(root)]
         if not any(map(_has_parentheses, nodes)):
             return
-        self.used = True
         self._read_script(program, traces, nodes, filename, budget)
         # Parents come before their children: walk back to work from the inside.
         for node in reversed(nodes):
@@ -194,6 +193,7 @@ class LeftGrouping:
         constants = list(takewhile(
             lambda operand: self.constants.never_changes(operand[1]), operands))
         if len(constants) > 1:
+            keep_written(node)
             value = _chain_at(node, constants)
             _set_mark(value, _ONE_VALUE)
             turn_into(node, _chain_at(node, [(None, value), *operands[len(constants):]]))
@@ -204,6 +204,7 @@ class LeftGrouping:
         parts = [part for op, value in rest for part in _parts(op, value)]
         if len(parts) == len(rest) or self._same_either_way(node):
             return False
+        keep_written(node)
         turn_into(node, _chain_at(node, [first, *parts]))
         return True
 
@@ -222,6 +223,7 @@ class LeftGrouping:
             self.bindings[id(read)] = self.bindings.get(id(node.target))
             value = _at(node.target, BinOp(left=read, op=op, right=value))
             if self._turn(value):
+                keep_written(node)
                 node.op, node.value = ":=", value
 
     def _same_either_way(self, node):

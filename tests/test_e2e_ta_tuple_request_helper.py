@@ -6,7 +6,7 @@ struct (``ta::MACDResult`` in ``_req_sec_N``), and the helper was emitted
 returning a ``double`` (or a ``std::tuple`` it cannot convert to), so it did
 not compile, on the chart's symbol and on another's. The
 helper returns the request's result struct now
-(``_security_helper_request_struct``), which the caller's structured binding
+(``_tuple_record_site``), which the caller's structured binding
 decomposes.
 
 TradingView's tape of ``fixtures/silent2_tv/cgs2_ta_tuple_helper`` spells

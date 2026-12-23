@@ -9,8 +9,7 @@ of ``h`` with 60 and 240 lowered to one chart-timeframe context. A helper
 called with two inputs registered their defaults, so an override was
 ignored. ``security_contexts`` now resolves the context along every call
 path, one context per distinct value. Same-symbol closed per-bar timeframes
-select among registered streams; the analyzer's call-site clones register
-an input as its getter.
+select among registered streams; an input registers as its getter.
 TradingView's tapes of the nested shapes are replayed in
 ``test_e2e_security_nested_contexts.py``.
 """
@@ -29,8 +28,7 @@ from pineforge_codegen.errors import CompileError
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from pineforge_codegen.security_contexts import (
-    CONTEXT_ANNOTATION, ScriptIndex, _analyzer_binds_payload, _payload_params,
-    specialize_security_contexts,
+    CONTEXT_ANNOTATION, ScriptIndex, specialize_security_contexts,
 )
 from tests._compile import compile_cpp, run_emitted_tu
 
@@ -66,14 +64,35 @@ def test_repeated_helper_paths_share_a_plan(calls):
     assert request.annotations[CONTEXT_ANNOTATION]["timeframe"].value == "60"
 
 
+def test_keyword_and_positional_timeframes_bind_the_same_requests():
+    # Before analysis, the hourly and four-hour calls must lead to separate
+    # requests whether the second call names its argument or not.
+    for second in ('tf="240"', '"240"'):
+        program = specialize_security_contexts(_program(
+            'f(tf) => request.security(syminfo.tickerid, tf, close)\n'
+            'a = f("60")\n'
+            f'b = f({second})\n'))
+        index = ScriptIndex(program)
+        first, last = (stmt.value.callee.name for stmt in program.body[-2:])
+        assert first != last
+        hourly, = index.requests[first]
+        four_hourly, = index.requests[last]
+        assert hourly.args[2] is not four_hourly.args[2]
+        assert hourly.annotations[CONTEXT_ANNOTATION]["timeframe"].value == "60"
+        assert four_hourly.annotations[CONTEXT_ANNOTATION]["timeframe"].value == "240"
+
+
 def test_equal_length_names_in_sibling_blocks_require_specialization():
-    index = ScriptIndex(_program(
+    program = specialize_security_contexts(_program(
         'f(n) => request.security(syminfo.tickerid, "D", ta.sma(close, n))\n'
         'if close > open\n    n = 2\n    a = f(n)\n'
         'else\n    n = 3\n    b = f(n)\n'))
-    request, = index.requests["f"]
-    reads = _payload_params(index, "f", request)
-    assert not _analyzer_binds_payload(index, "f", request, reads)
+    index = ScriptIndex(program)
+    branch = program.body[-1]
+    # The two declarations of n bind 2 in the first block and 3 in the other.
+    for block, length in ((branch.body, 2), (branch.else_body, 3)):
+        request, = index.requests[block[-1].value.callee.name]
+        assert request.args[2].args[1].value == length
 
 
 def test_registered_timeframe_uses_the_bound_name_before_bar_fields():
@@ -213,39 +232,26 @@ def test_nested_helper_inputs_register_their_getters():
         'g(tf) => request.security(syminfo.tickerid, tf, close, lookahead=barmerge.lookahead_on)\n'
         'h(tf) => g(tf)\n'
         'a = h(tfA)\nb = h(tfB)\n') + TAIL)
-    assert re.findall(r"register_security_chart_eval\((.*)\);", cpp) == [
-        '0, get_input_string("A", std::string("60")), input_tf_, true, false, false',
-        '1, get_input_string("B", std::string("240")), input_tf_, true, false, false',
+    assert _registrations(cpp) == [
+        '0, get_input_string("A", std::string("60")), input_tf_, true, false',
+        '1, get_input_string("B", std::string("240")), input_tf_, true, false',
     ]
     compile_cpp(cpp, label="nested-inputs")
 
 
-def test_issue_694_case_5_reads_the_engine_chart_publication():
-    # Pinned C++ fixtures for lookahead_on requests are stale if they expect
-    # every chart read to use the live requested cell.
+@pytest.mark.parametrize("expression", ["close", "close[1]"])
+def test_issue_694_case_5_registers_like_every_other_request(expression):
+    """The engine hands every request with lookahead on a period's final bar."""
     cpp = transpile(
         '//@version=6\nstrategy("issue 694 case 5")\n'
-        'daily = request.security(syminfo.tickerid, "D", close, '
+        f'daily = request.security(syminfo.tickerid, "D", {expression}, '
         'lookahead = barmerge.lookahead_on)\n'
         'plot(daily)\n'
     )
-    assert (
-        'class GeneratedStrategy : public pineforge::source::PineStrategyHost,\n'
-        '                          public pineforge::source::PineSecurityChartPublisher {'
-    ) in cpp
-    assert (
-        'register_security_chart_eval(0, "D", input_tf_, true, false, false);'
-    ) in cpp
-    assert "PINEFORGE_HAS_SECURITY_CHART_PUBLICATION_V1" in cpp
-    assert "double _chart_sec_0 = na<double>();" in cpp
-    assert "_req_sec_0 = bar.close;" in cpp
-    assert "_chart_sec_0 = _req_sec_0;" in cpp
-    assert (
-        "void publish_security_chart(int sec_id, const Bar& projected) override {"
-    ) in cpp
-    assert "case 0: _chart_sec_0 = projected.close; break;" in cpp
-    assert "daily = _chart_sec_0;" in cpp
-    compile_cpp(cpp, label="issue-694-case-5-chart-publication")
+    assert "class GeneratedStrategy : public pineforge::source::PineStrategyHost {" in cpp
+    assert _registrations(cpp) == ['0, "D", input_tf_, true, false']
+    assert "daily = _req_sec_0;" in cpp
+    compile_cpp(cpp, label="issue-694-case-5-registration")
 
 
 def test_issue_694_case_5_publishes_the_final_daily_close_on_every_hour(monkeypatch):
@@ -336,30 +342,6 @@ int main() {
     ] == [(0, 23), (0, 47), (0, 71), (0, 72), (12, 23), (12, 47), (12, 61)]
 
 
-def test_issue_694_offset_control_keeps_legacy_cpp_byte_identical(monkeypatch):
-    # Complements
-    # test_security_series_timeframe.py::test_setup_timeframes_are_byte_identical_without_expansion:
-    # this is the exact old emitter path with the new admission door disabled.
-    source = (
-        '//@version=6\nstrategy("issue 694 case 5 control")\n'
-        'daily = request.security(syminfo.tickerid, "D", close[1], '
-        'lookahead = barmerge.lookahead_on)\n'
-        'plot(daily)\n'
-    )
-    actual = transpile(source)
-    monkeypatch.setattr(
-        SecurityEmitter,
-        "_security_chart_publication_eligible",
-        lambda self, item: False,
-        raising=False,
-    )
-    expected = transpile(source)
-    assert actual == expected
-    assert "register_security_eval(0, \"D\", input_tf_, true, false);" in actual
-    assert "register_security_chart_eval" not in actual
-    assert "PineSecurityChartPublisher" not in actual
-
-
 def _close_request(timeframe='"W"', expression="close", *, symbol="syminfo.tickerid",
                    merge="lookahead = barmerge.lookahead_on", target="weekly_close"):
     return f"{target} = request.security({symbol}, {timeframe}, {expression}, {merge})"
@@ -370,16 +352,11 @@ def _weekly_close_source(request):
 
 
 @pytest.mark.parametrize("timeframe, symbol", [("W", "syminfo.tickerid"), ("1W", "syminfo.ticker")])
-def test_weekly_close_registers_chart_publication(timeframe, symbol):
+def test_weekly_close_registers_its_period_as_written(timeframe, symbol):
     cpp = transpile(_weekly_close_source(_close_request(f'"{timeframe}"', symbol=symbol)))
-    assert f'register_security_chart_eval(0, "{timeframe}", input_tf_, true, false, false);' in cpp
-    assert not _registrations(cpp)
-    assert "public pineforge::source::PineSecurityChartPublisher" in cpp
-    assert "double _chart_sec_0 = na<double>();" in cpp
-    assert "_req_sec_0 = bar.close;\n        _chart_sec_0 = _req_sec_0;" in cpp
-    assert "void publish_security_chart(int sec_id, const Bar& projected) override {" in cpp
-    assert "case 0: _chart_sec_0 = projected.close; break;" in cpp
-    assert "weekly_close = _chart_sec_0;" in cpp
+    assert _registrations(cpp) == [f'0, "{timeframe}", input_tf_, true, false']
+    assert "_req_sec_0 = bar.close;" in cpp
+    assert "weekly_close = _req_sec_0;" in cpp
     compile_cpp(cpp, label=f"weekly-close-{timeframe}")
 
 
@@ -391,6 +368,10 @@ def _two_week_feed(bars_per_day):
 
 
 def _weekly_close_values(cpp, chart_tf, feed):
+    return [value for value, in _chart_values(cpp, chart_tf, feed, ["weekly_close"])]
+
+
+def _chart_values(cpp, chart_tf, feed, fields):
     driver = r"""
 #include <iomanip>
 #include <iostream>
@@ -399,8 +380,7 @@ def _weekly_close_values(cpp, chart_tf, feed):
 struct WeeklyCloseCapture : GeneratedStrategy {
     void on_source_bar(const pineforge::Bar& bar) override {
         GeneratedStrategy::on_source_bar(bar);
-        std::cout << bar.timestamp << ' ' << bar.close << ' '
-                  << static_cast<double>(weekly_close) << '\n';
+        std::cout << bar.timestamp << ' ' << bar.close @VALUES@ << '\n';
     }
 };
 
@@ -428,18 +408,21 @@ int main() {
 }
 """
     prices = ", ".join(f"{{{time}LL, {close}}}" for time, close in feed)
+    driver = driver.replace("@VALUES@", "".join(
+        f"<< ' ' << static_cast<double>({field})" for field in fields))
     output = run_emitted_tu(cpp, driver.replace("@FEED@", prices).replace("@TF@", chart_tf),
                             opt="-O0", label=f"weekly-close-chart-{chart_tf}")
     rows = [line.split() for line in output.splitlines()]
     assert len(rows) == len(feed), f"NOT COMPARED: expected {len(feed)} chart bars, got {len(rows)}"
     values = []
     for bar, row in zip(feed, rows, strict=True):
-        assert len(row) == 3, f"NOT COMPARED: expected 3 fields for {bar}, got {row!r}"
+        assert len(row) == 2 + len(fields), (
+            f"NOT COMPARED: expected chart {bar} and {fields}, got {row!r}")
         try:
             chart = int(row[0]), float(row[1])
-            value = float(row[2])
+            value = tuple(map(float, row[2:]))
         except ValueError:
-            pytest.fail(f"NOT COMPARED: expected chart {bar} and a weekly close, got {row!r}")
+            pytest.fail(f"NOT COMPARED: expected chart {bar} and {fields}, got {row!r}")
         assert chart == bar, f"NOT COMPARED: expected chart {bar}, got {chart}"
         values.append(value)
     return values
@@ -453,10 +436,87 @@ def test_weekly_close_reads_sundays_close_on_each_daily_bar():
     assert values == [feed[day - day % 7 + 6][1] for day in range(len(feed))]
 
 
-def _plain_close_cpp(source, monkeypatch):
-    monkeypatch.setattr(SecurityEmitter, "_security_chart_publication_eligible",
-                        lambda self, item: False)
-    return transpile(source)
+@pytest.mark.parametrize("family", ["lookahead", "gaps"])
+@pytest.mark.parametrize("body, choices", [
+    pytest.param("a(simple bool x) => {direct}\n"
+                 "firstValue = a(true)\nsecondValue = a(false)\ninputValue = a(pick)",
+                 ("on", "off", "on"), id="parameter"),
+    pytest.param("method b(float v, simple bool x) => v * 0 + {direct}\n"
+                 "firstValue = close.b(true)\nsecondValue = close.b(false)",
+                 ("on", "off"), id="method"),
+    pytest.param("mode = {choice}\nfirstValue = {named}", ("on",), id="global"),
+    pytest.param("var mode = {choice}\nfirstValue = {named}", ("on",), id="persistent"),
+    pytest.param("e(simple bool x) =>\n    mode = {local}\n    {named}\n"
+                 "firstValue = e(true)\nsecondValue = e(false)", ("on", "off"), id="local"),
+    pytest.param("option(simple bool x) => {local}\nfirstValue = {returned}",
+                 ("on",), id="returned"),
+    pytest.param("a(simple bool x) => {direct}\nfirstValue = a(true)\nsecondValue = a(false)",
+                 ("on", "off"), id="two-calls"),
+])
+def test_simple_merge_values_match_literal_requests(family, body, choices):
+    def request(value):
+        return f'request.security(syminfo.tickerid, "D", close, {family} = {value})'
+
+    def select(name):
+        return f"{name} ? barmerge.{family}_on : barmerge.{family}_off"
+
+    fields = ["firstValue", "secondValue", "inputValue"][:len(choices)]
+    src = (
+        '//@version=6\nstrategy("Merge values")\npick = input.bool(true, "Choose on")\n'
+        + body.format(direct=request(select("x")), choice=select("pick"), local=select("x"),
+                      named=request("mode"), returned=request("option(pick)"))
+        + "\nref_on = " + request(f"barmerge.{family}_on")
+        + "\nref_off = " + request(f"barmerge.{family}_off")
+        + "\nplot(" + " + ".join(fields + ["ref_on", "ref_off"]) + ")\n")
+    result = transpile_full(src)
+    # Only the literal on request and the selection can expose future values.
+    assert sum(d.code == "PF-W1524" for d in result["diagnostics"]) == (
+        2 if family == "lookahead" else 0)
+    rows = _chart_values(result["cpp"], "360", _two_week_feed(4), ["ref_on", "ref_off", *fields])
+    on, off, *actual = zip(*rows, strict=True)
+    # Compare against both literal requests on the same bars, including missing closes.
+    assert on != pytest.approx(off, nan_ok=True), (
+        f"NOT COMPARED: the feed must distinguish {family}_on {on} from {family}_off {off}")
+    for values, choice in zip(actual, choices, strict=True):
+        expected = on if choice == "on" else off
+        assert values == pytest.approx(expected, rel=0, abs=0, nan_ok=True)
+
+
+def test_forwarded_merge_settings_distinguish_registration_contexts():
+    cpp = transpile(HEAD
+                    + 'read(simple bool x) =>\n'
+                    '    holes = x ? barmerge.gaps_off : barmerge.gaps_on\n'
+                    '    ahead = x ? barmerge.lookahead_on : barmerge.lookahead_off\n'
+                    '    request.security(syminfo.tickerid, "D", close, holes, ahead)\n'
+                    'forward(simple bool x) => read(x)\n'
+                    'a = forward(true)\nb = forward(false)\n' + TAIL)
+    # The registration takes lookahead before gaps, the reverse of Pine's order.
+    assert _registrations(cpp) == [
+        '0, "D", input_tf_, true, false',
+        '1, "D", input_tf_, false, true',
+    ]
+
+
+def test_equal_merge_defaults_keep_distinct_input_getters():
+    cpp = transpile(HEAD
+                    + 'leftPick = input.bool(true)\nrightPick = input.bool(true)\n'
+                    'read(simple bool x) => request.security(syminfo.tickerid, "D", close, '
+                    'lookahead = x ? barmerge.lookahead_on : barmerge.lookahead_off)\n'
+                    'a = read(leftPick)\nb = read(rightPick)\n' + TAIL)
+    # Without titles, the two declarations name independently editable inputs.
+    left, right = _registrations(cpp)
+    assert 'get_input_bool("leftPick", true)' in left
+    assert 'get_input_bool("rightPick", true)' in right
+
+
+def test_a_forwarded_enum_keeps_the_group_of_each_call():
+    result = transpile_full(
+        HEAD + 'passOn(value) => value\n'
+        'a = request.security(syminfo.tickerid, "D", close, '
+        'passOn(barmerge.gaps_on), passOn(barmerge.lookahead_off))\nb = close\n' + TAIL)
+    # Only gaps are on. The other call cannot enable lookahead.
+    assert not [d for d in result["diagnostics"] if d.code == "PF-W1524"]
+    compile_cpp(result["cpp"], label="forwarded merge settings")
 
 
 @pytest.mark.parametrize("request_body", [
@@ -469,45 +529,22 @@ def _plain_close_cpp(source, monkeypatch):
     _close_request(merge="gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_on"),
     "mode = barmerge.lookahead_on\n" + _close_request(merge="lookahead = mode"),
 ])
-def test_equivalent_close_requests_use_chart_publication(request_body):
+def test_equivalent_close_requests_read_their_evaluator(request_body):
     cpp = transpile(_weekly_close_source(request_body))
-    assert "register_security_chart_eval(" in cpp
-    assert not _registrations(cpp)
-    assert re.search(r"(?:weekly_close =|return) _chart_sec_0;", cpp)
+    assert len(_registrations(cpp)) == 1
+    assert re.search(r"(?:weekly_close =|return) _req_sec_0;", cpp)
 
 
-@pytest.mark.parametrize("request_body", [
-    _close_request(expression="high - low"),
-    _close_request(expression="close[1]"),
-    _close_request(expression="nz(close[1], close)"),
-    "get_close() => close\n" + _close_request(expression="get_close()"),
-    _close_request(expression="[close, open]", target="[weekly_close, _]"),
-    _close_request(merge="gaps = barmerge.gaps_on, lookahead = barmerge.lookahead_on"),
-    _close_request(merge="lookahead = barmerge.lookahead_off"),
-    _close_request(symbol="ticker.heikinashi(syminfo.tickerid)"),
-    'values = request.security_lower_tf(syminfo.tickerid, "W", close)\n'
-    'weekly_close = array.size(values) > 0 ? array.get(values, 0) : na',
-])
-def test_other_close_requests_keep_plain_cpp(request_body, monkeypatch):
-    source = _weekly_close_source(request_body)
-    actual = transpile(source)
-    assert actual == _plain_close_cpp(source, monkeypatch)
-    assert _registrations(actual)
-    assert "PineSecurityChartPublisher" not in actual
-
-
-def test_selected_timeframes_keep_plain_evaluators(monkeypatch):
-    source = _weekly_close_source(
-        'period = close > open ? "D" : "W"\n' + _close_request("period", "close + 0"))
-    cpp = transpile(source)
-    assert cpp == _plain_close_cpp(source, monkeypatch)
+def test_selected_timeframes_have_one_evaluator_each():
+    cpp = transpile(_weekly_close_source(
+        'period = close > open ? "D" : "W"\n' + _close_request("period", "close + 0")))
     assert len(_registrations(cpp)) == 2
     for site in (0, 1):
         assert f"return _req_sec_{site};" in cpp
     compile_cpp(cpp, label="selected chart expression")
 
 
-def test_helper_locals_keep_plain_evaluators(monkeypatch):
+def test_helper_locals_have_one_evaluator_for_each_request():
     source = (
         '//@version=6\nstrategy("Requested values")\n'
         'price = close\n'
@@ -520,20 +557,11 @@ def test_helper_locals_keep_plain_evaluators(monkeypatch):
         'plot(current - previous)\n'
     )
     cpp = transpile(source)
-    assert cpp == _plain_close_cpp(source, monkeypatch)
     assert _registrations(cpp) == [
         '0, "D", input_tf_, true, false',
         '1, "D", input_tf_, true, false',
     ]
     compile_cpp(cpp, label="requested helper dependencies")
-
-
-def test_other_symbol_close_request_keeps_plain_cpp(monkeypatch):
-    # A request on another symbol emits no register_security_eval call, so byte equality with the plain build is its check.
-    source = _weekly_close_source(_close_request(symbol='"NASDAQ:MSFT"'))
-    actual = transpile(source)
-    assert actual == _plain_close_cpp(source, monkeypatch)
-    assert "PineSecurityChartPublisher" not in actual
 
 
 def test_weekly_close_on_hourly_chart_uses_the_same_weekly_buckets_as_daily():
@@ -542,6 +570,19 @@ def test_weekly_close_on_hourly_chart_uses_the_same_weekly_buckets_as_daily():
     actual = _weekly_close_values(transpile(source), "60", feed)
     week = 7 * 24
     assert actual == [feed[hour - hour % week + week - 1][1] for hour in range(len(feed))]
+
+
+@pytest.mark.parametrize("price", ["close", "close + 0"])
+def test_a_request_inside_another_request_reads_the_periods_final_close(price):
+    """With lookahead on a request gives its period's final value on every
+    historical bar, whichever bars it is read on: here the week's last hour."""
+    feed = _two_week_feed(24)
+    cpp = transpile(_weekly_close_source(
+        _close_request(expression=price, target="inner") + "\n"
+        + _close_request('"D"', "inner")))
+    week = 7 * 24
+    assert _weekly_close_values(cpp, "60", feed) == [
+        feed[hour - hour % week + week - 1][1] for hour in range(len(feed))]
 
 
 def test_paths_of_different_depths_share_a_context():
@@ -568,8 +609,10 @@ def test_helper_local_resolves_through_its_definition():
         '    g(t)\n'
         'a = h(tfA)\nb = close\n') + TAIL)
     (reg,) = _registrations(cpp)
+    # expectation corrected: script_tf_ -> its text in version 6, because TradingView,
+    # recorded, gives a single day, week or month its number.
     assert reg == ('0, (((get_input_string("A", std::string("60")) == std::string("")))'
-                   ' ? (script_tf_) : (get_input_string("A", std::string("60")))),'
+                   ' ? (::_pf_period_text(script_tf_)) : (get_input_string("A", std::string("60")))),'
                    ' input_tf_, false, false'), reg
     compile_cpp(cpp, label="nested-local")
 
@@ -844,6 +887,20 @@ def test_lookahead_keeps_enum_and_simple_value_validation(selection):
             'plot(daily)\n')
 
 
+@pytest.mark.parametrize("check_support", [True, False])
+@pytest.mark.parametrize("definition", [
+    "option() => close > open ? barmerge.gaps_on : barmerge.gaps_off",
+    "option() => input(close) > 0 ? barmerge.gaps_on : barmerge.gaps_off",
+    "option() => barmerge.lookahead_on",
+    "option() => true",
+])
+def test_returned_merge_value_needs_the_right_group_and_qualifier(definition, check_support):
+    with pytest.raises(CompileError, match="gaps must be barmerge") as err:
+        transpile(HEAD + definition + '\na = request.security(syminfo.tickerid, "D", close, '
+                  'gaps=option())\nplot(a)\n', check_support=check_support)
+    assert [d.code for d in err.value.diagnostics] == ["PF-E1084"]
+
+
 def test_repeated_requested_history_reads_share_requested_clock_storage():
     cpp = transpile(
         '//@version=6\nstrategy("requested history reads")\n'
@@ -939,6 +996,12 @@ def test_uncalled_request_wrapper_needs_no_persistent_payload_lowering():
 @pytest.mark.parametrize("argument", ["lookahead={}", "barmerge.gaps_off, {}"],
                          ids=["keyword", "positional"])
 @pytest.mark.parametrize("declarations, selection, warns", [
+    # A persistent value that is never written again keeps its initializer.
+    pytest.param("var mode = barmerge.lookahead_on\n", "mode", True, id="persistent-enum"),
+    pytest.param("option() => barmerge.lookahead_off\n", "option()", False, id="returned-off"),
+    pytest.param("method option(bool enabled) => "
+                 "enabled ? barmerge.lookahead_on : barmerge.lookahead_off\n"
+                 "bool choice = useLookahead\n", "choice.option()", True, id="method-result"),
     pytest.param("", "barmerge.lookahead_on", True, id="literal-on"),
     pytest.param("", "barmerge.lookahead_off", False, id="literal-off"),
     pytest.param("", "useLookahead ? barmerge.lookahead_on : barmerge.lookahead_off",
@@ -991,10 +1054,12 @@ def test_lookahead_warning_follows_immutable_value(
 @pytest.mark.parametrize("declarations", [
     pytest.param('mode = barmerge.lookahead_off\nmode := barmerge.lookahead_on\n',
                  id="reassigned-enum"),
-    pytest.param('var mode = barmerge.lookahead_on\n', id="persistent-enum"),
     pytest.param('choice = useLookahead\nchoice := false\n'
                  'mode = choice ? barmerge.lookahead_on : barmerge.lookahead_off\n',
                  id="reassigned-condition"),
+    pytest.param('series bool choice = true\n'
+                 'mode = choice ? barmerge.lookahead_on : barmerge.lookahead_off\n',
+                 id="declared-series"),
     pytest.param('mode = close > open ? barmerge.lookahead_on : barmerge.lookahead_off\n',
                  id="bar-series"),
     pytest.param('mode = input(close) > 0 ? barmerge.lookahead_on : barmerge.lookahead_off\n',

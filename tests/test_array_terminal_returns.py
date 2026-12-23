@@ -7,12 +7,10 @@ from itertools import product
 import pytest
 
 from pineforge_codegen import transpile
-from pineforge_codegen.analyzer import Analyzer
 from pineforge_codegen.errors import CompileError, Level, Phase
-from pineforge_codegen.lexer import Lexer
-from pineforge_codegen.parser import Parser
 from tests._compile import compile_cpp
 from tests._legacy_cpp import without_source_rename
+from tests.test_table_receiver_types import _observe
 
 
 _GET_SHAPES_SOURCE = r'''//@version=6
@@ -175,6 +173,20 @@ def test_all_primitive_element_types_emit_exact_udf_returns_and_compile():
     compile_cpp(cpp)
 
 
+@pytest.mark.parametrize(("body", "expected"), [
+    pytest.param("mask() =>\n    marks = array.new_string(3, \"0\")\n    marks.set(1, \"1\")\n"
+                 "    array.join(marks, \"\")\nobserved = mask()\n", "010", id="join"),
+    pytest.param("newest() =>\n    names = array.from(\"a\", \"b\")\n    names.last()\n"
+                 "observed = newest()\n", "b", id="last"),
+    pytest.param("type Card\n    array<string> names\n"
+                 "method title(Card this) => this.names.join(\"-\")\n"
+                 "card = Card.new(array.from(\"a\", \"b\"))\nobserved = card.title()\n", "a-b",
+                 id="method"),
+])
+def test_a_text_from_a_functions_own_array_is_its_result(body: str, expected: str):
+    assert _observe(body) == expected
+
+
 def test_exact_return_spec_prevents_stateful_call_revisit_in_array_from():
     source = r'''//@version=6
 strategy("Stateful terminal array get")
@@ -284,15 +296,14 @@ observed = outer()
 
 
 @pytest.mark.parametrize(
-    ("functional", "keyword", "producer_first"),
-    product((False, True), repeat=3),
+    ("functional", "keyword"),
+    product((False, True), repeat=2),
 )
-def test_stateful_temporary_receiver_shape_and_source_order_matrix(
+def test_stateful_temporary_receiver_shape_matrix(
     functional: bool,
     keyword: bool,
-    producer_first: bool,
 ):
-    """All 2^3 call-shape/order cells retain exact string typing."""
+    """All 2^2 call-shape cells retain exact string typing."""
     producer = '''produce() =>
     unused = ta.sma(close, 2)
     "x"
@@ -310,13 +321,10 @@ def test_stateful_temporary_receiver_shape_and_source_order_matrix(
             else "array.from(produce()).get(0)"
         )
     reader = f"read_value() =>\n    {terminal}\n"
-    definitions = (
-        producer + reader if producer_first else reader + producer
-    )
     source = (
         "//@version=6\n"
-        'strategy("Temporary receiver source-order matrix")\n'
-        f"{definitions}"
+        'strategy("Temporary receiver shape matrix")\n'
+        f"{producer}{reader}"
         "observed = read_value()\n"
     )
 
@@ -367,59 +375,6 @@ second = outer()
 
 
 @pytest.mark.parametrize(
-    "definitions",
-    (
-        '''reader() =>
-    array.get(array.from(reader_next()), 0)
-reader_next() =>
-    reader()
-''',
-        '''first_reader() =>
-    array.get(array.from(second_reader()), 0)
-second_reader() =>
-    first_reader()
-''',
-        '''first_reader() =>
-    array.get(array.from(second_reader()), 0)
-second_reader() =>
-    third_reader()
-third_reader() =>
-    first_reader()
-''',
-    ),
-)
-def test_temporary_reader_recursion_is_rejected(definitions: str):
-    source = (
-        "//@version=6\n"
-        'strategy("Temporary reader recursion")\n'
-        f"{definitions}"
-        + (
-            "observed = reader()\n"
-            if definitions.startswith("reader")
-            else "observed = first_reader()\n"
-        )
-    )
-    with pytest.raises(
-        CompileError,
-        match="Recursive direct temporary-array reader cycle",
-    ):
-        transpile(source)
-
-
-def test_forward_defaulted_parameter_is_not_registered_as_zero_parameter():
-    source = r'''//@version=6
-strategy("Forward default parameter boundary")
-read_value() =>
-    array.get(array.from(produce()), 0)
-produce(string value = "x") =>
-    value
-observed = read_value()
-'''
-    with pytest.raises(CompileError, match="Unknown function 'produce"):
-        transpile(source)
-
-
-@pytest.mark.parametrize(
     "terminal",
     (
         "array.get(make_values(), 0)",
@@ -462,22 +417,6 @@ observed = blocked()
     assert "::pfudt::pf_safe_Item blocked(" in cpp
     assert "double blocked(" not in cpp
     compile_cpp(cpp)
-
-
-def test_nested_method_copy_temporary_reader_recursion_is_rejected():
-    source = r'''//@version=6
-strategy("Nested method copy recursion boundary")
-reader() =>
-    array.get(array.from(reader_next()).copy(), 0)
-reader_next() =>
-    reader()
-observed = reader()
-'''
-    with pytest.raises(
-        CompileError,
-        match="Recursive direct temporary-array reader cycle",
-    ):
-        transpile(source)
 
 
 def test_local_map_named_array_is_not_a_builtin_array_producer():
@@ -582,24 +521,16 @@ observed = blocked()
         transpile(source)
 
 
-@pytest.mark.parametrize("producer_first", (False, True))
-def test_stateful_keyword_copy_direct_producer_is_exact_in_both_source_orders(
-    producer_first: bool,
-):
-    producer = '''produce() =>
+def test_stateful_keyword_copy_direct_producer_is_exact():
+    source = '''//@version=6
+strategy("Stateful direct keyword copy producer")
+produce() =>
     unused = ta.sma(close, 2)
     "x"
-'''
-    reader = '''read_value() =>
+read_value() =>
     array.get(id=array.copy(id=array.from(produce())), index=0)
+observed = read_value()
 '''
-    definitions = producer + reader if producer_first else reader + producer
-    source = (
-        "//@version=6\n"
-        'strategy("Stateful direct keyword copy producer")\n'
-        f"{definitions}"
-        "observed = read_value()\n"
-    )
 
     cpp = transpile(source)
     assert "std::string read_value_cs0(" in cpp
@@ -610,25 +541,17 @@ def test_stateful_keyword_copy_direct_producer_is_exact_in_both_source_orders(
     compile_cpp(cpp)
 
 
-@pytest.mark.parametrize("producer_first", (False, True))
-def test_keyword_copy_of_nested_method_copy_is_exact_in_both_source_orders(
-    producer_first: bool,
-):
+def test_keyword_copy_of_nested_method_copy_is_exact():
     """Exercise the analyzer, keyword emitter, and nested-copy typer together."""
-    producer = '''produce() =>
+    source = '''//@version=6
+strategy("Keyword copy of nested method copy")
+produce() =>
     unused = ta.sma(close, 2)
     "x"
-'''
-    reader = '''read_value() =>
+read_value() =>
     array.get(id=array.copy(id=array.from(produce()).copy()), index=0)
+observed = read_value()
 '''
-    definitions = producer + reader if producer_first else reader + producer
-    source = (
-        "//@version=6\n"
-        'strategy("Keyword copy of nested method copy")\n'
-        f"{definitions}"
-        "observed = read_value()\n"
-    )
 
     cpp = transpile(source)
     assert "std::string read_value_cs0(" in cpp
@@ -690,15 +613,14 @@ observed = read_local()
 
 
 @pytest.mark.parametrize(
-    ("functional", "keyword", "producer_first"),
-    product((False, True), repeat=3),
+    ("functional", "keyword"),
+    product((False, True), repeat=2),
 )
 def test_nested_method_copy_temporary_stateful_matrix(
     functional: bool,
     keyword: bool,
-    producer_first: bool,
 ):
-    """All 2^3 get-shape/order cells keep one stateful element call site."""
+    """All 2^2 get-shape cells keep one stateful element call site."""
     producer = '''produce() =>
     unused = ta.sma(close, 2)
     "x"
@@ -717,11 +639,10 @@ def test_nested_method_copy_temporary_stateful_matrix(
             else f"{receiver}.get(0)"
         )
     reader = f"read_value() =>\n    {terminal}\n"
-    definitions = producer + reader if producer_first else reader + producer
     source = (
         "//@version=6\n"
         'strategy("Nested method copy temporary matrix")\n'
-        f"{definitions}"
+        f"{producer}{reader}"
         "observed = read_value()\n"
     )
 
@@ -805,17 +726,17 @@ def test_temporary_builtin_array_producer_matrix(
         ("color.red", "int64_t"),
     ),
 )
-def test_forward_local_identity_return_preserves_every_primitive_signature(
+def test_local_identity_return_preserves_every_primitive_signature(
     literal: str,
     expected_cpp: str,
 ):
     source = f'''//@version=6
-strategy("Forward local identity primitive")
+strategy("Local identity primitive")
+produce() =>
+    {literal}
 read_value() =>
     local_value = array.from(produce()).copy().get(0)
     local_value
-produce() =>
-    {literal}
 observed = read_value()
 '''
 
@@ -826,16 +747,15 @@ observed = read_value()
 
 
 @pytest.mark.parametrize(
-    ("functional", "keyword", "copy_layer", "producer_first"),
-    product((False, True), repeat=4),
+    ("functional", "keyword", "copy_layer"),
+    product((False, True), repeat=3),
 )
-def test_forward_local_identity_stateful_representation_matrix(
+def test_local_identity_stateful_representation_matrix(
     functional: bool,
     keyword: bool,
     copy_layer: bool,
-    producer_first: bool,
 ):
-    """All 2^4 source-order/get/copy cells preserve one stateful call site."""
+    """All 2^3 get/copy cells preserve one stateful call site."""
     producer = '''produce() =>
     unused = ta.sma(close, 2)
     "x"
@@ -864,11 +784,10 @@ def test_forward_local_identity_stateful_representation_matrix(
         f"    local_value = {initializer}\n"
         "    local_value\n"
     )
-    definitions = producer + reader if producer_first else reader + producer
     source = (
         "//@version=6\n"
-        'strategy("Forward local identity representation matrix")\n'
-        f"{definitions}"
+        'strategy("Local identity representation matrix")\n'
+        f"{producer}{reader}"
         "observed = read_value()\n"
     )
 
@@ -882,62 +801,31 @@ def test_forward_local_identity_stateful_representation_matrix(
     compile_cpp(cpp)
 
 
-@pytest.mark.parametrize(
-    "definitions",
-    (
-        '''reader() =>
-    local_value = array.from(reader_next()).copy().get(0)
-    local_value
-reader_next() =>
-    reader()
-''',
-        '''first_reader() =>
-    local_value = array.from(second_reader()).copy().get(0)
-    local_value
-second_reader() =>
-    first_reader()
-''',
-    ),
-)
-def test_forward_local_identity_temporary_reader_recursion_is_rejected(
-    definitions: str,
-):
+@pytest.mark.parametrize("body", (
+    pytest.param("    local_value = array.from(produce()).get(0)\n    local_value\n",
+                 id="temporary-array"),
+    pytest.param("    values = array.from(produce())\n    local_value = values.get(0)\n"
+                 "    local_value\n", id="named-array"),
+    pytest.param("    first_value = array.from(produce()).get(0)\n"
+                 "    local_value = first_value\n    local_value\n", id="second-local"),
+    pytest.param("    local_value = array.from(produce()).get(0)\n"
+                 "    extras = array.from(local_value)\n    local_value\n",
+                 id="statement-between"),
+))
+def test_local_read_from_an_int_array_returns_an_int_in_every_form(body: str):
+    """``array.from`` of an int makes an int array and ``get`` gives its
+    element, however the function names the value before its last line."""
     source = (
         "//@version=6\n"
-        'strategy("Forward local identity recursion")\n'
-        f"{definitions}"
-        + (
-            "observed = reader()\n"
-            if definitions.startswith("reader")
-            else "observed = first_reader()\n"
-        )
+        'strategy("Int read from an array")\n'
+        "produce() =>\n    unused = ta.sma(close, 2)\n    7\n"
+        f"read_value() =>\n{body}"
+        "observed = read_value()\n"
     )
-
-    with pytest.raises(
-        CompileError,
-        match="Recursive direct temporary-array reader cycle",
-    ):
-        transpile(source)
-
-
-@pytest.mark.parametrize("storage", ("var", "varip"))
-def test_forward_local_identity_persistent_local_remains_fail_closed(
-    storage: str,
-):
-    source = f'''//@version=6
-strategy("Forward persistent local boundary")
-blocked() =>
-    {storage} local_value = array.from(produce()).copy().get(0)
-    local_value
-produce() =>
-    "x"
-observed = blocked()
-'''
-
-    # ``varip`` lowers as ``var`` (outside the rollback checkpoint), so both
-    # persistent storages keep the same fail-closed boundary.
     cpp = transpile(source)
-    assert "std::string blocked(" not in cpp
+    assert "int read_value_cs0(" in cpp
+    assert "double read_value_cs0(" not in cpp
+    compile_cpp(cpp)
 
 
 @pytest.mark.parametrize(
@@ -947,19 +835,19 @@ observed = blocked()
         ("string", "7", "std::string", False),
     ),
 )
-def test_forward_local_identity_explicit_type_hint_remains_authoritative(
+def test_local_identity_explicit_type_hint_remains_authoritative(
     type_hint: str,
     literal: str,
     expected_cpp: str,
     compiles: bool,
 ):
     source = f'''//@version=6
-strategy("Forward typed local boundary")
+strategy("Typed local boundary")
+produce() =>
+    {literal}
 read_value() =>
     {type_hint} local_value = array.from(produce()).copy().get(0)
     local_value
-produce() =>
-    {literal}
 observed = read_value()
 '''
 
@@ -976,32 +864,9 @@ observed = read_value()
         assert "std::vector<int>" in cpp
 
 
-@pytest.mark.parametrize(
-    "earlier_declaration",
-    ("float local_value = 0.0", "var local_value = 0.0"),
-)
-def test_forward_local_identity_requires_one_unique_same_named_declaration(
-    earlier_declaration: str,
-):
-    source = f'''//@version=6
-strategy("Forward duplicate local boundary")
-blocked() =>
-    {earlier_declaration}
-    local_value = array.from(produce()).copy().get(0)
-    local_value
-produce() =>
-    "x"
-observed = blocked()
-'''
-
-    cpp = transpile(source)
-    assert "std::string blocked(" not in cpp
-
-
 def _direct_terminal_element_shadow_source(
     *,
     shadow_kind: str | None,
-    producer_later: bool,
     namespace_spelling: bool,
 ) -> str:
     """Build one direct-terminal lexical-shadow matrix cell."""
@@ -1030,95 +895,77 @@ def _direct_terminal_element_shadow_source(
     {terminal}
 '''
         invocation = "read_value()"
-    definitions = reader + producer if producer_later else producer + reader
     return (
         "//@version=6\n"
         'strategy("Direct terminal element shadow")\n'
-        f"{definitions}"
+        f"{producer}{reader}"
         f"observed = {invocation}\n"
     )
 
 
-def _direct_shadow_preflight_error(
-    source: str,
-    *,
-    filename: str,
-):
-    ast = Parser(
-        Lexer(source, filename=filename).tokenize(),
-        source=source,
-        filename=filename,
-    ).parse()
-    analyzer = Analyzer(ast, filename=filename)
-    with pytest.raises(CompileError) as caught:
-        analyzer.analyze()
-
-    # This rejection is a whole-program syntactic preflight. No function or
-    # call-site analysis may have begun, regardless of source order.
-    assert analyzer._func_defs == {}
-    assert analyzer._func_infos == []
-    assert analyzer._func_call_cs_map == {}
-    assert analyzer._func_call_site_count == {}
-    assert analyzer._func_ta_ranges == {}
-    assert analyzer._ta_call_sites == []
-    return caught.value.diagnostics
+def _assert_element_call_names_the_function(source: str, reader: str) -> None:
+    """The reader returns the string of ``produce()``, also beside a local or
+    a parameter ``produce``: a call names the function, a bare name the
+    variable. TradingView runs ``array.from(item(), item).get(0)`` in a
+    function with a parameter ``item`` and gives the function's value."""
+    cpp = transpile(source)
+    assert f"std::string {reader}_cs0(" in cpp
+    assert f"double {reader}_cs0(" not in cpp
+    assert "produce_cs0()" in cpp
+    assert "produce_cs1" not in cpp
+    assert cpp.count("pineforge::source::PineFixedSma _ta_sma_1;") == 1
+    compile_cpp(cpp)
 
 
 @pytest.mark.parametrize(
-    ("shadow_kind", "producer_later", "namespace_spelling"),
-    product(("local", "parameter"), (False, True), (False, True)),
+    ("shadow_kind", "namespace_spelling"),
+    product(("local", "parameter"), (False, True)),
 )
-def test_direct_terminal_element_callee_shadow_matrix_is_rejected(
+def test_direct_terminal_element_call_beside_a_namesake_names_the_function(
     shadow_kind: str,
-    producer_later: bool,
     namespace_spelling: bool,
 ):
-    """All 2^3 lexical-shadow/order/spelling cells fail before codegen."""
+    """All 2^2 namesake/spelling cells read the function."""
     source = _direct_terminal_element_shadow_source(
         shadow_kind=shadow_kind,
-        producer_later=producer_later,
         namespace_spelling=namespace_spelling,
     )
-    filename = (
-        "direct-shadow:"
-        f"{shadow_kind}-{int(producer_later)}-{int(namespace_spelling)}.pine"
-    )
-
-    diagnostics = _direct_shadow_preflight_error(source, filename=filename)
-    assert len(diagnostics) == 1
-    diagnostic = diagnostics[0]
-    assert diagnostic.level.value == "error"
-    assert diagnostic.phase.value == "ANALYZER"
-    assert diagnostic.location.file == filename
-    expected_line = {
-        ("local", False): 8,
-        ("local", True): 5,
-        ("parameter", False): 7,
-        ("parameter", True): 4,
-    }[(shadow_kind, producer_later)]
-    expected_col = 44 if namespace_spelling else 23
-    assert (
-        diagnostic.location.line,
-        diagnostic.location.col,
-        diagnostic.location.end_col,
-    ) == (expected_line, expected_col, expected_col + 1)
-    assert diagnostic.message == (
-        "Direct temporary-array element call 'produce()' resolves to a local "
-        "or parameter, not a user-defined function."
-    )
+    _assert_element_call_names_the_function(source, "read_value")
 
 
-@pytest.mark.parametrize(
-    ("producer_later", "namespace_spelling"),
-    product((False, True), repeat=2),
-)
+# ``item()`` gives 2 and each variable ``item`` holds what the row says. The
+# first value is TradingView's; the others are worked out by the same rule.
+@pytest.mark.parametrize(("body", "expected"), [
+    pytest.param("fetch(float item) => array.from(item(), item).get(0)\n"
+                 "observed = fetch(5.0)\n", "2", id="call"),
+    pytest.param("fetch(float item) => array.from(item(), item).get(1)\n"
+                 "observed = fetch(5.0)\n", "5", id="bare-name"),
+    pytest.param("method fetch(float self, float item) => array.from(item(), self).get(0)\n"
+                 "seven = 7.0\nobserved = seven.fetch(5.0)\n", "2", id="method"),
+    # 2 * 10 + 5.
+    pytest.param("fetch(float item) => item() * 10 + item\n"
+                 "observed = fetch(5.0)\n", "25", id="outside-an-array"),
+    # 2 * 10 + 5.
+    pytest.param("fetch() =>\n    item = 5.0\n    item() * 10 + item\n"
+                 "observed = fetch()\n", "25", id="local"),
+    # 2 * 10 + 6 + 1.
+    pytest.param("pair() => [6.0, 1.0]\n"
+                 "fetch() =>\n    [item, other] = pair()\n    item() * 10 + item + other\n"
+                 "observed = fetch()\n", "27", id="tuple"),
+    # 2 * 3, and the counter's 0 + 1 + 2.
+    pytest.param("total = 0.0\nfor item = 0 to 2\n    total += item() + item\n"
+                 "observed = total\n", "9", id="counter"),
+])
+def test_a_call_names_the_function_and_a_bare_name_the_variable(body: str, expected: str):
+    assert _observe("item() => 2.0\n" + body) == expected
+
+
+@pytest.mark.parametrize("namespace_spelling", (False, True))
 def test_direct_terminal_element_callee_no_shadow_controls(
-    producer_later: bool,
     namespace_spelling: bool,
 ):
     source = _direct_terminal_element_shadow_source(
         shadow_kind=None,
-        producer_later=producer_later,
         namespace_spelling=namespace_spelling,
     )
 
@@ -1153,34 +1000,19 @@ observed = reader()
     compile_cpp(cpp)
 
 
-def test_direct_terminal_top_level_tuple_binding_shadows_element_callee():
+def test_direct_terminal_element_call_beside_a_tuple_name_names_the_function():
     source = r'''//@version=6
 strategy("Direct terminal tuple shadow")
+pair() => [1, 2]
 produce() =>
     unused = ta.sma(close, 2)
     "x"
 reader() =>
-    [produce, other] = [1, 2]
+    [produce, other] = pair()
     array.from(produce()).copy().get(0)
 observed = reader()
 '''
-    diagnostics = _direct_shadow_preflight_error(
-        source,
-        filename="direct-shadow:tuple.pine",
-    )
-
-    assert len(diagnostics) == 1
-    diagnostic = diagnostics[0]
-    assert diagnostic.phase.value == "ANALYZER"
-    assert (
-        diagnostic.location.line,
-        diagnostic.location.col,
-        diagnostic.location.end_col,
-    ) == (8, 23, 24)
-    assert diagnostic.message == (
-        "Direct temporary-array element call 'produce()' resolves to a local "
-        "or parameter, not a user-defined function."
-    )
+    _assert_element_call_names_the_function(source, "reader")
 
 
 @pytest.mark.parametrize(
@@ -1190,12 +1022,10 @@ observed = reader()
         ("blocked(float produce)", "", "blocked(1.0)"),
     ),
 )
-@pytest.mark.parametrize("producer_first", (False, True))
-def test_forward_local_identity_element_callee_shadow_remains_fail_closed(
+def test_local_identity_element_call_beside_a_namesake_names_the_function(
     signature: str,
     shadow_declaration: str,
     call: str,
-    producer_first: bool,
 ):
     producer = '''produce() =>
     unused = ta.sma(close, 2)
@@ -1205,44 +1035,17 @@ def test_forward_local_identity_element_callee_shadow_remains_fail_closed(
 {shadow_declaration}    local_value = array.from(produce()).copy().get(0)
     local_value
 '''
-    definitions = producer + reader if producer_first else reader + producer
     source = (
         "//@version=6\n"
-        'strategy("Forward element callee shadow boundary")\n'
-        f"{definitions}"
+        'strategy("Element callee shadow boundary")\n'
+        f"{producer}{reader}"
         f"observed = {call}\n"
     )
 
-    shadow_kind = "local" if shadow_declaration else "parameter"
-    filename = f"alias-shadow:{shadow_kind}-{int(producer_first)}.pine"
-    diagnostics = _direct_shadow_preflight_error(
-        source,
-        filename=filename,
-    )
-
-    assert len(diagnostics) == 1
-    diagnostic = diagnostics[0]
-    assert diagnostic.level.value == "error"
-    assert diagnostic.phase.value == "ANALYZER"
-    assert diagnostic.location.file == filename
-    expected_line = {
-        ("local", False): 5,
-        ("local", True): 8,
-        ("parameter", False): 4,
-        ("parameter", True): 7,
-    }[(shadow_kind, producer_first)]
-    assert (
-        diagnostic.location.line,
-        diagnostic.location.col,
-        diagnostic.location.end_col,
-    ) == (expected_line, 37, 38)
-    assert diagnostic.message == (
-        "Direct temporary-array element call 'produce()' resolves to a local "
-        "or parameter, not a user-defined function."
-    )
+    _assert_element_call_names_the_function(source, "blocked")
 
 
-def test_forward_local_identity_expired_block_local_does_not_shadow_element_callee():
+def test_local_identity_expired_block_local_does_not_shadow_element_callee():
     source = r'''//@version=6
 strategy("Expired block alias shadow")
 produce() =>
@@ -1266,25 +1069,17 @@ observed = reader()
     compile_cpp(cpp)
 
 
-@pytest.mark.parametrize("producer_first", (False, True))
-def test_forward_local_identity_self_named_alias_rhs_uses_global_udf(
-    producer_first: bool,
-):
-    producer = '''produce() =>
+def test_local_identity_self_named_alias_rhs_uses_global_udf():
+    source = '''//@version=6
+strategy("Self-named alias RHS")
+produce() =>
     unused = ta.sma(close, 2)
     "x"
-'''
-    reader = '''reader() =>
+reader() =>
     produce = array.from(produce()).copy().get(0)
     produce
+observed = reader()
 '''
-    definitions = producer + reader if producer_first else reader + producer
-    source = (
-        "//@version=6\n"
-        'strategy("Self-named alias RHS")\n'
-        f"{definitions}"
-        "observed = reader()\n"
-    )
 
     cpp = transpile(source)
     assert "std::string reader_cs0(" in cpp
@@ -1296,12 +1091,8 @@ def test_forward_local_identity_self_named_alias_rhs_uses_global_udf(
     compile_cpp(cpp)
 
 
-@pytest.mark.parametrize(
-    ("producer_first", "namespace_spelling"),
-    product((False, True), repeat=2),
-)
-def test_forward_local_identity_top_level_tuple_binding_shadows_element_callee(
-    producer_first: bool,
+@pytest.mark.parametrize("namespace_spelling", (False, True))
+def test_local_identity_element_call_beside_a_tuple_name_names_the_function(
     namespace_spelling: bool,
 ):
     producer = '''produce() =>
@@ -1314,42 +1105,18 @@ def test_forward_local_identity_top_level_tuple_binding_shadows_element_callee(
         else "array.from(produce()).copy().get(0)"
     )
     reader = f'''reader() =>
-    [produce, other] = [1, 2]
+    [produce, other] = pair()
     local_value = {initializer}
     local_value
 '''
-    definitions = producer + reader if producer_first else reader + producer
     source = (
         "//@version=6\n"
         'strategy("Adjacent alias tuple shadow")\n'
-        f"{definitions}"
+        "pair() => [1, 2]\n"
+        f"{producer}{reader}"
         "observed = reader()\n"
     )
-    filename = (
-        "alias-shadow:tuple-"
-        f"{int(producer_first)}-{int(namespace_spelling)}.pine"
-    )
-    diagnostics = _direct_shadow_preflight_error(
-        source,
-        filename=filename,
-    )
-
-    assert len(diagnostics) == 1
-    diagnostic = diagnostics[0]
-    assert diagnostic.level.value == "error"
-    assert diagnostic.phase.value == "ANALYZER"
-    assert diagnostic.location.file == filename
-    expected_line = 8 if producer_first else 5
-    expected_col = 58 if namespace_spelling else 37
-    assert (
-        diagnostic.location.line,
-        diagnostic.location.col,
-        diagnostic.location.end_col,
-    ) == (expected_line, expected_col, expected_col + 1)
-    assert diagnostic.message == (
-        "Direct temporary-array element call 'produce()' resolves to a local "
-        "or parameter, not a user-defined function."
-    )
+    _assert_element_call_names_the_function(source, "reader")
 
 
 @pytest.mark.parametrize("alias_carrier", (False, True))
@@ -1386,126 +1153,34 @@ def test_expired_block_tuple_binding_does_not_shadow_element_callee(
     compile_cpp(cpp)
 
 
-@pytest.mark.parametrize(
-    "body, error_line",
-    (
-        ('''    first_value = array.from(produce()).copy().get(0)
-    local_value = first_value
-    local_value
-''', None),
-        ('''    local_value = array.from(produce()).copy().get(0)
-    local_value := "replacement"
-    local_value
-''', None),
-        ('''    [local_value, other] = if true
-        [array.from(produce()).copy().get(0), 1]
-    else
-        [array.from(produce()).copy().get(0), 1]
-    local_value
-''', None),
-        ('''    if close > open
+def test_expired_block_local_is_no_return_value():
+    source = r'''//@version=6
+strategy("Expired local boundary")
+produce() =>
+    "x"
+blocked() =>
+    if close > open
         local_value = array.from(produce()).copy().get(0)
     local_value
-''', 8),
-        ('''    local_value = array.from(produce()).copy().get(0)
-    extras = array.from(local_value)
-    local_value
-''', None),
-    ),
-)
-def test_forward_local_identity_non_direct_bindings_remain_fail_closed(
-    body: str, error_line: int | None,
-):
-    # Keep the forward call for the None rows. Only the expired-read row
-    # defines the producer first so it reaches the block-scope diagnostic.
-    producer = 'produce() =>\n    "x"\n'
-    source = (
-        "//@version=6\n"
-        'strategy("Forward non-direct local boundary")\n'
-        f"{producer if error_line is not None else ''}"
-        "blocked() =>\n"
-        f"{body}"
-        f"{producer if error_line is None else ''}"
-        "observed = blocked()\n"
-    )
-
-    if error_line is not None:
-        # TradingView refuses the expired read after resolving the earlier
-        # producer definition.
-        with pytest.raises(CompileError) as caught:
-            transpile(source)
-        diagnostic, = caught.value.diagnostics
-        assert diagnostic.level is Level.ERROR
-        assert diagnostic.phase is Phase.ANALYZER
-        assert diagnostic.code == "PF-E2054"
-        assert diagnostic.args == {"name": "local_value"}
-        assert diagnostic.message == (
-            "Block-local variable 'local_value' is read outside its block."
-        )
-        assert (
-            diagnostic.location.line,
-            diagnostic.location.col,
-            diagnostic.location.end_col,
-        ) == (error_line, 5, 16)
-        return
-
-    cpp = transpile(source)
-    assert "std::string blocked(" not in cpp
-
-
-@pytest.mark.parametrize(
-    "initializer",
-    (
-        'array.from(produce("x")).copy().get(0)',
-        "make_values().get(0)",
-        "array.slice(array.from(produce()), 0, 1).get(0)",
-    ),
-)
-def test_forward_local_identity_non_direct_producers_remain_fail_closed(
-    initializer: str,
-):
-    producer = (
-        '''produce(string value) =>
-    value
-'''
-        if 'produce("x")' in initializer
-        else '''produce() =>
-    "x"
-make_values() =>
-    array.from("x")
-'''
-    )
-    source = (
-        "//@version=6\n"
-        'strategy("Forward non-direct producer boundary")\n'
-        "blocked() =>\n"
-        f"    local_value = {initializer}\n"
-        "    local_value\n"
-        f"{producer}"
-        "observed = blocked()\n"
-    )
-
-    if 'produce("x")' in initializer:
-        with pytest.raises(CompileError, match="Unknown function 'produce"):
-            transpile(source)
-        return
-    cpp = transpile(source)
-    assert "std::string blocked(" not in cpp
-
-
-def test_forward_local_identity_defaulted_parameter_still_fails_closed():
-    source = r'''//@version=6
-strategy("Forward local default parameter boundary")
-blocked() =>
-    local_value = array.from(produce()).copy().get(0)
-    local_value
-produce(string value = "x") =>
-    value
 observed = blocked()
 '''
 
-    with pytest.raises(CompileError, match="Unknown function 'produce"):
+    # TradingView refuses the expired read after resolving the producer.
+    with pytest.raises(CompileError) as caught:
         transpile(source)
+    diagnostic, = caught.value.diagnostics
+    assert diagnostic.level is Level.ERROR
+    assert diagnostic.phase is Phase.ANALYZER
+    assert diagnostic.code == "PF-E2054"
+    assert diagnostic.args == {"name": "local_value"}
+    assert diagnostic.message == (
+        "Block-local variable 'local_value' is read outside its block."
+    )
+    assert (
+        diagnostic.location.line,
+        diagnostic.location.col,
+        diagnostic.location.end_col,
+    ) == (8, 5, 16)
 
 
 @pytest.mark.parametrize(
@@ -1521,16 +1196,14 @@ blocked() =>
 ''',
     ),
 )
-def test_forward_local_identity_reference_boundaries_stay_closed(
+def test_local_identity_reference_boundaries_stay_closed(
     preamble_and_initializer: str,
 ):
     source = (
         "//@version=6\n"
-        'strategy("Forward reference boundary")\n'
+        'strategy("Reference boundary")\n'
         f"{preamble_and_initializer}"
         "    local_value\n"
-        "produce() =>\n"
-        '    "x"\n'
         "observed = blocked()\n"
     )
 

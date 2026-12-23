@@ -466,8 +466,10 @@ observed = items.get(0).value
 
 def test_array_elements_and_for_in_bind_udt_handles_by_value_runtime() -> None:
     cpp = transpile(_ARRAY_OF_UDT_SOURCE)
-    assert "for (auto item : items)" in cpp
-    assert "for (auto& item : items)" not in cpp
+    # expectation corrected: "for (auto item : items)" -> the handle at the
+    # pass's index, still by value, because a pass can change the array
+    # (issue #827; docs/reference/conventions.md, "Array loops").
+    assert "::value_type item = __pf_array_iter_0[(size_t)__pf_array_index_0];" in cpp
     driver = r'''
 #include <iostream>
 int main() {

@@ -11,8 +11,8 @@ Several rules share lowering paths and must compose cleanly:
   spells as int literals keep the fold, on the chart and in a payload, and the
   run-time product applies to the rest (``_visit_binop``, the payload's
   ``BinOp``); a reassigned top-level constant past int32 (an
-  ``int64_t`` slot) is no 32-bit operand (``_narrow_int_name_info``), and an
-  input's named bound reads the top-level constant (``_input_int_bound``);
+  ``int64_t`` slot) is no 32-bit operand, and an input's named bound reads
+  the top-level constant (both ``_int_range``);
 - a requested helper's integer state has its own typed series regardless
   of the width of a same-named variable in another scope;
 - a payload's copy of a wide integer keeps its chart width for both
@@ -38,6 +38,7 @@ import pytest
 from pineforge_codegen import transpile
 from tests._compile import compile_cpp
 from tests._e2e import Build, skip_unless_e2e_env
+from tests._numeric_expected import integer_arithmetic
 from tests._security_tapes import replay, source, tape_exits
 from tests._tape_trades import Rows, assert_same_trades
 
@@ -140,7 +141,7 @@ def test_a_constant_product_keeps_its_fold_beside_a_run_time_one():
     # Constant folding spells the constant product; run-time 64-bit arithmetic computes the
     # script variable's product in 64 bits, na-aware.
     assert "static_cast<int64_t>(2880000000LL)" in line
-    assert "auto _pf_wide_l = (q); auto _pf_wide_r = (7200000);" in line
+    assert integer_arithmetic("q", "*", "7200000") in line
     assert "(400 * 7200000)" not in line and "(q * 7200000)" not in line
     compile_cpp(cpp)
 
@@ -224,32 +225,30 @@ def test_an_input_bound_named_by_a_constant_reads_it_everywhere():
 
 
 def test_a_compound_modulo_of_a_wide_product_in_a_payload_compiles():
-    # w %= q * 7200000 read in a payload: the double form went into C++
-    # ``%`` on the lane (``invalid operands``), which main compiled; it
-    # computes through std::fmod as the chart does, and narrows.
+    # w %= q * 7200000 read in a payload: it computes through std::fmod as
+    # the chart does, and narrows.
     cpp = transpile(HEAD + "var int q = 0\nif bar_index > 5\n    q := bar_index\n"
                     "var int w = 1\nw %= q * 7200000\n"
                     'x = request.security(syminfo.tickerid, "60", w)\nplot(x)\n')
     body = cpp[cpp.index("void _eval_security_0"):cpp.index("void evaluate_security")]
+    product = integer_arithmetic("_sec0_q", "*", "7200000")
     store = next(l.strip() for l in body.splitlines()
-                 if l.strip().startswith("_sec0_w = ") and "_pf_wide_l" in l)
+                 if l.strip().startswith("_sec0_w = ") and product in l)
     assert store.startswith("_sec0_w = [&](){ auto _pf_v = (([&]() { auto _pna_l = (_sec0_w);")
     assert "std::fmod((double)(_pna_l), (double)(_pna_r))" in store
     compile_cpp(cpp)
 
 
-def test_a_payload_copy_narrows_the_product_of_a_global_it_expands():
-    # w := a over a = q * 7200000: the payload expands a into its product,
-    # the double form, which w's own value does not spell.
+def test_a_payload_copy_takes_the_product_of_a_global_it_expands():
+    # w := a over a = q * 7200000: the payload expands a into its product.
+    # It has the 64 bits of the copy, and the same missing value.
     cpp = transpile(HEAD + "var int q = 0\nif bar_index > 5\n    q := bar_index\n"
                     "a = q * 7200000\nvar int w = 0\nw := a\n"
                     'x = request.security(syminfo.tickerid, "60", w)\nplot(x)\n')
     assert "int64_t _sec0_w = 0;" in cpp
     body = cpp[cpp.index("void _eval_security_0"):cpp.index("void evaluate_security")]
-    store = next(l.strip() for l in body.splitlines()
-                 if l.strip().startswith("_sec0_w = ") and "_pf_wide_l" in l)
-    assert store.startswith("_sec0_w = [&](){ auto _pf_v = ([&]() -> double { auto _pf_wide_l = (_sec0_q);")
-    assert store.endswith("return is_na(_pf_v) ? na<int64_t>() : (int64_t)_pf_v; }();")
+    product = integer_arithmetic("_sec0_q", "*", "7200000")
+    assert f"_sec0_w = {product};" in [l.strip() for l in body.splitlines()]
     compile_cpp(cpp)
 
 
@@ -268,11 +267,12 @@ def test_a_payload_copy_of_an_arithmetic_wide_variable_holds_64_bits():
                     "var int t0 = 0\nt0 := time\n"
                     'x = request.security(syminfo.tickerid, "60", w + t0)\nplot(x)\n')
     # w is wide only by the 64-bit product: its copy is int64_t, and both
-    # stores narrow the na-aware double form na-preserving.
+    # stores keep a missing product missing.
     assert "int64_t _sec0_w = 0;" in cpp
     body = cpp[cpp.index("void _eval_security_0"):cpp.index("void evaluate_security")]
+    product = integer_arithmetic("_sec0_q", "*", "7200000")
     stores = [l.strip() for l in body.splitlines()
-              if l.strip().startswith("_sec0_w = ") and "_pf_wide_l" in l]
+              if l.strip().startswith("_sec0_w = ") and product in l]
     assert len(stores) == 2 and all(
         "return is_na(_pf_v) ? na<int64_t>() : (int64_t)_pf_v; }()" in l for l in stores), stores
     # A timestamp needs the same width as an arithmetic result.

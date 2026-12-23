@@ -5,18 +5,17 @@ The TradingView tapes behind them are replayed in
 
 - a ``switch`` arm written on its ``=>`` line is a comma statement list, its
   value the last statement's (``parser._parse_arm_line``);
-- a library function overloaded by its parameters' qualifiers alone binds to
-  the overload whose qualifiers are the weakest its arguments fit
-  (``library_inline._Linker._overload``);
+- a call of an overloaded library function means the overload its arguments
+  fit closest, by type and by qualifier (``function_overloads``);
 - the support checker visits every arm of a ``switch``, not only the default;
 - a ``barmerge`` constant is a value, and a request that reads no data takes
   any gaps and lookahead;
 - a declaration in a top-level block whose type the member of its name
   cannot hold is its own variable (``block_locals``);
-- a fresh array binds to a callee's array parameter, and an array a call
-  returns is refused there;
-- a product of two C++ ``int`` operands that a ``%`` or ``/`` reads is
-  64-bit, as Pine's ``int`` is (every other one keeps its spelling).
+- a fresh array binds to a callee's array parameter (an array that a call
+  returns: ``tests/test_returned_array_identity.py``);
+- a product of two C++ ``int`` operands is worked out in 64 bits, as Pine's
+  ``int`` is, unless it is known to fit in 32.
 """
 
 from __future__ import annotations
@@ -115,12 +114,14 @@ def test_a_reassigned_or_var_declaration_is_a_series_argument():
     assert "a = Overloads_v1__pick_2(" in cpp and "b = Overloads_v1__pick_2(" in cpp
 
 
-def test_overloads_that_differ_by_type_stay_refused():
+def test_an_overload_binds_by_the_types_of_its_arguments():
+    """As the same two definitions do in a script."""
     lib = ('//@version=6\nlibrary("Typed")\n'
            'export f(int n) =>\n    n + 1\nexport f(string s) =>\n    str.length(s)\n')
-    (err,) = _errors(HEAD + 'import pftest/Typed/1 as t\nx = t.f(3)\n' + TAIL,
-                     libraries={"pftest/Typed/1": lib})
-    assert "defines 'f' 2 times (overloads)" in err.message
+    cpp = transpile(HEAD + 'import pftest/Typed/1 as t\na = t.f(3)\nb = t.f("abcd")\n'
+                    'x = a + b\n' + TAIL, libraries={"pftest/Typed/1": lib})
+    assert "a = Typed_v1__f(3);" in cpp
+    assert "b = Typed_v1__f_2(" in cpp
 
 
 def test_an_overload_binds_by_its_arguments_count_and_keywords():
@@ -136,31 +137,26 @@ def test_an_overload_binds_by_its_arguments_count_and_keywords():
 
 def test_a_request_of_another_symbol_in_an_arm_is_lowered():
     """It kept no lowering (the checker walked the default arm alone), and the
-    request contexts refused it as a chart request they could not key."""
+    request contexts refused it as a chart request they could not key. Each of
+    the two asks for the text that its line finds."""
     out = transpile_full(HEAD + 'f(simple string sym, simple string tf) =>\n'
                          '    s = str.format("{0}_X", sym)\n'
                          '    switch\n        tf == "D" => request.security(s, tf, close)\n'
                          '        => request.security(s, tf, close[1], lookahead = barmerge.lookahead_on)\n'
                          'use = input.bool(false)\nx = use ? f("BINANCE:BTCUSDT", "D") : 1.0\n' + TAIL)
-    warned = [d.message for d in out["diagnostics"] if "no data is pinned" in d.message]
+    warned = [d.message for d in out["diagnostics"] if "another symbol's bars" in d.message]
     assert len(warned) == 2, warned
+    assert all(f"_runtime_request_{site}(" in out["cpp"] for site in range(2))
 
 
-def test_what_the_checker_finds_in_an_arm_warns():
-    """An unsupported call in a switch arm still warns."""
-    out = transpile_full(HEAD + 'k = bar_index % 2\nx = switch k\n'
-                         '    0 => request.seed("seed_crypto_santiment", "BTC", close)\n'
-                         '    => 1.0\n' + TAIL)
-    (seed,) = [d for d in out["diagnostics"] if "request.seed" in d.message]
-    assert seed.level == Level.WARNING
-
-
-def test_text_constants_in_switch_arms_can_supply_label_alignment():
-    # Pine's alignment constants are strings, even outside a label call.
+def test_a_text_constant_in_an_arm_is_its_string():
+    # The constant is a value, so nothing is reported about it. What is refused
+    # in an arm: tests/test_refusals_in_every_arm.py.
     out = transpile_full(HEAD + 'm = close > open ? "L" : "R"\nta_ = switch m\n'
                          '    "L" => text.align_left\n    "R" => text.align_right\n'
                          'if barstate.islast\n    label.new(bar_index, close, "x", textalign = ta_)\n'
                          'x = 1\n' + TAIL)
+    assert not [d for d in out["diagnostics"] if "text.align_left" in d.message]
     assert not any(d.code == "PF-W1078" for d in out["diagnostics"])
     compile_cpp(out["cpp"], label="text constant in an arm")
 
@@ -171,12 +167,12 @@ def test_text_constants_in_switch_arms_can_supply_label_alignment():
 ])
 def test_nested_selection_of_text_constants_keeps_string_storage(value):
     # Both alternatives are strings, so the inner selection and the outer
-    # switch must store "align_center" or "align_right" in a string.
+    # switch must store "center" or "right" in a string.
     cpp = transpile(HEAD + f"alignment = switch\n    barstate.islast =>\n        {value}\n"
                     '    => "fallback"\nx = 1\n' + TAIL)
     assert "std::string alignment =" in cpp
-    assert 'std::string("align_center")' in cpp
-    assert 'std::string("align_right")' in cpp
+    assert 'std::string("center")' in cpp
+    assert 'std::string("right")' in cpp
 
 
 def test_a_library_keyword_binds_by_its_spelled_name():
@@ -207,22 +203,26 @@ def test_a_barmerge_constant_is_a_value():
     compile_cpp(cpp, label="barmerge value")
 
 
-def test_a_chart_request_keeps_its_constant_gaps():
-    (err,) = _errors(HEAD + 'var gs = barmerge.gaps_on\n'
-                     'x = request.security(syminfo.tickerid, "D", close, gs)\n' + TAIL)
-    assert "gaps must be barmerge.gaps_on or barmerge.gaps_off" in err.message
+def test_a_chart_request_reads_persistent_gaps():
+    # A persistent constant has the same simple value on every bar.
+    cpp = transpile(HEAD + 'var gs = barmerge.gaps_on\n'
+                    'x = request.security(syminfo.tickerid, "D", close, gs)\n' + TAIL)
+    assert "_runtime_request_0(" in cpp
+    compile_cpp(cpp, label="persistent gaps")
 
 
-def test_a_request_of_another_symbol_with_computed_gaps_reads_no_data():
+def test_a_request_of_another_symbol_with_persistent_gaps_reads_its_feed():
+    # The same simple setting is valid on another symbol's bars.
     out = transpile_full(HEAD + 'var gs = barmerge.gaps_on\nuse = input.bool(false)\n'
-                         'x = use ? request.security("TVC:DXY", "60", close, gs) : 1.0\n' + TAIL)
-    (warn,) = [d for d in out["diagnostics"] if "no data is pinned" in d.message]
-    assert "barmerge constants" in (warn.message + (warn.hint or ""))
+                         'x = use ? request.security("SYNTH:OTHER", "60", close, gs) : 1.0\n' + TAIL)
+    (entry,) = out["requests"]
+    assert entry["symbol"] == {"kind": "literal", "value": "SYNTH:OTHER"}
+    assert not [d for d in out["diagnostics"] if "no data is pinned" in d.message]
 
 
 def test_an_unknown_barmerge_member_is_refused():
     (err,) = _errors(HEAD + 'var gs = barmerge.gaps_maybe\nx = 1\n' + TAIL)
-    assert "is not a barmerge constant" in err.message
+    assert err.message == 'Undeclared identifier "barmerge.gaps_maybe"'
 
 
 # -- block locals of different types --------------------------------------------------
@@ -267,13 +267,6 @@ def test_a_builtins_array_keeps_its_lowering():
     assert "x = f(_req_sec_lower_tf_0);" in cpp
 
 
-def test_a_selection_of_a_held_and_a_fresh_array_is_refused():
-    (err,) = _errors(HEAD + 'f(array<float> a) =>\n    a.push(1.0)\n    a.size()\n'
-                     'var v = array.new_float(0)\n'
-                     'x = f(close > open ? v : array.copy(v))\n' + TAIL)
-    assert "which takes the array itself" in err.message
-
-
 # -- 64-bit int products ---------------------------------------------------------------
 
 def test_an_int_product_is_64_bit():
@@ -282,8 +275,7 @@ def test_an_int_product_is_64_bit():
                     'v = (array.get(st, 0) * 48271) % 2147483647\n'
                     'x = s + v\n' + TAIL)
     from tests._numeric_expected import integer_arithmetic
-    wide = "((int64_t)(_pna_l) * (_pna_r))"
-    product = integer_arithmetic("s", "*", "48271", wide)
+    product = integer_arithmetic("s", "*", "48271")
     # Count the complete result contract for both operand forms.
     result_contract = product[product.index("using _pf_val_t = "):]
     assert product in cpp
@@ -292,18 +284,17 @@ def test_an_int_product_is_64_bit():
     compile_cpp(cpp, label="int product")
 
 
-def test_a_product_no_modulo_or_division_reads_takes_mains_rule():
-    """No ``%`` or ``/`` reads ``n * 7200000``: the general 64-bit integer rule
-    (TradingView's tape ``silent2_tv/cgs2_int64_products``)
-    computes it, na-aware, where the modulo/division rule kept the 32-bit product
-    (see ``tests/test_e2e_cgint7_compositions.py``). ``(n * 3) / 2`` fits int32
-    and takes the modulo/division cast."""
+def test_a_product_has_64_bits_whoever_reads_it():
+    """A variable takes ``n * 7200000`` and a ``/`` reads ``n * 3``: one rule
+    works out both in 64 bits, na-aware (TradingView's tape
+    ``silent2_tv/cgs2_int64_products``; see also
+    ``tests/test_e2e_cgint7_compositions.py``)."""
     cpp = transpile(HEAD + 'var int n = 400\nn += 1\nm = n * 7200000\nq = (n * 3) / 2\n'
                     'x = m + q\n' + TAIL)
     assert "(n * 7200000)" not in cpp
-    assert "static_cast<double>((static_cast<int64_t>(_pf_wide_l) * _pf_wide_r))" in cpp
     from tests._numeric_expected import integer_arithmetic
-    assert integer_arithmetic("n", "*", "3", "((int64_t)(_pna_l) * (_pna_r))") in cpp
+    assert integer_arithmetic("n", "*", "7200000") in cpp
+    assert integer_arithmetic("n", "*", "3") in cpp
 
 
 def test_a_float_for_in_element_keeps_its_product():
@@ -313,7 +304,7 @@ def test_a_float_for_in_element_keeps_its_product():
     cpp = transpile(HEAD + 'counts = array.from(1, 2)\nfloat total = 0.0\n'
                     'for c in counts\n    total += c * 3 / 2\nx = total\n' + TAIL)
     from tests._numeric_expected import integer_arithmetic
-    assert integer_arithmetic("c", "*", "3", "((int64_t)(_pna_l) * (_pna_r))") in cpp
+    assert integer_arithmetic("c", "*", "3") in cpp
 
 
 def test_a_float_or_rounded_operand_keeps_its_product():

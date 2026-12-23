@@ -209,22 +209,22 @@ def test_existing_ta_unknown_keyword_control(keyword):
 
 
 # Written independently of the registry: valid optional names must not become
-# casualties of enabling validation. Retain the existing qty_type extension
-# and alert metadata policy as well as the parameters used by the runtime.
+# casualties of enabling validation. Retain the alert metadata policy as well
+# as the parameters used by the runtime. TradingView's compiler takes ten
+# arguments in entry and order: "The "strategy.entry" function does not have an
+# argument with the name "qty_type"".
 VALID_ARGUMENTS = (
     ("entry", (
         ("id", '"L"'), ("direction", "strategy.long"), ("qty", "2.5"),
         ("limit", "low"), ("stop", "high"), ("oca_name", '"entries"'),
         ("oca_type", "strategy.oca.cancel"), ("comment", '"entry comment"'),
         ("alert_message", '"entry alert"'), ("disable_alert", "false"),
-        ("qty_type", "strategy.fixed"),
     )),
     ("order", (
         ("id", '"O"'), ("direction", "strategy.short"), ("qty", "3.5"),
         ("limit", "high"), ("stop", "low"), ("oca_name", '"orders"'),
         ("oca_type", "strategy.oca.reduce"), ("comment", '"order comment"'),
         ("alert_message", '"order alert"'), ("disable_alert", "true"),
-        ("qty_type", "strategy.fixed"),
     )),
     # TradingView's compiler names limit in the sixth place and loss in the seventh.
     ("exit", (

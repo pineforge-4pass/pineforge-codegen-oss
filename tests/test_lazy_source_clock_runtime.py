@@ -1,13 +1,22 @@
-"""Executable synthetic-bars coverage for the lazy-edge TA clocks.
+"""Executable synthetic-bars coverage for calls behind a lazy edge.
 
 Links the generated strategy against a built ``libpineforge`` (set
 ``PINEFORGE_ENGINE_LIB``; otherwise the sibling engine's ``build*/lib`` is
 used) and drives it with synthetic bars -- no feed, no probe. The expected
-numbers are the TradingView models pinned on a US-listed stock
-(tapes kept outside this repository; see tests/test_lazy_source_clock.py and
-tests/test_lazy_edge_ta_every_bar.py): change/mom/roc read the call's own
-held ``source[length]`` (na before the first execution); cum/barssince only
-see the samples of bars where the call executes.
+numbers are the TradingView models pinned on a US-listed stock (tapes kept
+outside this repository):
+
+* ``v = bar_index % 7 == 3 ? ta.roc(close, 3) : na`` matched by value, ``... and
+  ta.roc(close, 3) > 0`` matched every entry, ``ta.change(close, 3)`` and
+  ``ta.mom(close, 3)`` matched by value: the call reads ``source[length]`` by
+  the chart's bars, a bar it skipped shows the source of its last execution,
+  and its first execution is na. The chart's own ``close[3]`` and the source
+  three executions back did not match.
+* ``ta.cum`` and ``ta.barssince`` see the bars where the call executes
+  (``tests/test_lazy_edge_ta_every_bar.py``).
+
+The classes of the engine keep these clocks; the converter names the same class
+at every place (``tests/test_indicator_places.py``).
 """
 
 from __future__ import annotations

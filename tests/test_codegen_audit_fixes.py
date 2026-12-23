@@ -158,6 +158,13 @@ def test_timestamp_datestring_literal_parsed_at_transpile_time():
     assert "1582212600000LL" in cpp
 
 
+def test_timestamp_takes_the_date_text_that_a_variable_holds():
+    # The moment of the literal above: a constant is worked out, however it is
+    # written.
+    cpp = _gen('start = "2020-02-20" + "T15:30:00"\nt = timestamp(start)\nplot(close)\n')
+    assert "t = 1582212600000LL;" in cpp
+
+
 def test_timestamp_datestring_dd_mmm_yyyy_parsed():
     # Pine reference example form, no tz = GMT+0.
     cpp = _gen('t = timestamp("20 Jul 2021 00:00 +0300")\nplot(close)\n')
@@ -291,7 +298,7 @@ def test_array_stdev_no_arg_unchanged():
         "v = array.stdev(arr)\nplot(v)\n"
     )
     assert "_d=" not in cpp
-    assert "std::sqrt(__pf_s/_pf_n)" in cpp
+    assert "std::sqrt(__pf_s/_pf_n-" in cpp
 
 
 def test_array_variance_biased_arg():

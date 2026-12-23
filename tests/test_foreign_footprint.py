@@ -111,6 +111,58 @@ def test_footprint_through_a_helper_or_a_parameter(body):
     compile_cpp(cpp, label="footprint-helper")
 
 
+SHARED = '''type Quote
+    float price
+method delta(Quote q) => q.price
+deltaOf(x) => x.delta()
+through(x) => deltaOf(x)
+moved(x) =>
+    float v = x.delta()
+    v - v[1]
+quote = Quote.new(7.0 + bar_index)
+float d = deltaOf(fp)
+bool equal = deltaOf(fp) == footprint.delta(fp)
+float own = deltaOf(quote)
+float passed = through(fp)
+float passed_own = through(quote)
+float step = moved(fp)
+float step_own = moved(quote)
+'''
+
+
+def test_a_function_takes_a_footprint_and_an_object_with_its_own_delta(tmp_path_factory):
+    """A parameter without a type has the type each call passes: ``delta()``
+    on it reads the footprint in one call and runs the object's own method in
+    another. The object counted as a footprint, too, so the function gave the
+    object back, and comparing its result was refused. An object that holds 7
+    gives 7 (recorded on TradingView); the later bars follow from the script."""
+    names = ("d", "equal", "own", "passed", "passed_own", "step", "step_own")
+    source = "".join(f"// @pf-trace {name}={name}\n" for name in names) + (
+        HEAD + REQUEST + SHARED + TRADE)
+    transpile(source)
+    engine = skip_unless_e2e_env()
+    base = tmp_path_factory.mktemp("xe_footprint_shared")
+    feed_path = chart_feed_head(engine, base, 160)
+    opens = [int(line.split(",", 1)[0]) for line in feed_path.read_text().splitlines()[1:]]
+    other = hourly("PF:A", opens[0] - 2 * M15, 170, 15)
+    deltas = [round(((i * 53) % 29) - 14.5 + i * 0.001, 6) for i in range(len(other.bars))]
+    other.columns["fp_delta_100_70"] = deltas
+    work = base / "xe-footprint-shared"
+    build(source, work)
+    result = run(engine, work, feed_path, write_root(base, "xe-footprint-shared",
+                                                    "BINANCE:ETHUSDT", "15", [other]))
+    assert result.ok, result.error
+    before = float("nan")
+    for i, chart_open in enumerate(opens):
+        book = deltas[max(k for k, bar in enumerate(other.bars) if bar[1] <= chart_open + M15)]
+        price = 7.0 + i
+        want = {"d": book, "equal": 1.0, "own": price, "passed": book, "passed_own": price,
+                "step": book - before, "step_own": 1.0 if i else float("nan")}
+        got = result.trace[chart_open]
+        assert all(same(got[name], want[name]) for name in names), (chart_open, got, want)
+        before = book
+
+
 def test_footprint_of_the_charts_own_symbol_reads_its_feed(tmp_path_factory):
     """The chart's bars carry no footprint: a footprint request of the
     chart's own symbol reads that symbol's feed column too. It registered on

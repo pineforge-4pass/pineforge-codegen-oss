@@ -14,9 +14,9 @@ holds what the emitters spell: ``#include`` names from ``codegen/emit_top.py``
 and ``codegen/map_keys.py``, ``#define`` lines from the top-level emitter and
 ``codegen/run_stops.py``, ``#error`` lines from the top-level emitter alone.
 
-Two generated constructs are allowed by exact shape (see ASSESSMENT.md
-section 1f): the ``timestamp(...)`` and time-field timezone lambdas in
-``codegen/visit_call.py`` and ``codegen/tables.py``.  Their environment
+One generated construct is allowed by its exact shape: the
+``timestamp(...)`` timezone lambda in
+``codegen/visit_call.py`` and ``codegen/tables.py``.  Its environment
 calls (``getenv``/``setenv``/``unsetenv``/``tzset``) are accepted only when
 the whole fixed statement run matches the emitted template token for token.
 Every other environment access is refused.
@@ -37,7 +37,7 @@ from typing import NamedTuple
 from .cpp_allowlist_table import DEFINE_LINES, ERROR_LINES, INCLUDE_NAMES
 
 #: Reasons are fixed per rule: no token, file name or script text is ever
-#: interpolated into a finding's message (ASSESSMENT.md section 3b).
+#: interpolated into a finding's message.
 REASONS: dict[str, str] = {
     "asm": "inline assembly is not allowed in generated C++",
     "include": "#include is not in the generated-C++ include allowlist",
@@ -184,32 +184,10 @@ _CHECKED_NAMES = frozenset({"extern", "_Pragma", "reinterpret_cast"}).union(
     _LIBC_ADDRESS_NAMES, _LIBC_DECAY_NAMES,
 )
 
-# The two sealed timezone statement runs (ASSESSMENT.md section 1f).  They
-# start at the non-UTC ``else`` branch and are matched token for token
-# against the strings in ``codegen/tables.py`` (``_TZ_TIME_FIELD_BODY`` and
-# ``TIMESTAMP_CALENDAR_BODY``). Only identifiers inside a matched run may
-# name the environment calls.
-_SEALED_TZ_FIELD_RUN = (
-    "else", "{", "static", "std", ":", ":", "mutex", "_pf_tz_mu", ";",
-    "std", ":", ":", "lock_guard", "<", "std", ":", ":", "mutex", ">",
-    "_pf_tz_lock", "(", "_pf_tz_mu", ")", ";",
-    "const", "char", "*", "_old", "=", "std", ":", ":", "getenv", "(",
-    '"TZ"', ")", ";",
-    "std", ":", ":", "string", "_old_tz", "=", "_old", "?", "_old", ":",
-    '""', ";",
-    "bool", "_had_old", "=", "(", "_old", "!", "=", "nullptr", ")", ";",
-    ":", ":", "setenv", "(", '"TZ"', ",", "_tz", ".", "c_str", "(",
-    ")", ",", "1", ")", ";",
-    ":", ":", "tzset", "(", ")", ";",
-    "localtime_r", "(", "&", "_secs", ",", "&", "tm_buf", ")", ";",
-    "if", "(", "_had_old", ")", "{",
-    ":", ":", "setenv", "(", '"TZ"', ",", "_old_tz", ".", "c_str", "(",
-    ")", ",", "1", ")", ";", "}",
-    "else", "{", ":", ":", "unsetenv", "(", '"TZ"', ")", ";", "}",
-    ":", ":", "tzset", "(", ")", ";",
-    "}",
-)
-
+# The sealed timezone statement run.  It
+# starts at the non-UTC ``else`` branch and is matched token for token
+# against the string in ``codegen/tables.py`` (``TIMESTAMP_CALENDAR_BODY``).
+# Only identifiers inside a matched run may name the environment calls.
 _SEALED_TZ_CALENDAR_RUN = (
     "else", "{", "static", "std", ":", ":", "mutex", "_pf_ts_mu", ";",
     "std", ":", ":", "lock_guard", "<", "std", ":", ":", "mutex", ">",
@@ -231,8 +209,6 @@ _SEALED_TZ_CALENDAR_RUN = (
     ":", ":", "tzset", "(", ")", ";",
     "}",
 )
-
-_SEALED_TZ_RUNS = (_SEALED_TZ_FIELD_RUN, _SEALED_TZ_CALENDAR_RUN)
 
 _NUMERIC_UDL_RE = re.compile(
     r"^(?:0[xX][0-9A-Fa-f]+|0[bB][01]+|(?:\d+\.?\d*|\.\d+)"
@@ -677,11 +653,10 @@ class _Tokenizer:
     def _sealed_tz_tokens(self) -> set[int]:
         texts = [token.text for token in self.tokens]
         sealed: set[int] = set()
-        for pattern in _SEALED_TZ_RUNS:
-            run = list(pattern)
-            for start, text in enumerate(texts):
-                if text == run[0] and texts[start:start + len(run)] == run:
-                    sealed.update(range(start, start + len(run)))
+        run = list(_SEALED_TZ_CALENDAR_RUN)
+        for start, text in enumerate(texts):
+            if text == run[0] and texts[start:start + len(run)] == run:
+                sealed.update(range(start, start + len(run)))
         return sealed
 
     @staticmethod
