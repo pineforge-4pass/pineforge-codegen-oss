@@ -783,7 +783,8 @@ class StmtVisitor:
                     declared or self._array_spec_for_name(node.name),
                 )
                 storage = self._array_widths.nodes.get(id(node), ())
-                if not self._array_widths.wide.isdisjoint(storage):
+                wide = self._array_widths.element_type(storage) == "int64"
+                if wide:
                     spec = self._array_widths.widen(
                         self._array_widths.specs.get(id(node), spec), storage)
                 previous_target = getattr(self, "_array_ctor_target_name", None)
@@ -792,7 +793,7 @@ class StmtVisitor:
                 if (
                     (hinted is not None and hinted.kind == "array")
                     or (captured is not None and captured.kind == "array")
-                    or not self._array_widths.wide.isdisjoint(storage)
+                    or wide
                 ):
                     self._array_ctor_expected = (node.value, spec)
                 try:
@@ -801,7 +802,7 @@ class StmtVisitor:
                     self._array_ctor_target_name = previous_target
                     self._array_ctor_expected = previous_expected
                 self._array_vars.add(node.name)
-                if not self._array_widths.wide.isdisjoint(storage):
+                if wide:
                     self._collection_types[node.name] = spec
                 else:
                     self._collection_types.setdefault(node.name, spec)

@@ -8983,6 +8983,7 @@ class TypeInferer:
         inside = {
             "_current_func_param_types": param_types,
             "_current_func_param_specs": param_specs,
+            "_param_specs_owner": fi.name,
             "_current_func_series_param_types": series_types,
             "_current_func_local_types": {},
             "_active_func_name": fi.name,

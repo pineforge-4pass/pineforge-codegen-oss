@@ -1376,6 +1376,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # What the functions reached by one question about a call's tuple gave.
         self._called_tuple_answers: dict[tuple, list[str]] | None = None
         self._current_func_param_specs: dict[str, "TypeSpec"] = {}
+        # The function whose parameters these are.
+        self._param_specs_owner: str | None = None
         # Copy-on-write lexical collection inventory for the function/method
         # currently being emitted.  Activated by _emit_func_def and restored
         # together with the legacy raw-name registries at function exit.

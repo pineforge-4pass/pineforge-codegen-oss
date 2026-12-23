@@ -93,3 +93,25 @@ def test_a_list_made_of_the_arguments_has_one_type_in_and_out(body):
 kept = listed(1)
 seen = total(1) + " " + total(1.5) + " " + str.tostring(array.sum(kept))
 """) == ["2", "3", "2"]
+
+
+@pytest.mark.parametrize("body, counts, decimals", [
+    pytest.param("    x = list.last()\n    x + 1\n", "9", "3.5", id="an-element"),
+    pytest.param("    x = list.first()\n    y = list.last()\n    x * 10 + y\n",
+                 "48", "37.5", id="two-elements"),
+    pytest.param("    s = 0.0\n    for v in list\n        s += v\n    s\n",
+                 "12", "6", id="a-loop"),
+    pytest.param("    y = list.copy()\n    y.push(y.first())\n    y.sum()\n",
+                 "16", "9.5", id="a-copy"),
+])
+def test_decimals_keep_their_fraction_after_a_list_the_script_counts_in(body, counts, decimals):
+    # Four bars make 4 and 8 of the counted list, whose numbers have 64 bits.
+    assert _run(f"""of_a_list(list) =>
+{body}var counted = array.new<int>(2, 0)
+counted.set(0, counted.get(0) + 1)
+counted.set(1, counted.get(1) + 2)
+a = of_a_list(counted)
+b = of_a_list(counted.copy())
+c = of_a_list(array.from(3.5, 2.5))
+seen = str.tostring(a) + " " + str.tostring(b) + " " + str.tostring(c)
+""") == [counts, counts, decimals]

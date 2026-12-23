@@ -16,6 +16,7 @@ from ..symbols import PineType, TypeSpec
 
 @dataclass
 class ArrayWidths:
+    gen: object = None
     wide: set = field(default_factory=set)
     floating: set = field(default_factory=set)
     converted_requests: set = field(default_factory=set)
@@ -25,13 +26,26 @@ class ArrayWidths:
     name_specs: dict = field(default_factory=dict)
     bindings: dict = field(default_factory=dict)
     elements: dict = field(default_factory=dict)
+    made_of: dict = field(default_factory=dict)  # ``_lists_by_call``
 
     def element_type(self, slots):
+        slots = self._of_this_call(slots)
         if not self.wide.isdisjoint(slots):
             return "int64"
         if not self.floating.isdisjoint(slots):
             return "float"
         return None
+
+    def _of_this_call(self, slots):
+        """``slots`` without the lists that hold no whole numbers in the copy of
+        a function that is being written: each call hands it a list of its own."""
+        made = self.made_of.get(getattr(self.gen, "_param_specs_owner", None))
+        if not made or getattr(self.gen, "_int_width_scan_depth", 0):
+            return slots
+        specs = self.gen._current_func_param_specs
+        return set(slots).difference(*(
+            lists for name, lists in made.items()
+            if name in specs and not _int_array(specs[name], include_wide=True)))
 
     def widen(self, spec, slots):
         if _int_array(spec) and (element := self.element_type(slots)):
@@ -50,7 +64,7 @@ def prepare_array_widths(gen):
     connects two lexical arrays. Declaration, constructor, parameter, result,
     tuple and history types all consume this plan.
     """
-    result = ArrayWidths()
+    result = ArrayWidths(gen)
     # Type queries made by scalar provenance can see the growing answer.
     gen._array_widths = result
     fields = {
@@ -218,6 +232,9 @@ def prepare_array_widths(gen):
             callees = gen._wide_callable_args(expr)
             if callees:
                 info = callees[0][0]
+                if _int_array(info.return_type_spec, include_wide=True):
+                    # That of the first call. This one can give another list.
+                    return gen._own_result_spec(info, expr) or info.return_type_spec
                 if info.return_type_spec is not None:
                     return info.return_type_spec
                 if info.udt_return_type:
@@ -293,16 +310,17 @@ def prepare_array_widths(gen):
         if isinstance(expr, Subscript):
             return slots(expr.object, owner)
         if isinstance(expr, FuncCall):
-            callees = gen._wide_callable_args(expr)
-            if callees:
-                return {("return", info.name) for info, _bound in callees}
-            return {("expression", id(expr))}
+            result = {("expression", id(expr))}
+            connect(result, {("return", info.name)
+                             for info, _bound in gen._wide_callable_args(expr)})
+            return result
         return set()
 
     def tail(body, owner):
         return slots(body[-1], owner) if body else set()
 
     graph = {}
+    passed = {}  # a list -> what the calls give that it is handed to
     seeds = []
     requested = []
     integer_targets = {("field", *key) for key in fields}
@@ -393,7 +411,10 @@ def prepare_array_widths(gen):
                             info.param_type_specs[index], include_wide=True):
                         key = (info.name, info.node.params[index])
                         parameter = ("name", *key)
-                        connect({parameter}, slots(actual, owner))
+                        given = slots(actual, owner)
+                        connect({parameter}, given)
+                        for slot in given:
+                            passed.setdefault(slot, set()).update(node_slots)
                         declared = gen.ctx.func_declared_param_type_specs.get(info.name, ())
                         if index < len(declared) and _int_array(declared[index]):
                             integer_targets.add(parameter)
@@ -492,13 +513,19 @@ def prepare_array_widths(gen):
 
     # Captured declarations are used directly for persistent member layout,
     # tuple inference and lexical overlays; specialize these private copies.
+    # What has another type in another call gets it where that call is written.
+    result.made_of = _lists_by_call(gen, nodes, graph, passed)
+    by_call = {slot for made in result.made_of.values()
+               for lists in made.values() for slot in lists}
     result.bindings = {
         key: result.widen(spec, storage)
         for key, (spec, storage) in result.bindings.items()
-        if result.element_type(storage)
+        if result.element_type(storage) and by_call.isdisjoint(storage)
     }
     for node_id, spec in gen._callable_collection_bindings.items():
         storage = result.nodes.get(node_id, ())
+        if not by_call.isdisjoint(storage):
+            continue
         if result.element_type(storage):
             spec = result.specs.get(node_id, spec)
         gen._callable_collection_bindings[node_id] = result.widen(spec, storage)
@@ -512,6 +539,8 @@ def prepare_array_widths(gen):
         for name, spec in specs.items():
             decl = block_declarations.get((block_id, name))
             storage = result.nodes.get(id(decl), ())
+            if not by_call.isdisjoint(storage):
+                continue
             if result.element_type(storage):
                 spec = result.specs.get(id(decl), spec)
             specs[name] = result.widen(spec, storage)
@@ -520,10 +549,41 @@ def prepare_array_widths(gen):
     # sibling block that happens to reuse the spelling.
     for (block_id, name), decl in block_declarations.items():
         storage = result.nodes.get(id(decl), ())
-        if result.element_type(storage):
+        if result.element_type(storage) and by_call.isdisjoint(storage):
             gen._block_collection_types.setdefault(block_id, {})[name] = result.widen(
                 result.specs[id(decl)], storage)
     gen._forget_int_widths()
+    return result
+
+
+def _lists_by_call(gen, nodes, graph, passed):
+    """Function -> its parameter -> the lists it makes of that one, which is
+    among them, for each parameter that gets whole numbers in one call and
+    another list in the next."""
+    ctx, handed = gen.ctx, {}
+    for (name, _site), specs in ctx.func_callsite_param_specs.items():
+        handed.setdefault(name, []).append(specs)
+    for (_owner, _types, call), specs in ctx.func_value_call_edges.items():
+        name = ctx.func_call_cs_map.get(
+            call, (ctx.func_inherited_call_names.get(call),))[0]
+        handed.setdefault(name, []).append(specs)
+    written_in = {id(node): owner.name for node, owner in nodes if owner is not None}
+    result = {}
+    for info in ctx.func_infos:
+        for index, name in enumerate(info.node.params if info.node is not None else ()):
+            parameter = ("name", info.name, name)
+            if parameter not in graph or all(
+                    specs[index] is None or _int_array(specs[index], include_wide=True)
+                    for specs in handed.get(info.name, ()) if index < len(specs)):
+                continue
+            lists = result.setdefault(info.name, {})[name] = {parameter}
+            pending = [parameter]
+            while pending:
+                slot = pending.pop()
+                for other in graph.get(slot, set()) | passed.get(slot, set()):
+                    if other not in lists and written_in.get(other[1]) == info.name:
+                        lists.add(other)
+                        pending.append(other)
     return result
 
 

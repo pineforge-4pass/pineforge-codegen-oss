@@ -3042,6 +3042,7 @@ class TopLevelEmitter:
         param_strs = []
         self._current_func_param_types = {}
         self._current_func_param_specs = {}
+        self._param_specs_owner = fi.name
         param_hints = (getattr(node, "annotations", None) or {}).get(
             "param_type_hints", []
         )
