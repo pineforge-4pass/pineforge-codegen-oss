@@ -186,6 +186,8 @@ evaluated outside that binding; the v6 step is read once with the counter at
 its default 0. TradingView measurements establish that direction is fixed
 from the start and the first end read at counter 0, then a counter-dependent
 end is read again at the start counter before the first continuation test.
+A first end that is missing makes a counter of whole numbers go down, as in
+version 1.16.0 (not recorded).
 Subsequent v6 end reads follow each increment before the next iteration.
 An end with no read resolved to this loop's counter gets no additional read
 before the first test. Chart and `request.security` helper loops share this

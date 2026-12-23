@@ -236,6 +236,14 @@ PLACES = {
             observed += 1
         plot(observed)
     """, 2),
+    # The first end, read with the counter at 0, gives the direction. A missing one
+    # lies below the start, as in version 1.16.0: down over 3, 2 and 1.
+    "a_first_end_that_is_missing": ("""
+        observed = 0
+        for i = 3 to (i == 0 ? na : 1)
+            observed += 1
+        plot(observed)
+    """, 3),
     # The same two loops: 2 * 10 + 2
     "the_end_of_a_loop_in_a_request": ("""
         passes() =>

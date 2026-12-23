@@ -2117,7 +2117,7 @@ class StmtVisitor:
         lines.append(f"{pad}{counter_type} {start} = {start_cpp};")
         lines.append(f"{pad}{end_type} {end} = {end_cpp};")
         lines.append(f"{pad}{counter_type} {step} = {step_cpp};")
-        self._emit_for_direction(operation, lines, indent, names, na_capable)
+        self._emit_for_direction(operation, end_type, lines, indent, names, na_capable)
         tail = self._for_test_and_advance(
             operation, end_type, var, names, end_cpp, step_cpp, na_capable)
         lines.append(f"{pad}for ({counter_type} {var} = {start}; {tail}) {{")
@@ -2160,7 +2160,7 @@ class StmtVisitor:
         return operation.binds_header or operation.continuation is Continuation.SIGNED_DISTANCE
 
     def _emit_for_direction(
-        self, operation: CountedLoop, lines, indent, names, na_capable,
+        self, operation: CountedLoop, end_type, lines, indent, names, na_capable,
     ) -> None:
         """Emit the once-read step policy and the direction."""
         start, end, step, down = names
@@ -2178,7 +2178,11 @@ class StmtVisitor:
             present = f"!is_na({step}) && " if na_capable else ""
             lines.append(f"{pad}if ({present}{step} < 0) {step} = -{step};")
             lines.append(f"{pad}if ({step} == 0) {step} = 1;")
-        lines.append(f"{pad}const bool {down} = ({start} > {end});")
+        # An end that reads its counter can be missing here, at 0, and present at the
+        # first test. It lies below every start then, as the na of a whole number does.
+        below = (f"!({start} <= {end})" if operation.whole and end_type == "double"
+                 else f"({start} > {end})")
+        lines.append(f"{pad}const bool {down} = {below};")
 
     def _visit_counter_bound_for(
         self, node: ForStmt, lines: list[str], indent: int,
@@ -2249,7 +2253,7 @@ class StmtVisitor:
             )
         lines.append(f"{inner}{end_cpp_type} {e_var} = {end_cpp};")
         lines.append(f"{inner}{counter_cpp_type} {step_var} = {step_cpp};")
-        self._emit_for_direction(operation, lines, indent + 1, names, na_capable)
+        self._emit_for_direction(operation, end_cpp_type, lines, indent + 1, names, na_capable)
         if operation.refreshes_end:
             lines.append(f"{inner}{var} = {s_var};")
             if operation.header_use is HeaderUse.END:

@@ -583,6 +583,7 @@ def with_whole_loop_ends(cpp: str) -> str:
         cpp = cpp.replace(f"{end} = {kept[1]}", f"{end} = {na_preserving_int_cast(kept[1])}")
         cpp = cpp.replace(f"double {end} = ", f"int {end} = ")
         cpp = cpp.replace(f"if ({step} < 0)", f"if (!is_na({step}) && {step} < 0)")
+        cpp = cpp.replace(f"{down} = !({start} <= {end});", f"{down} = ({start} > {end});")
         test = f"({down} ? ("
         cpp = cpp.replace(
             f"; !is_na({end}) && {test}",
