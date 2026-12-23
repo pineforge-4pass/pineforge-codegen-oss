@@ -38,13 +38,16 @@ plot(nowV + priorV + raisedV)
 
 def test_p3_2a_skipped_update_holds_the_last_requested_index():
     """Relation recorded on TradingView (requested-context reading): a skipped update preserves the last stored requested bar index."""
-    body = _requested("""\
+    cpp = transpile("""\
+//@version=6
+strategy("Requested relations")
 var int heldIndex = na
 if close > open
     heldIndex := bar_index
 [currentV, heldV] = request.security(syminfo.tickerid, "60", [bar_index, heldIndex], lookahead=barmerge.lookahead_on)
 plot(currentV + heldV)
 """)
+    body = _eval_body(cpp, 0, None)
     assert "if (security_series_slot_is_new(0)) ++_sec0_bar_index_;" in body
     assert "pine_bar_index()" not in body
     # Only the first evaluation can initialize the cell. A skipped update
@@ -56,11 +59,11 @@ plot(currentV + heldV)
     )
     assert body.count("_sec0_heldIndex = ") == 2
     assert "_req_sec_0_0 = _sec0_bar_index_;" in body
-    # The held index starts at na. Check it before converting to the
-    # requested result's double, where the integer sentinel would be finite.
-    held = body.split("_req_sec_0_1 = ", 1)[1].splitlines()[0]
-    assert held.count("_sec0_heldIndex") == 1
-    assert "is_na(" in held and "na<double>()" in held
+    # The request stores the integer. The chart checks the second part for
+    # na before converting to double (_request_parts_in_doubles).
+    assert "_req_sec_0_1 = _sec0_heldIndex;" in body
+    assert re.search(r"\b(int|int64_t) _req_sec_0_1 = na<\1>\(\);", cpp)
+    assert re.search(r"std::get<1>\(_pf_raw\).*?is_na\(_pf_w\) \? na<double>\(\)", cpp)
 
 
 def test_p3_2b_selected_and_later_reads_share_each_compound_write():

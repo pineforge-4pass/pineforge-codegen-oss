@@ -70,8 +70,10 @@ def test_a_timeframe_of_each_bar_tells_the_count_to_its_reader():
     HOURS.format("close > open ? 4 : 5"), PARTS.format("calc_bars_count = bar_index"),
 ])
 def test_a_count_of_each_bar_is_refused(request_call):
-    # TradingView takes a "simple int" there.
-    with pytest.raises(CompileError, match="is not a value fixed before the first bar"):
+    # TradingView takes a simple int. The qualifier check names the call and parameter.
+    name = request_call.split("(", 1)[0]
+    message = f"Cannot call '{name}' with a series argument for simple parameter 'calc_bars_count'."
+    with pytest.raises(CompileError, match=re.escape(message)):
         transpile(HEAD + "a = " + request_call + "\n")
 
 
@@ -85,7 +87,8 @@ part = parts.size() > 0 ? parts.first() : na
 observed = shown(few) + " " + shown(more) + " " + shown(parts.size()) + " " + shown(part)
 """
 
-# A day of 15-minute bars, the last one opens at 23:45.
+# Build the 96 chart bars from five-minute bars so the last seven intrabars
+# are present in the feed. The last chart bar opens at 23:45.
 DRIVER = r"""
 #include <iostream>
 struct Observer : GeneratedStrategy {
@@ -95,10 +98,10 @@ struct Observer : GeneratedStrategy {
     }
 };
 int main() {
-    Bar bars[96];
-    for (int i = 0; i < 96; ++i) bars[i] = Bar{100.0, 101.0, 99.0, 100.0, 1.0, 1743465600000LL + i * 900000LL};
+    Bar bars[288];
+    for (int i = 0; i < 288; ++i) bars[i] = Bar{100.0, 101.0, 99.0, 100.0, 1.0, 1743465600000LL + i * 300000LL};
     Observer strategy;
-    strategy.run(bars, 96, "15", "15");
+    strategy.run(bars, 288, "5", "15");
     if (!strategy.last_error().empty()) {
         std::cerr << strategy.last_error();
         return 1;

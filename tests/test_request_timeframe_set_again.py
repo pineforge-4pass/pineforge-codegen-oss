@@ -156,8 +156,10 @@ if value > fixedClose
     assert not [d.message for d in result["diagnostics"] if "reassigns" in d.message]
 
 
-@pytest.mark.parametrize("script, reason", (
-    ("""twice(int x) =>
+def test_registration_can_run_a_function_with_a_fixed_loop():
+    # fixed_value_parts follows the loop bounds and the local writes. The
+    # function needs no bar to add 15 twice, so both modes can register 30.
+    script = """twice(int x) =>
     int total = 0
     for i = 1 to 2
         total += x
@@ -165,25 +167,32 @@ if value > fixedClose
 int minutes = 15
 minutes := twice(minutes)
 got = request.security(syminfo.tickerid, str.tostring(minutes), close)
-""", "is assigned a value it cannot compute there"),
-    ("""string wanted = "30"
+"""
+    for header in (HEADER, HEADER.replace('")', '", dynamic_requests = false)')):
+        result = transpile_full(header + script)
+        assert not [d.message for d in result["diagnostics"] if "reassigns" in d.message]
+        setup = result["cpp"].split("void configure_security_evaluators()", 1)[1]
+        before, registration = setup.split("register_security_eval(0, ", 1)
+        assert "twice" in before and "minutes" in registration.splitlines()[0]
+
+
+def test_only_static_requests_keep_the_initial_value_and_warn():
+    # The two reads of wanted must see different values, 30 then 60.
+    script = """string wanted = "30"
 first = request.security(syminfo.tickerid, wanted, close)
 wanted := "60"
 second = request.security(syminfo.tickerid, wanted, close)
-""", "is assigned after the first request that reads it"),
-))
-def test_only_static_requests_keep_the_initial_value_and_warn(script, reason):
-    # The warning used to hide a wrong timeframe: twice returns 30, and
-    # the two reads of wanted must see different values, 30 then 60.
+"""
     result = transpile_full(HEADER + script)
     assert not [d.message for d in result["diagnostics"] if "reassigns" in d.message]
     assert result["cpp"].count(" : pineforge::RuntimeContextEvaluator {") == script.count(
         "request.security(")
 
-    # With dynamic requests off, both scripts still need a value at setup.
+    # With dynamic requests off, both calls still need a value at setup.
     static = HEADER.replace('")', '", dynamic_requests = false)')
     result = transpile_full(static + script)
     assert "runtime_contexts().enable_history();" not in result["cpp"]
     assert "The first bar's values of the reassigned globals" not in result["cpp"]
     messages = [d.message for d in result["diagnostics"] if "reassigns" in d.message]
+    reason = "is assigned after the first request that reads it"
     assert len(messages) == 1 and reason in messages[0], messages

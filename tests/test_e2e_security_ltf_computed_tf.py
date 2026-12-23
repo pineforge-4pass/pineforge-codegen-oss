@@ -206,7 +206,7 @@ plot(v + w + close.htf())
     assert not any("reassigns" in d.message for d in result["diagnostics"])
 
 
-def test_a_helper_parameter_named_like_a_reassigned_global_is_not_replayed(tmp_path):
+def test_a_helper_parameter_named_like_a_reassigned_global_is_not_replayed():
     from pineforge_codegen import transpile_full
 
     pine = '''//@version=6
@@ -220,8 +220,6 @@ plot(v)
 '''
     configure = _configure(transpile_full(pine)["cpp"])
     assert "decltype(this->tf)" not in configure
-    legacy = reference_codegen(PRE_CHANGE)
-    assert legacy is not None, f"NOT COMPARED: codegen {PRE_CHANGE} is not in this checkout's history"
-    path = tmp_path / "shadow.pine"
-    path.write_text(pine, encoding="utf-8")
-    assert configure == _configure(transpile_json(path, legacy)["cpp"])
+    # The parameter shadows the global: the sole call supplies the literal "D".
+    assert configure.count("register_security_eval(") == 1
+    assert 'register_security_eval(0, "D", input_tf_, false, false);' in configure

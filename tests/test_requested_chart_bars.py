@@ -152,8 +152,10 @@ def test_a_request_of_15_minutes_leaves_a_chart_of_15_minutes_its_last_bars():
     first of them too: the average is missing on two bars and the bar before on
     one. Fewer bars than strategy() says are not enough: the script runs on
     all 21. On a chart of 5 minutes the request is one of another timeframe. Three
-    chart bars make one of its own, so it has seven. The third closes with the
-    ninth chart bar and the second with the sixth. TradingView does not take 0.
+    chart bars make one of its own. The request gets the last four of seven
+    (see test_request_last_bars.py). They close on chart bars 12, 15, 18 and
+    21, so the average is missing for 17 bars, the previous close for 14, and
+    the last requested index is 3. TradingView does not take 0.
     """
     ask = 'request.security(syminfo.tickerid, "15", {}, calc_bars_count = bars)'
     script = _script(
@@ -166,6 +168,6 @@ def test_a_request_of_15_minutes_leaves_a_chart_of_15_minutes_its_last_bars():
         "newest = last_bar_index\n", declared=3)
     out = run_emitted_tu(transpile(script), _DRIVER, opt="-O0", label="last bars")
     assert out.splitlines() == [
-        "4 3 2 1 3", "6 5 2 1 5", "21 20 2 1 20", "21 20 8 5 6",
+        "4 3 2 1 3", "6 5 2 1 5", "21 20 2 1 20", "21 20 17 14 3",
         "Error before the first bar: Invalid value of the 'calc_bars_count' argument (0) "
         "in the 'request.security' function. It must be > 0."]

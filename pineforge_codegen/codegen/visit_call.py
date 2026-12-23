@@ -222,6 +222,7 @@ from .tables import (
     BAR_BUILTINS,
     BAR_FIELDS,
     BAR_SERIES_PUSH,
+    CHART_CURRENCY_CPP,
     CHECKED_ARRAY_METHOD_KWARGS,
     DRAWING_NS,
     DRAWING_TYPE_TO_CPP,
@@ -3150,7 +3151,7 @@ class CallVisitor:
                 # stops for a pair without a rate, so only where this is reached.
                 ignore = self._coerce_bool_expr(args[2], ordered[2]) if len(args) == 3 else "false"
                 account = self._strategy_account_currency_expr()
-                if account == "syminfo_.currency":
+                if account == CHART_CURRENCY_CPP:
                     # Only a direct account read names the missing currency here.
                     # A saved value holds the chart currency, and two direct
                     # reads still name the same currency.

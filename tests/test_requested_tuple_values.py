@@ -91,7 +91,10 @@ def test_requested_integers_survive_a_wrapper(gaps):
 readHour() =>
     request.security(syminfo.tickerid, "60", [hour, close > open ? 1 : -1, int(close)], gaps=barmerge.gaps_{gaps})
 [clockHour, directionValue, whole] = readHour()
-""", ("clockHour", "directionValue", "whole"), (10.5,) * 4 + (8.5,) * 4, 15)
+wholeSeen = na(whole) ? na : float(whole)
+""", ("clockHour", "directionValue", "wholeSeen"), (10.5,) * 4 + (8.5,) * 4, 15)
+    # Ask Pine about a missing wide integer before the driver casts to double,
+    # just as for the timestamp above. A plain C++ cast loses the missing value.
     # The first hour rises from 9.5, the next falls from 10.5. TradingView
     # carries the first result to the next close only with gaps off.
     missing = ["na"] * 3

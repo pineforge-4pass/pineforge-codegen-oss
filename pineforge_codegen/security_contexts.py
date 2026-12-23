@@ -2856,11 +2856,25 @@ class _RequestFunctions:
         return bool((not self.runs or request_key(request) in self.runs)
                     and self.prog.own_names(_request_payload(request)))
 
-    def call(self, path: tuple, request: FuncCall, place: int) -> FuncCall:
+    def call(self, path: tuple, request: FuncCall, place: int) -> ASTNode:
         """What ``request`` evaluates on the call path ``path``, the
         functions from the statement ``place`` of the script down with their
         arguments. It is empty for a request in a block of the script."""
         payload = _request_payload(request)
+        # Keep the tuple's own field types and availability marker when only
+        # one part needs the surrounding scope. Several dependent parts must
+        # run together: a shared local is computed just once per requested bar.
+        if isinstance(payload, TupleLiteral):
+            bound = [i for i, part in enumerate(payload.elements)
+                     if self.prog.depends_on_scope(part)]
+            if len(bound) == 1:
+                elements = list(payload.elements)
+                i = bound[0]
+                elements[i] = self._call_for(path, request, place, elements[i])
+                return replace(payload, elements=elements)
+        return self._call_for(path, request, place, payload)
+
+    def _call_for(self, path: tuple, request: FuncCall, place: int, payload: ASTNode) -> FuncCall:
         func = path[-1][0] if path else None
         stem = func.rsplit(".", 1)[-1] if path else "request"
         name = self._make(stem, func, payload, (id(request),))
@@ -2978,8 +2992,10 @@ class _RequestFunctions:
         self.made[name] = self._definition(name, owner)
         return name
 
-    def definitions(self, call: FuncCall) -> list[FuncDef]:
+    def definitions(self, call: ASTNode) -> list[FuncDef]:
         """The functions ``call`` needs that no earlier call did, callees first."""
+        if isinstance(call, TupleLiteral):
+            return [definition for part in call.elements for definition in self.definitions(part)]
         needed = []
         while (isinstance(call, FuncCall) and isinstance(call.callee, Identifier)
                and (name := call.callee.name) in self.parts and name not in self.written):
@@ -3055,7 +3071,14 @@ def _payload_values(prog: ScriptIndex, func: str, request: FuncCall, reads: list
         if arg is None:
             raise _Unresolvable(f"parameter '{param}' has no argument")
         value = prog.resolve_payload(arg, caller_env)
-        for read in (r for r in reads if prog.refs[id(r)][2] == param):
+        uses = [r for r in reads if prog.refs[id(r)][2] == param]
+        if all(id(read) in lengths for read in uses):
+            # Equal fixed lengths give one request signature. Follow only
+            # stable aliases: inputs with equal defaults can still differ.
+            length = _alias_value(prog, value)
+            if isinstance(length, NumberLiteral) and isinstance(length.value, int):
+                value = length
+        for read in uses:
             if id(read) in objects:
                 ok = lowered.history(value, globals_ok=id(read) not in rendered)
             elif id(read) in lengths:

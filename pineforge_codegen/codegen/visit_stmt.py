@@ -371,8 +371,12 @@ class StmtVisitor:
                         if index < len(tuple_cpp_types)
                         else "double"
                     )
-                    # Use this element's returned type, including an escaped
-                    # record name. Every other type masks an outer record.
+                    # As with a single declaration, a drawing needs its arena
+                    # for na(), and any other element hides an outer drawing.
+                    self._lexical_drawing_types[name] = (
+                        binding_cpp_type if binding_cpp_type in DRAWING_TYPE_TO_CPP.values()
+                        else None
+                    )
                     self._lexical_udt_types[name] = self._udt_names_by_cpp_type.get(
                         binding_cpp_type
                     )

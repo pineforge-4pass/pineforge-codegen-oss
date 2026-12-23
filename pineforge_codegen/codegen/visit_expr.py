@@ -676,6 +676,15 @@ class ExprVisitor:
                 return staged
         tuple_types = self._tuple_slot_types(target_cpp_type)
         if (tuple_types and isinstance(value_node, TupleLiteral)
+                and getattr(self, "_security_selection_context", None) is not None):
+            # A requested helper can hold a wider integer than the chart's
+            # type for the same read. Check each number in its actual width
+            # before C++ converts the tuple to the selection's common type.
+            parts = ", ".join(self._tuple_literal_element(part) for part in value_node.elements)
+            return self._tuple_held_as(f"std::make_tuple({parts})", [
+                kind if kind in ("int", "int64_t", "double") else None
+                for kind in tuple_types])
+        if (tuple_types and isinstance(value_node, TupleLiteral)
                 and any(self._tuple_position_widens_narrow_na(element, cpp_type)
                         for element, cpp_type in zip(value_node.elements, tuple_types))):
             # A position joined to int64_t from a 32-bit integer element that can

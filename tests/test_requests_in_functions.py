@@ -235,11 +235,17 @@ def test_an_array_of_a_lower_timeframe_takes_its_own_calls_length():
     assert bars == [pytest.approx([6.5, 5.75]), pytest.approx([7.0, 6.5])]
 
 
-def test_calls_that_pass_one_length_share_a_request():
-    # The name two holds 2 on every bar.
-    cpp = transpile(HEAD + "two = 2\ng(len) =>\n" + AVERAGE_AND_MOVE.format(tf='"60"')
+@pytest.mark.parametrize("declaration, count", [
+    # Stable names denote the same length as the literal, even through an alias.
+    ("two = 2", 1),
+    ("n = 2\ntwo = n", 1),
+    # The input can differ from its default, so it needs its own request.
+    ('two = input.int(2, "Length")', 2),
+])
+def test_calls_that_pass_one_length_share_a_request(declaration, count):
+    cpp = transpile(HEAD + declaration + "\ng(len) =>\n" + AVERAGE_AND_MOVE.format(tf='"60"')
                     + "plot(g(two) + g(2))\n")
-    assert cpp.count("register_security_eval(") == 1
+    assert cpp.count("register_security_eval(") == count
 
 
 def test_a_message_names_the_function_that_was_written():

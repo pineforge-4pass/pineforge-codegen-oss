@@ -27,7 +27,9 @@ from tests._compile import compile_cpp, run_emitted_tu
 from tests._series_sma_oracle import column, per_bar_driver, per_bar_rows
 from tests.test_runtime_var_initialization import _compile_and_run
 
-HEADER = '//@version=6\nstrategy("request const direction", initial_capital = 100000)\n'
+# Keep position size a count of units when testing the entry direction.
+HEADER = ('//@version=6\nstrategy("request const direction", initial_capital = 100000, '
+          'default_qty_type = strategy.fixed, default_qty_value = 1)\n')
 LONG = "strategy.direction.long"
 ALL = "strategy.direction.all"
 CALL = "strategy.risk.allow_entry_in"
