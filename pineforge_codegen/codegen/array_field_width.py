@@ -80,9 +80,12 @@ def prepare_array_widths(gen):
             and not any(isinstance(node, FuncCall)
                         # A map gives its keys and its values, a matrix its rows.
                         and (gen._resolve_callee(node.callee)[1] in ("array", "map", "matrix")
-                             or _integer_lower_tf_array(node))
+                             or _integer_lower_tf_array(node)
+                             or _integer_lower_tf_elements(node))
                         for node, _owner in nodes)):
         return result
+    # The names of a request's tuple whose arrays hold whole numbers.
+    lower_tf_names = set()
     for node, owner in nodes:
         if isinstance(node, VarDecl):
             key = (owner.name if owner else "", node.name)
@@ -92,6 +95,10 @@ def prepare_array_widths(gen):
             declarations_by_id[id(node)] = (node, owner)
         elif isinstance(node, TupleAssign):
             declarations_by_id[id(node)] = (node, owner)
+            lower_tf_names.update(
+                ("declaration", id(node), node.names[index])
+                for index in _integer_lower_tf_elements(node.value)
+                if index < len(node.names))
             for index, name in enumerate(node.names):
                 element = gen._tuple_element_value(node.value, index, owner)
                 if name and name != "_" and element is not None:
@@ -147,6 +154,8 @@ def prepare_array_widths(gen):
             key = binding(expr.name, owner, expr)
             if key in seen:
                 return None
+            if key in lower_tf_names:
+                return TypeSpec.array(TypeSpec.primitive("int64"))
             decl, lexical_owner = declaration(expr, owner)
             if owner and decl is None and expr.name in owner.node.params:
                 index = owner.node.params.index(expr.name)
@@ -290,6 +299,7 @@ def prepare_array_widths(gen):
     requested = []
     integer_targets = {("field", *key) for key in fields}
     wide = result.wide
+    wide.update(lower_tf_names)
 
     def connect(left, right):
         for a in left:
@@ -542,3 +552,9 @@ def _integer_lower_tf_array(call):
     annotations = call.annotations or {}
     return (annotations.get("lower_tf_element_pine_type") == PineType.INT
             and not annotations.get("lower_tf_tuple_element_types"))
+
+
+def _integer_lower_tf_elements(call):
+    """The places of a request's tuple whose arrays hold whole numbers."""
+    types = (call.annotations or {}).get("lower_tf_tuple_element_types", ())
+    return [index for index, kind in enumerate(types) if kind == PineType.INT]

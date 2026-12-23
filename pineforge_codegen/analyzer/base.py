@@ -6729,7 +6729,9 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             self._note_member_writer(sym, name, node)
 
             if idx < len(lower_types):
-                sym.type_spec = spec
+                # An array variable like every other: ``ts[1]`` is its array
+                # of the bar before, and no number stands for it.
+                sym.pine_type, sym.type_spec = PineType.UNKNOWN, spec
                 self._record_collection_type(name, spec)
             elif spec is not None and spec.kind in ("array", "map", "matrix"):
                 pass  # recorded above, for the block it stands in
