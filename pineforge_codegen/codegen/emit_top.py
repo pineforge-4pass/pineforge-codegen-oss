@@ -2326,7 +2326,9 @@ class TopLevelEmitter:
                             stmt.value, func_name_i, namespace_i, title)
                         static_vars.append(f"{safe} = {cpp_val};")
 
-        if static_vars:
+        # The latch also tells a request that no line of the script has run yet
+        # (``_security_waits_for_lines``).
+        if static_vars or self._security_values_looked_up:
             lines.append("        if (!_inputs_initialized_) {")
             for var_expr in static_vars:
                 lines.append(f"            {var_expr}")

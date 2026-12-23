@@ -124,6 +124,24 @@ def test_request_reads_a_pair_that_was_handed_in_by_name():
         assert _success(row) == ([190.0], [])
 
 
+def test_the_first_bar_of_a_request_knows_the_currency_in_a_variable():
+    # That bar is worked out before the script's own lines run. A function that
+    # reads no variable of the script can still be called. The rates are made up.
+    rows = _run("""asked = input.string("gbp", "From")
+account = strategy.account_currency
+code(string given) => str.upper(given)
+pounds = request.currency_rate(code(asked), "JPY")
+own = request.currency_rate(syminfo.currency, account)
+inPounds = request.security(syminfo.tickerid, "1", pounds)
+inOwn = request.security(syminfo.tickerid, "1", own)""", "inPounds inOwn", install=_SCALAR + """
+        const int64_t start = bars[0].timestamp;
+        const double rate = 190.0;
+        strategy_set_currency_rate_series(&strategy, "GBP", "JPY", &start, &rate, 1);
+""")
+    for row in rows:
+        assert _success(row) == ([190.0, 0.5], [])
+
+
 def test_request_evaluates_dynamic_pair_and_flag_once_only_in_taken_branch():
     body = """var digits = array.new_int(1, 0)
 markCode(int digit, string code) =>

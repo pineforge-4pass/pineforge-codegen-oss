@@ -79,7 +79,7 @@ from ..ast_nodes import MethodDef
 from ..analyzer import (
     FuncInfo, TACallSite, TA_MULTI_CTOR, TA_NO_CTOR, TA_PERIOD_ARG,
 )
-from ..analyzer.qualifiers import _is_pure_call, fixed_value_parts
+from ..analyzer.qualifiers import _is_fixed_member, _is_pure_call, fixed_value_parts
 from ..analyzer.value_bindings import ValueBindings, _declared_names
 from ..collection_history import NA_ARRAY_MESSAGE, history_annotation, requested_history_refusal
 from .. import signatures as sigs
@@ -7113,6 +7113,61 @@ class SecurityEmitter:
         key = (node.annotations or {}).get(RECORDED_KEY_ANNOTATION) or {}
         return (info["lookahead_on"] is False and key.get("gaps") != "on"
                 and not info["is_lower_tf_array"] and not info.get("runtime_context"))
+
+    def _security_looks_up(self, node) -> bool:
+        """Whether ``node`` is a recorded request or asks for a currency's rate.
+        The symbol or the currencies it is given say where its value stands."""
+        callee = getattr(node, "callee", None)
+        return (isinstance(callee, MemberAccess)
+                and ValueBindings.namespace_name(callee.object) == "request"
+                and (callee.member == "currency_rate"
+                     or RECORDED_KEY_ANNOTATION in (node.annotations or {})))
+
+    @cached_property
+    def _security_values_looked_up(self) -> bool:
+        """Whether a request of this script can read such a value."""
+        return bool(self._security_calls) and any(
+            map(self._security_looks_up, walk_request_nodes(self.ctx.ast)))
+
+    def _security_waits_for_lines(self, request, names, replayed) -> bool:
+        """Whether ``request`` is given what only the script's own lines know:
+        a variable outside ``names`` that the evaluator does not replay, an
+        indicator, a past or a method, there or in a function called there."""
+        def unknown(root, replayed=()) -> bool:
+            for part, _depth in iter_ast_nodes(root):
+                if isinstance(part, Identifier):
+                    if (id(part) not in names and part.name not in replayed
+                            and self.ctx.identifier_decl_bindings.get(id(part)) is not None
+                            and self._security_identifier_is_global_binding(part)):
+                        return True
+                elif (isinstance(part, Subscript) or self._get_ta_site(part) is not None
+                        or isinstance(getattr(part, "callee", None), MemberAccess)
+                        and self._security_user_call_site(part)):
+                    return True
+            return False
+
+        return unknown(request, replayed) or any(
+            unknown(called.node) for called in self._security_called_functions(request))
+
+    def _security_fixed_names(self, request) -> frozenset[int]:
+        """The names in what ``request`` is given that hold one value from before
+        the first bar (``_ta_fixed_value_parts``). The first requested bar can
+        come before on_bar gives them that value, so the builder writes out what
+        they were given. What a function or a block of the script makes is read
+        from the chart, once its lines have run."""
+        def written_out(line) -> bool:
+            return (isinstance(line, VarDecl) and line.name in self.ctx.global_expr_map
+                    and not any(isinstance(part, (IfStmt, SwitchStmt))
+                                or self._security_user_call_site(part)
+                                for part, _depth in iter_ast_nodes(line)))
+
+        lines = {id(line): line for line in self.ctx.ast.body}
+        names = set()
+        for node, _depth in iter_ast_nodes(request):
+            made_of = self._ta_fixed_value_parts(node) if isinstance(node, Identifier) else None
+            if made_of and made_of[0] and all(written_out(lines[line]) for line in made_of[0]):
+                names.add(id(node))
+        return frozenset(names)
 
     def _security_reads_helper_binding(self, node, helper_binding_stack) -> bool:
         """Whether ``node`` reads a name a helper binds on ``helper_binding_stack``
@@ -15447,7 +15502,14 @@ class SecurityEmitter:
                     )
         if chart or not (self._security_requested_calls or self._security_fixed_argument):
             self._security_check_chart_variables(expr_node, args, chart)
-        return self._security_render_fallback(expr_node, args, chart, values=argument_values)
+        looks_up = self._security_looks_up(expr_node)
+        names = self._security_fixed_names(expr_node) if looks_up else frozenset()
+        value = self._security_render_fallback(
+            expr_node, args, chart - names, parts=names, values=argument_values)
+        if looks_up and self._security_waits_for_lines(expr_node, names, security_mutable_names):
+            # An empty name, or a function that reads one, can stand for another symbol.
+            return f"(_inputs_initialized_ ? {value} : na<double>())"
+        return value
 
     def _security_check_tuple_element_history(
         self, root, sec_id: int, helper_binding_stack=None, on_chart: bool = False
@@ -16146,6 +16208,7 @@ class SecurityEmitter:
             if isinstance(n, MemberAccess):
                 namespace = ValueBindings.namespace_name(n.object)
                 if (self._builtin_constant(n) is not None
+                        or _is_fixed_member(n, ())
                         or (namespace, n.member) in STREAM_MEMBERS
                         or namespace in _SECURITY_PURE_MEMBER_NAMESPACES
                         or namespace in _SECURITY_REQUESTED_NAMESPACES
@@ -16162,6 +16225,7 @@ class SecurityEmitter:
                 func_name, namespace = self._resolve_callee(n.callee)
                 if ((namespace is None and func_name in _SECURITY_PURE_CALLS)
                         or namespace in _SECURITY_PURE_CALL_NAMESPACES
+                        or _is_pure_call(n.callee)
                         or self._effect_builtin_callee(n)[1] in _SECURITY_REQUESTED_NAMESPACES):
                     stack.extend(n.args)
                     stack.extend(n.kwargs.values())

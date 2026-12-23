@@ -106,6 +106,55 @@ hourlyOnce = request.security(syminfo.tickerid, "60", once)
         "hourlyOnce": "na na na 5 5 5 5 na na na na na"}
 
 
+@pytest.mark.parametrize("symbol, owner", [
+    pytest.param('input.symbol("PF:A", "Symbol")', "PF:A", id="an input"),
+    pytest.param('input.string("PF", "Exchange") + ":A"', "PF:A", id="made of an input"),
+    pytest.param("syminfo.tickerid", "PF:CHART", id="the symbol of the chart"),
+    pytest.param('ticker.new("PF", "A")', "PF:A", id="a ticker id"),
+])
+def test_the_first_bar_of_a_request_knows_the_symbol_in_a_variable(symbol, owner):
+    # The first bar of each request is worked out before the script's own lines run.
+    (read, stop), = _runs(f'''symbol = {symbol}
+paid = request.dividends(symbol)
+same = request.security(syminfo.tickerid, "15", paid)
+ahead = request.security(syminfo.tickerid, "60", paid, lookahead = barmerge.lookahead_on)
+within = array.sum(request.security_lower_tf(syminfo.tickerid, "5", paid))
+''', "same ahead within", PAID_ON_EACH.replace("PF:A", owner), bars=[(1, 1, 1, 1)] * 36, minutes=5)
+    assert stop == ""
+    # Three bars of five minutes make one of the chart.
+    assert read == {
+        "same": "10 20 30 40 50 60 70 80 90 100 110 120",
+        "ahead": "40 40 40 40 80 80 80 80 120 120 120 120",
+        "within": "30 60 90 120 150 180 210 240 270 300 330 360"}
+
+
+@pytest.mark.parametrize("asked", [
+    pytest.param("inBlock", id="made in a block"),
+    pytest.param("byFunction", id="made by a function"),
+    pytest.param("pick()", id="a function called in the request"),
+])
+def test_a_request_has_no_value_before_the_script_knows_the_symbol(asked):
+    # Before the first bar ``wanted`` is empty, and a function would name the other share.
+    other_share = (
+        "static const double others[] = {%s};\n"
+        'strategy.set_recorded_series("dividends|PF:B|gross|-|gaps_off|lookahead_off", '
+        "opens, others, 12);\n") % ", ".join(["7.0"] * 12)
+    (read, stop), = _runs(f'''wanted = input.string("A", "Share")
+pick() => wanted == "A" ? "PF:A" : "PF:B"
+inBlock = switch wanted
+    "A" => "PF:A"
+    => "PF:B"
+byFunction = pick()
+paid = request.dividends({asked})
+same = request.security(syminfo.tickerid, "15", paid)
+ahead = request.security(syminfo.tickerid, "60", paid, lookahead = barmerge.lookahead_on)
+''', "same ahead", PAID_ON_EACH + other_share, bars=QUARTERS)
+    assert stop == ""
+    assert read == {
+        "same": "na 20 30 40 50 60 70 80 90 100 110 120",
+        "ahead": "na na na na 80 80 80 80 120 120 120 120"}
+
+
 def test_an_earlier_value_in_another_request_is_that_of_the_requested_bar_before():
     # The hours have 40, 80 and 120, and each shows from its last bar on.
     (read, stop), = _runs(PAID + '''before = request.security(syminfo.tickerid, "60", paid[1])
