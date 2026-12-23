@@ -234,8 +234,8 @@ order = seen.order
 int main() {
     GeneratedStrategy strategy;
     Bar bars[] = {
-        {1, 1, 1, 1, 1, 0}, {1, 1, 1, 1, 1, 1},
-        {1, 1, 1, 1, 1, 2},
+        {1, 1, 1, 1, 1, 0}, {1, 1, 1, 1, 1, 60000},
+        {1, 1, 1, 1, 1, 120000},
     };
     strategy.run(bars, 3);
     assert(strategy.result == "bc");
