@@ -321,6 +321,66 @@ seen = str.tostring(a) + " " + str.tostring(b)
 """) == result.split()
 
 
+# A whole number that is missing on the bar before the last one, and a decimal. The last bar
+# has 3 after nothing, and 0.75 after 0.5.
+NUMBERS = {"whole": "bar_index == 2 ? na : bar_index", "decimal": "bar_index / 4"}
+BOTH_ORDERS = pytest.mark.parametrize(
+    "order", [("whole", "decimal"), ("decimal", "whole")], ids="-".join)
+
+# The lines of a function, and what it shows for the whole number and for the decimal.
+KEPT = {
+    "in_a_name": ("{y} = x\n    {y} + nz({y}[1], 7)", "10", "1.25"),
+    "an_answer": ("{y} = same(x)\n    {y} + nz({y}[1], 7)", "10", "1.25"),
+    "out_of_a_tuple": ("[{y}, one] = pair(x)\n    {y} + nz({y}[1], 7)", "10", "1.25"),
+    "in_a_var": ("var {y} = x\n    {y} := x\n    {y} + nz({y}[1], 7)", "10", "1.25"),
+    "in_a_var_that_grows": ("var {y} = x\n    {y} += nz(x)\n    {y} - {y}[1]", "3", "0.75"),
+    "in_an_if": ("s = 0.0\n    if close > 0\n        {y} = x\n"
+                 "        s := {y} + nz({y}[1], 7)\n    s", "10", "1.25"),
+    "in_a_for": ("var {y} = x\n    for i = 0 to 0\n        {y} := x\n    {y} + nz({y}[1], 7)",
+                 "10", "1.25"),
+    "in_a_while": ("var {y} = x\n    more = true\n    while more\n        {y} := x\n"
+                   "        more := false\n    {y} + nz({y}[1], 7)", "10", "1.25"),
+    "as_a_bool": ("{y} = x\n    {y} > nz({y}[1], 7)", "false", "true"),
+    "as_a_text": ("{y} = x\n    str.tostring({y}[1])", "NaN", "0.5"),
+}
+
+
+@pytest.mark.parametrize("asked", [
+    "{}", 'request.security(syminfo.tickerid, "15", {})',
+], ids=["on-the-chart", "in-a-request"])
+@BOTH_ORDERS
+def test_a_function_keeps_the_past_of_both_kinds_of_numbers(order, asked):
+    script, readings = "same(v) => v\npair(v) => [v, 1]\n", []
+    for name, (body, *_shown) in KEPT.items():
+        script += f"{name}(x) =>\n    {body.format(y='y_' + name)}\n"
+        for kind in order:
+            call = asked.format(f"{name}({NUMBERS[kind]})")
+            readings.append(f"str.tostring({call})")
+    seen = _run(script + "seen = " + ' + " " + '.join(readings) + "\n")
+    assert dict(zip(KEPT, zip(seen[::2], seen[1::2]), strict=True)) == {
+        name: tuple(dict(zip(NUMBERS, shown))[kind] for kind in order)
+        for name, (_body, *shown) in KEPT.items()}
+
+
+@BOTH_ORDERS
+def test_a_function_that_gives_a_tuple_or_nothing_keeps_them_too(order):
+    calls = "".join(
+        f"note({NUMBERS[kind]}, {place})\n[text{place}, number{place}] = both({NUMBERS[kind]})\n"
+        for place, kind in enumerate(order))
+    readings = [f'text{place} + "," + str.tostring(number{place}) + "," '
+                f"+ str.tostring(noted.get({place}))" for place in range(2)]
+    shown = {"whole": "NaN,10,10", "decimal": "0.5,1.25,1.25"}
+    assert _run(f"""var noted = array.new<float>(2, 0)
+note(x, place) =>
+    y = x
+    noted.set(place, y + nz(y[1], 7))
+both(x) =>
+    z = x
+    [str.tostring(z[1]), z + nz(z[1], 7)]
+{calls}seen = {readings[0]} + " " + {readings[1]}
+""") == [shown[kind] for kind in order]
+
+
 REQUEST = 'request.security(syminfo.tickerid, "15", {})'
 TWICE = "of(x) =>\n    y = x\n    y := y * 2\n    y\n"
 
