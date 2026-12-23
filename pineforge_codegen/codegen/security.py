@@ -3324,20 +3324,12 @@ class SecurityEmitter:
         return f"_sec{sec_id}_{self._safe_name(name)}"
 
     def _security_init_flag_name(self, sec_id: int, name: str) -> str:
-        """The member that says whether a request's copy of a ``var`` has
-        started, under a name that no copy has: beside ``level`` the script
-        can have a ``level_initialized`` of its own. An array's holds what the
-        last closed bar left in it."""
-        state = self._security_state_name(sec_id, name)
-        if self._security_copied_array(name) is not None:
-            return f"_pf_closed{state}"
-        flag = f"{state}_initialized"
-        copies = self._security_eval_info[sec_id].get("mutable_globals") or ()
-        taken = {self._security_state_name(sec_id, other)
-                 for other in copies if "_initialized" in other}
-        while flag in taken:
-            flag += "_"
-        return flag
+        """The optional whose presence says the request has a saved value.
+
+        A saved ``na`` is a value too. Keep this member outside the namespace
+        of the script's copies, including names such as ``level_initialized``.
+        """
+        return f"_pf_closed{self._security_state_name(sec_id, name)}"
 
     def _security_mutable_place(self, name: str) -> tuple:
         """The key of the changed global ``name`` in ``_plan_index_int_reads``."""
@@ -5972,7 +5964,7 @@ class SecurityEmitter:
                 return []
         return [f"{pad}    if ({ref}.size() == 1) {seed_ref}.update({expr_cpp});"]
 
-    def _security_arm_var(self, sec_id, name, first_value, pad) -> list[str]:
+    def _security_arm_var(self, sec_id, name, first_value, pad, varip) -> list[str]:
         """The lines of a ``var`` that stands in an arm, which an evaluation
         can leave out.
 
@@ -5986,10 +5978,14 @@ class SecurityEmitter:
         ran = self._security_helper_series_ref(f"{name}@var_ran")
         opening = (
             f"        if (security_series_slot_is_new({sec_id})) "
-            f"{{ {ref}.push({ref}[0]); {ran}.push({ran}[0]); }} "
-            f"else {{ {ref}.update({ref}[1]); {ran}.update({ran}[1]); }}")
-        line = (f"{pad}if (is_na({ran}[1])) {{ {ref}.update({first_value}); {ran}.update(1.0); }} "
-                f"else {ref}.update({ref}[1]);")
+            f"{{ {ref}.push({ref}[0]); {ran}.push({ran}[0]); }}")
+        # varip remembers even a first reach on an earlier update of this bar.
+        slot = 0 if varip else 1
+        line = (f"{pad}if (is_na({ran}[{slot}])) "
+                f"{{ {ref}.update({first_value}); {ran}.update(1.0); }}")
+        if not varip:
+            opening += f" else {{ {ref}.update({ref}[1]); {ran}.update({ran}[1]); }}"
+            line += f" else {ref}.update({ref}[1]);"
         definitions = getattr(self, "_security_shared_definitions", None)
         if definitions is None:
             # No evaluator is open.
@@ -7843,10 +7839,12 @@ class SecurityEmitter:
                         self._security_series_tf_emitted_state.add((sec_id, id(stmt)))
                         site = self._security_local_series_name(
                             sec_id, func, stmt, stmt.name, plan["binding_stack"])
-                        saved = f"_pf_closed{site}"
-                        self._security_array_vars[sec_id][saved] = cpp_type
+                        # A global can have the same spelling as this call's
+                        # generated suffix. Its saved value is another member.
+                        saved = f"_pf_closed_local{site}"
+                        self._security_array_vars[sec_id][saved] = cpp_type, stmt.is_varip
                         # Repeated reaches on one bar share the live slot. A
-                        # recomputation starts again from the last closed bar.
+                        # recomputation starts from the last saved array.
                         lines.extend((
                             f"{pad}if (!{saved}_now) {{",
                             f"{pad}    if ({saved}) {saved}_now.emplace({saved}->detached());",
@@ -7916,11 +7914,19 @@ class SecurityEmitter:
                             activate_decl()
                             return
                         if indent > 2:
-                            lines.extend(self._security_arm_var(sec_id, series_name, expr_cpp, pad))
+                            lines.extend(self._security_arm_var(
+                                sec_id, series_name, expr_cpp, pad, stmt.is_varip))
+                            activate_decl()
+                            return
+                        is_new = self._security_slot_is_new_cpp(sec_id)
+                        if stmt.is_varip:
+                            # Keep the current slot across updates. A new
+                            # requested bar still opens a new history slot.
+                            lines.append(f"{pad}if ({ref}.size() == 0) {ref}.push({expr_cpp});")
+                            lines.append(f"{pad}else if ({is_new}) {ref}.push({ref}[0]);")
                             activate_decl()
                             return
                         seed_ref = self._security_helper_series_ref(seed_name)
-                        is_new = self._security_slot_is_new_cpp(sec_id)
                         lines.append(f'{pad}if ({ref}.size() == 0) {{')
                         lines.append(f'{pad}    {seed_ref}.push({expr_cpp});')
                         lines.append(f'{pad}    {ref}.push({seed_ref}[0]);')
@@ -11113,7 +11119,6 @@ class SecurityEmitter:
 
         pad = "    " * indent
         state_name = self._security_state_name(sec_id, node.name)
-        init_flag = self._security_init_flag_name(sec_id, node.name)
         cpp_type = self._security_cpp_type_for_mutable(node.name, info)
         array = self._security_copied_array(node.name)
         with self._security_array_typed(node, array) if array is not None else nullcontext():
@@ -11133,26 +11138,20 @@ class SecurityEmitter:
             expr_cpp = self._security_local_value(expr_cpp, node.value, cpp_type, ())
 
         if getattr(info, "is_var", False):
+            # Restore before replaying any writes, even when this update
+            # skips a branch taken on the previous update. Until the first
+            # commit, use the initializer on the bar as it stands now.
+            saved = self._security_init_flag_name(sec_id, node.name)
+            previous = f"*{saved}"
             if array is not None:
-                # A bar that is still open is worked out again, from the array
-                # as the last closed bar left it.
-                closed = (f"{init_flag}->detached()" if node.name in self._array_ids.members
-                          else self._own_arrays(f"*{init_flag}"))
-                lines.append(f"{pad}if ({init_flag}) {state_name} = {closed};")
+                previous = (f"{saved}->detached()" if node.name in self._array_ids.members
+                            else self._own_arrays(previous))
+            if not getattr(info, "is_series", False):
+                lines.append(f"{pad}if ({saved}) {state_name} = {previous};")
                 lines.append(f"{pad}else {state_name} = {expr_cpp};")
-            elif getattr(info, "is_series", False):
-                lines.append(f"{pad}if (!{init_flag}) {{")
-                lines.append(f"{pad}    {state_name}.push({expr_cpp});")
-                lines.append(f"{pad}    {init_flag} = true;")
-                lines.append(f"{pad}}} else if (security_series_slot_is_new({sec_id})) {{")
-                lines.append(f"{pad}    {state_name}.push({state_name}[0]);")
-                lines.append(f"{pad}}}")
-            else:
-                lines.append(f"{pad}if (!{init_flag}) {{")
-                lines.append(f"{pad}    {state_name} = {expr_cpp};")
-                lines.append(f"{pad}    {init_flag} = true;")
-                lines.append(f"{pad}}}")
-            return
+                return
+            # The series still opens just one slot per requested bar.
+            expr_cpp = f"{saved} ? {previous} : ({expr_cpp})"
 
         if getattr(info, "is_series", False):
             lines.append(f"{pad}if (security_series_slot_is_new({sec_id})) {{")
@@ -11587,15 +11586,21 @@ class SecurityEmitter:
             self._security_chart_read = chart_read or self._security_chart_read
             self._security_call_on_chart |= chart_call
         for name in sorted(mutable_globals):
-            if (getattr(self._global_mutable_infos.get(name), "is_var", False)
-                    and self._security_copied_array(name) is not None):
+            variable = self._global_mutable_infos.get(name)
+            if not getattr(variable, "is_var", False):
+                continue
+            state = self._security_state_name(sec_id, name)
+            if self._security_copied_array(name) is not None:
                 # Its elements: after a concat, a copied array can be the same array.
-                state = self._security_state_name(sec_id, name)
-                saved = (f"{state}.detached()" if name in self._array_ids.members
+                value = (f"{state}.detached()" if name in self._array_ids.members
                          else f"{state}.begin(), {state}.end()")
-                lines.append(
-                    f"{'    ' * indent}if ({self._security_history_complete(sec_id)}) "
-                    f"{self._security_init_flag_name(sec_id, name)}.emplace({saved});")
+            else:
+                value = f"{state}[0]" if variable.is_series else state
+            # Only varip carries an open bar's writes into its next update.
+            guard = ("" if getattr(variable.decl_node, "is_varip", False)
+                     else f"if ({self._security_history_complete(sec_id)}) ")
+            saved = self._security_init_flag_name(sec_id, name)
+            lines.append(f"{'    ' * indent}{guard}{saved}.emplace({value});")
         return followed
 
     def _collect_security_ta_indices(self, expr_node, resolving: set[str] | None = None) -> set[int]:
@@ -12507,14 +12512,14 @@ class SecurityEmitter:
                        for ran, saved in loops.values())
         if array_vars:
             # The optional records first reach, distinct from a reached na ID.
-            # Keep the final value only when this requested bar closes.
             definitions = [
                 f"        std::optional<{cpp_type}> {saved}_now;"
-                for saved, cpp_type in array_vars.items()
+                for saved, (cpp_type, _varip) in array_vars.items()
             ] + definitions
-            commits.extend(
-                f"        if ({complete} && {saved}_now) {saved}.emplace({saved}_now->detached());"
-                for saved in array_vars)
+            for saved, (_cpp_type, varip) in array_vars.items():
+                guard = "" if varip else f"{complete} && "
+                commits.append(
+                    f"        if ({guard}{saved}_now) {saved}.emplace({saved}_now->detached());")
         if pushes:
             # Commit after all reads have seen the previous requested bar.
             commits.extend(
@@ -15694,7 +15699,7 @@ class SecurityEmitter:
                 if self._security_loop is not None:
                     lines.append(pad + self._security_loop_slot(args[0], ref, value))
                     return True
-                lines.extend(self._security_arm_var(args[0], name, value, pad))
+                lines.extend(self._security_arm_var(args[0], name, value, pad, node.is_varip))
                 return True
             lines.append(f"{pad}{cpp_type} {name} = {value};")
             return True

@@ -5631,7 +5631,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # request.security ids whose payload reads the requested bar_index.
         self._security_bar_index_secs: set[int] = set()
         # Requested helper arrays, keyed by the request and written call.
-        self._security_array_vars: dict[int, dict[str, str]] = {}
+        # Each helper array's C++ type and whether it keeps intrabar writes.
+        self._security_array_vars: dict[int, dict[str, tuple[str, bool]]] = {}
         self._prepare_history_capacities()
 
         from .order_shapes import HostReadLines
@@ -6310,11 +6311,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     default = self._default_for_type(cpp_type)
                     lines.append(f"    {cpp_type} {state_name} = {default};")
                 if getattr(ginfo, "is_var", False):
-                    started = self._security_init_flag_name(info["sec_id"], name)
-                    lines.append(
-                        f"    bool {started} = false;"
-                        if self._security_copied_array(name) is None
-                        else f"    std::optional<{cpp_type}> {started};")
+                    saved = self._security_init_flag_name(info["sec_id"], name)
+                    lines.append(f"    std::optional<{cpp_type}> {saved};")
 
         # 3. TA members
         precalc_members = {"_use_precalc"}
@@ -6883,7 +6881,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # these members, so they come first.
         _period_declarations: list[str] = []
         for variables in self._security_array_vars.values():
-            for saved, cpp_type in variables.items():
+            for saved, (cpp_type, _varip) in variables.items():
                 declaration = f"    std::optional<{cpp_type}> {saved};"
                 _period_declarations.append(declaration)
                 self._list_declarations.append(declaration)

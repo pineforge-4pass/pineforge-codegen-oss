@@ -50,14 +50,18 @@ plot(currentV + heldV)
     body = _eval_body(cpp, 0, None)
     assert "if (security_series_slot_is_new(0)) ++_sec0_bar_index_;" in body
     assert "pine_bar_index()" not in body
-    # Only the first evaluation can initialize the cell. A skipped update
-    # leaves the previous requested index there for the second tuple slot.
-    assert re.search(r"if \(!_sec0_heldIndex_initialized\) \{\s*_sec0_heldIndex = na<", body)
+    # A skipped update keeps the last closed index, or na before the first
+    # close. An update made while this bar is open cannot replace that index.
+    restore = "if (_pf_closed_sec0_heldIndex) _sec0_heldIndex = *_pf_closed_sec0_heldIndex;"
+    commit = "if (is_complete) _pf_closed_sec0_heldIndex.emplace(_sec0_heldIndex);"
+    assert "else _sec0_heldIndex = na<" in body
+    assert body.index(restore) < body.index("_sec0_heldIndex = _sec0_bar_index_;") < body.index(commit)
     assert re.search(
         r"if \([^\n]*bar\.close[^\n]*bar\.open[^\n]*\) \{\s*"
         r"_sec0_heldIndex = _sec0_bar_index_;\s*}", body
     )
-    assert body.count("_sec0_heldIndex = ") == 2
+    # The restore, the first value and the one conditional assignment.
+    assert body.count("_sec0_heldIndex = ") == 3
     assert "_req_sec_0_0 = _sec0_bar_index_;" in body
     # The request stores the integer. The chart checks the second part for
     # na before converting to double (_request_parts_in_doubles).
