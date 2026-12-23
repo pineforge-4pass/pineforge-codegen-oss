@@ -12,7 +12,6 @@ from pineforge_codegen.codegen.helpers import NamingHelper
 from pineforge_codegen.codegen.security import SecurityEmitter
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
-from pineforge_codegen.signatures import BUILTIN_VARIABLES
 
 
 _STRING = re.compile(r'"(?:\\.|[^"\\])*"')
@@ -141,13 +140,6 @@ def test_every_introduced_word_can_be_a_security_payload_mutable_global(name, va
     # The payload's mutable globals are rebound to script-state members by the
     # same pass; the reference's own words must stay out of that rebinding.
     cpp = transpile(mutable_global_source(name, var=var), history_capacity=capacity)
-    if name in BUILTIN_VARIABLES:
-        # expectation corrected for ``second``: the references of the control ->
-        # none, because a request that reads a script variable with the name of a
-        # built-in one runs the script's lines, which need no such store.
-        assert "_pf_requested_lines_0_();" in cpp
-        assert _REFERENCE.search(cpp) is None
-        return
     control = transpile(mutable_global_source("aa", var=var), history_capacity=capacity)
     assert _references(cpp) == _references(control)
 
