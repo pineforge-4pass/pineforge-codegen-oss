@@ -48,6 +48,10 @@ THREE_TIMES = (9, 18, 27, 45)
                  "w", THREE_TIMES, id="block-of-the-script"),
     pytest.param("w = 0.0\nfor LEN = 10 to 10\n    w := g(close) + LEN * 0\n",
                  "w", THREE_TIMES, id="loop-of-the-script"),
+    # The calls write the parameter's name. Twice: three times the close, 10 and 1.
+    pytest.param("f(float LEN, int more = 1) => g(close) + LEN + more\n"
+                 "method m(float x, float LEN, int more = 1) => g(x) + LEN + more\n",
+                 "f(LEN = 10) + close.m(LEN = 10)", (40, 58, 76, 112), id="written-by-name"),
     pytest.param("h() => g(close)\nf(float LEN) => h() + LEN * 0\n", "f(10)", THREE_TIMES,
                  id="through-a-second-function"),
     pytest.param('f(float LEN) => request.security(syminfo.tickerid, "", g(close)) + LEN * 0\n',
