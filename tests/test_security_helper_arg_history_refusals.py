@@ -152,11 +152,15 @@ def test_an_offset_that_no_series_has_is_refused_by_both_composer_callers_and_mo
 
 
 @pytest.mark.parametrize("envelope", ["root", "method"])
-def test_an_offset_that_no_series_has_reads_no_bar(envelope):
+def test_an_offset_that_no_series_has_stops_the_run(envelope):
     # The composer has no store for it. The request then runs as a line of the
-    # script on the requested bars, and no bar lies so far back.
+    # script on the requested bars.
+    # expectation corrected: na on every bar -> the run stops, because a script that reads
+    # more than 10,000 bars back by a constant stops, as on TradingView
+    # (tests/test_history_offset_upper_bound_native.py).
     cpp = transpile(_source(_TOO_FAR, envelope))
-    _assert_completed(_run_requested(cpp)["chart15"], [_NA] * 5)
+    with pytest.raises(AssertionError, match=r"too far from the current bar \(2147483647 bars back\)"):
+        _run_requested(cpp)
 
 
 @pytest.mark.parametrize("write,expected", [
