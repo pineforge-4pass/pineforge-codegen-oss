@@ -237,6 +237,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         self._ta_call_sites: list[TACallSite] = []
         # Final analysis consumes this inventory even when no request was seen.
         self._security_calls: list[SecurityCallInfo] = []
+        # Each request.* call that was visited, with the type it gives.
+        self._request_kinds: dict[int, tuple[FuncCall, PineType]] = {}
         self._series_vars: set[str] = set()
         self._named_parameter_series: set[str] = set()
         self._series_var_members: set[str] = set()

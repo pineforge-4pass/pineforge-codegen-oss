@@ -972,7 +972,17 @@ class CallHandlers:
         self._error(message, expr_start(expression).loc)
 
     def _handle_request_call(self, func_name: str, node: FuncCall) -> PineType:
-        """Handle request.* function calls."""
+        """Register a request.* call on its first visit. What asks for its type
+        afterwards, as a list that it stands in does, visits it once more."""
+        _node, kind = self._request_kinds.get(id(node), (None, None))
+        if kind is None:
+            kind = self._register_request_call(func_name, node)
+            # The node goes with it, so that no later one can have its id.
+            self._request_kinds[id(node)] = node, kind
+        return kind
+
+    def _register_request_call(self, func_name: str, node: FuncCall) -> PineType:
+        """Visit what a request.* call is given, and keep what it asks for."""
         if func_name == "security":
             (symbol_node, tf_node, expr_node, gaps_node, lookahead_node,
              ignore, currency, bars_count) = request_arguments(node)
