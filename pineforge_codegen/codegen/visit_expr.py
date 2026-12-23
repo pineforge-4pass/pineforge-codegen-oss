@@ -2753,6 +2753,12 @@ class ExprVisitor:
         if compound_member is not None:
             reference_cpp = self._registered_history_handle(node)
             cpp_t = reference_cpp or self._infer_type(node.object)
+            held = next(info["cpp_type"] for info in self._inline_history_members
+                        if info["member_name"] == compound_member)
+            if held == "double" and cpp_t in ("int", "int64_t", "bool"):
+                # The member holds decimals, also in the copy of a function that
+                # is given whole numbers or bools. A missing one is neither.
+                cpp_t = held
             if reference_cpp is not None or cpp_t in (
                     "double", "int", "int64_t", "bool", "std::string"):
                 inner = self._visit_expr(node.object)

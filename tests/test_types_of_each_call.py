@@ -475,3 +475,40 @@ a = of({first})
 b = of({second})
 seen = a + " " + b
 """) == shown
+
+
+def _in_both_orders(lines: str, one: str, other: str, helper: str = "") -> list[str]:
+    """What a function of these lines gives for ``one`` and then for ``other``,
+    and what a second function gives for ``other`` and then for ``one``."""
+    return _run(f"""{helper}up(x) =>
+    {lines}
+down(x) =>
+    {lines}
+a = up({one})
+b = up({other})
+c = down({other})
+d = down({one})
+seen = a + " " + b + " " + c + " " + d
+""")
+
+
+# No bar lies nine bars back.
+PAST = "(close > 0 ? x : x)[9]"
+
+
+@pytest.mark.parametrize("helper, lines, shown", [
+    pytest.param("", f'str.tostring({PAST} + 0.5) + "," + str.tostring(nz({PAST}, 7)) + "," '
+                 f'+ str.tostring(na({PAST})) + "," + str.tostring({PAST})',
+                 "NaN,7,true,NaN", id="at-once"),
+    pytest.param("", f"y = if bar_index > 9\n        x[2]\n    else\n        {PAST}\n"
+                 "    str.tostring(y[1])", "NaN", id="in-a-variable-with-a-past"),
+    pytest.param("inner(v) => (close > 0 ? v : v)[9]\n", "str.tostring(inner(x) + 0.5)", "NaN",
+                 id="through-a-function"),
+])
+def test_the_past_of_a_choice_is_missing_before_the_first_bar_in_every_copy(helper, lines, shown):
+    assert _in_both_orders(lines, "5000000000 + bar_index", "close", helper) == [shown] * 4
+
+
+def test_the_past_of_a_choice_between_bools_is_false_before_the_first_bar():
+    assert _in_both_orders(f"str.tostring({PAST})", "close < open", "close") == [
+        "false", "NaN", "NaN", "false"]
