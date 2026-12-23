@@ -136,6 +136,15 @@ def with_order_forms(cpp: str, forms: tuple[str, ...] = ()) -> str:
     return cpp
 
 
+def _with_host_reads(cpp: str, *earlier: str) -> str:
+    """Name in the receipt's sorted list what only the earlier text read of the host."""
+    def host_reads(match):
+        names = {*re.findall(r'\\"(\w+)\\"', match[2]), *earlier}
+        return match[1] + ",".join(f'\\"{name}\\"' for name in sorted(names)) + "]"
+
+    return re.sub(r'(\\"host_reads\\":\[)([^\]]*)\]', host_reads, cpp, count=1)
+
+
 def legacy_settings_freeze(cpp: str) -> str:
     """Restore the wrappers, the two historical guards and their sorted host read."""
     cpp = with_cap_fallback(without_list_memory(without_magnifier_number(cpp)))
@@ -155,13 +164,8 @@ def legacy_settings_freeze(cpp: str) -> str:
         'PF_SETTINGS_UNSUPPORTED);\n'
     ))
 
-    def host_reads(match):
-        # The historical guards read these three names themselves.
-        names = {*re.findall(r'\\"(\w+)\\"', match[2]),
-                 "StreamPhase", "script_bars_processed", "stream_phase_"}
-        return match[1] + ",".join(f'\\"{name}\\"' for name in sorted(names)) + "]"
-
-    return re.sub(r'(\\"host_reads\\":\[)([^\]]*)\]', host_reads, cpp, count=1)
+    # The historical guards read these three names themselves.
+    return _with_host_reads(cpp, "StreamPhase", "script_bars_processed", "stream_phase_")
 
 
 def without_requested_periods(cpp: str) -> str:
@@ -283,6 +287,9 @@ def legacy_symbol_key_cpp(cpp: str) -> str:
     """Restore the written-string lookups of the two other-symbol helpers and
     the chart test's ticker line without the engine's pro_name check."""
     cpp = without_max_unfilled_orders(cpp)
+    if _PRO_NAME_BLOCK in cpp:
+        # The earlier chart test read the chart's names itself; now the engine does.
+        cpp = _with_host_reads(cpp, "syminfo_")
     cpp = cpp.replace(_KEY_BLOCK, "").replace(_KEY_NOTE, "(syminfo.ticker reads the chart).\n")
     cpp = cpp.replace(_PRO_NAME_BLOCK, _TICKER_LINE)
     cpp = cpp.replace("symbol_facts_.find(_pf_symbol_key)", "symbol_facts_.find(symbol)")

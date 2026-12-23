@@ -183,23 +183,27 @@ def test_a_bar_can_ask_for_the_charts_heikin_ashi_candles_instead(tmp_path):
 
 def test_an_array_request_follows_the_symbol(tmp_path):
     """Each bar of 15 minutes holds three of 5. PF:A's bar k closes at
-    100 + k, so chart bar i holds 100 + 3i to 102 + 3i; the chart itself
-    stands still at 12."""
+    100 + k, so chart bar i holds 100 + 3i to 102 + 3i. The chart itself
+    stands still at 12, and nobody handed in finer bars of it: the odd bars,
+    which ask for it, have an empty array."""
     go = _script(tmp_path, (
         'arr = request.security_lower_tf(bar_index % 2 == 0 ? "PF:A" : "", "5", close)\n'
         'count = array.size(arr)\n'
         'float first = count > 0 ? array.get(arr, 0) : na\n'
         'float c = count > 0 ? array.get(arr, count - 1) : na\n' + TRADE),
         [_feed("PF:A", 100, minutes=5)], traced="count,first,c", still=True)
-    _check(go(), count=lambda i: 3.0,
-           first=lambda i: 12.0 if i % 2 else 100.0 + 3 * i,
-           c=lambda i: 12.0 if i % 2 else 102.0 + 3 * i)
+    # expectation corrected: three elements of 12 on the odd bars -> none, because the
+    # engine no longer makes finer bars up out of a chart bar.
+    _check(go(), count=lambda i: 0.0 if i % 2 else 3.0,
+           first=lambda i: NAN if i % 2 else 100.0 + 3 * i,
+           c=lambda i: NAN if i % 2 else 102.0 + 3 * i)
 
 
 def test_the_script_can_change_the_array_it_asked_for(tmp_path):
-    """The three elements of the test above, 303 + 9i or 36 together, get a 1
-    and a 900. In falling order and then turned round, the 1 comes first and
-    the 900 last. A function and a method of the script read all five."""
+    """The arrays of the test above, 303 + 9i together on the even bars and empty
+    on the odd ones, get a 1 and a 900. In falling order and then turned round,
+    the 1 comes first and the 900 last. A function and a method of the script
+    read all that is there."""
     go = _script(tmp_path, (
         'total(array<float> values) =>\n'
         '    float result = 0.0\n'
@@ -216,8 +220,10 @@ def test_the_script_can_change_the_array_it_asked_for(tmp_path):
         'span = arr.rise()\n'
         'c = total(arr)\n' + TRADE),
         [_feed("PF:A", 100, minutes=5)], traced="count,span,c", still=True)
-    _check(go(), count=lambda i: 5.0, span=lambda i: 899.0,
-           c=lambda i: 937.0 if i % 2 else 1204.0 + 9 * i)
+    # expectation corrected: five elements, 937 together, on the odd bars -> the two that
+    # the script adds, because the engine no longer makes finer bars up out of a chart bar.
+    _check(go(), count=lambda i: 2.0 if i % 2 else 5.0, span=lambda i: 899.0,
+           c=lambda i: 901.0 if i % 2 else 1204.0 + 9 * i)
 
 
 def test_the_bars_before_the_chart_are_the_past_of_an_array(tmp_path):

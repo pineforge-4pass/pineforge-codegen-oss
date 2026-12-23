@@ -997,17 +997,20 @@ def test_a_refused_call_has_the_error_sentence_wherever_it_stands(place):
 
 
 # expectation corrected: an array of an earlier bar in a request is refused with PF-E6062
-# -> taken, because the request keeps it on its own bars. A matrix is still refused.
+# -> taken, because the request keeps it on its own bars. So is a matrix now, except in a
+# request that reads the value of another one, here ``h``: such a request has no lines of
+# its own (pineforge_codegen/requested_lines.py).
 MATRIX_HISTORY_IN_REQUEST = (
     '//@version=6\nstrategy("shape", overlay = true, max_lines_count = 500)\n'
     "m = matrix.new<float>(1, 1, close)\n"
-    'r = request.security(syminfo.tickerid, "60", matrix.get(m[1], 0, 0))\n'
+    'h = request.security(syminfo.tickerid, "240", close)\n'
+    'r = request.security(syminfo.tickerid, "60", matrix.get(m[1], 0, 0) + h)\n'
     "if r > 0\n"
     '    strategy.entry("L", strategy.long)\n')
 
 
 def test_array_history_in_a_request_is_described_as_array_history_not_references():
-    """The request can replay an array, but a matrix still reaches PF-E6062.
+    """A request without lines of its own keeps no matrix of an earlier bar: PF-E6062.
     PF-E3043 describes user-defined types and drawings instead.
     """
     catalog = diagnostics_catalog()["codes"]

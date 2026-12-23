@@ -733,7 +733,8 @@ def _lower_tf_registration_lacks_symbol() -> bool:
 
 
 def test_lower_tf_request_of_another_symbol_never_reads_the_chart(tmp_path_factory):
-    """The selected symbol supplies the array; a missing feed stops its first read."""
+    """The selected symbol supplies the array; a missing feed stops its first read.
+    Nobody handed in finer bars of the chart, so its own symbol gives an empty array."""
     body = ('arr = request.security_lower_tf("AAA:YYY", "5", close)\n'
             'c = array.size(arr) > 0 ? array.get(arr, 0) : 0.0\n' + TRADE)
     result = transpile_full(HEAD + body)
@@ -776,5 +777,7 @@ def test_lower_tf_request_of_another_symbol_never_reads_the_chart(tmp_path_facto
         assert result.trace.keys() == opens, (
             f"NOT COMPARED: expected chart opens {opens}; got {set(result.trace)}")
         for at, end, _ in chart.bars:
-            prices = [v for t, _, v in other.bars if at <= t < end] if use_other else [12] * 3
+            # expectation corrected: three bars of 12 for the chart's own symbol -> none,
+            # because the engine no longer makes finer bars up out of a chart bar.
+            prices = [v for t, _, v in other.bars if at <= t < end] if use_other else []
             assert result.trace[at] == {"pf_count": len(prices), "pf_c": prices[0] if prices else 0}
