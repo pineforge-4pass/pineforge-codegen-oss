@@ -13,6 +13,7 @@ import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
 from tests._compile import run_emitted_tu, skip_if_no_engine_lib
+from tests.test_requested_tuple_values import _bars
 
 
 _HEADER = '//@version=6\nstrategy("whole numbers")\n'
@@ -181,3 +182,24 @@ def test_math_results_keep_wide_and_missing_whole_numbers(opt: str) -> None:
         "4000000000",     # the value held in a variable
         "1111",           # each of the four has an na argument
     ]
+
+
+@pytest.mark.parametrize("expression, second", [
+    ("math.max(1.0, 2, 3, 4, previous)", "4"),
+    ("math.min(1.0, 2, 3, 4, previous)", "0"),
+    ("math.avg(1.0, 2, 3, 4, 5, 6, previous)", "3"),
+], ids=["max", "min", "avg"])
+def test_a_missing_last_argument_on_chart_and_requested_bars(expression, second):
+    rows = _bars(f"""\
+measure() =>
+    int previous = bar_index[1]
+    {expression}
+int previous = bar_index[1]
+onChart = {expression}
+onHour = request.security(syminfo.tickerid, "60", measure())
+""", ("onChart", "onHour"), (10,) * 8, 15)
+    # Each timeframe starts without a previous bar. On the next bar its
+    # index is zero: the largest is 4, the smallest 0 and the mean 21 / 7.
+    chart = [row[0] for row in rows[:2]]
+    hourly = [row[1] for row in rows[3::4]]
+    assert (chart, hourly) == (["na", second], ["na", second])

@@ -125,7 +125,8 @@ from .tables import (
     PINE_TYPE_TO_CPP, SECURITY_BAR_FIELDS,
     SECURITY_BAR_FIELD_EXPRS, SECURITY_BAR_FIELD_TYPES, STREAM_MEMBERS,
     TA_TUPLE_FIELDS, TIMEZONE_LAMBDA_BODIES,
-    _math_minmax_na_expr, _math_round_digits_expr, _matrix_functional_receiver, _merge_kwargs,
+    _math_arguments, _math_minmax_na_expr, _math_round_digits_expr,
+    _matrix_functional_receiver, _merge_kwargs,
 )
 from .types import COLLECTION_MUTATING_METHODS
 from .value_types import ValueType, requested_value
@@ -7174,15 +7175,10 @@ class SecurityEmitter:
             literal = self._constant_round_literal(node)
             if literal is not None:
                 return literal
-        intrinsic = sigs.MATH_FUNCTIONS.get(func_name)
-        params = (max(intrinsic.signatures, key=lambda sig: len(sig.params)).params
-                  if intrinsic is not None else [])
-        args = [
-            self._security_float_cpp(visit(arg), arg, helper_binding_stack)
-            if index < len(params) and params[index].pine_type == PineType.FLOAT
-            else visit(arg)
-            for index, arg in enumerate(arg_nodes)
-        ]
+        args = _math_arguments(
+            func_name, arg_nodes, visit,
+            lambda arg: self._security_float_cpp(visit(arg), arg, helper_binding_stack),
+        )
         if func_name == "round" and len(args) == 2:
             args[1] = self._security_float_cpp(args[1], arg_nodes[1], helper_binding_stack)
             return _math_round_digits_expr(args)
@@ -8480,7 +8476,7 @@ class SecurityEmitter:
                     return cpp
 
                 initial_start = (
-                    self._coerce_double_slot(f"({start_cpp})", stmt.start)
+                    self._security_float_cpp(f"({start_cpp})", stmt.start, runtime_stack_local)
                     if counter_cpp_type == "double"
                     else self._coerce_int_slot(f"({start_cpp})", stmt.start, counter_cpp_type)
                 )
@@ -8490,6 +8486,8 @@ class SecurityEmitter:
                             stmt, lines, indent, types, start=start_cpp, var=var,
                             start_cpp=initial_start,
                             names=names, render=render_bound, emit_body=emit_body,
+                            coerce_float=lambda cpp, expr: self._security_float_cpp(
+                                cpp, expr, header_stack),
                             guard_na=True, timer=timer,
                         )
                 return
@@ -15424,6 +15422,8 @@ class SecurityEmitter:
                     names = [self._security_next_inline_name(args[0], "selection", name)
                              for name in stmt.names]
                     declarations[id(stmt)] = names
+                    parts = self._security_in(args[5], self._tuple_binding_cpp_types, stmt)
+                    types.update(zip(names, parts))
                     env.update((raw, cpp) for raw, cpp in zip(stmt.names, names) if raw != "_")
                 else:
                     walk(stmt, env)
@@ -16388,8 +16388,13 @@ class SecurityEmitter:
             line = self.ctx.identifier_binding_nodes.get(id(node))
             kind, spec = self.ctx.callable_name_types.get(
                 id(line if isinstance(line, VarDecl) else node), (PineType.INT, None))
+            if spec is not None and spec.kind != "primitive":
+                return False
+            # Analysis can call every numeric part of a local tuple a float.
+            # The arm knows which parts it actually holds as whole numbers.
             if (kind not in (PineType.INT, PineType.UNKNOWN)
-                    or spec is not None and spec.kind != "primitive"):
+                    and self._security_bound_series_type(node, self._security_names)
+                    not in NA_PRESERVING_INT_TYPES):
                 return False
         return self._security_visited_number(node)[1]
 

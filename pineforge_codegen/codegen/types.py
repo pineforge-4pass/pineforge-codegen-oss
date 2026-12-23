@@ -8733,13 +8733,17 @@ class TypeInferer:
                 return ["double"] * count
             payload = item["expr_node"]
             if isinstance(payload, TupleLiteral):
-                return [
-                    "int64_t" if self._security_tuple_epoch_element(item, index)
-                    else "double" if self._request_part_reads_as_float(item, index, cpp_t)
-                    else cpp_t
-                    for index, cpp_t in enumerate(map(
-                        self._infer_cpp_type_for_security_elem, payload.elements))
-                ]
+                parts = []
+                for index, element in enumerate(payload.elements):
+                    # Read the same fields as _request_parts_in_doubles. Only
+                    # during layout do we still have to infer their types.
+                    held = self._request_part_cpp_types.get((item["sec_id"], index))
+                    if held is None:
+                        held = ("int64_t" if self._security_tuple_epoch_element(item, index)
+                                else self._infer_cpp_type_for_security_elem(element))
+                    parts.append("double" if self._request_part_reads_as_float(
+                        item, index, held) else held)
+                return parts
             return self._security_tuple_element_cpp_types(
                 count, item.get("tuple_element_types", ()))
         fi = self._tuple_call_info(call)

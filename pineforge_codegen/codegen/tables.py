@@ -2062,6 +2062,23 @@ NAN_ONLY_IS_NA_CPP = (
 )
 
 
+def _math_arguments(func_name: str, nodes, visit, visit_float) -> list[str]:
+    """Use the same numeric slots on the chart and on requested bars."""
+    intrinsic = sigs.MATH_FUNCTIONS.get(func_name)
+    if intrinsic is None:
+        return [visit(node) for node in nodes]
+    if intrinsic.variadic:
+        # The listed overloads are examples. Every argument has the same type.
+        params = [intrinsic.primary.params[0]] * len(nodes)
+    else:
+        params = max(intrinsic.signatures, key=lambda sig: len(sig.params)).params
+    return [
+        visit_float(node) if i < len(params) and params[i].pine_type == PineType.FLOAT
+        else visit(node)
+        for i, node in enumerate(nodes)
+    ]
+
+
 def _math_minmax_na_expr(func_name: str, args: list[str]) -> str:
     """Emit Pine-compatible math.min/math.max with na propagation.
 

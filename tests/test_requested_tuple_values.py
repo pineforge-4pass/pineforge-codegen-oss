@@ -48,6 +48,18 @@ activeSeen = active ? 1 : 0
     )
 
 
+def test_requested_color_is_missing_until_the_hour_closes():
+    rows = _bars("""\
+[price, shade, tint] = request.security("", "60", [close, color.new(color.red, 50), color.new(color.blue, 25)], gaps=barmerge.gaps_on)
+missingNow = na(shade)
+missingBefore = na(tint[1])
+""", ("missingNow", "missingBefore"), (10,) * 8, 15)
+    # Only the fourth and eighth bars close an hour. Only the fifth bar
+    # has a completed hour on the preceding chart bar.
+    assert [row[0] for row in rows] == ["1", "1", "1", "0"] * 2
+    assert [row[1] for row in rows] == ["1"] * 4 + ["0"] + ["1"] * 3
+
+
 def test_five_minute_tuple_on_three_minute_bars():
     rows = _bars("""\
 [started, ended, idx] = request.security(syminfo.tickerid, "5", [time, time_close, bar_index], gaps=barmerge.gaps_on)

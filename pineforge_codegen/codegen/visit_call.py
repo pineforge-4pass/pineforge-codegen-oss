@@ -253,6 +253,7 @@ from .tables import (
     infinite_line_stop,
     is_place,
     TIMESTAMP_CALENDAR_BODY,
+    _math_arguments,
     _math_minmax_na_expr,
     _math_round_digits_expr,
     _matrix_functional_receiver,
@@ -5152,15 +5153,7 @@ class CallVisitor:
             literal = self._constant_round_literal(node)
             if literal is not None:
                 return literal
-        intrinsic = sigs.MATH_FUNCTIONS.get(func_name)
-        params = (max(intrinsic.signatures, key=lambda sig: len(sig.params)).params
-                  if intrinsic is not None else [])
-        args = [
-            self._visit_float_arg(arg)
-            if index < len(params) and params[index].pine_type == PineType.FLOAT
-            else self._visit_expr(arg)
-            for index, arg in enumerate(arg_nodes)
-        ]
+        args = _math_arguments(func_name, arg_nodes, self._visit_expr, self._visit_float_arg)
         # Handle special cases first
         if func_name == "round" and len(args) == 2:
             # Preserve a missing integer precision in the helper's double slot.

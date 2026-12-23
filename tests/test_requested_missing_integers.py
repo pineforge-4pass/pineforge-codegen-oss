@@ -96,6 +96,22 @@ def test_a_part_of_a_written_tuple(body, expected):
         "[top, c] = " + _hourly("chosen()") + "float actual = top\n",
         "na na na na na na na 22", id="in-an-arm",
     ),
+    # Both hours take the first arm. Only the second closes below 15,
+    # so only its high (22) is present in the pair.
+    pytest.param(
+        "chosen() =>\n    if close > 0\n        [top, c] = highs(close < 15)\n"
+        "        top\n    else\n        5\n"
+        "float actual = " + _hourly("chosen()"),
+        "na na na na na na na 22", id="unpacked-in-an-if",
+    ),
+    pytest.param(
+        "chosen() =>\n    switch\n        close > 0 =>\n"
+        "            [top, c] = highs(close < 15)\n            top + 1\n"
+        "        => 5\n"
+        "float actual = " + _hourly("chosen()"),
+        # Adding one to a missing high still gives na.
+        "na na na na na na na 23", id="unpacked-in-a-switch",
+    ),
 ])
 def test_a_number_of_a_functions_tuple(body, expected):
     assert _observe(HIGHS + body) == expected
@@ -195,6 +211,23 @@ def test_a_missing_number_that_a_function_hands_back(lines):
     ),
     pytest.param(
         "    close > 0 ? prev : prev + 1\n", "na na na na na na na 0", id="beside-a-sum",
+    ),
+    # A missing endpoint skips the loop. With prev = 0 we reach the break.
+    pytest.param(
+        "    visits = 0\n    for i = prev to 2.5\n        visits += 1\n"
+        "        break\n    visits\n",
+        "na na na 0 0 0 0 1", id="missing-start-with-a-fractional-end",
+    ),
+    pytest.param(
+        "    visits = 0\n    for i = 0.0 to prev\n        visits += 1\n"
+        "        break\n    visits\n",
+        "na na na 0 0 0 0 1", id="end-of-a-float-loop",
+    ),
+    pytest.param(
+        "    int stride = prev + 1\n    visits = 0\n    for i = 0.0 to 2.5 by stride\n"
+        "        visits += 1\n    visits\n",
+        # A missing step stops the first advance. A step of one visits 0, 1 and 2.
+        "na na na 1 1 1 1 3", id="step-of-a-float-loop",
     ),
 ])
 def test_a_missing_number_that_a_function_works_with(lines, expected):

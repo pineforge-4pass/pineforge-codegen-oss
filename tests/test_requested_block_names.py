@@ -14,6 +14,25 @@ import pytest
 
 from tests.test_requested_function_lengths import _hours
 from tests.test_requested_loop_state import NA
+from tests.test_requested_tuple_values import _bars
+
+
+def test_a_request_and_a_history_in_sibling_blocks():
+    rows = _bars("""\
+float requested = na
+float past = na
+if close > 0
+    level = close + 10
+    requested := request.security("", "60", level)
+if close > 0
+    level = close + 1
+    past := level[1]
+""", ("requested", "past"), (2, 3, 4, 5, 6), 15)
+    # The first hour closes at 5 and holds 5 + 10. The other block
+    # reads its own previous close plus one, starting without a past.
+    assert [row[0] for row in rows] == ["na"] * 3 + ["15", "15"]
+    assert [row[1] for row in rows] == ["na", "3", "4", "5", "6"]
+
 
 HEAD = """levels = array.from(1.5, 2.5)
 f() =>

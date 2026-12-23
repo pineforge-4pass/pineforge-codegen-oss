@@ -1630,7 +1630,6 @@ class StmtVisitor:
                     else global_targets.get(name)
                 )
                 element_type = element_types[idx] if idx < len(element_types) else None
-                source = self._tuple_element_value(node.value, idx, None)
                 if (destination in NA_PRESERVING_INT_TYPES
                         and element_type in (*NA_PRESERVING_INT_TYPES, "double")
                         and destination != element_type):
@@ -1638,10 +1637,9 @@ class StmtVisitor:
                     # element, and a request gives a whole number as a float.
                     # Translate the missing value before changing widths.
                     value = na_preserving_int_cast(value, destination)
-                elif (destination == "double" and element_type in NA_PRESERVING_INT_TYPES
-                        and (self._requested_tuple_epoch_value(node.value, idx)
-                             or source is None
-                             or self._int_operand_may_be_na(source[0], source[1]))):
+                elif destination == "double" and element_type in NA_PRESERVING_INT_TYPES:
+                    # Even a constant can be missing before a request returns.
+                    # Check the returned part while it still has its own width.
                     value = self._coerce_int_slot(value, None, destination)
                 if name in series_names:
                     if safe in self._active_var_remap:
@@ -2194,6 +2192,7 @@ class StmtVisitor:
             self._emit_counter_bound_loop(
                 node, lines, indent, types, start=start, var=self._safe_name(node.var),
                 start_cpp=start_cpp, names=names, render=self._visit_expr,
+                coerce_float=self._coerce_double_slot,
                 emit_body=lambda body_indent: self._emit_loop_body(
                     node.body, lines, body_indent, value_target,
                 ),
@@ -2202,12 +2201,13 @@ class StmtVisitor:
     def _emit_counter_bound_loop(
         self, node: ForStmt, lines: list[str], indent: int, types: tuple[str, str], *,
         start: str, start_cpp: str, var: str, names: tuple[str, str, str, str],
-        render, emit_body, guard_na: bool = False, timer: _LoopWatchdog | None = None,
+        render, coerce_float, emit_body, guard_na: bool = False, timer: _LoopWatchdog | None = None,
     ) -> None:
         """Shared chart/security lowering; callers supply lexical renderers.
 
         ``start`` has already been rendered outside the counter's binding.
         Header expressions and the body are rendered with that binding active.
+        The same scope tells us which whole numbers can be missing.
         ``types`` are ``_counted_loop_cpp_types``.
         """
         operation = self._counted_loop(node)
@@ -2224,8 +2224,8 @@ class StmtVisitor:
         end = render(node.end)
         step = render(node.step) if node.step is not None else "1"
         if counter_cpp_type == "double":
-            end_cpp = self._coerce_double_slot(f"({end})", node.end)
-            step_cpp = self._coerce_double_slot(f"({step})", node.step)
+            end_cpp = coerce_float(f"({end})", node.end)
+            step_cpp = coerce_float(f"({step})", node.step)
             na_capable = False
         else:
             end_cpp = self._coerce_int_slot(f"({end})", node.end, end_cpp_type)
