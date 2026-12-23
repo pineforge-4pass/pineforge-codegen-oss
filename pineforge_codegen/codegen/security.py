@@ -14177,8 +14177,8 @@ class SecurityEmitter:
                 # A 32-bit integer arm beside a 64-bit one (``c ? int(na) :
                 # int(close)``): C++ widens the narrow arm, and its na pattern
                 # would become a finite number (``_ternary_wide_arm_ids``).
-                arm_types = (self._infer_type(expr_node.true_val),
-                             self._infer_type(expr_node.false_val))
+                arm_types = (self._arm_cpp_type(expr_node.true_val),
+                             self._arm_cpp_type(expr_node.false_val))
                 if set(arm_types) == {"int", "int64_t"}:
                     if arm_types[0] == "int":
                         tv = self._coerce_int_slot(tv, expr_node.true_val, "int64_t")

@@ -484,13 +484,13 @@ class ExprVisitor:
             arms = [links[0].true_val, links[0].false_val]
         else:
             arms = [link.true_val for link in links] + [links[-1].false_val]
-        types = {self._infer_type(arm) for arm in arms}
-        if types != {"int", "int64_t"}:
+        types = {id(arm): self._arm_cpp_type(arm) for arm in arms}
+        if set(types.values()) != {"int", "int64_t"}:
             # Exactly these two: a floating or other arm already makes the
             # chain's own common type (``ternary_cpp_type``), and a cast of a
             # double that may be NaN to int64_t would be undefined.
             return set()
-        return {id(arm) for arm in arms if self._infer_type(arm) == "int"}
+        return {arm for arm, cpp_type in types.items() if cpp_type == "int"}
 
     def _ternary_string_na(self, links: list[Ternary]) -> bool:
         """A ``?:`` chain whose every value arm but a bare ``na`` is a

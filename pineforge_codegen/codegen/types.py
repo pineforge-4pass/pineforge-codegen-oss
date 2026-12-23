@@ -1856,6 +1856,15 @@ class TypeInferer:
         """A guard selected by either operand checks both original values."""
         return any(self._integer_na_operand(side) for side in (node.left, node.right))
 
+    def _whole_sum_is_checked(self, node) -> bool:
+        """Whether ``node`` is a sum, a difference or a product of whole
+        numbers that asks first whether one of them is missing. It is worked
+        out in 64 bits, however small they are (``_na_arithmetic_cpp``)."""
+        while isinstance(node, UnaryOp) and node.op in ("+", "-"):
+            node = node.operand
+        return (isinstance(node, BinOp) and node.op in ("+", "-", "*")
+                and self._arithmetic_checks_integer_na(node))
+
     def _integer_slot_value_is_present(self, node) -> bool:
         """Prove integer presence without losing the physical slot's sentinel.
 
@@ -7322,9 +7331,17 @@ class TypeInferer:
             if (inferred not in ("int", "int64_t", "double")
                     or self._emitted_value_is_double(arm)):
                 return "double"
-            wide = (wide or inferred == "int64_t"
+            wide = (wide or inferred == "int64_t" or self._whole_sum_is_checked(arm)
                     or self._expr_returns_wide_int(arm, owner, set(), None))
         return "int64_t" if wide else "int"
+
+    def _arm_cpp_type(self, arm) -> str:
+        """The type of a value ``?:`` can choose. The inferred type of an
+        operation is a double, also where it is worked out as a whole number."""
+        inferred = self._infer_type(arm)
+        if inferred == "double" and isinstance(arm, (BinOp, UnaryOp, Ternary)):
+            return self._integral_selection_cpp_type(arm)
+        return inferred
 
     def _coerce_double_slot(self, cpp_val: str, node) -> str:
         """Route a value into a ``double`` while preserving integer ``na``.

@@ -601,6 +601,34 @@ def test_a_present_number_needs_no_check_beside_its_past():
     assert "(n[0] + 1)" in cpp
 
 
+# na + 1 is na, so what starts missing is missing on bars 0 and 1. Bar 2 closes
+# at 11 and sets it to 5: 5 + 45 = 50.
+COUNTED = "x := close == 11 ? 5 : x + 1"
+FIVE_OR_NONE = "int x = close == 11 ? 5 : int(na)"
+UNTIL_BAR_2 = [(111,), (111,), (1100000,)]
+
+
+@pytest.mark.parametrize("body, expected", [
+    pytest.param(f"var int x = na\n{COUNTED}\nseen = {_signs('(x + 45)')}\n", UNTIL_BAR_2, id="counter"),
+    pytest.param(f"var x = int(na)\n{COUNTED}\nseen = {_signs('(x + 45)')}\n", UNTIL_BAR_2,
+                 id="untyped-counter"),
+    pytest.param(f"f() =>\n    var int x = na\n    {COUNTED}\n    {_signs('(x + 45)')}\nseen = f()\n",
+                 UNTIL_BAR_2, id="counter-in-a-function"),
+    pytest.param(f"{FIVE_OR_NONE}\nkept = array.new<int>(0)\nkept.push(close == 11 ? 5 : x + 1)\n"
+                 f"seen = {_signs('(kept.last() + 45)')}\n", UNTIL_BAR_2, id="element"),
+    # Bars 0 and 1 choose the missing number that stands beside the sum.
+    pytest.param(f"{FIVE_OR_NONE}\nfloat y = close == 11 ? x + 45 : x\nseen = {_signs('y')}\n",
+                 UNTIL_BAR_2, id="beside-a-sum"),
+    pytest.param(f"{FIVE_OR_NONE}\ny = request.security(syminfo.tickerid, timeframe.period, "
+                 f"close == 11 ? x + 45 : x)\nseen = {_signs('y')}\n", UNTIL_BAR_2,
+                 id="beside-a-sum-in-a-request"),
+    # 44 + 1 = 45 and 45 + 1 = 46; then it is set to 5.
+    pytest.param(f"var int x = 44\n{COUNTED}\nseen = x\n", [(45,), (46,), (5,)], id="present"),
+])
+def test_a_choice_with_a_sum_keeps_a_missing_number(body, expected):
+    assert _answers(body, ("seen",)) == expected
+
+
 # These can be infinite and are not: their values must not move.
 @pytest.mark.parametrize("body, members, expected", [
     # 2 * floor(100 / 10) = 20, 2 * 8 = 16 and 2 * 9 = 18. The price keeps its
