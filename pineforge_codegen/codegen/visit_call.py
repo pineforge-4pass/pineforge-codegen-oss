@@ -946,6 +946,12 @@ class CallVisitor:
             + ">(_pf_series_raw); }())"
         )
 
+    def _matrix_new_sizes(self, node: FuncCall) -> list[str]:
+        """The rows and the columns that a ``matrix.new()`` asks for, each checked."""
+        sizes = [_matrix_dimension(arg, self._array_constructor_arg_expr(arg))
+                 for arg in node.args[:2]]
+        return sizes + ["0"] * (2 - len(sizes))
+
     def _array_constructor_arg_expr(self, node: ASTNode) -> str:
         """Keep requested helper bindings while rendering constructor slots."""
         frame = self._security_fallback_frame
@@ -3514,9 +3520,7 @@ class CallVisitor:
                 elem_spec = (self._type_spec_from_hint_name(f"matrix<{targs[0]}>").element
                              if targs else TypeSpec.primitive("float"))
                 self._reject_unknown_element_type(node, elem_spec)
-                sizes = [_matrix_dimension(arg, self._array_constructor_arg_expr(arg))
-                         for arg in node.args[:2]]
-                rows, cols = sizes + ["0"] * (2 - len(sizes))
+                rows, cols = self._matrix_new_sizes(node)
                 matrix_cpp = self._type_spec_to_cpp(TypeSpec.matrix(elem_spec))
                 elem_spec = self._held_type_spec(TypeSpec.matrix(elem_spec))
                 init = (

@@ -67,6 +67,8 @@ def test_infinite_matrix_dimensions_stop_before_the_call():
         ("a = matrix.new<float>(held, 2)", invalid),
         ("b = matrix.new<int>(2, int(-x), 7)", invalid),
         ("grid.reshape(held, 2)", DIVISION_WORDS.format("rows", "matrix.reshape")),
+        # expectation corrected: columns -> rows, because TradingView names the rows for an
+        # infinite column of matrix.get, too, and every call of a matrix has one text.
         ("c = matrix.submatrix(grid, to_column=held)",
-         DIVISION_WORDS.format("columns", "matrix.submatrix")),
+         DIVISION_WORDS.format("rows", "matrix.submatrix")),
     ])

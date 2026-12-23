@@ -827,20 +827,17 @@ class StmtVisitor:
                 )
                 elem_spec = self._held_type_spec(spec) or elem_spec
                 cpp_type = self._type_spec_to_cpp(spec)
-                if len(node.value.args) >= 2:
-                    def construct() -> str:
-                        r = self._visit_expr(node.value.args[0])
-                        c = self._visit_expr(node.value.args[1])
-                        v = (
-                            self._collection_element_expr(elem_spec, node.value.args[2])
-                            if len(node.value.args) > 2
-                            else self._omitted_value_expr(elem_spec)
-                        )
-                        return f"{cpp_type}::new_({r}, {c}, {v})"
 
-                    init = self._staged_call_expr(node.value, construct)
-                else:
-                    init = f"{cpp_type}::new_(0, 0, {self._omitted_value_expr(elem_spec)})"
+                def construct() -> str:
+                    rows, columns = self._matrix_new_sizes(node.value)
+                    value = (
+                        self._collection_element_expr(elem_spec, node.value.args[2])
+                        if len(node.value.args) > 2
+                        else self._omitted_value_expr(elem_spec)
+                    )
+                    return f"{cpp_type}::new_({rows}, {columns}, {value})"
+
+                init = self._staged_call_expr(node.value, construct)
                 self._matrix_specs[node.name] = spec
                 self._collection_types[node.name] = spec
                 if is_global_member:

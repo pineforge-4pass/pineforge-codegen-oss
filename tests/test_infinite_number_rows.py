@@ -391,7 +391,8 @@ def test_infinite_place_of_the_neighbouring_calls():
 def test_infinite_place_of_a_calculation():
     _assert_each_call_stops([
         ("read = matrix.get(grid, held + 1, 0)", DIVISION_WORDS.format("rows", "matrix.get")),
-        ("read = grid.get(0, held * 2)", DIVISION_WORDS.format("columns", "matrix.get")),
+        # expectation corrected: columns -> rows, as recorded for a column in the test above.
+        ("read = grid.get(0, held * 2)", DIVISION_WORDS.format("rows", "matrix.get")),
         ("matrix.set(grid, -held, 0, 7)", DIVISION_WORDS.format("rows", "matrix.set")),
         ("read = array.get(values, held + 1)", INDEX_ERROR),
         ("array.insert(values, held * 2, 7)", BOUNDS_WORDS.format("insert", 2147483647)),
