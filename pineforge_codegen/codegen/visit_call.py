@@ -930,7 +930,7 @@ class CallVisitor:
         ):
             return self._active_call_site_idx
         if cs_info is not None and cs_info[0] == fi.name:
-            return cs_info[1]
+            return self._security_callsite_idx(fi, node, cs_info[1])
         return None
 
     @staticmethod

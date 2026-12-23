@@ -14011,6 +14011,33 @@ class SecurityEmitter:
             return self._may_leave_int32(node)
         return self._expr_is_int64_builtin(node)
 
+    def _security_copy(self, bindings) -> str | None:
+        """The copy of a function that the calls of ``bindings`` lead to: a
+        request writes the lines of this one. None outside of a function."""
+        copy = None
+        for part in bindings or ():
+            call = getattr(part, "call", None)
+            if call is not None:
+                # A variable of the script makes its calls outside of a function.
+                copy = (self._called_copies.get((copy, id(call)))
+                        or self._called_copies.get((None, id(call))))
+        return copy
+
+    def _security_callsite_idx(self, fi, node, first: int) -> int:
+        """``first``, the copy of ``fi`` that ``node`` runs in the first copy
+        of the function it stands in, or the one that it runs where a request
+        writes these lines, if that has a float in place of a whole number."""
+        dispatch = self._instance_dispatch.get(
+            (self._security_copy(self._security_names), id(node)))
+        if dispatch is None:
+            return first
+        own = self._func_variant_callsite[fi.name, dispatch]
+        planned, given = (
+            (*self.ctx.func_callsite_param_types.get((fi.name, site), ()),
+             self._callsite_callable_return_pine_type(fi, site))
+            for site in (first, own))
+        return own if (PineType.INT, PineType.FLOAT) in zip(planned, given) else first
+
     def _security_call_others(self, call, bindings) -> tuple:
         """The parameters and the result of the function that ``call`` runs
         below ``bindings`` which are no whole numbers in this call, as keys of
@@ -14024,14 +14051,8 @@ class SecurityEmitter:
                 (id(info.node), name) in self._index_int_widths
                 for name in (*info.node.params, None)):
             return ()
-        copy = None
-        for part in bindings or ():
-            outer = getattr(part, "call", None)
-            if outer is not None:
-                # A variable of the script makes its calls outside of a function.
-                copy = (self._called_copies.get((copy, id(outer)))
-                        or self._called_copies.get((None, id(outer))))
-        current, self._current_instance_name = self._current_instance_name, copy
+        current = self._current_instance_name
+        self._current_instance_name = self._security_copy(bindings)
         try:
             site = self._callable_target_callsite_idx(info, call)
             past = self.ctx.func_series_vars.get(info.name, ())

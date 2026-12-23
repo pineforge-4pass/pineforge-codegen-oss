@@ -334,6 +334,8 @@ TWICE = "of(x) =>\n    y = x\n    y := y * 2\n    y\n"
     pytest.param(TWICE, "of(bar_index + 1)", "8 0.5", id="first-on-the-chart"),
     pytest.param(TWICE.replace("of", "inner") + "of(x) => inner(x)\n",
                  REQUEST.format("of(bar_index + 1)"), "8 0.5", id="through-a-function"),
+    pytest.param("inner(x) => x * 2\nof(x) =>\n    y = inner(x)\n    y\n",
+                 REQUEST.format("of(bar_index + 1)"), "8 0.5", id="into-a-name"),
     pytest.param("of(x) => x * 2\n", REQUEST.format("of(int(close / volume))"), "196 0.5",
                  id="a-quotient"),
     pytest.param("of(x) => ta.highest(x * 2, 1)\n", REQUEST.format("of(int(close / volume))"),
