@@ -317,8 +317,8 @@ storage, quantities and complete unchanged integer-control C++;
 function cannot end in it (`PF-E2111`), and a function's parameter without a type
 cannot be given it (`PF-E2112`). For a declaration an `if` or a `switch` whose
 every branch ends in `na` counts as `na`; `c ? na : na` does not, it is an int. A
-bool takes neither of them (`PF-E2042` to `PF-E2044`, `PF-E2069`). All of this is
-as TradingView has it (`tests/test_untyped_na_declaration.py`,
+bool takes neither of them (`PF-E2042` to `PF-E2044`, `PF-E2066`, `PF-E2069`).
+All of this is as TradingView has it (`tests/test_untyped_na_declaration.py`,
 `tests/test_bool_na_values.py`). Only an `na` that the script wrote counts
 (`_only_na` in `analyzer/base.py`): the one that stands for a request without
 data is never refused.

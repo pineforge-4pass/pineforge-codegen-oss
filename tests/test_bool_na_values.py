@@ -42,7 +42,9 @@ _BOOL_PLACES = {
         "enum Side\n    up\n    down\ntype Box\n    Side side\n    float width\n    bool flag\n",
         "box1 = Box.new(Side.up, na, {})", "PF-E2069"),
     "parameter": ("pick(bool s) => s ? 1 : 2\n", "x = pick({})", "PF-E2044"),
-    "choice": ("", "x = c ? true : {}", "PF-E2043"),
+    # expectation corrected: PF-E2043 -> PF-E2066, because a number beside a bool is refused
+    # by its type now, and a choice of two na is a number (docs/PUBLIC_CONTRACT.md).
+    "choice": ("", "x = c ? true : {}", "PF-E2066"),
 }
 
 
