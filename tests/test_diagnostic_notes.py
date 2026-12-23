@@ -94,6 +94,8 @@ CATALOG_ENTRY_ADDITIONS = {
         "user_message": (
             "PineForge leaves out {function}() because the script never calls it. "
             "Calling it would cause an error."
+        ),
+    },
     # Pine v6 type casting and TradingView CE10173 for a typed variable.
     "PF-E2107": {
         "severity": "error",
