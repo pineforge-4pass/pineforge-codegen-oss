@@ -1623,25 +1623,66 @@ def matrix_times_array(matrix: str, array: str, element: str) -> str:
     )
 
 
+def _matrix_part(arguments: list[str | None]) -> list[str]:
+    """The four ends of a part of ``_pf_matrix_target``. An omitted one is the matrix's own."""
+    whole = ["0", "_pf_matrix_target.rows()", "0", "_pf_matrix_target.columns()"]
+    arguments = arguments + [None] * (4 - len(arguments))
+    return [_matrix_int_arg(end if argument is None else argument)
+            for argument, end in zip(arguments, whole)]
+
+
 def _matrix_submatrix(receiver: str, arguments: list[str]) -> str:
     if len(arguments) > 4:
         raise IndexError("matrix.submatrix")
     if len(arguments) == 4 and all(argument is not None for argument in arguments):
         return f"{receiver}.submatrix({', '.join(_matrix_int_arg(argument) for argument in arguments)})"
-    defaults = ["0", "_pf_matrix_target.rows()", "0", "_pf_matrix_target.columns()"]
-    arguments = arguments + [None] * (4 - len(arguments))
-    bounds = [argument if argument is not None else defaults[index]
-              for index, argument in enumerate(arguments)]
     return ("[&](auto&& _pf_matrix_target) { return _pf_matrix_target.submatrix("
-            f"{', '.join(_matrix_int_arg(argument) for argument in bounds)}); }}({receiver})")
+            f"{', '.join(_matrix_part(arguments))}); }}({receiver})")
+
+
+# Stop the script when the lines of a part, its rows or its columns, are not in
+# the matrix, or when there are none. Recorded on TradingView for the rows: both
+# sentences, the last line named by its own number (one below the end), and a
+# negative first line, which gets the first sentence. The columns, a missing
+# end and the order of the checks are derived from that.
+_MATRIX_PART_CHECK_CPP = (
+    "const auto _pf_check = [](const std::string& _pf_line, int _pf_from, int _pf_to, int _pf_size) { "
+    "const auto _pf_stop = [&](const std::string& _pf_words) { "
+    'pine_runtime_error(::pineforge::run_error_bar_prefix() + "In the matrix.fill() function. The " '
+    '+ _pf_line + " index " + _pf_words); }; '
+    "for (const int _pf_index : {_pf_from, is_na(_pf_to) ? _pf_to : _pf_to - 1}) "
+    "if (_pf_index < 0 || _pf_index >= _pf_size) "
+    '_pf_stop("(" + (is_na(_pf_index) ? std::string("na") : std::to_string(_pf_index)) '
+    '+ ") is out of bounds, " + _pf_line + " size is " + std::to_string(_pf_size) + "."); '
+    'if (_pf_from >= _pf_to) _pf_stop("must be 0 =< from_" + _pf_line + " < to_" + _pf_line + "."); '
+    "}; "
+)
+
+
+def _matrix_fill(receiver: str, arguments: list[str | None]) -> str:
+    """Recorded on TradingView: a range fills from its first row and column up to,
+    but not including, its last ones, and the other cells keep their values."""
+    if len(arguments) > 5:
+        raise IndexError("matrix.fill")
+    if len(arguments) == 1:
+        return f"{receiver}.fill({arguments[0]})"
+    return (
+        "[&](auto&& _pf_matrix_target) { "
+        f"const auto _pf_value = {arguments[0]}; "
+        f"const int _pf_place[] = {{{', '.join(_matrix_part(arguments[1:]))}}}; "
+        f"{_MATRIX_PART_CHECK_CPP}"
+        '_pf_check("row", _pf_place[0], _pf_place[1], _pf_matrix_target.rows()); '
+        '_pf_check("column", _pf_place[2], _pf_place[3], _pf_matrix_target.columns()); '
+        "for (int _pf_row = _pf_place[0]; _pf_row < _pf_place[1]; ++_pf_row) "
+        "for (int _pf_col = _pf_place[2]; _pf_col < _pf_place[3]; ++_pf_col) "
+        "_pf_matrix_target.set(_pf_row, _pf_col, _pf_value); "
+        f"}}({receiver})"
+    )
 
 
 # Parameter order of the matrix methods (Pine v6), receiver excluded: the
 # slots ``CallVisitor._collection_arg_nodes`` binds keyword arguments to. A
-# method absent here takes only its receiver. ``fill`` names its range
-# parameters so that a keyword one binds as a positional one does: the
-# lowering reads only ``value`` (the engine fills the whole matrix), a
-# pre-existing approximation of both spellings that the call does not refuse.
+# method absent here takes only its receiver.
 MATRIX_METHOD_KWARGS: dict[str, list[str]] = {
     "add_row": ["row", "array_id"],
     "add_col": ["column", "array_id"],
@@ -1701,7 +1742,7 @@ def _matrix_functional_receiver(method: str, node):
 # position, and what a gap left before one stands for when only a later
 # keyword is written (``m.sort(order = order.descending)`` leaves ``column``
 # open): a number is Pine's default, ``None`` an omitted argument the method's
-# template defaults from the receiver's own extent (``_matrix_submatrix``'s
+# template defaults from the receiver's own extent (``_matrix_part``'s
 # ``to_row`` / ``to_column``, the defaulted ``add_row`` / ``add_col`` of
 # ``TypeInferer._matrix_method_expr``). A parameter that is not listed is
 # required: a gap before it is refused.
@@ -1710,7 +1751,7 @@ MATRIX_OPTIONAL_PARAMS: dict[str, dict[str, int | None]] = {
     "submatrix": {"from_row": 0, "to_row": None, "from_column": 0, "to_column": None},
     "add_row": {"row": None, "array_id": None},
     "add_col": {"column": None, "array_id": None},
-    "fill": {"from_row": None, "to_row": None, "from_column": None, "to_column": None},
+    "fill": {"from_row": 0, "to_row": None, "from_column": 0, "to_column": None},
     "sum": {"id2": None},
 }
 # Matrix mutators whose established C++ lowering returns ``void``.  A Pine
@@ -1776,7 +1817,7 @@ def matrix_get_or_na(receiver: str, arguments: list[str]) -> str:
 MATRIX_METHODS = {
     "get":       lambda m, args: f"{m}.get({_matrix_int_arg(args[0])}, {_matrix_int_arg(args[1])})",
     "set":       lambda m, args: f"{m}.set({_matrix_int_arg(args[0])}, {_matrix_int_arg(args[1])}, {args[2]})",
-    "fill":      lambda m, args: f"{m}.fill({args[0]})",
+    "fill":      _matrix_fill,
     "row":       lambda m, args: f"{m}.row({_matrix_int_arg(args[0])})",
     "col":       lambda m, args: f"{m}.col({_matrix_int_arg(args[0])})",
     "rows":      lambda m, args: f"(int){m}.rows()",

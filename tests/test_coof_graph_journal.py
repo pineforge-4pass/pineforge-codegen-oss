@@ -578,6 +578,9 @@ MATRIX_ROWS = [
     # Fill overwrites all four cells with the supplied value.
     ("fill", "int value", "m.fill(value)\nm.get(0, 0)",
      "9", 9, 2, 2, [9, 9, 9, 9], "7", 7, 2, 2, [7, 7, 7, 7]),
+    # A range overwrites column 0 alone, from the given row on.
+    ("fill_part", "int from_row, int value", "m.fill(value, from_row, 2, 0, 1)\nm.get(from_row, 0)",
+     "1, 9", 9, 2, 2, [1, 2, 9, 4], "0, 7", 7, 2, 2, [7, 2, 7, 4]),
     # Inserting a row at 1 splits the originals; at 0 it precedes both originals.
     ("add_row", "int index, int value", "m.add_row(index, array.from(value, value + 1))\nm.rows()",
      "1, 9", 3, 3, 2, [1, 2, 9, 10, 3, 4], "0, 7", 3, 3, 2, [7, 8, 1, 2, 3, 4]),
