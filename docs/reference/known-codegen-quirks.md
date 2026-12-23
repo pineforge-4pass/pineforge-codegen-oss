@@ -405,10 +405,11 @@ you weaken one of these rules, its test will tell you.
 15. **A history mark makes a call a variable of its block.** `ready and
     ta.sma(x, 5)[1] > t` is written as if the script said
     `tmp = ta.sma(x, 5)` right before the statement and then
-    `ready and tmp[1] > t`, as TradingView does (`fixtures/call_memory`): the
-    call is worked out whenever the block of its statement runs, and only the
-    read is behind the condition. An `if` with its `else if` parts is one
-    statement, and so is a `switch`. The same holds for a function of the
+    `ready and tmp[1] > t`, as on TradingView: the call is worked out whenever
+    the block of its statement runs, and only the read is behind the condition.
+    The scripts `marked-1` to `marked-3` in `tests/fixtures/call_memory` work it
+    out, and the check sums beside them stand for the right answers. An `if`
+    with its `else if` parts is one statement, and so is a `switch`. The same holds for a function of the
     script (`own(x)[1]`) and for an expression with a mark (`(a + b)[1]`), and
     in the script's own scope, a function, a block and a loop's body alike; a
     call in the condition of a `while` is worked out again on every pass. The
@@ -424,14 +425,14 @@ you weaken one of these rules, its test will tell you.
 
     A variable that holds one constant for the whole run, a `var` that is
     never written again too, is that constant wherever it is read
-    (`fixtures/call_memory`, `constants-1` and `constants-2`). So `c[1]` in a
+    (`constants-1` and `constants-2` in the same folder). So `c[1]` in a
     block is an expression with a mark: `na` for the bars before the first
     that ran the block, and the constant from then on. Outside of a block the
     variable's own history gives the same.
 
     **Without a mark a call moves when it is reached, wherever it is
-    written** (`fixtures/call_memory`): behind `and`, `or` or `?:`, in a
-    block, in a function, in a loop. Its sums, averages, counters and windows
+    written** (`places-1` to `places-3`, `clocks-1` and `clocks-2` in the same
+    folder): behind `and`, `or` or `?:`, in a block, in a function, in a loop. Its sums, averages, counters and windows
     take one value for each bar that reaches it. `source[i]` goes by the
     chart's bars, and a bar that skipped the call shows the value given last:
     `ta.mom(close, 3)` behind a condition takes away the last close it was

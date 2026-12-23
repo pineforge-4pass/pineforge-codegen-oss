@@ -10,9 +10,9 @@ out before the run. A variable such as ``ta.obv`` is no call. It moves on every
 bar, wherever the script reads it. Only ``ta.accdist`` and ``ta.vwap`` go on with
 the calls of a function that reads them.
 
-The scripts in ``fixtures/call_memory`` asked TradingView for 15 functions in 18
-places and for 54 values of calls that some bars skip, each beside references in
-the same script. ``test_marked_calls.py`` has the calls with a history mark, and
+The scripts in ``fixtures/call_memory`` ask for 15 functions in 18 places and for
+54 values of calls that some bars skip, each beside references in the same
+script. ``test_marked_calls.py`` has the calls with a history mark, and
 ``test_ta_loop_one_sample_per_bar.py`` the calls that a loop repeats.
 """
 
@@ -26,7 +26,7 @@ import pytest
 from pineforge_codegen import transpile
 from tests import _series_sma_oracle as oracle
 from tests._compile import run_emitted_tu
-from tests._order_comments import differing_places, order_comments, recorded_comments
+from tests._order_comments import differing_places, order_comments
 
 # The gate is open on bars 1, 4, 7 and so on.
 HEADER = """\
@@ -42,8 +42,7 @@ NA = math.nan
 def test_the_recorded_answers(script):
     # The scripts read the bar's number only. Their last order is that of bar 2015.
     played = order_comments(script, bars=2018, start_ms=1759276800000, minutes=15)
-    assert differing_places(script, played) == {}
-    assert played == recorded_comments(script)
+    assert differing_places(script, played) == []
 
 
 # One call in each place, and whether it is worked out before the run.

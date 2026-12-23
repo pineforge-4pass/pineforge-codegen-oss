@@ -1,15 +1,18 @@
-"""Plays a recorded script and reads back the comments of its orders.
+"""Plays a script and holds the comments of its orders against the right ones.
 
 A script in ``fixtures/call_memory`` prints what its calls answered as the
-comments of orders that open and close one contract by turns. TradingView's own
-comments stand beside it (``.comments.txt``), so our run has to give the same
-lines. The scripts work on numbers of their own: the bars have to be as many and
-as far apart as in the recording, their price is made up and flat.
+comments of orders that open and close one contract by turns. The sums in
+``check-sums.json`` stand for the right comments. The scripts work on numbers of
+their own: the bars have to be as many and as far apart as the test says, their
+price is made up and flat.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
+from collections.abc import Iterable
 from pathlib import Path
 
 from pineforge_codegen import transpile
@@ -65,22 +68,37 @@ def order_comments(name: str, *, bars: int, start_ms: int, minutes: int) -> list
     return run_emitted_tu(transpile(script), driver, opt="-O0", label=name).splitlines()
 
 
-def recorded_comments(name: str) -> list[str]:
-    """TradingView's comments for the same orders."""
-    return (FOLDER / f"{name}.comments.txt").read_text(encoding="utf-8").splitlines()
+def _right_sums(name: str, played: list[str]) -> dict:
+    """The check sums of the script ``name``, once the number of orders is right."""
+    sums = json.loads((FOLDER / "check-sums.json").read_text(encoding="utf-8"))[name]
+    assert len(played) == sums["orders"], (name, len(played), played[-1:])
+    return sums
 
 
-def differing_places(name: str, played: list[str]) -> dict[str, int]:
-    """The places of the script ``name`` that answered otherwise than on
-    TradingView, with the number of orders. A comment ends with one sign for
-    each place, in the order of ``.order.txt``."""
+def _check_sum(parts: Iterable[str]) -> str:
+    return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
+
+
+def differing_places(name: str, played: list[str]) -> list[str]:
+    """The places of the script ``name`` whose answers are not the right ones. A
+    comment ends with one sign for each place, in the order of ``.order.txt``.
+    With none, every comment is right from its first letter to its last."""
     places = (FOLDER / f"{name}.order.txt").read_text(encoding="utf-8").split()
-    recorded = recorded_comments(name)
-    assert len(played) == len(recorded), (name, played[-1:])
-    differing = dict.fromkeys(places, 0)
-    for ours, theirs in zip(played, recorded):
-        answers = [_SIGN.findall(comment.partition(" D=")[2]) for comment in (ours, theirs)]
-        assert [len(signs) for signs in answers] == [len(places)] * 2, (ours, theirs)
-        for place, our_sign, their_sign in zip(places, *answers):
-            differing[place] += our_sign != their_sign
-    return {place: count for place, count in differing.items() if count}
+    sums = _right_sums(name, played)
+    heads, rows = [], []
+    for comment in played:
+        head, _, answers = comment.partition(" D=")
+        heads.append(head)
+        rows.append(_SIGN.findall(answers))
+        assert len(rows[-1]) == len(places), comment
+    assert _check_sum(heads) == sums["before the signs"], (name, heads[:3], heads[-3:])
+    return [place for place, signs in zip(places, zip(*rows))
+            if _check_sum(signs) != sums["places"][place]]
+
+
+def differing_comments(name: str, played: list[str]) -> list[str]:
+    """The comments of the script ``name`` that are not the right ones, where each
+    comment says itself which place it stands for."""
+    sums = _right_sums(name, played)
+    return [comment for comment, right in zip(played, sums["comments"])
+            if _check_sum([comment]) != right]

@@ -14,7 +14,7 @@ import re
 from pineforge_codegen import transpile
 from tests import _series_sma_oracle as oracle
 from tests._compile import run_emitted_tu
-from tests._order_comments import order_comments, recorded_comments
+from tests._order_comments import differing_comments, order_comments
 
 HEADER = '//@version=6\nstrategy("The bar a place saw last")\n'
 NA = math.nan
@@ -53,7 +53,7 @@ def test_the_recorded_answers_of_eighteen_places():
     # 15-minute bars from 2025-10-01 00:00 UTC. Bars 1400 to 1417 each fill one
     # order, and its comment holds one place's answers on the 1400 bars before.
     played = order_comments("period-change", bars=1418, start_ms=1759276800000, minutes=15)
-    assert played == recorded_comments("period-change")
+    assert differing_comments("period-change", played) == []
 
 
 def test_the_answers_after_skipped_bars():

@@ -1,14 +1,18 @@
-# What a call remembers, as TradingView shows it
+# What a call remembers
 
 Each script writes what its calls answered into the comments of its orders. The
 numbers it works on are made up and follow from the bar's number, so no feed is
-needed: the bars only have to be as many and as far apart as in the recording.
+needed: the bars only have to be as many and as far apart as the test says.
 `tests/_order_comments.py` plays a script and compares.
 
 - `<name>.pine`: the script.
-- `<name>.comments.txt`: TradingView's comments, in the order of the fills.
 - `<name>.order.txt`: the names of the places. A comment has one sign for each
   behind `D=`, in this order.
+- `check-sums.json`: SHA-256 sums that stand for the right answers. Where a
+  script has an `.order.txt`, one sum is over what the comments say before
+  ` D=`, and one for each place over its signs, all in the order of the fills
+  and with a line end between them. The other scripts have one sum for each
+  comment. So a red test names the place.
 
 | Script | What a sign says |
 |---|---|

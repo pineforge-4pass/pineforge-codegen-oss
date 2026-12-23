@@ -6,8 +6,8 @@ whenever that block runs, and ``[n]`` goes by the chart's bars: a bar that skips
 the block shows the value given last. An ``if`` with its ``else if`` parts is one
 statement, and so is a ``switch``.
 
-The scripts in ``fixtures/call_memory`` asked TradingView for 325 such calls, each
-beside references in the same script. ``test_lazy_edge_ta_every_bar.py`` has the
+The scripts in ``fixtures/call_memory`` ask for 325 such calls, each beside
+references in the same script. ``test_lazy_edge_ta_every_bar.py`` has the
 C++ of the common statements.
 
 A variable that holds one constant for the whole run is no variable there: its
@@ -24,7 +24,7 @@ import pytest
 from pineforge_codegen import transpile
 from tests import _series_sma_oracle as oracle
 from tests._compile import compile_cpp, run_emitted_tu
-from tests._order_comments import differing_places, order_comments, recorded_comments
+from tests._order_comments import differing_comments, differing_places, order_comments
 
 HEADER = '//@version=6\nstrategy("Calls with a history mark")\n'
 NA = math.nan
@@ -135,8 +135,7 @@ def test_the_recorded_answers(script):
     """The first has 15 functions in seven places, the others five in twenty-two."""
     # The scripts read the bar's number only. Their last order is that of bar 2015.
     played = order_comments(script, bars=2018, start_ms=1759276800000, minutes=15)
-    assert differing_places(script, played) == {}
-    assert played == recorded_comments(script)
+    assert differing_places(script, played) == []
 
 
 @pytest.mark.parametrize("script", ["constants-1", "constants-2"])
@@ -144,7 +143,7 @@ def test_the_recorded_past_of_a_constant(script):
     """In a block it is na for the bars before the first that ran the block."""
     # The scripts read the bar's number only. Their last order is that of bar 40.
     played = order_comments(script, bars=50, start_ms=1759276800000, minutes=15)
-    assert played == recorded_comments(script)
+    assert differing_comments(script, played) == []
 
 
 # A number, a whole number, a yes or no, a text, a color and a drawing. The nine
