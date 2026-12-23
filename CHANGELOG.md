@@ -316,6 +316,21 @@ supported as exact pairs; on the 0.x line they are independent. See the
 - Changed: Two definitions of one name with the same required parameters are refused (`PF-E2055`), as on TradingView. Until now only those with the same types throughout were ([#784](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/784)).
 - Fixed: The constants of the drawing functions, such as `plot.style_line`, `text.align_left`, `location.abovebar`, `hline.style_dashed`, `scale.right` and `font.family_monospace`, can be kept in a variable, chosen and compared, as on TradingView. PineForge refused them outside a drawing call ([#812](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/812)).
 - Changed: A choice between drawing constants of two kinds, such as `plot.style_line` in one arm and `hline.style_dashed` in the other, is refused, as on TradingView. Some of these passed with a warning ([#812](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/812)).
+- Fixed: An array variable can be `na`, as on TradingView. Until it gets an array, `na(x)` is true and an array function stops the run with TradingView's words. It held an empty array ([#832](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/832)).
+- Fixed: An empty timeframe in a request (`""`) names the chart's timeframe also when the run makes the chart from finer bars, as `timeframe.period` does. The request read the finer bars.
+- Fixed: A function can give back an array that it was handed together with other values, for example `pair(source) => [source, 0]`, also when `source` is written without a type. The C++ did not compile.
+- Fixed: A function keeps the history of a block's variable apart from that of a parameter whose name looks like a copy of it. The C++ did not compile.
+- Fixed: A function can hand session hours and time zones on to `time()` and `time_close()` inside a request. They were taken for bar offsets.
+- Fixed: `matrix.new()` takes a missing row or column count for zero and reports an infinite size before it creates the matrix.
+- Fixed: `matrix.remove_row()` and `matrix.remove_col()` give the removed cells back as an array of the matrix's type. They gave 0.
+- Fixed: `na` can be put into a map, an array or a matrix of texts, colors, drawings or objects, and `array.includes()` and `array.indexof()` work on objects and points. The C++ did not compile.
+- Fixed: Settings of `strategy()` can be chosen by comparing constants, and a missing or wrongly typed setting is refused at its argument. Some of them silently took the default.
+- Fixed: The arrays that `request.security_lower_tf()` gives as a tuple have a history, like every other array: after `[ts, cs] = request.security_lower_tf("", "5", [time, close])`, `ts[1]` is the array of the bar before. The C++ did not compile.
+- Fixed: A request takes a symbol or a timeframe that a function builds in steps from fixed values and inputs before the first bar.
+- Fixed: `table.all` gives the tables that stand, one for each place of the chart. A script that read it did not compile.
+- Fixed: `na()` of a table is true before the table is made, after `table.delete()` and when another table takes its place. It was always false ([#856](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/856)).
+- Fixed: A short script in which each line uses the one before it twice no longer keeps the converter busy without end.
+- Fixed: An infinite index, row or column stops every call of an array or a matrix with TradingView's words, and at a missing index the run goes on, as there ([#789](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/789)).
 
 ## 1.16.0 — 2026-12-10
 
