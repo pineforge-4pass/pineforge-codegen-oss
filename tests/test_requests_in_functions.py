@@ -345,6 +345,67 @@ def test_an_array_of_a_lower_timeframe_takes_its_own_calls_length():
     assert bars == [pytest.approx([6.5, 5.75]), pytest.approx([7.0, 6.5])]
 
 
+# A function that finer bars work out, and what it gives in the last quarter of
+# each hour. The quarters close at 7, 3, 9, 4 and at 10, 2, 8, 6.
+OF_THE_QUARTERS = {
+    # The sum of all closes so far.
+    "a_kept_object": (
+        "type Held\n    float sum = 0.0\n"
+        "worked() =>\n    var Held held = Held.new()\n    held.sum += close\n    held.sum\n",
+        (23, 49)),
+    # The last two closes: 9 + 4 and 8 + 6.
+    "a_kept_map": (
+        "worked() =>\n    var seen = map.new<int, float>()\n"
+        "    seen.put(bar_index % 2, close)\n    seen.get(0) + nz(seen.get(1))\n",
+        (13, 14)),
+    "a_kept_matrix": (
+        "worked() =>\n    var sheet = matrix.new<float>(1, 2, 0.0)\n"
+        "    sheet.set(0, bar_index % 2, close)\n    sheet.get(0, 0) + sheet.get(0, 1)\n",
+        (13, 14)),
+    "a_kept_list_of_objects": (
+        "type Held\n    float sum = 0.0\n"
+        "worked() =>\n    var list = array.new<Held>()\n    list.push(Held.new(close))\n"
+        "    if list.size() > 2\n        list.shift()\n    list.first().sum + list.last().sum\n",
+        (13, 14)),
+    # Twice the close before: 9 and 8.
+    "the_list_of_the_bar_before": (
+        "worked() =>\n    xs = array.from(close, close * 2)\n    earlier = xs[1]\n"
+        "    na(earlier) ? 0.0 : earlier.get(1)\n",
+        (18, 16)),
+    # The number of the bar before, which the first bar doesn't have.
+    "a_number_that_can_be_missing_in_a_list": (
+        "worked() =>\n    xs = array.from(bar_index[1], 5)\n    xs.get(0) * 1.0\n", (2, 6)),
+    "a_number_that_can_be_missing_in_a_map": (
+        "worked() =>\n    m = map.new<string, int>()\n"
+        '    m.put("k", bar_index[1])\n    m.get("k") * 1.0\n', (2, 6)),
+    "a_number_that_can_be_missing_in_an_object": (
+        "type Seen\n    int at\nworked() =>\n    Seen s = Seen.new(bar_index[1])\n    s.at * 1.0\n",
+        (2, 6)),
+}
+
+
+def _finer(function: str, *timeframes: str) -> list[list[float]]:
+    """The last element of ``ask`` with each of the two timeframes."""
+    source = function + "ask(tf) => request.security_lower_tf(syminfo.tickerid, tf, worked())\n"
+    for name, timeframe in zip("uv", timeframes):
+        source += f'{name} = ask("{timeframe}")\nlast_{name} = array.last({name})\n'
+    return _shown(source, ["last_u", "last_v"], (7.0, 3.0, 9.0, 4.0, 10.0, 2.0, 8.0, 6.0),
+                  parts=1, chart="60")
+
+
+@pytest.mark.parametrize("name", list(OF_THE_QUARTERS))
+def test_each_call_gets_what_a_function_gives_on_finer_bars(name):
+    # Two calls with one timeframe share a request, which calls the function once.
+    function, (first, second) = OF_THE_QUARTERS[name]
+    assert _finer(function, "15", "15") == [[first, first], [second, second]]
+
+
+def test_calls_with_two_finer_timeframes_have_a_state_each():
+    # The halves close at 3 and 4, and then at 2 and 6.
+    function, (first, second) = OF_THE_QUARTERS["a_kept_object"]
+    assert _finer(function, "15", "30") == [[first, 7], [second, 15]]
+
+
 @pytest.mark.parametrize("declaration, count", [
     # Stable names denote the same length as the literal, even through an alias.
     ("two = 2", 1),

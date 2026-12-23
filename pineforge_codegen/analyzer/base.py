@@ -4389,7 +4389,9 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 if fname in security_boundary_funcs:
                     continue
                 for sub, call_node in calls_by_parent.get(fname, []):
-                    if sub not in stateful:
+                    # A request works its expression out once for all calls of
+                    # the function around it, on bars of its own.
+                    if sub not in stateful or id(call_node) in requested_node_ids:
                         continue
                     current = self._func_call_site_count.get(sub, 0)
                     if current < count:
