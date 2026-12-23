@@ -80,10 +80,8 @@ def test_registration_keys_the_symbol_string():
 
 
 def test_other_symbol_lookups_use_the_resolved_key():
-    """Both run-time lookups of another symbol's request find its facts and
-    feeds under the key the engine's resolver gives the written string. The
-    chart test still compares the written string, and a script that requests no
-    other symbol emits neither lookup."""
+    """The engine recognizes the chart. The feed lookup uses the key the
+    engine resolves for both facts and feeds."""
     resolved = (
         "        const std::string _pf_symbol_key ="
         " pineforge::source::PineStrategyHost::resolve_symbol_key(symbol);\n"
@@ -91,9 +89,12 @@ def test_other_symbol_lookups_use_the_resolved_key():
     cpp = transpile(_price_request())
     chart = cpp.split("    bool _pf_symbol_is_chart(", 1)[1].split("\n    }\n", 1)[0]
     data = cpp.split("    bool _pf_symbol_data_installed(", 1)[1].split("\n    }\n", 1)[0]
-    assert resolved in chart and resolved in data
+    # expectation corrected: key lookup -> names_chart_symbol, because the engine checks the chart.
+    assert "pineforge::source::PineStrategyHost::names_chart_symbol(symbol)" in chart
+    assert resolved in data
     assert "            if (feed.instrument != _pf_symbol_key || feed.tf != tf) continue;" in data
-    assert cpp.count("resolve_symbol_key(") == 2
+    # expectation corrected: 2 -> 1, because only the feed lookup needs the resolved key here.
+    assert cpp.count("resolve_symbol_key(") == 1
     assert "symbol_facts_.find(symbol)" not in cpp and "feed.instrument != symbol" not in cpp
     chart_only = transpile(_price_request(symbol="syminfo.tickerid"))
     for text in ("_pf_symbol_is_chart", "_pf_symbol_data_installed",
@@ -102,28 +103,23 @@ def test_other_symbol_lookups_use_the_resolved_key():
 
 
 def test_chart_test_asks_the_engine_before_a_bare_ticker_reads_the_chart():
-    """The chart test's fallback reads the chart for the chart's ticker id, or
-    for the chart's bare ticker only when ``chart_reads_bare_ticker()`` says the
-    chart is that ticker's pro_name listing. The frozen comparison maps the
-    lines back to the earlier one, and a script that requests no other symbol
-    emits none of it."""
+    """The engine decides whether the written name means the chart, including
+    whether the chart is the main listing of a bare ticker."""
     old_line = "        return symbol == syminfo_.tickerid || symbol == syminfo_.ticker;"
-    fallback = (
-        "            return facts->second.canonical == syminfo_.tickerid;\n"
-        "        // The chart's ticker reads the chart unless the chart's pro_name fact\n"
-        "        // names another listing of it.\n"
-        "        return symbol == syminfo_.tickerid || (symbol == syminfo_.ticker\n"
-        "            && pineforge::source::PineStrategyHost::chart_reads_bare_ticker());")
     cpp = transpile(_price_request())
     chart = cpp.split("    bool _pf_symbol_is_chart(", 1)[1].split("\n    }\n", 1)[0]
-    assert chart.endswith(fallback)
-    assert cpp.count("chart_reads_bare_ticker(") == 1
+    # expectation corrected: local comparisons -> names_chart_symbol, because the engine ignores case.
+    assert chart == ("const std::string& symbol) const {\n"
+                     "        return pineforge::source::PineStrategyHost::names_chart_symbol(symbol);")
+    # expectation corrected: chart_reads_bare_ticker -> names_chart_symbol, because it handles both names.
+    assert cpp.count("names_chart_symbol(") == 1
     legacy = legacy_symbol_key_cpp(cpp)
     old_chart = legacy.split("    bool _pf_symbol_is_chart(", 1)[1].split("\n    }\n", 1)[0]
     assert old_chart.endswith(
         "            return facts->second.canonical == syminfo_.tickerid;\n" + old_line)
     chart_only = transpile(_price_request(symbol="syminfo.tickerid"))
-    assert "chart_reads_bare_ticker" not in chart_only
+    # expectation corrected: chart_reads_bare_ticker -> names_chart_symbol, because it replaced the old call.
+    assert "names_chart_symbol" not in chart_only
     assert legacy_symbol_key_cpp(chart_only) == without_max_unfilled_orders(chart_only)
 
 
@@ -521,6 +517,28 @@ def test_helper_copies_keep_their_locals_history_apart(tmp_path_factory):
                     runs["xe-copies-direct"].trace[chart_open]["pf_c"]), chart_open
     assert sum(v["pf_c"] == v["pf_c"] for v in runs["xe-copies"].trace.values()) > 100
     assert runs["xe-copies"].trades == runs["xe-copies-direct"].trades
+
+
+@pytest.mark.parametrize("symbol", ["aaa:xxx", "xxx"], ids=["lowercase-id", "lowercase-ticker"])
+def test_lowercase_chart_symbol_reads_the_chart(tmp_path, symbol):
+    """AAA:XXX is the main listing of XXX. Neither spelling needs another feed."""
+    engine = skip_unless_e2e_env()
+    chart = hourly("AAA:XXX", 1_800_000_000_000, 6, minutes=15)
+    path = tmp_path / "chart.csv"
+    path.write_text("timestamp,open,high,low,close,volume\n" + "".join(
+        f"{at},{price},{price},{price},{price},10\n" for at, _, price in chart.bars))
+    work = tmp_path / "chart-symbol"
+    build(_traced("c", f'c = request.security("{symbol}", timeframe.period, close)\n' + TRADE),
+          work)
+    result = run(engine, work, path, None, tickerid=chart.symbol,
+                 inputs={"input_tf": chart.timeframe, "script_tf": chart.timeframe})
+    assert result.ok, f"NOT COMPARED: expected success; got {result.error}"
+    # At the chart's own timeframe each bar sees its own close.
+    opens = {at for at, _, _ in chart.bars}
+    assert result.trace.keys() == opens, (
+        f"NOT COMPARED: expected chart opens {opens}; got {set(result.trace)}")
+    for at, _, price in chart.bars:
+        assert same(result.trace[at]["pf_c"], price), (at, result.trace[at], price)
 
 
 def test_chart_symbol_string_reads_the_chart(tmp_path_factory):

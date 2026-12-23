@@ -100,8 +100,13 @@ def _check(result: Run, **wanted) -> None:
 # Each bar reads the symbol it names
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("own", ['""', "syminfo.tickerid", f'"{CHART}"'],
-                         ids=["empty", "tickerid", "text"])
+@pytest.mark.parametrize("own", [
+    pytest.param('""', id="empty"),
+    pytest.param("syminfo.tickerid", id="tickerid"),
+    pytest.param(f'"{CHART}"', id="text"),
+    pytest.param('"aaa:xxx"', id="lowercase-id"),
+    pytest.param('"xxx"', id="lowercase-ticker"),
+])
 def test_the_chart_is_one_of_the_symbols_that_can_come(tmp_path, own):
     """The even bars close above their open and ask for PF:A, whose hour k
     closes at 100 + k. The odd ones ask for the chart's own symbol."""

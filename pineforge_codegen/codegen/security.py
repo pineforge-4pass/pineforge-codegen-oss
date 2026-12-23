@@ -1262,7 +1262,7 @@ class SecurityEmitter:
         named = "_pf_symbol_feed_named(_pf_text, tf)"
         missing = "!_pf_chart" + (f" && !{named}" if feed and not item.get("heikinashi") else "")
         lines = [
-            "        const bool _pf_chart = _pf_text.empty() || _pf_symbol_is_chart(_pf_text);",
+            "        const bool _pf_chart = _pf_symbol_is_chart(_pf_text);",
             "        const bool _pf_invalid = !_pf_chart && _pf_symbol_invalid(_pf_text);",
             f"        _pf_sec_missing_{flag} = _pf_invalid ? !_pf_ignore : {missing};",
             f"        if (_pf_sec_missing_{flag}) _pf_sec_missed_{flag} = true;",

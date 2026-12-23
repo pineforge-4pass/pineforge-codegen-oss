@@ -1098,14 +1098,21 @@ _QUESTIONS = (
     ("        return missing ? na<double>() : recorded_series_value(key);\n    }\n",
      "        return missing ? na<double>() : recorded_series_value(key);\n    }\n"
      "#else\n" + _EARLIER_RECORDED_FALLBACK + "#endif\n"),
-    ("    // A request of another symbol reads the chart when its symbol string is the\n",
+    ("    // The engine matches chart names regardless of letter case.\n",
      "#ifdef PINEFORGE_HAS_SYMBOL_SECURITY_EVAL_V1\n"
-     "    // A request of another symbol reads the chart when its symbol string is the\n"),
-    ("    // to.\n    bool _pf_symbol_is_chart",
-     "    // to, the written string itself on an engine without the resolver.\n"
-     "    bool _pf_symbol_is_chart"),
-    *((block.split("\n", 1)[1].partition("#else\n")[0], block)
-      for block in (_KEY_BLOCK, _PRO_NAME_BLOCK)),
+     "    // A request of another symbol reads the chart when its symbol string is the\n"
+     "    // chart's: the one the requests manifest resolves it to, else the chart's\n"
+     "    // ticker id or ticker " + _KEY_NOTE),
+    (_newest(_KEY_BLOCK), _KEY_BLOCK),
+    ("        const bool _pf_chart = _pf_symbol_is_chart(_pf_text);\n",
+     "        const bool _pf_chart = _pf_text.empty() || _pf_symbol_is_chart(_pf_text);\n"),
+    # Restore the chart test last: its key lookup already has its guard.
+    ("        return pineforge::source::PineStrategyHost::names_chart_symbol(symbol);\n",
+     _KEY_BLOCK
+     + "        const auto facts = symbol_facts_.find(_pf_symbol_key);\n"
+       "        if (facts != symbol_facts_.end() && !facts->second.canonical.empty())\n"
+       "            return facts->second.canonical == syminfo_.tickerid;\n"
+     + _PRO_NAME_BLOCK),
 )
 
 _EARLIER_ANCHORED_VWAP = """\

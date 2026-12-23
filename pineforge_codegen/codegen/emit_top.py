@@ -1867,39 +1867,21 @@ class TopLevelEmitter:
                    for info in self._security_eval_info)
 
     def _emit_foreign_security_lookups(self, lines: list[str]) -> None:
-        """The run-time lookups of another symbol's request:
-        whether its symbol string is the chart's, and whether its data is
-        installed (``strategy_set_symbol_feed`` / ``_facts``). Both find the
-        symbol's facts and feeds under the key the engine resolves the
-        written string to (``resolve_symbol_key``), as its own site lookups
-        do. A request opened while the bars run asks for an invalid symbol and
-        for a feed's name on their own: the feeds are out of reach then."""
+        """Ask the engine whether a request names the chart. Look up another
+        symbol's facts and feeds under the key the engine resolves for it.
+        During a run the feeds are out of reach, so requests opened then
+        check for an invalid symbol and a feed name separately."""
         from ..support_checker import PINE_TF_SUFFIXES
         bare_units = " || ".join(f"tf[0] == '{unit}'" for unit in PINE_TF_SUFFIXES)
-        # One resolution step, the same text in each lookup. The call is
-        # qualified so that a script name cannot hide the host's member.
+        # Qualify both host calls so a script name cannot hide them.
         symbol_key = [
             "        const std::string _pf_symbol_key ="
             " pineforge::source::PineStrategyHost::resolve_symbol_key(symbol);",
         ]
         lines.extend([
-            "    // A request of another symbol reads the chart when its symbol string is the",
-            "    // chart's: the one the requests manifest resolves it to, else the chart's",
-            "    // ticker id or ticker (syminfo.ticker reads the chart). The symbol's facts",
-            "    // and feeds are found under the key the engine resolves the written string",
-            "    // to.",
+            "    // The engine matches chart names regardless of letter case.",
             "    bool _pf_symbol_is_chart(const std::string& symbol) const {",
-            *symbol_key,
-            "        const auto facts = symbol_facts_.find(_pf_symbol_key);",
-            "        if (facts != symbol_facts_.end() && !facts->second.canonical.empty())",
-            "            return facts->second.canonical == syminfo_.tickerid;",
-            # The chart's bare ticker reads the chart only when the engine says
-            # the chart is that ticker's pro_name listing. The call is qualified
-            # as the resolver's is.
-            "        // The chart's ticker reads the chart unless the chart's pro_name fact",
-            "        // names another listing of it.",
-            "        return symbol == syminfo_.tickerid || (symbol == syminfo_.ticker",
-            "            && pineforge::source::PineStrategyHost::chart_reads_bare_ticker());",
+            "        return pineforge::source::PineStrategyHost::names_chart_symbol(symbol);",
             "    }",
             "    // Otherwise it reads the feed installed for (symbol, timeframe), in the",
             "    // engine's timeframe spelling (\"D\" is \"1D\"), holding the named",
