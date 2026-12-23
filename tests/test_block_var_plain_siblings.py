@@ -446,6 +446,20 @@ float result = switch
 ]
 
 
+def _with_a_first_value_from_its_bar(cpp):
+    """The average that gives a ``var`` its first value, as the bar works it out."""
+    # expectation corrected: read from the values worked out before the run -> worked out on
+    # the bar, because only the first bar reaches the first value of a ``var``.
+    step = ("(history_advances_new_bar() ? _ta_sma_1.compute(current_bar_.close)"
+            " : _ta_sma_1.recompute(current_bar_.close))")
+    for earlier, today in (
+            (f"(_use_precalc ? _precalc__ta_sma_1[bar_index_] : {step})", step),
+            ('\\"bar_index_\\",', "")):
+        assert cpp.count(earlier) == 1, f"NOT COMPARED: expected one earlier {earlier}"
+        cpp = cpp.replace(earlier, today)
+    return cpp
+
+
 @pytest.mark.parametrize("source", _UNCHANGED_PAIRS + _UNCHANGED_SCRIPTS)
 def test_unaffected_scripts_keep_complete_cpp(source, reference, tmp_path, request):
     pine = tmp_path / "strategy.pine"
@@ -458,6 +472,8 @@ def test_unaffected_scripts_keep_complete_cpp(source, reference, tmp_path, reque
         expected = with_checked_ta(expected, precalc=True)
     elif source == _ARGUMENT_HISTORY:
         actual = without_loop_watchdog(actual)
+    elif source == _SERIES_INITIALIZERS:
+        expected = _with_a_first_value_from_its_bar(expected)
     # The series-initializer script has a ``ta.sma(close, L)`` call, which is
     # built from the checked fixed-length type today; a reference without
     # such a call is returned as it is.
