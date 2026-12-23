@@ -6947,6 +6947,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         if self._points_have_names:
             cpp = lower_points(cpp)
         self._settle_session_reads(cpp)
+        self._settle_unread_names(cpp)
         if self._refused_copies:
             # Raised once every copy was met: the pipeline runs again with
             # these types on the storage that copies can share.

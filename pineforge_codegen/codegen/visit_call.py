@@ -1069,7 +1069,8 @@ class CallVisitor:
         frame = self._security_fallback_frame
         if UNPINNED_ANNOTATION in (receiver.annotations or {}) or frame is not None and (
                 id(receiver) in frame["parts"]
-                or self._security_given(receiver, frame["args"][5]) is not None):
+                or self._security_given(receiver, frame["args"][5]) is not None
+                or self._security_unread_here(receiver) is not None):
             return self._visit_expr(receiver)
         return self._collection_receiver_expr(name)
 

@@ -13420,6 +13420,9 @@ class SecurityEmitter:
                 if self._security_float_parameter(expr_node.name, helper_binding_stack):
                     rendered = self._security_float_cpp(rendered, bound, bound_stack)
                 return rendered
+            unread = self._security_unread_name(expr_node, sec_id, helper_binding_stack)
+            if unread is not None:
+                return unread
             if (self._security_fixed_argument
                     and expr_node.name in self._security_arg_global_values
                     and self._security_identifier_is_global_binding(expr_node)):
@@ -13730,6 +13733,9 @@ class SecurityEmitter:
                     )
                 if binding is None:
                     self._security_warn_unbound_param(expr_node.object)
+                    unread = self._security_unread_name(expr_node, sec_id, helper_binding_stack)
+                    if unread is not None:
+                        return unread
                 if binding is not None:
                     bound, bound_stack = binding
                     if isinstance(bound, str):
@@ -15921,7 +15927,8 @@ class SecurityEmitter:
         ahead of the analyzer, and the lines that any other one has its value
         from stand in a function made for the request
         (``security_contexts``). A member of the class is declared
-        everywhere, and what the statements the evaluator replays and the
+        everywhere (``_security_unread_name`` finds one that has only the name
+        in common), and what the statements the evaluator replays and the
         functions it inlines declare is its own.
         """
         binding = self.ctx.identifier_decl_bindings.get(id(node))
@@ -15935,12 +15942,100 @@ class SecurityEmitter:
         payload = self._security_calls[self._security_fallback_frame["args"][0]]["expr_node"]
         if not any(part is node for part, _depth in iter_ast_nodes(payload)):
             return
-        self._codegen_error(
-            node,
-            f"request.security payload reads '{node.name}', an element of a "
-            "tuple declaration it cannot re-evaluate"
-            if element else f"the payload reads '{node.name}' on the chart's bar",
-        )
+        self._codegen_error(node, self._security_local_read_message(node, element))
+
+    @staticmethod
+    def _security_local_read_message(node: Identifier, element: bool) -> str:
+        if element:
+            return (f"request.security payload reads '{node.name}', an element of a "
+                    "tuple declaration it cannot re-evaluate")
+        return f"the payload reads '{node.name}' on the chart's bar"
+
+    @cached_property
+    def _security_script_members(self) -> set[str]:
+        """The variables that the script declares outside its functions, by the
+        names the class has them under."""
+        return self._direct_program_binding_names.union(self._global_member_vars, (
+            member for _decl, member, _type, _init, of_a_function
+            in self.ctx.var_member_metadata_by_node.values() if not of_a_function))
+
+    def _security_unread_name(self, node, sec_id: int, bindings) -> str | None:
+        """What the evaluator writes for ``node``, a name of the function, loop
+        or block around its request, or the past of one, where something else
+        has the same name: a variable of the script, a built-in one, or a
+        history that nothing fills. None for anything that it can read.
+
+        The evaluator is a method of the class, where the name would mean the
+        other thing. So another name stands for it, which nothing declares. If
+        the finished C++ still holds that name, the request gets lines of its
+        own or is refused (``_settle_unread_names``). Where nothing else has
+        the name, the read is refused at once (``_security_refuse_local_read``,
+        ``_unknown_variable_error``)."""
+        read = node.object if isinstance(node, Subscript) else node
+        scope = self.ctx.identifier_binding_scopes.get(id(read))
+        if (not isinstance(read, Identifier) or scope is None
+                or self._security_identifier_is_global_binding(read)
+                or self._security_lookup_helper_binding_context(read.name, bindings) is not None):
+            return None
+        item = self._security_calls[sec_id]
+        nodes = item.get("payload_names")
+        if nodes is None:
+            nodes = item["payload_names"] = {
+                id(part): part for part, _depth in iter_ast_nodes(item["expr_node"])
+                if isinstance(part, Identifier)}
+        # A function that the request calls can hand its own parameter on.
+        own = nodes.get(id(read)) or next(
+            (part for part in nodes.values() if part.name == read.name), None)
+        binding = self.ctx.identifier_decl_bindings.get(id(read))
+        if binding is None:
+            # The past of a function's parameter has a warning of its own.
+            if (read is not node and scope.startswith("func_")
+                    or not (self._ident_is_resolvable(read.name)
+                            or self._binding_is_series(read.name))
+                    or self._security_given_its_namesake(own or read)):
+                return None
+        elif own is not read or not (read.name in self._security_script_members
+                                     or read.name in sigs.BUILTIN_VARIABLES):
+            # What a repeated statement or a function of the request declares
+            # is the evaluator's.
+            return None
+        key = sec_id, read.name
+        if key not in self._unread_names:
+            place = own or item["expr_node"]
+            message, hint = self._payload_parameter_refusal(place, read.name) or (
+                self._security_local_read_message(
+                    read, binding is not None and binding[0] in self._tuple_decl_nodes), None)
+            self._unread_names[key] = (
+                self._allocate_generated_cpp_name(
+                    f"_pf_unread_{len(self._unread_names)}", self._session_names_used),
+                self._codegen_error_diagnostic(place, message, hint), item, binding is None)
+        return self._unread_names[key][0]
+
+    def _security_unread_here(self, node) -> str | None:
+        """``_security_unread_name`` for what the expression visitor writes."""
+        frame = self._security_fallback_frame
+        return None if frame is None else self._security_unread_name(
+            node, frame["args"][0], frame["args"][5])
+
+    def _security_given_its_namesake(self, node: Identifier) -> bool:
+        """Whether every call gives the parameter ``node`` the variable of its
+        own name, the script's or a built-in one, through other functions or
+        not. Then the two are one."""
+        index = self._security_tf_inventory().index
+        places = [index.refs.get(id(node))]
+        for place in places:  # grows on the way
+            if (place is None or place[0] != "param" or place in index.unstable
+                    or place[1] in index.overloaded):
+                return False
+            _kind, function, parameter = place
+            for call in index.calls.get(function, ()):
+                given = index.param_arg(function, call, parameter)
+                if not isinstance(given, Identifier):
+                    return False
+                held = index.refs.get(id(given), ("global", given.name))
+                if held != ("global", node.name) and held not in places:
+                    places.append(held)
+        return True
 
     @staticmethod
     def _security_subtree_ids(node) -> set[int]:

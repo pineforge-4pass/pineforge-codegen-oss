@@ -118,7 +118,9 @@ value from lines above the request. In the second translation they stand in the
 function made for the request, which runs them on the requested bars. The
 codegen refuses the read of a name that no function can take so
 (``SecurityEmitter._security_refuse_local_read``): the counter of a loop, or a
-value that holds a request of its own.
+value that holds a request of its own. A variable of the script or of Pine with
+the same name doesn't stand for it, nor for a parameter
+(``SecurityEmitter._security_unread_name``).
 
 A request sees only the lines above its call, and one in a function those above
 the call of the function. So the lines of the script that lead to what a payload

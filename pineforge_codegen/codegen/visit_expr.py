@@ -908,6 +908,10 @@ class ExprVisitor:
         # Function parameters are plain locals, never series members
         if name in self._current_func_param_types:
             return self._safe_name(name)
+        # A name of the function around a request, which the request can't read
+        unread = self._security_unread_here(node)
+        if unread is not None:
+            return unread
         retained = getattr(self, "_retained_alias_plan", None)
         if (retained and name in retained.aliases
                 and not self._known_var_is_lexically_shadowed(name)):
@@ -969,13 +973,21 @@ class ExprVisitor:
             self._unknown_variable_error(node, name)
         return safe
 
+    @staticmethod
+    def _payload_parameter_refusal(node: ASTNode, name: str) -> tuple[str, str | None] | None:
+        """What refuses ``node`` where a request reads the parameter ``name`` of
+        the function around it; None for any other read."""
+        place = (node.annotations or {}).get(PAYLOAD_PARAMETER)
+        if place is None:
+            return None
+        helper, request_name = place
+        return render_diagnostic("PF-E3112", {
+            "name": name, "helper": helper, "request_name": request_name})
+
     def _unknown_variable_error(self, node: ASTNode, name: str) -> None:
-        message, hint = (f"Unknown variable '{name}' — not a PineForge builtin or a "
-                         f"declared variable."), None
-        if place := (node.annotations or {}).get(PAYLOAD_PARAMETER):
-            helper, request_name = place
-            message, hint = render_diagnostic("PF-E3112", {
-                "name": name, "helper": helper, "request_name": request_name})
+        message, hint = self._payload_parameter_refusal(node, name) or (
+            f"Unknown variable '{name}' — not a PineForge builtin or a "
+            f"declared variable.", None)
         try:
             self._codegen_error(node, message, hint)
         except CompileError as error:
@@ -2564,6 +2576,9 @@ class ExprVisitor:
         return name
 
     def _visit_subscript(self, node: Subscript) -> str:
+        unread = self._security_unread_here(node)
+        if unread is not None:
+            return unread
         self._refuse_missing_history(node)
         # An array's or a matrix's history (collection_history.py).
         collection_history = self._lower_collection_history(node)

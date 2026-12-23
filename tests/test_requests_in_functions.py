@@ -170,6 +170,71 @@ ROWS = {
         '    got = request.security(syminfo.tickerid, "60", Reading.new(bar_index, m))\n'
         "    got.tenfold + got.number\np = g()\n",
         {"p": (70, 31, 92, 43, 104)}),
+    # In the rows from here on the script or Pine itself has a variable of the
+    # same name. The closes 0, 1, 0, 1, 0 and 0, 1, 2, 3, 4 hours before.
+    "an_offset_that_the_script_has_too": (
+        "k = input.int(2)\n"
+        'g(int k) => request.security(syminfo.tickerid, "60", close[k])\n'
+        "p = g(bar_index % 2)\nq = g(bar_index)\n",
+        {"p": (7, 7, 9, 9, 10), "q": (7, 7, 7, 7, 7)}),
+    # The closes times 1, 2, 1, 2, 1, and the closes and these numbers.
+    "a_tuple_that_reads_a_name_the_script_has_too": (
+        "k = 3.0\n"
+        'g(float k) => request.security(syminfo.tickerid, "60", [close * k, close + k])\n'
+        "[p, q] = g(bar_index % 2 + 1)\n",
+        {"p": (7, 6, 9, 8, 10), "q": (8, 5, 10, 6, 11)}),
+    "through_two_functions_and_the_script_has_the_name_too": (
+        "k = 3.0\n"
+        'g(float k) => request.security(syminfo.tickerid, "60", close * k)\n'
+        "h(float k) => g(k)\np = h(bar_index % 2 + 1)\n",
+        {"p": (7, 6, 9, 8, 10)}),
+    "a_method_and_the_script_has_the_name_too": (
+        "k = 3.0\n"
+        "method g(float v, float k) =>\n"
+        '    request.security(syminfo.tickerid, "60", v * k)\n'
+        "p = close.g(bar_index % 2 + 1)\n",
+        {"p": (7, 6, 9, 8, 10)}),
+    # The closes and twice 1, 2, 1, 2, 1.
+    "a_function_of_the_request_is_given_a_name_the_script_has_too": (
+        "k = 3.0\ntwice(float k) => k * 2\n"
+        'g(float k) => request.security(syminfo.tickerid, "60", close + twice(k))\n'
+        "p = g(bar_index % 2 + 1)\n",
+        {"p": (9, 7, 11, 8, 12)}),
+    # The highest price over 1, 2, 1, 2, 1 hours.
+    "a_length_that_the_script_has_too": (
+        "len = input.int(1)\n" + HIGHEST + "p = g(bar_index % 2 + 1)\n",
+        {"p": (7, 7, 9, 9, 10)}),
+    # The number of the hour from 1 on, and one more than the close.
+    "names_of_prices": (
+        'g(float high) => request.security(syminfo.tickerid, "60", high)\n'
+        "h() =>\n    low = close\n    low := low + 1\n"
+        '    request.security(syminfo.tickerid, "60", low)\n'
+        "p = g(bar_index + 1.0)\nq = h()\n",
+        {"p": (1, 2, 3, 4, 5), "q": (8, 4, 10, 5, 11)}),
+    # The closes times 5, 6, 5, 6, 5.
+    "a_name_written_again_that_the_script_has_too": (
+        "int k = 1\nf() =>\n    int k = 5\n    k := k + bar_index % 2\n"
+        '    request.security(syminfo.tickerid, "60", close * k)\np = f()\n',
+        {"p": (35, 18, 45, 24, 50)}),
+    # Twice the closes: both calls hand the script's own k in.
+    "a_name_that_is_given_the_scripts_own": (
+        "k = input.float(2.0)\n"
+        'g(float k) => request.security(syminfo.tickerid, "60", close * k)\n'
+        "h(float k) => g(k)\np = g(k)\nq = h(k)\n",
+        {"p": (14, 6, 18, 8, 20), "q": (14, 6, 18, 8, 20)}),
+    # The script has no other name here. The number of the hour from 1 on, whose
+    # change the function works out on the chart as well.
+    "an_argument_whose_past_another_line_reads": (
+        "g(float v) =>\n    moved = v - v[1]\n"
+        '    asked = request.security(syminfo.tickerid, "60", v)\n'
+        "    asked + 0.0 * nz(moved)\n"
+        "p = g(bar_index + 1.0)\n",
+        {"p": (1, 2, 3, 4, 5)}),
+    # The close two hours before.
+    "an_offset_that_a_line_of_the_function_gives": (
+        "g() =>\n    n = 2\n"
+        '    request.security(syminfo.tickerid, "60", close[n])\np = g()\n',
+        {"p": (NA, NA, 7, 3, 9)}),
 }
 
 DRIVER = r"""
@@ -246,6 +311,14 @@ def test_calls_that_pass_one_length_share_a_request(declaration, count):
     cpp = transpile(HEAD + declaration + "\ng(len) =>\n" + AVERAGE_AND_MOVE.format(tf='"60"')
                     + "plot(g(two) + g(2))\n")
     assert cpp.count("register_security_eval(") == count
+
+
+def test_a_parameter_that_is_given_the_variable_of_its_name_reads_that_variable():
+    # Both names stand for one value, which the request can read itself.
+    cpp = transpile(HEAD + "k = input.float(2.0)\n"
+                    'g(float k) => request.security(syminfo.tickerid, "60", close * k)\n'
+                    "h(float k) => g(k)\nplot(h(k) + g(k))\n")
+    assert "_pf_requested_lines_" not in cpp
 
 
 def test_a_message_names_the_function_that_was_written():

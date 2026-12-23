@@ -95,7 +95,9 @@ def _generate_named(script: tuple, options: dict):
     made for the requests (``security_contexts._RequestFunctions``) where a
     payload takes a name of the function around its request and the first
     translation refuses the script or gives every call one value. What the
-    script gets first stands if none of them can translate it."""
+    script gets first stands if none of them can translate it. A refusal that
+    waits for the C++ knows the requests that need such lines
+    (``_settle_unread_names``); any other one leaves each of them in question."""
     payloads = PayloadNames()
     result = refusal = None
     try:
@@ -104,9 +106,10 @@ def _generate_named(script: tuple, options: dict):
         if getattr(error, "limit", False) or not payloads.requests:
             raise
         refusal = error
+    wanted = (result[0].requests_to_run if refusal is None
+              else getattr(refusal, "requests_to_run", payloads.requests))
     answer = _generate_requested_lines(
-        script, options, payloads.requests if refusal is not None
-        else result[0].requests_to_run | payloads.hiding, made=payloads.left)
+        script, options, wanted | payloads.hiding, made=payloads.left)
     if answer is None and (payloads.wrong or refusal is not None and payloads.left):
         try:
             answer = _generate_tree(*script, payloads=PayloadNames(made=True), **options)

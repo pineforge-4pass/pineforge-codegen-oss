@@ -32,7 +32,8 @@ from ..ast_nodes import (
     Assignment, ForInStmt, FuncCall, Identifier, MemberAccess, Subscript, TupleAssign,
     TupleLiteral, VarDecl,
 )
-from ..errors import Phase
+from ..errors import CompileError, Diagnostic, Phase
+from ..external_requests import request_place
 from ..limits import iter_ast_nodes
 from ..requested_lines import request_places
 from ..security_contexts import REQUESTED_LINE_ANNOTATION
@@ -217,6 +218,10 @@ class RequestedRunEmitter:
         # The requests whose values the evaluators can only take from the
         # chart: the translation that follows gives them lines of their own.
         self.requests_to_run: set[tuple] = set()
+        # By request and name: what the evaluator holds in the place of a name
+        # that it can't read, the refusal, the request, and whether the name is
+        # a parameter (``_security_unread_name``).
+        self._unread_names: dict[tuple[int, str], tuple[str, Diagnostic, dict, bool]] = {}
         # How many copies of each member the requests keep (memory_sites.py).
         self._requested_copies: Counter = Counter()
         self._requested_runs: dict[int, _Run] = {}
@@ -671,6 +676,29 @@ class RequestedRunEmitter:
                 if "script_tf_" in function.names:
                     span = slice(function.first, function.last + 1)
                     lines[span] = [self._in_requested_timeframe(text) for text in lines[span]]
+
+    def _settle_unread_names(self, cpp: str) -> None:
+        """Refuse the names that a request can't read, where ``cpp`` holds what
+        stands for them (``_security_unread_name``): what an evaluator tried
+        and gave up is not in it. The refusal says which requests need lines
+        of their own, so that no other one gets any."""
+        if not self._unread_names:
+            return
+        held = set(_NAMES.findall(cpp_code_only(cpp)))
+        unread = [entry for entry in self._unread_names.values() if entry[0] in held]
+        if not unread:
+            return
+        # The copies of a function read one name in one place.
+        refusals: dict[tuple[int, int], Diagnostic] = {}
+        for _name, refusal, _request, _parameter in unread:
+            refusals.setdefault((refusal.location.line, refusal.location.col), refusal)
+        error = CompileError([refusals[place] for place in sorted(refusals)])
+        error.requests_to_run = self.requests_to_run.union(
+            request["request"] for _name, _refusal, request, _parameter in unread
+            if request.get("request"))
+        error.unread_in_payload = any(parameter for *_rest, parameter in unread)
+        error.request_place = request_place(unread[0][2].get("loc"))
+        raise error
 
     def _needs_requested_lines(self, item: dict, text: list[str]) -> bool:
         """Whether the evaluator of ``item`` works something out from the

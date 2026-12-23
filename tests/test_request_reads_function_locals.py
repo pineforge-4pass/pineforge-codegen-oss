@@ -66,8 +66,23 @@ def test_a_request_reads_a_variable_of_its_function(body, expected):
     assert out.strip() == expected
 
 
-def test_the_counter_of_a_loop_is_refused_at_its_place():
+# A variable of the script with the counter's name does not stand for it.
+@pytest.mark.parametrize("above", ["", "i = 2\n", "i = input.int(2)\n"])
+@pytest.mark.parametrize("expression", ["close * i", "close[i]"])
+def test_the_counter_of_a_loop_is_refused_at_its_place(above, expression):
     with pytest.raises(CompileError) as refused:
-        transpile(HEADER + "observed = 0.0\nfor i = 1 to 3\n    observed += " + _ask("close * i"))
+        transpile(HEADER + above + "observed = 0.0\nfor i = 1 to 3\n    observed += "
+                  + _ask(expression))
     [found] = refused.value.diagnostics
-    assert (found.message, found.location.line) == ("the payload reads 'i' on the chart's bar", 5)
+    assert (found.message, found.location.line) == (
+        "the payload reads 'i' on the chart's bar", 5 + above.count("\n"))
+
+
+def test_a_parameter_without_a_value_is_refused_beside_a_variable_of_its_name():
+    with pytest.raises(CompileError) as refused:
+        transpile(HEADER + "k = 2\nasked(int k) => " + _ask("close[k]")
+                  + "observed = 0.0\nfor n = 0 to 2\n    observed += asked(n)\n")
+    [found] = refused.value.diagnostics
+    assert found.location.line == 4
+    assert found.message.startswith(
+        "PineForge cannot evaluate the argument for parameter 'k' of 'asked' on the requested bars")
