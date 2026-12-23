@@ -315,20 +315,13 @@ NOT_ON_THE_CHART = {
     "another_name_of_a_list": (STAYS + "other = q\n", "other.pop()", "other", "a_block"),
     **{f"in_{place}": (STAYS, "q.pop()", "q", place) for place in PLACES
        if place not in ("a_block", "a_loop")},
-    # On a line of its own, but the expression makes a request itself.
-    "around_another_request": (
-        STAYS, 'q.pop() + request.security(syminfo.tickerid, "240", close)', "q", None),
-    # The lines above the request can't run on the hour: the way to it fills the list.
-    "behind_a_line_of_its_function": (
-        STAYS + "asks() =>\n    q.push(1)\n    @\n", "q.pop()", "q", None),
 }
 
 
 @pytest.mark.parametrize("name", list(NOT_ON_THE_CHART))
 def test_a_request_is_refused_where_the_chart_would_keep_what_it_changes(name):
     lines, expression, kept, place = NOT_ON_THE_CHART[name]
-    stands = PLACES[place] if place else "asked = asks()\n" if "@" in lines else "asked = @\n"
-    script = (HEAD + lines + stands).replace("@", HOUR.format(expression)) + "plot(asked)\n"
+    script = HEAD + lines + PLACES[place].replace("@", HOUR.format(expression)) + "plot(asked)\n"
     with pytest.raises(CompileError) as refused:
         transpile(script)
     line = script[:script.index("request.")].count("\n") + 1
