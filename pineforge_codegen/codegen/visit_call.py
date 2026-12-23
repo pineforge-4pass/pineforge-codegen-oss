@@ -2748,7 +2748,16 @@ class CallVisitor:
         # in it skipped every other bar.
         if func_name == "nz" and namespace is None:
             x = self._visit_expr(node.args[0])
-            y = self._visit_expr(node.args[1]) if len(node.args) > 1 else "0.0"
+            y = "0.0"
+            if len(node.args) > 1:
+                source, replacement = node.args[:2]
+                y = self._visit_expr(replacement)
+                if self._integer_na_operand(replacement):
+                    # The result has the wider type of both. A whole number
+                    # that is missing is missing in that type too.
+                    width = self._integral_selection_cpp_type(source)
+                    if width != "int":
+                        y = self._coerce_int_slot(y, replacement, width)
             if cpp_is_plain_read(y):
                 return f"([&]{{ auto _nz_v = ({x}); return is_na(_nz_v) ? ({y}) : _nz_v; }}())"
             return (f"([&]{{ auto _nz_v = ({x}); auto _nz_y = ({y}); "

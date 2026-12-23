@@ -4002,9 +4002,13 @@ class SecurityEmitter:
         if self._is_session_flag(self.ctx.global_expr_map.get(receiver.name)):
             return "bool"
         family = self._variable_symbol(receiver.name).pine_type
-        # A Pine int can exceed the exact range of the double argument
-        # sampler. Preserve it and its missing sentinel until consumption.
-        return "int64_t" if family == PineType.INT else PINE_TYPE_TO_CPP[family]
+        if family == PineType.INT:
+            # A Pine int can exceed the exact range of a double. Its history
+            # keeps it and its missing sentinel until consumption, and is a
+            # double only where the number can be infinite, as its other reads
+            # are.
+            return self._index_int_read_type(receiver) or "int64_t"
+        return PINE_TYPE_TO_CPP[family]
 
     def _security_history_sample(self, sec_id, meta, ta_results, mutable_names, lines) -> str:
         """The current requested value, in the type of its history slot. Of a

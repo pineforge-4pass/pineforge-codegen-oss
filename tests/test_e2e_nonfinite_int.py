@@ -356,10 +356,13 @@ def test_a_calculation_reads_the_infinity(number, expected, stored):
     pytest.param(f"n = {SIZE}\nf() => [n, 1]\n[part, one] = f()\nseen = {_signs('part[1]')}\n",
                  id="tuple-part"),
     # A float reads the same (recorded). Here a requested function reads the
-    # history of its parameter.
+    # history of its parameter, of a float and of a whole number.
     pytest.param("ratio = 100 / (close - 10)\nearlier(float v) => v[1]\n"
                  "n = request.security(syminfo.tickerid, timeframe.period, earlier(ratio))\n"
                  f"seen = {_signs('n')}\n", id="float-parameter-in-a-request"),
+    pytest.param(f"shares = {SIZE}\nearlier(int v) => v[1]\n"
+                 "n = request.security(syminfo.tickerid, timeframe.period, earlier(shares))\n"
+                 f"seen = {_signs('n')}\n", id="parameter-in-a-request"),
     # A ``var`` array keeps it for the next bar (recorded), and so does the past
     # of an array (derived).
     pytest.param(f"var sizes = array.new<int>(1)\nn = sizes.get(0)\nsizes.set(0, {SIZE})\n"
@@ -512,6 +515,10 @@ def test_a_color_is_no_whole_number_of_an_array():
                  "        kept := i > 0 and na(i) ? 1 : 0\n        break\n    kept\n"
                  "seen = request.security(syminfo.tickerid, timeframe.period, f())\n",
                  id="loop-in-a-request"),
+    # A function there reads the number and its past. On bar 0 the past is missing.
+    pytest.param("judge(int v) => na(v[1]) and v + 1 > 0 ? 1 : 0\nshares = math.floor(100 / (close - close))\n"
+                 "seen = request.security(syminfo.tickerid, timeframe.period, judge(shares))\n",
+                 id="number-and-past-in-a-request"),
 ])
 def test_the_infinity_is_handed_on(body):
     assert _answers(body, ("seen",)) == [(1,)] * 3
@@ -525,6 +532,21 @@ def test_an_update_of_a_field_reads_the_number_like_a_difference():
     assert _answers(body, ("isMissing", "replaced", "isAbove")) == [
         (1, -1, 1), (0, 49, 1), (0, 99, 1),
     ]
+
+
+# nz gives its replacement as it is, a missing one too. x is missing on bars 0
+# and 1 and is 11, 100 and 11 on bar 2; m is missing on bar 0. An order of a
+# missing size takes the default size, 3.
+@pytest.mark.parametrize("source", [
+    pytest.param("float x = close == 11 ? close : na", id="float"),
+    pytest.param("int x = math.floor(100 / (close == 11 ? 1.0 : 0.0))", id="infinite-whole-number"),
+    pytest.param("int x = close == 11 ? int(close) : na", id="whole-number-of-64-bits"),
+])
+def test_a_missing_replacement_stays_missing(source):
+    body = (f"{source}\nint m = bar_index == 0 ? na : 50\nseen = {_signs('nz(x, m)')}\n"
+            'if bar_index == 0\n    strategy.entry("L", strategy.long, qty = nz(x, m))\n'
+            "heldSize = strategy.position_size\n")
+    assert _answers(body, ("seen", "heldSize")) == [(111, 0), (1100000, 3), (100000, 3)]
 
 
 # These can be infinite and are not: their values must not move.
