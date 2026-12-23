@@ -147,13 +147,15 @@ def _assert_calendar_locals(cpp: str) -> None:
     # Offset one indexes the requested tm_isdst series, leaving the DST member intact.
     ("tm_isdst", "tm_isdst[1]", "(_sec0_tm_isdst[1] + [&]()"),
     # The scalar timegm is rebound in the sum, separate from the UTC conversion call.
-    ("timegm", "timegm", "(_sec0_timegm + [&]()"),
+    # expectation corrected: _sec0_timegm -> _sec0_pf_safe_timegm, and mktime likewise,
+    # because a member with the function's own name hides it from the calendar.
+    ("timegm", "timegm", "(_sec0_pf_safe_timegm + [&]()"),
     # Offset one reads the requested timegm series, leaving the conversion call intact.
-    ("timegm", "timegm[1]", "(_sec0_timegm[1] + [&]()"),
+    ("timegm", "timegm[1]", "(_sec0_pf_safe_timegm[1] + [&]()"),
     # The scalar mktime is rebound in the sum, separate from the local conversion call.
-    ("mktime", "mktime", "(_sec0_mktime + [&]()"),
+    ("mktime", "mktime", "(_sec0_pf_safe_mktime + [&]()"),
     # Offset one reads the requested mktime series, leaving the conversion call intact.
-    ("mktime", "mktime[1]", "(_sec0_mktime[1] + [&]()"),
+    ("mktime", "mktime[1]", "(_sec0_pf_safe_mktime[1] + [&]()"),
     # The scalar c_str is rebound in the sum, separate from the timezone's member call.
     ("c_str", "c_str", "(_sec0_c_str + [&]()"),
     # Offset one indexes the requested c_str series, leaving the member calls intact.
@@ -287,7 +289,9 @@ _pf_ts_mu := int(open)
 _pf_ts_mu_lock := int(high)
 out = request.security(syminfo.tickerid, "60", timestamp(1970, 1, 2, t[1], _pf_ts_mu[1], _pf_ts_mu_lock[1]))
 """
-    body = _evaluator(transpile(source))
+    # The script's own lines run for this request, with copies of the three names that belong to
+    # it alone, so each name stands in the calendar as the script writes it.
+    [body] = [line for line in transpile(source).split("\n") if "_requested1 = [&]() -> int64_t { " in line]
     _assert_calendar_locals(body)
     # Hour, minute and second evaluate their distinct requested series before the local tm exists.
     # The three series hold int(float) values, which are int64_t, so each int argument reads its
@@ -300,9 +304,9 @@ out = request.security(syminfo.tickerid, "60", timestamp(1970, 1, 2, t[1], _pf_t
         )
 
     assert re.search(
-        "int _hr = " + read("_sec0_t[1]") + "; "
-        "int _min = " + read("_sec0__pf_ts_mu[1]") + "; "
-        "int _sc = " + read("_sec0__pf_ts_mu_lock[1]") + "; ",
+        "int _hr = " + read("t[1]") + "; "
+        "int _min = " + read("_pf_ts_mu[1]") + "; "
+        "int _sc = " + read("_pf_ts_mu_lock[1]") + "; ",
         body,
     ), body
 

@@ -622,7 +622,7 @@ LIBC_RESERVED_NAMES = frozenset("""
     dlopen dlsym dlclose
     fopen freopen fdopen fclose open openat
     socket connect bind listen accept getaddrinfo
-    getenv setenv unsetenv tzset putenv secure_getenv __secure_getenv
+    getenv setenv unsetenv tzset mktime timegm putenv secure_getenv __secure_getenv
     filesystem fstream ifstream ofstream
     malloc calloc realloc free memcpy memmove memset
 """.split())
