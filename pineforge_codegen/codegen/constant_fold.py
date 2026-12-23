@@ -17,6 +17,7 @@ from ..ast_nodes import (
     BinOp, BoolLiteral, FuncCall, Identifier, MemberAccess, NaLiteral,
     NumberLiteral, StringLiteral, Ternary, UnaryOp,
 )
+from ..builtin_constants import CONSTANTS
 from ..intrinsic_binding import validate_intrinsic_keywords
 from ..limits import MAX_NESTING_DEPTH
 from ..operator_chains import chain_operands, is_long_chain
@@ -235,6 +236,15 @@ class NamedConstant:
 
     spelling: str
     value: str | int
+
+
+def nominal_type(value):
+    """An enum keeps its Pine type even when stored as text."""
+    if isinstance(value, NamedConstant):
+        constant = CONSTANTS.get(value.spelling)
+        if constant is not None and constant.type_spec.kind == "enum":
+            return constant.type_spec
+    return None
 
 
 @dataclass(frozen=True)
@@ -560,8 +570,13 @@ def fold_constant_binding(node, known_values: Mapping[str, object],
                 return boolean(expr.left) or boolean(expr.right)
             comparing = expr.op in _COMPARISONS
             operand = comparing or comparison_operand
-            left = primitive(visit(expr.left, comparison_operand=operand))
-            right = primitive(visit(expr.right, comparison_operand=operand))
+            left = visit(expr.left, comparison_operand=operand)
+            right = visit(expr.right, comparison_operand=operand)
+            left_enum, right_enum = nominal_type(left), nominal_type(right)
+            if left_enum is not None or right_enum is not None:
+                if left_enum != right_enum or expr.op not in ("==", "!="):
+                    raise ValueError("an enum only compares with its own type")
+            left, right = primitive(left), primitive(right)
             if comparing:
                 if for_input_default:
                     lt = int if left is MISSING_INT64 else type(left)

@@ -335,6 +335,7 @@ _POSITIONAL = [
 _CONFIG = {
     "pyramiding": "cfg.pyramiding = 4;",  # The constant permits four concurrent entries.
     "calc_on_order_fills": "cfg.calc_on_order_fills = true;",  # A true flag enables fill recalculation.
+    "backtest_fill_limits_assumption": "cfg.backtest_fill_limits_assumption = 2;",  # Two ticks beyond the limit.
     "default_qty_type": "cfg.default_qty_type = static_cast<int>(QtyType::CASH);",  # Cash uses the cash enum.
     "default_qty_value": "cfg.default_qty_value = 7.5;",  # The declaration supplies 7.5 currency units.
     "initial_capital": "cfg.initial_capital = 800000.0;",  # Capital is stored as a double.
@@ -371,8 +372,64 @@ def test_all_settings_share_constant_binding(position, setting, form):
     assert result["strategyParams"][name] == expected
     if name in _CONFIG:
         assert _CONFIG[name] in _constructor(result["cpp"])
+    if form == "name":
+        direct = transpile_full(_source(declaration.replace("SETTING", literal), body=""))
+        assert result["strategyParams"] == direct["strategyParams"]
+        assert _constructor(result["cpp"]) == _constructor(direct["cpp"])
     # Earlier names and expressions are proven constants, so metadata has no unresolved setting.
-    assert name not in emitted_receipt(_source(declaration, body="", prefix=prefix))["unresolved"]
+    capabilities = emitted_receipt(_source(declaration, body="", prefix=prefix))
+    assert name not in capabilities["unresolved"]
+    if name in capabilities["declarations"]:
+        assert capabilities["declarations"][name] == expected
+
+
+@pytest.mark.parametrize("setting, value", [
+    ("commission_type", "0"),  # Host enum numbers are not Pine commission words.
+    ("default_qty_type", "false"),
+    ("close_entries_rule", "1"),
+    ("currency", "42"),
+    ("scale", '"left"'),  # Only a scale constant has Pine's scale type.
+    ("shorttitle", "scale.left"),
+    ("format", "plot.style_line"),  # Comparing a style does not give it a text value.
+    ("pyramiding", "strategy.cash"),
+    ("commission_value", "true"),  # A bool must not turn into a fee of 1.0.
+    ("process_orders_on_close", "1"),
+])
+def test_a_constant_of_the_wrong_type_cannot_silently_default(setting, value):
+    line = f"    {setting}=chosen)"
+    source = _source(f'strategy("Settings",\n{line}', body="", prefix=f"chosen = {value}\n")
+    with pytest.raises(CompileError) as caught:
+        transpile(source)
+    diagnostic, = caught.value.diagnostics
+    # The signature error belongs to the read on the fourth line, not the initializer.
+    assert diagnostic.code == "PF-E2095"
+    assert diagnostic.args["name"] == setting
+    assert (diagnostic.location.line, diagnostic.location.col) == (4, line.index("chosen") + 1)
+
+
+@pytest.mark.parametrize("argument", ["na", "missing", "true ? missing : strategy.commission.percent"])
+def test_a_missing_commission_word_is_not_an_omitted_setting(argument):
+    source = _source(
+        f'strategy("Commission", commission_type=\n    {argument})',
+        body="", prefix="const string missing = na\n",
+    )
+    with pytest.raises(CompileError) as caught:
+        transpile(source)
+    diagnostic, = caught.value.diagnostics
+    # No selected value can supply the setting. Its first token follows four spaces.
+    assert diagnostic.code == "PF-E5082"
+    assert diagnostic.args == {"name": "commission_type"}
+    assert (diagnostic.location.line, diagnostic.location.col) == (4, 5)
+
+
+@pytest.mark.parametrize("expression", [
+    'plot.style_line == "style_line"',
+    "plot.style_line == hline.style_solid",
+])
+def test_a_setting_cannot_compare_styles_by_their_storage_text(expression):
+    # A style only compares with a value of its own Pine type.
+    with pytest.raises(CompileError, match="overlay"):
+        transpile(_source(f'strategy("Styles", overlay={expression})', body=""))
 
 
 @pytest.mark.parametrize("name", [row[0] for row in _SETTINGS])
@@ -520,6 +577,77 @@ def test_earlier_constant_aliases_resolve_in_source_order():
     )
     # Twice two plus one is five contracts.
     assert "cfg.default_qty_value = 5.0;" in _constructor(transpile(source))
+
+
+@pytest.mark.parametrize("declaration", [
+    "const string kind = strategy.commission.percent\n",
+    "const bool usePercent = plot.style_line != plot.style_area\n"
+    "kind = usePercent ? strategy.commission.percent : strategy.commission.cash_per_order\n",
+], ids=["typed", "conditional"])
+def test_a_word_can_supply_a_setting_and_select_another_setting(declaration):
+    named = _source(
+        'strategy("Aliases", default_qty_type=unit, commission_type=kind, '
+        'process_orders_on_close=kind == strategy.commission.percent)',
+        prefix=(
+            "const string firstUnit = strategy.cash\n"
+            "const string nextUnit = firstUnit\n"
+            "unit = nextUnit\n" + declaration
+        ),
+    )
+    # The two styles differ, so the conditional also selects percent. The aliases hold cash.
+    direct = _source(
+        'strategy("Aliases", default_qty_type=strategy.cash, '
+        'commission_type=strategy.commission.percent, process_orders_on_close=true)',
+    )
+    actual, expected = map(transpile_full, (named, direct))
+    assert actual["strategyParams"] == expected["strategyParams"]
+    constructor = _constructor(actual["cpp"])
+    assert constructor == _constructor(expected["cpp"])
+    assert "cfg.commission_type = static_cast<int>(CommissionType::PERCENT);" in constructor
+    assert "cfg.process_orders_on_close = true;" in constructor
+
+
+def test_commission_from_a_string_constant_has_the_same_net_profit():
+    body = """if bar_index % 10 == 0
+    strategy.entry("Long", strategy.long)
+if bar_index % 10 == 5
+    strategy.close("Long")
+observed_net = strategy.netprofit
+observed_trades = strategy.closedtrades
+"""
+    driver = r"""
+#include <iomanip>
+#include <iostream>
+int main() {
+    Bar bars[8];
+    for (int i = 0; i < 8; ++i)
+        bars[i] = {100, 100, 100, 100, 1, (i + 1) * 60000LL};
+    GeneratedStrategy strategy;
+    strategy.run(bars, 8, "1", "1");
+    if (!strategy.last_error().empty()) {
+        std::cerr << strategy.last_error();
+        return 1;
+    }
+    std::cout << strategy.observed_trades << ' ' << std::setprecision(17) << strategy.observed_net;
+}
+"""
+
+    def profit(settings, prefix="", check=""):
+        source = _source(f'strategy("Constant settings"{settings})', body + check, prefix)
+        output = run_emitted_tu(transpile(source), driver, opt="-O0", label="commission")
+        count, net = output.split()
+        assert int(count) > 0, f"NOT COMPARED: expected a closed trade, got {count}"
+        return float(net)
+
+    named = profit(
+        ", commission_type=kind, commission_value=0.1",
+        "const string kind = strategy.commission.percent\n",
+        'if not (kind == strategy.commission.percent)\n    runtime.error("Commission changed")\n',
+    )
+    direct = profit(", commission_type=strategy.commission.percent, commission_value=0.1")
+    # With flat prices the commission alone reduces the profit of the round trip.
+    free = profit("")
+    assert named == direct < free
 
 
 @pytest.mark.parametrize("declaration,fragment", [

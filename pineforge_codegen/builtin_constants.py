@@ -44,6 +44,7 @@ def _named(*members: str) -> dict[str, str]:
     return {member: member for member in members}
 
 
+SCALE_TYPE = _own_type("scale_type")
 _ON_OFF_INHERIT = {"on": 1, "off": 0, "inherit": 2}
 # Each display destination occupies one bit. Adding distinct destinations
 # forms their union, so subtracting a member of the set clears only its bit.
@@ -136,7 +137,7 @@ _GROUPS = (
     )),
     ("plot", _own_type("plot_line_style"), _named(
         "linestyle_solid", "linestyle_dotted", "linestyle_dashed")),
-    ("scale", _own_type("scale_type"), _named("left", "right", "none")),
+    ("scale", SCALE_TYPE, _named("left", "right", "none")),
     ("backadjustment", _NUMBER, _ON_OFF_INHERIT),
     ("barmerge", _NUMBER, {
         "gaps_on": 1, "gaps_off": 0, "lookahead_on": 1, "lookahead_off": 0,

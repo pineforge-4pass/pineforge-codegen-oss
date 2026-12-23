@@ -17,16 +17,17 @@ from ..signatures import (
     MATH_CONSTANTS, STRATEGY_DECLARATION, STRATEGY_PARAMETERS,
     STRATEGY_PARAMS_BY_NAME, STRATEGY_SIZING_CONSTANTS,
 )
-from ..symbols import PineType
+from ..symbols import PineType, TypeSpec
 from .constant_fold import (
-    NON_CONSTANT, NamedConstant, fold_constant_binding, fold_constant_expression,
+    NON_CONSTANT, NamedConstant, fold_constant_binding, fold_constant_expression, nominal_type,
 )
+from .types import known_scalar_pine_type
 
 
 DECLARATION_VALUES = "pf_strategy_declaration_values"
 DECLARATION_CONSTANTS = "pf_strategy_declaration_constants"
-# Every constant a setting can be written with. The scale is the one setting
-# that takes a constant of a type of its own.
+# A constant can also be an operand, e.g. two styles can be compared to
+# choose a setting even though no setting takes a plot style.
 _NAMED_CONSTANTS = {
     **{name: NamedConstant(name, name.rpartition(".")[2])
        for name in ("strategy.long", "strategy.short")},
@@ -34,8 +35,7 @@ _NAMED_CONSTANTS = {
        for name, item in STRATEGY_SIZING_CONSTANTS.items()},
     **{name: (NamedConstant(name, constant.value)
               if isinstance(constant.value, str) else constant.value)
-       for name, constant in CONSTANTS.items()
-       if constant.type_spec.kind == "primitive" or name.startswith("scale.")},
+       for name, constant in CONSTANTS.items()},
     **{f"math.{name}": value for name, value in MATH_CONSTANTS.items()},
 }
 # Settings that take a word, and for each word the constant that holds it as its
@@ -198,23 +198,32 @@ def resolve_strategy_declarations(ctx, bindings, reassigned_names, filename, bud
             for name, argument in strategy_arguments(statement, filename).items():
                 value, proven = fold_constant_expression(
                     argument, known_values, _NAMED_CONSTANTS, reads=reads)
-                if not proven:
+                if not proven or value is None:
                     _error(
                         argument,
                         f"strategy(): setting '{name}' must be a compile-time constant",
-                        filename=filename,
+                        filename=filename, location=_range_location(argument),
                     )
-                if type(value) in (int, float):
-                    parameter = STRATEGY_PARAMS_BY_NAME[name]
+                parameter = STRATEGY_PARAMS_BY_NAME[name]
+                scalar = value.value if isinstance(value, NamedConstant) else value
+                actual = nominal_type(value) or TypeSpec.primitive(known_scalar_pine_type(scalar).value)
+                expected = parameter.type_spec or TypeSpec.primitive(parameter.pine_type.value)
+                if (type(value) in (int, float)
+                        and parameter.pine_type in (PineType.INT, PineType.FLOAT)):
                     if parameter.pine_type is PineType.INT:
                         value = whole_number(argument, name, value)
                     refusal = number_range_refusal("strategy", parameter, value)
                     if refusal is not None:
                         _error(argument, *refusal, filename=filename,
                                location=_range_location(argument))
-                # A constant is its text: the value counts, not the spelling.
-                word = value.value if isinstance(value, NamedConstant) else value
-                if isinstance(word, str):
+                elif actual != expected:
+                    _error(argument, *render_diagnostic("PF-E2095", {
+                        "function_name": "strategy", "name": name,
+                        "argument_type": str(actual), "parameter_type": str(expected),
+                    }), filename=filename, location=_range_location(argument))
+                elif parameter.pine_type is PineType.STRING:
+                    # Only text settings use the word to look up a host spelling.
+                    word = scalar
                     if name in POSSIBLE_VALUES and word not in POSSIBLE_VALUES[name]:
                         possible = json.dumps(POSSIBLE_VALUES[name])
                         _error(
@@ -223,8 +232,7 @@ def resolve_strategy_declarations(ctx, bindings, reassigned_names, filename, bud
                             f"function. Possible values: {possible}",
                             filename=filename, location=_range_location(argument),
                         )
-                    if name != "scale":
-                        value = _SETTING_WORDS.get(name, {}).get(word, word)
+                    value = _SETTING_WORDS.get(name, {}).get(word, word)
                 constants[name] = value
                 values[name] = value.spelling if isinstance(value, NamedConstant) else value
             statement.annotations = {

@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
-from .builtin_constants import CONSTANTS
+from .builtin_constants import CONSTANTS, SCALE_TYPE
 from .symbols import PineType, TypeSpec
 
 
@@ -438,6 +438,7 @@ STRATEGY_PARAMETERS = tuple(STRATEGY_PARAMS_BY_NAME)
 # September 2026 change. The constructor supplies these even when omitted.
 # The quantity value applies to every sizing type (tests/fixtures/strategy_defaults).
 STRATEGY_HOST_OVERRIDES = frozenset({"initial_capital", "default_qty_type", "default_qty_value"})
+STRATEGY_PARAMS_BY_NAME["scale"].type_spec = SCALE_TYPE
 
 STRATEGY_FUNCTIONS: dict[str, IntrinsicFunc] = {}
 
