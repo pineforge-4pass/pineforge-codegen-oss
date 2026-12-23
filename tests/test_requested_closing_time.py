@@ -59,8 +59,11 @@ def test_a_requested_week_and_month_end_with_their_last_session():
     for line in output.splitlines():
         request, end = line.split()
         ends[request].append(float(end))
-    # In minutes: a day has 1440 and 16:00 is its minute 960. The five weeks end on
-    # Friday, on day 1, 8, 15, 22 and 29: 1 * 1440 + 960 = 2400, 8 * 1440 + 960 = 12480
-    # and so on. January's last weekday is Friday the 30th, day 29.
-    fridays = [day * 1440 + 960 for day in (1, 8, 15, 22, 29)]
+    # In minutes: a day has 1440 and 16:00 is its minute 960. The weeks end on Friday,
+    # on day 8, 15, 22 and 29: 8 * 1440 + 960 = 12480 and so on. January's last weekday
+    # is Friday the 30th, day 29.
+    # expectation corrected: a first week that ends at 2400 -> none, because that week
+    # began on a Monday before the data. A request leaves such a week out (the engine's
+    # change log); 1.16.0 gave the part that it had.
+    fridays = [day * 1440 + 960 for day in (8, 15, 22, 29)]
     assert ends == {"0": fridays, "1": [0, *fridays[:-1]], "2": fridays[-1:]}
