@@ -693,6 +693,9 @@ def test_baseline_nonpositive_steps_now_stop(name):
         sum(range(0, 4 + 1)),
         id="variable_step_read_once_engine_only",
     ),
+    # 10 / 4 holds 2.5, and a counter of whole numbers begins at 2.
+    pytest.param("half to 4", "    half = int(close) / 4\n", "", sum(range(10 // 4, 4 + 1)),
+                 id="start_with_a_fraction"),
 ])
 def test_v5_library_steps_retain_their_existing_handling(header, setup, body, expected):
     """Derived engine checks of valid v5 sources; no TradingView value claim."""

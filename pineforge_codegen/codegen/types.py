@@ -6603,7 +6603,9 @@ class TypeInferer:
         loops = {}  # the name a loop gives an element -> the element's place
         counters = set()  # the counters that are whole numbers
         carried = set()  # the whole numbers that a ``fixnan`` goes back to
-        steps = set()  # of loops: a whole-number counter cuts its step
+        # Of loops: a whole-number counter cuts its step, and in a version 5
+        # library its start as well.
+        steps = set()
         made = []  # each ``array.from`` with its function
         element_reads = set()
         calculated = False  # whether a matrix of whole numbers is
@@ -6722,6 +6724,8 @@ class TypeInferer:
                     kind = counted_loop(node).cpp_type
                     write(key, (node.start, node.step), owner, kind)
                     steps.add(id(node.step))
+                    if node.rules.counter_type == PineType.INT:
+                        steps.add(id(node.start))
                     if kind == "int":
                         counters.add(key)
                 elif isinstance(node, Assignment):
