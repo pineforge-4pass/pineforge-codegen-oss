@@ -34,10 +34,12 @@ from .ast_nodes import (
     FuncDef, Identifier, IfStmt, MemberAccess, MethodDef, Program, Subscript, SwitchStmt,
     TupleAssign, TupleLiteral, TypeDecl, UnaryOp, VarDecl, WhileStmt,
 )
+from .builtin_constants import TA_PROPERTY_INDICATORS, constant_value
 from .codegen.drawing import _DRAWING_GETTER_RET, ALL_DRAWING_METHODS
 from .codegen.tables import (
-    ARRAY_METHODS, MAP_METHODS, MATRIX_METHODS, MATRIX_RETURNING_METHODS,
+    ARRAY_METHODS, CHART_POINT_FIELDS, MAP_METHODS, MATRIX_METHODS, MATRIX_RETURNING_METHODS,
 )
+from .color_constants import COLOR_PARAMETERS
 from .diagnostic_codes import render_diagnostic
 from .errors import CompileError, Diagnostic, Level, Phase
 from .input_defaults import plain_input_default
@@ -49,11 +51,12 @@ from .matrix_overloads import matrix_right_side
 from .method_binding import (
     MethodBindError, bind_method_call, method_receiver_is_used, signature_from_method_def,
 )
+from .namespace_calls import _TICKER_FUNCTIONS
 from .pine_spelling import expr_start
 from .signatures import (
-    ARRAY_METHOD_PARAMETERS, BUILTIN_FUNCTIONS, KEY, MEAN, NUMBER, SYMINFO_WHOLE_NUMBERS,
-    TRADE_ACCESSOR_FUNCTIONS, get_intrinsic, get_return_type, get_variable_type_spec,
-    method_result, pine_collection_result, resolve_overload,
+    ARRAY_METHOD_PARAMETERS, BUILTIN_FUNCTIONS, KEY, MATH_CONSTANTS, MEAN, NUMBER,
+    SYMINFO_WHOLE_NUMBERS, TRADE_ACCESSOR_FUNCTIONS, get_intrinsic, get_return_type,
+    get_variable_type_spec, method_result, pine_collection_result, resolve_overload,
 )
 from .symbols import PineType, TypeSpec
 from .written_types import DRAWN_TYPES, WrittenTypes, _results, compact_type, element_type
@@ -74,8 +77,9 @@ _NUMBERS = frozenset({"int", "float", "number", "quotient"})
 _OPEN_TYPES = {"int": _NUMBERS, "number": _NUMBERS, "quotient": {"int", "float"},
                "plain": _SCALAR_TYPES.keys()}
 # How far a value is from another written type that takes it. A whole number
-# divided by another counts as an int here.
-_STEPS = {("int", "float"): 1, ("number", "int"): 1, ("quotient", "float"): 1}
+# divided by another counts as an int here. Knowing only that an argument
+# is numeric gives neither int nor float an advantage.
+_STEPS = {("int", "float"): 1, ("quotient", "float"): 1}
 # Like a quotient, these results select int but can still go to a float
 # parameter. An ordinary collection of ints cannot do that.
 _WHOLE_COLLECTIONS = {}
@@ -421,29 +425,36 @@ class _CallTypes(WrittenTypes):
         if isinstance(node, UnaryOp):
             return "number"
         if isinstance(node, BinOp):
-            if node.op == "/":
+            operands = {self.type_of(node.left), self.type_of(node.right)}
+            if node.op == "/" or "float" in operands:
                 return "float"
             # A sum can be one of texts.
-            numeric = node.op != "+" or {
-                self.type_of(node.left), self.type_of(node.right)} & _NUMBERS
+            numeric = node.op != "+" or operands & _NUMBERS
             return "number" if numeric else "plain"
         if isinstance(node, Subscript):
-            # An earlier value has the same type, an earlier state of a
-            # collection has rules of its own.
-            found = self.type_of(node.object)
-            return None if element_type(found) else found
+            # A collection's history holds past collections, not their elements.
+            return self.type_of(node.object)
         if isinstance(node, MemberAccess):
             namespace = self._namespace(node.object)
             if namespace in self._enums:
                 return namespace
+            if namespace and not self._declares_type(namespace):
+                if (namespace == "math" and node.member in MATH_CONSTANTS
+                        or namespace == "ta" and node.member in TA_PROPERTY_INDICATORS):
+                    return "float"
+                constant = constant_value(namespace, node.member)
+                if constant is not None and constant.type_spec.kind == "primitive":
+                    return constant.type_spec.name
+            if self.type_of(node.object) == "chart.point" and node.member in CHART_POINT_FIELDS:
+                return "int" if CHART_POINT_FIELDS[node.member] == "int64_t" else "float"
             return super()._expression_type(node) or ("plain" if namespace else None)
         return _joined(self.type_of(part) for part in _results(node) if part is not node)
 
     def _declaration_type(self, node: ASTNode | None, value: str | int | None) -> str | None:
         if isinstance(node, ForStmt):
-            parts = {self.type_of(part) for part in (node.start, node.end, node.step)
-                     if part is not None}
-            return "int" if parts == {"int"} else "number"
+            # The start gives the counter its type, independently of the end.
+            start = self.type_of(node.start)
+            return start if start in _NUMBERS else "number"
         if isinstance(node, (FuncDef, MethodDef)) and value is None:
             return _joined(map(self.type_of, _results(node.body)))
         # A variable keeps the type of its first value.
@@ -510,6 +521,10 @@ class _CallTypes(WrittenTypes):
         if isinstance(owner, MemberAccess) and self._namespace(owner.object) == "chart":
             return "chart.point"
         namespace = self._namespace(owner)
+        if namespace == "color" and member in COLOR_PARAMETERS:
+            return "float"  # Color constructors were handled above; these read components.
+        if namespace == "ticker" and member in _TICKER_FUNCTIONS:
+            return "string"
         if namespace is not None:
             result = builtin_result(get_intrinsic(namespace, member), call)
             if result is not None and result.kind == "primitive":
@@ -529,7 +544,9 @@ class _CallTypes(WrittenTypes):
         if call.callee.member != "from":
             return super()._collection_type(kind, call) or f"{kind}<?>"
         element = _joined(map(self.type_of, call.args))
-        unknown = (None, "na", "number", "plain", "quotient")
+        if element == "quotient":
+            return f"{kind}<float>"  # The collection holds the fractional value.
+        unknown = (None, "na", "number", "plain")
         return f"{kind}<{'?' if element in unknown else element}>"
 
 
@@ -553,9 +570,7 @@ class _Run:
         self.local: set[int] = set()  # The declarations inside.
         # By id(): a call inside, the definition it means and that one's run.
         self.calls: dict[int, tuple[FuncCall, FuncDef | MethodDef | None, _Run | None]] = {}
-        # By id(): the refusal of a call inside. One that holds only if the
-        # script needs another definition as well comes with those.
-        self.refusals: dict[int, tuple[set[int] | None, Diagnostic]] = {}
+        self.refusals: dict[int, Diagnostic] = {}  # By call, in this run.
         # A parameter that passes a value on to an overload needs its type
         # even when the calls inside this body all mean the same thing.
         self.hints: tuple[str, ...] | None = None
@@ -974,12 +989,10 @@ class _Meanings(_CallTypes):
                    if (values := _bind(item, call)) is not None
                    and (isinstance(item, FuncDef)
                         or _fits(self.type_of(values[0]), _signature(item)[0]))]
-        methods = [choice for choice in choices if isinstance(choice[0], MethodDef)]
-        if any(self.type_of(values[0]) is None for _, values in methods):
-            # Perhaps a method of that type, perhaps another one or a built-in.
-            owners = {_signature(item)[0] for item, _ in methods}
-            if len(methods) < len(choices) or len(owners) > 1 or name in built_in:
-                choices = [choice for choice in choices if isinstance(choice[0], FuncDef)]
+        if name in built_in:
+            # An unknown receiver could still be calling the built-in.
+            choices = [(item, values) for item, values in choices
+                       if isinstance(item, FuncDef) or self.type_of(values[0]) is not None]
         if not choices:
             return None
         ranked = [(self._distance(item, values), item, values) for item, values in choices]
@@ -989,18 +1002,17 @@ class _Meanings(_CallTypes):
         closest = tuple(map(min, zip(*(distance[2] for distance, _, _ in ranked))))
         distance, item, values = next(
             (choice for choice in ranked if choice[0][2] == closest), ranked[0])
-        if _library(home) is None:
+        if distance[0] and _library(home) is None:
             owner = (self.type_of(values.get(0)) or "").partition("<")[0]
-            if distance[0] and dotted and owner in _OWNERS and name in built_in:
+            if dotted and owner in _OWNERS and name in built_in:
                 return None  # The built-in method of that name.
-            if distance[0]:
-                # The analyzer holds the arguments of a single definition against
-                # what TradingView refuses. Only what no C++ takes stops here.
-                self._refuse_misfit(
-                    call, item, values, _misfit if len(group) > 1 else _is_no_cpp_argument)
-            elif len(ranked) > 1:
-                self._refuse_untold(call, [
-                    (tied, given) for close, tied, given in ranked if close == distance])
+            # The analyzer holds the arguments of a single definition against
+            # what TradingView refuses. Only what no C++ takes stops here.
+            self._refuse_misfit(
+                call, item, values, _misfit if len(group) > 1 else _is_no_cpp_argument)
+        elif not distance[0] and len(ranked) > 1:
+            self._refuse_untold(call, [
+                (tied, given) for close, tied, given in ranked if close == distance])
         if len(group) == 1:
             return item
         written = _signature(item)
@@ -1047,44 +1059,48 @@ class _Meanings(_CallTypes):
             return
         actual = self.type_of(values[index])
         actual = _WHOLE_COLLECTIONS.get(actual, actual)
-        self._refuse(call, None, *render_diagnostic("PF-E2095", {
+        self._refuse(call, *render_diagnostic("PF-E2095", {
             "function_name": _written_name(item),
             "argument_type": {"quotient": "int", "plain": "unknown"}.get(actual, actual),
             "parameter_type": written[index],
             "name": (item.annotations or {}).get(WRITTEN_PARAMETERS, item.params)[index],
         }))
 
-    def _refuse_untold(self, call: FuncCall, tied: list) -> None:
-        """Refuse a value of no certain type that definitions take whose C++
-        values have nothing in common, where another call needs one of them."""
-        plain = {None, *_SCALAR_TYPES, *self._enums, "table"}
-        for value in tied[0][1].values():
-            kinds = {_signature(item)[index] for item, values in tied
-                     for index, given in values.items() if given is value}
-            if self.type_of(value) in (None, "na") and len(kinds) > 1 and not kinds <= plain:
-                name = _written_name(tied[0][0])
-                listed = " or ".join(
-                    f"{name}({', '.join(kind or 'any' for kind in _signature(item))})"
-                    for item, _ in tied)
-                self._refuse(call, {id(item) for item, _ in tied[1:]},
-                             *render_diagnostic("PF-E5112", {"name": name, "listed": listed}))
+    def _refuse_untold(
+            self, call: FuncCall,
+            tied: list[tuple[FuncDef | MethodDef, dict[int, ASTNode]]]) -> None:
+        """An argument that fits different types equally well cannot tell them apart."""
+        if len(tied) < 2:
+            return
+        if len({_parameters(item) for item, _ in tied}) < len(tied):
+            return  # Duplicate declarations have their own diagnostic.
+        # _bind keeps call order even when a named argument changes position.
+        # Omitted parameters do not say anything about the supplied values.
+        signatures, supplied = [], set()
+        for item, values in tied:
+            written = _signature(item)
+            signatures.append(written)
+            supplied.add(tuple(written[index] for index in values))
+        if len(supplied) < 2:
+            return
+        name = _written_name(tied[0][0])
+        listed = " or ".join(
+            f"{name}({', '.join(kind or 'any' for kind in signature)})"
+            for signature in signatures)
+        self._refuse(call, *render_diagnostic("PF-E5112", {"name": name, "listed": listed}))
 
-    def _refuse(self, call: FuncCall, others: set[int] | None, message: str,
-                hint: str | None) -> None:
-        self._run.refusals.setdefault(id(call), (others, Diagnostic(
+    def _refuse(self, call: FuncCall, message: str, hint: str | None) -> None:
+        self._run.refusals.setdefault(id(call), Diagnostic(
             level=Level.ERROR, phase=Phase.ANALYZER,
             location=expr_start(call).loc or call.callee.loc, message=message, hint=hint,
-        )))
+        ))
 
     def refusals(self) -> list[Diagnostic]:
         """The refusals of the calls that the script reaches."""
-        reached = self.reached()
-        meant = {id(item) for run in reached for _, item, _ in run.calls.values()}
         found: dict[int, Diagnostic] = {}
-        for run in reached:
-            for call, (others, refusal) in run.refusals.items():
-                if others is None or others & meant:
-                    found.setdefault(call, refusal)
+        for run in self.reached():
+            for call, refusal in run.refusals.items():
+                found.setdefault(call, refusal)
         return sorted(found.values(), key=lambda item: (item.location.line, item.location.col))
 
 

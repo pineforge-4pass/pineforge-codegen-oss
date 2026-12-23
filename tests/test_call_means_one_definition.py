@@ -201,3 +201,78 @@ def test_a_single_definition_takes_compatible_values(body, definitions) -> None:
 def test_call_binding_leaves_uncertain_or_version_dependent_types_to_the_analyzer(body) -> None:
     # Name resolution, numeric conversion and built-in enums have their own checks.
     bind_scalar_overloads(_parse(body))
+
+
+@pytest.mark.parametrize("definitions, actual, choices", [
+    # A value with no inferred type could be either a scalar or an array.
+    pytest.param(SHOW, "show(missing)", "show(float) or show(array<float>)",
+                 id="unknown-argument"),
+    # nz gives a scalar, but its missing source cannot say which one.
+    pytest.param("show(int v) => v\nshow(float v) => v\n", "show(nz(na))",
+                 "show(int) or show(float)", id="unknown-scalar"),
+    # abs preserves the kind of number it receives. Neither kind is known here.
+    pytest.param("show(int v) => v\nshow(float v) => v\n", "show(math.abs(na))",
+                 "show(int) or show(float)", id="unknown-number"),
+    # The two receivers are still candidates when the receiver has no known type.
+    pytest.param("method show(line v) => 1\nmethod show(box v) => 2\n",
+                 "show(missing)", "show(line) or show(box)", id="unknown-receiver"),
+])
+def test_call_binding_needs_a_type_to_tell_definitions_apart(definitions, actual, choices):
+    # Check binding before the analyzer checks the argument expression itself.
+    with pytest.raises(CompileError) as caught:
+        bind_scalar_overloads(_parse(definitions + f"result = {actual}\n"))
+    [refusal] = caught.value.diagnostics
+    assert refusal.code == "PF-E5112"
+    assert f"can mean {choices}:" in refusal.message
+
+
+def test_a_call_inside_a_used_library_function_names_the_definitions():
+    libraries = _libraries("""show(line v) => 1
+show(box v) => 2
+export read(int n) => n + show(na)
+""")
+    with pytest.raises(CompileError) as caught:
+        transpile(HEADER + IMPORT + "result = kinds.read(1)\n", libraries=libraries)
+    [refusal] = caught.value.diagnostics
+    # Both definitions are visible to read under the name used in the library.
+    assert refusal.code == "PF-E5112"
+    assert "can mean show(line) or show(box):" in refusal.message
+
+
+def test_collection_history_keeps_the_type_that_selects_the_definition():
+    # A past value is the collection as it was, not an element of it.
+    body = SHOW + "values = array.from(close)\nresult = show(values[1])\n"
+    program = bind_scalar_overloads(_parse(body))
+    assert program.body[-1].value.callee.name == "show"  # The array definition is last.
+
+
+@pytest.mark.parametrize("first, second, argument", [
+    # The math constants are floats, and the days of the week are ints.
+    ("int", "float", "math.pi"),
+    ("float", "int", "dayofweek.monday"),
+    # The built-in indicator has a float result even when read without a call.
+    ("int", "float", "ta.vwap"),
+    # A color component is a float, and a ticker identifier is a string.
+    ("int", "float", "color.r(color.blue)"),
+    ("float", "string", "ticker.standard(syminfo.tickerid)"),
+    # A point stores its price as a float and its position as an int.
+    ("int", "float", "chart.point.now(close).price"),
+    ("float", "int", "chart.point.now(close).index"),
+    # As in the analyzer's array.from rule, a division stores a fraction.
+    ("array<int>", "array<float>", "array.from(3 / 2)"),
+])
+def test_a_known_value_breaks_the_tie(first, second, argument):
+    body = f"show({first} v) => 1\nshow({second} v) => 2\nresult = show({argument})\n"
+    program = bind_scalar_overloads(_parse(body))
+    # The last definition keeps the written name; the first is renamed.
+    assert program.body[-1].value.callee.name == "show"
+
+
+def test_the_start_of_a_loop_tells_the_type_of_its_counter():
+    # The counter starts at an int. A float end does not change it.
+    program = bind_scalar_overloads(_parse("""show(float v) => 1
+show(int v) => 2
+for i = 0 to 2.5
+    result = show(i)
+"""))
+    assert program.body[-1].body[0].value.callee.name == "show"  # The int definition.

@@ -743,3 +743,49 @@ def test_a_call_whose_type_is_not_told_names_the_definitions() -> None:
     # Two header lines and two definitions stand above the call.
     assert (refusal.code, refusal.location.line) == ("PF-E5112", 5)
     assert "show(array<float>) or show(map<string,float>)" in refusal.message
+
+
+@pytest.mark.parametrize("body, line, choices", [
+    # Neither definition has a better claim on na, even with no other call.
+    pytest.param(
+        "show(array<float> v) => v.size()\nshow(map<string, float> v) => v.size()\n"
+        "result = show(na)\n",
+        5, "show(array<float>) or show(map<string,float>)", id="only-call"),
+    # Using the first drawing elsewhere does not give na a drawing type.
+    pytest.param(
+        "show(line v) => line.get_y1(v)\nshow(label v) => label.get_y(v)\n"
+        "line trend = na\nknown = show(trend)\nresult = show(na)\n",
+        7, "show(line) or show(label)", id="first-definition-used"),
+    # Both numbers rank ahead of the array and an untyped parameter.
+    pytest.param(
+        "show(float v) => v\nshow(array<float> v) => v.size()\n"
+        "show(int v) => v\nshow(v) => 0\nresult = show(na)\n",
+        7, "show(float) or show(int)", id="equally-close-numbers"),
+    # The first call supplies a type. The next one passes na through the same helper.
+    pytest.param(
+        "show(string v) => str.length(v)\nshow(color v) => color.r(v)\n"
+        'relay(x) => show(x)\nknown = relay("abc")\nresult = relay(na)\n',
+        5, "show(string) or show(color)", id="forwarded-scalar"),
+    # The collection is known, but none of its elements gives it a type.
+    pytest.param(
+        "show(array<int> v) => v.size()\nshow(array<float> v) => v.size()\n"
+        "result = show(array.from(na))\n",
+        5, "show(array<int>) or show(array<float>)", id="unknown-element"),
+    # The same named argument goes to different positions in the definitions.
+    pytest.param(
+        "show(int n, line v) => n\nshow(box v, int n) => n\n"
+        "result = show(v = na, n = 1)\n",
+        5, "show(int, line) or show(box, int)", id="named-argument"),
+    # The receiver settles the method's first parameter, but not its second.
+    pytest.param(
+        "method show(float x, line v) => x\nmethod show(float x, box v) => x\n"
+        "result = close.show(na)\n",
+        5, "show(float, line) or show(float, box)", id="method-argument"),
+])
+def test_an_unresolved_call_lists_only_its_closest_definitions(body, line, choices):
+    with pytest.raises(CompileError) as caught:
+        transpile(HEADER + body)
+    [refusal] = caught.value.diagnostics
+    # Each line number counts the two header lines and points to the call itself.
+    assert (refusal.code, refusal.location.line) == ("PF-E5112", line)
+    assert f"can mean {choices}:" in refusal.message
