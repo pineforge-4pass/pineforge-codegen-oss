@@ -15,9 +15,9 @@
     "ta.valuewhen": "no receipt, kept as on main"
   },
   "float_step_end_rule": {
-    "rule": "Accumulate the counter by repeated double addition. Continue while its excess beyond the end, computed as one double subtraction in the loop's direction, is strictly below 1e-10.",
-    "measurement": "TradingView counted shortfalls up to 9.999e-11 at the 0.3 scale and did not count them from 1.0e-10. Also measured at counter magnitudes of about 1, 1e3, 1e6 and 1e9; no magnitude-independent constant is claimed; not a constant TradingView publishes.",
-    "provenance": "The 72 recorded counts are read from c2_end_rule_tapes.json. Its inputs block preserves the sealed count TSV and measurement record SHA-256 digests. The older entry quantities and evidence below remain unchanged."
+    "rule": "Accumulate the counter by repeated double addition. Continue while its excess beyond the end, computed as one double subtraction in the loop's direction, is at most 1e-10.",
+    "measurement": "TradingView counted an excess of exactly 1e-10 and did not count one of 1.0001e-10. At the 0.3 scale it counted shortfalls up to 9.999e-11 and not one written as 1.0e-10, where the rounding of the counter adds a little to the excess. Also measured at counter magnitudes of about 1, 1e3, 1e6 and 1e9; no magnitude-independent constant is claimed; not a constant TradingView publishes.",
+    "provenance": "The 76 recorded counts are read from c2_end_rule_tapes.json. Its inputs block preserves the SHA-256 digests of the recordings. The older entry quantities and evidence below remain unchanged."
   },
   "entries_per_probe": 205,
   "entry_counts": {

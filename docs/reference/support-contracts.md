@@ -205,11 +205,12 @@ overrun at an iteration sample; it cannot interrupt a single stuck iteration.
 A float-counter loop accumulates its counter by repeated double addition.
 TradingView's measured loop-end rule admits a counter whose excess beyond
 the end, computed as one double subtraction in the loop's direction, is
-strictly below `1e-10`. The named value `kTvFloatStepEnd` is emitted only
-when a loop takes the float route. Measured on TradingView at the 0.3 scale
-(counted up to a 9.999e-11 shortfall, not counted from 1.0e-10) and at counter
-magnitudes of about 1, 1e3, 1e6 and 1e9; no magnitude-independent constant
-is claimed; not a constant TradingView publishes.
+at most `1e-10`. The named value `kTvFloatStepEnd` is emitted only
+when a loop takes the float route. Measured on TradingView: `1.0 to 1e-10 by
+0.25` counts five iterations, `1.0 to 1.0001e-10 by 0.25` counts four. Also
+measured at the 0.3 scale and at counter magnitudes of about 1, 1e3, 1e6 and
+1e9; no magnitude-independent constant is claimed; not a constant TradingView
+publishes.
 A positive infinite step leaves the counter beyond the finite bound after
 one iteration; the difference comparison needs no non-finite-step guard.
 

@@ -102,7 +102,8 @@ def test_translated_counter_keeps_fractional_continuation():
     cpp = _replay_header("0.5 to 2.0 by 0.5")
     header = next(line for line in cpp.splitlines() if "for (" in line and "_for_start_" in line)
     assert "for (double i = " in header
-    assert header.count("< ::kTvFloatStepEnd") == 2
+    # Recorded on TradingView: a counter exactly 1e-10 past the end still counts.
+    assert header.count("<= ::kTvFloatStepEnd") == 2
 
 
 @pytest.mark.parametrize("owner", ["loop", "program"])

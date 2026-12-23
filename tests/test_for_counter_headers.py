@@ -288,7 +288,8 @@ def test_float_step_is_checked_once_without_narrowing(
                   if "for (" in line and step_read["step"] in line)
     condition = header.split(";")[1]
     assert "is_na(" not in condition
-    assert condition.count("< ::kTvFloatStepEnd") == 2
+    # Recorded on TradingView: a counter exactly 1e-10 past the end still counts.
+    assert condition.count("<= ::kTvFloatStepEnd") == 2
     assert re.search(
         rf"\+= \(\w+ \? -{step_read['step']} : {step_read['step']}\)", header,
     )
