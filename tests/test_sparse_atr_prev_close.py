@@ -49,15 +49,16 @@ def test_sparse_atr_gets_the_bar_alone():
 
 
 def test_every_bar_tr_gets_the_bar_alone_and_so_does_the_precalc():
-    cpp = _gen("t = ta.tr(true)\nplot(t)\n")
+    cpp = _gen("t = ta.tr(true) + 0\nplot(t)\n")
     assert (
         "_ta_tr_1.compute(current_bar_.high, current_bar_.low, current_bar_.close)"
         in cpp
     ), cpp
-    # The precalc pre-pass, when emitted, walks the bar array in order: the
-    # close of the call before is the one of the bar before.
-    for m in re.finditer(r"_precalc__ta_tr_1\[i\] = _ta_tr_1\.compute\(([^;]*)\);", cpp):
-        assert m.group(1) == "bars[i].high, bars[i].low, bars[i].close", m.group(0)
+    # The expression reads a vector, so there is a precalc pre-pass. It walks
+    # the bar array in order: the close of the call before is the one of the
+    # bar before.
+    steps = re.findall(r"_precalc__ta_tr_1\[i\] = _ta_tr_1\.compute\(([^;]*)\);", cpp)
+    assert steps == ["bars[i].high, bars[i].low, bars[i].close"]
 
 
 def test_security_context_atr_gets_the_requested_bar_alone():

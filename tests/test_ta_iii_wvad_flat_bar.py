@@ -63,9 +63,8 @@ _FLAT_SCRIPT = (
 
 # The host runs the script once per bar; each row is read after that bar and
 # printed as "route bar iii wvad", na spelled out so that it is never a zero.
-# The bare run overload offers the precalculated route, which replays both
-# objects over the whole feed before the first bar, and the overload with a
-# timeframe does not; one handle runs once.
+# Both declarations step their objects on the bar, even when the host
+# offers precalculation.
 _FLAT_DRIVER = r"""
 #include <cstddef>
 #include <cstdio>
@@ -112,8 +111,8 @@ int main() {
             throw std::runtime_error(
                 std::string("hosted run failed: ") +
                 pineforge::run_failure_code_of(strategy) + ": " + strategy.last_error());
-        if (strategy._use_precalc != cached)
-            throw std::runtime_error("the run did not take the requested route");
+        if (strategy._use_precalc)
+            throw std::runtime_error("a direct property declaration published a cache");
         if (strategy.rows.size() != static_cast<std::size_t>(count))
             throw std::runtime_error("the script did not run once per bar");
         for (int i = 0; i < count; ++i) {
@@ -141,21 +140,20 @@ _FLAT_ROWS = [
 
 def test_iii_and_wvad_are_na_on_a_bar_without_a_range():
     cpp = transpile(_FLAT_SCRIPT)
-    # Precondition of the cached rows, on any emitter: the replay that runs
-    # before the first bar steps both objects.
+    # Both property declarations read the live objects.
     members = {
         name for family in _TYPES for _kind, name in _members(cpp, family)
     }
     replayed = set(re.findall(r"\b_precalc_(_ta_(?:iii|wvad)_\w+)\[i\] =", cpp))
-    assert len(members) >= 2 and replayed == members, (members, replayed)
+    assert len(members) == 2 and not replayed, (members, replayed)
     out = run_emitted_tu(cpp, _FLAT_DRIVER, opt="-O0", label="iii_wvad_flat_bar")
     assert out.splitlines() == [
         f"{route} {row}" for route in ("cached", "live") for row in _FLAT_ROWS
     ]
 
 
-# One read of each kind the object is built for: a top-level read (replayed
-# before the first bar by a run that may precalculate), a read in a block that
+# One read of each kind the object is built for: a top-level read,
+# a read in a block that
 # only some bars reach, and a request.security copy.
 _CONSUMERS = (
     '//@version=6\nstrategy("flat-range consumers")\n'
@@ -194,15 +192,13 @@ def test_consumers_compile_against_the_paired_engine(name):
 
 
 @pytest.mark.parametrize("name", sorted(_TYPES))
-def test_precalculation_builds_the_pine_layer_type(name):
+def test_direct_property_steps_the_pine_layer_type_without_replay(name):
     cpp = transpile(
-        '//@version=6\nstrategy("precalculated flat-range read")\n'
+        '//@version=6\nstrategy("flat-range read")\n'
         f"value = ta.{name}\nplot(value)\n"
     )
-    precalc = cpp.split(_PRECALCULATE, 1)[1].split("\n    }", 1)[0]
-    # Built for the replay and rebuilt for the run.
-    assert precalc.count(f"= {_TYPES[name]}(") == 2
-    # The objects never stop a run, so the replay keeps no handler for a
-    # stop: that belongs to the checked adapters.
-    assert "try {" not in precalc
-    assert "_pf_precalc_error" not in precalc
+    (kind, member), = _members(cpp, name)
+    assert kind == _TYPES[name]
+    assert cpp.count(f"{member}.compute(") == 1
+    assert _PRECALCULATE not in cpp
+    assert "_pf_precalc_error" not in cpp

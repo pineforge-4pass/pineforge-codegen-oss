@@ -2,8 +2,8 @@
 on its first execution when one of them is not positive.
 
 The factor and the period of the calls below are literals or inputs, so the
-generated object keeps its constructor, its first-use reset and the
-precalculated route. TradingView stops such a call with "Invalid value of the
+generated object keeps its constructor and its first-use reset. The tuple
+is computed on the bar. TradingView stops such a call with "Invalid value of the
 '<argument>' argument (<value>) in the 'supertrend' function. It must be > 0.",
 the error a factor that is not a constant already raises here (that lowering
 is pinned in test_codegen_ta_dynamic_length.py and
@@ -114,14 +114,10 @@ def test_fixed_arguments_declare_the_checked_adapter(source, top_level, from_inp
         # The first-use reset builds the same type from the live inputs.
         assert re.search(rf"= {re.escape(_ADAPTER)}\(.*get_input_", cpp)
     if top_level:
-        # The replay that fills the call's cache leaves an invalid-argument
-        # stop to the bar on which the call executes.
-        assert _PRECALCULATE in cpp, "the top-level call has no precalculated route"
-        precalc = cpp.split(_PRECALCULATE, 1)[1].split("\n    }", 1)[0]
-        assert f"_precalc_{members[0][1]}[i] =" in precalc
-        assert "catch (const std::exception& _pf_precalc_error)" in precalc
-        assert precalc.index(f"= {_ADAPTER}(") < precalc.index("try {")
-        assert precalc.rindex(f"= {_ADAPTER}(") > precalc.index("catch (")
+        # The direct tuple checks the arguments when its statement runs.
+        assert _PRECALCULATE not in cpp
+        assert f"{members[0][1]}.compute(" in cpp
+        assert f"{members[0][1]}.recompute(" in cpp
 
 
 # The host owns the lifecycle: run() admits the bars, prepares the script
@@ -313,9 +309,6 @@ _INPUT_CASES = tuple(
 
 
 def test_invalid_input_arguments_stop_on_the_first_bar():
-    cpp = transpile(EVERY_BAR)
-    # Precondition of the cached rows: the call has a precalculated route.
-    assert f"_precalc_{_members(cpp)[0][1]}[i] =" in cpp
     rows = _hosted_rows(
         EVERY_BAR, _INPUT_CASES, record=_RECORD_LINE_AND_SIDE,
         label="fixed_supertrend_inputs",
@@ -334,7 +327,8 @@ def test_invalid_input_arguments_stop_on_the_first_bar():
         assert row["RECORDED"] == str(BARS), row
         assert row["KERNEL"] == str(BARS), row
         assert int(row["TURNS"]) >= 1, row
-        assert row["PUBLISHED"] == ("1" if route == "cached" else "0"), row
+        # Neither overload publishes a vector for the tuple declaration.
+        assert row["PUBLISHED"] == "0", row
 
 
 def test_invalid_input_arguments_stop_where_the_call_is_first_reached():
@@ -362,8 +356,6 @@ def test_invalid_input_arguments_stop_where_the_call_is_first_reached():
 )
 def test_invalid_literal_arguments_stop_on_the_first_bar(arguments, argument):
     source = _literal(arguments)
-    cpp = transpile(source)
-    assert f"_precalc_{_members(cpp)[0][1]}[i] =" in cpp
     rows = _hosted_rows(
         source, (("literal", None, None, False),), record=_RECORD_LINE_AND_SIDE,
         label=f"fixed_supertrend_literal_{argument}",

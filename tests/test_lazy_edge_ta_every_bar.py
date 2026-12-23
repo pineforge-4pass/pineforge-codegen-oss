@@ -406,7 +406,7 @@ def test_every_function_moves_where_it_is_reached():
     a batch run too: a call that a bar can skip is not worked out before the
     run."""
     cpp = _cpp(
-        "sma5 = ta.sma(close, 5)\n"
+        "sma5 = ta.sma(close, 5) + 0\n"
         "gate = bar_index % 7 == 3\n"
         "a = gate ? ta.cum(close) : na\n"
         "b = gate ? ta.barssince(close > sma5) : na\n"

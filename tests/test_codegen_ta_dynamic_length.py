@@ -493,7 +493,7 @@ a = ta.atr(len)
 [p, q, adx] = ta.dmi(len, lenP)
 [mc, sg, hs] = ta.macd(close, len, lenP * 2, 9)
 w = ta.wma(close, len)
-s = ta.sma(close, len)
+s = ta.sma(close, len) + 0
 total = math.sum(close, len)
 lo = ta.lowest(low, len)
 plot(r + e + m + a + adx + mc + w + s + total + lo)
@@ -682,11 +682,11 @@ pair(int m) => [m, m + k]
 [plain, paired] = pair(inp)
 again = 50
 again := twoLines(inp)
-one = ta.sma(close, oneLine(inp))
-two = ta.sma(close, twoLines(inp))
-branch = ta.sma(close, branched(inp))
-tupled = ta.sma(close, paired)
-written = ta.sma(close, again)
+one = ta.sma(close, oneLine(inp)) + 0
+two = ta.sma(close, twoLines(inp)) + 0
+branch = ta.sma(close, branched(inp)) + 0
+tupled = ta.sma(close, paired) + 0
+written = ta.sma(close, again) + 0
 """
 _ONE_LENGTH_MEMBERS = ("one", "two", "branch", "tupled", "written")
 

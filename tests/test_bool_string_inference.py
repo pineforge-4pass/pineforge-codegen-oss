@@ -15,7 +15,9 @@ import pytest
 from pineforge_codegen import signatures, transpile
 from pineforge_codegen.errors import CompileError
 from pineforge_codegen.symbols import PineType
-from tests._checked_ta_cpp import with_pine_source_ta, without_ordered_na_predicate
+from tests._checked_ta_cpp import (
+    with_pine_source_ta, without_ordered_na_predicate, without_unread_ta_caches,
+)
 from tests._e2e import (
     build_strategy_library, reference_codegen, run_strategy,
     skip_unless_e2e_env, transpile_json,
@@ -643,7 +645,7 @@ def _assert_reference_cpp(tmp_path, source, *, uses_number_formatter=False, incl
     previous = transpile_json(pine, reference)
     assert current["ok"], current.get("diagnostics")
     assert previous["ok"], previous.get("diagnostics")
-    expected = previous["cpp"]
+    expected = without_unread_ta_caches(previous["cpp"])
     if uses_number_formatter:
         expected = with_number_formatter(expected, reference)
     if includes:

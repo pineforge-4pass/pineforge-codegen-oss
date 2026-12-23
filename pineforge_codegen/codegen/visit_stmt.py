@@ -903,12 +903,7 @@ class StmtVisitor:
         # TA call
         site = self._get_ta_site(node.value)
         if site is not None:
-            ta_name = self._ta_member_name(site)
-
-            def step() -> str:
-                return self._ta_step_cpp(ta_name, self._ta_compute_args_for_site(site))
-
-            ta_expr = self._staged_call_expr(node.value, step)
+            ta_expr = self._ta_initializer_cpp(site)
             ret_type = (
                 self._type_for_decl(node)
                 if node.type_hint and not is_global_member
@@ -1661,12 +1656,7 @@ class StmtVisitor:
         if site is not None:
             ta_mem = self._ta_member_name(site)
             result_var = f"_result_{ta_mem}"
-
-            def step() -> str:
-                return self._ta_step_cpp(ta_mem, self._ta_compute_args_for_site(site))
-
-            lines.append(
-                f"{pad}auto {result_var} = {self._staged_call_expr(node.value, step)};")
+            lines.append(f"{pad}auto {result_var} = {self._ta_initializer_cpp(site)};")
 
             ta_name = self._ta_name_from_site(site)
             fields = TA_TUPLE_FIELDS.get(ta_name, [f"field{i}" for i in range(len(node.names))])

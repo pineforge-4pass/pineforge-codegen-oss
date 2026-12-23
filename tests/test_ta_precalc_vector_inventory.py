@@ -1,18 +1,12 @@
 """Pins for the static TA precalc vectors and the host-switchable read.
 
-A static chart TA site (bar-data ``compute()`` arguments, in a top-level statement) owns one
-class member ``std::vector<T> _precalc_<member>;`` that ``precalculate()`` fills. A call nested in
-an expression reads it through a fallback the host can switch off,
+An eligible expression reads a vector filled by ``precalculate()``.
+The host can switch to the live calculation:
 
     (_use_precalc ? _precalc_X[bar_index_] : (history_advances_new_bar() ? X.compute(...) : X.recompute(...)))
 
-(``CallVisitor._visit_func_call``). These tests pass on main and keep the inventory and the
-fallback in place while the cache is reworked.
-
-The sites are nested in an expression of a top-level declaration. A TA call that is itself the
-value of a declaration (``x = ta.sma(close, 14)``) and a tuple declaration read the indicator live
-(``visit_stmt``), so the tuple test pins the declaration only; a call in an ``if`` condition is
-not static (``Analyzer._visit_IfStmt`` leaves the global scope) and gets no vector.
+Direct declarations step the indicator on the bar, except when preparation
+must still check the source. Those declarations read the prepared value too.
 """
 
 import re
@@ -80,9 +74,73 @@ def test_one_double_vector_member_per_static_single_value_site(body, count):
     assert "    bool _use_precalc = false;" in cpp
 
 
-def test_a_tuple_site_declares_one_result_vector():
-    _cpp, declared = inventory(MACD_SITE)
-    assert [kind for kind, _name in declared] == ["ta::MACDResult"]
+def test_only_the_expression_in_a_mixed_script_has_a_vector():
+    cpp, declared = inventory(
+        "plain = ta.sma(close, 3)\n"
+        "combined = plain + ta.sma(close, 3)\n"
+        "plot(combined)\n"
+    )
+    # Identical calls in source order: only the second goes through the expression reader.
+    assert declared == [("double", "_precalc__ta_sma_2")]
+    assert "_precalc__ta_sma_1" not in cpp
+    assert "_ta_sma_1.compute(current_bar_.close)" in cpp
+    assert "_ta_sma_1.recompute(current_bar_.close)" in cpp
+    replay = cpp.split("void precalculate(", 1)[1].split("\n    }", 1)[0]
+    assert "_ta_sma_1" not in replay
+    assert "_precalc__ta_sma_2[i] = _ta_sma_2.compute(bars[i].close);" in replay
+    assert fallback_read(declared[0][1]).search(cpp)
+
+
+@pytest.mark.parametrize(("body", "member"), [
+    ("float x = ta.sma(close, 3)\nplot(x[1])\n", "_ta_sma_1"),
+    ("int x = ta.highestbars(high, 3)\nplot(x)\n", "_ta_highestbars_1"),
+    (MACD_SITE, "_ta_macd_1"),
+])
+def test_direct_declarations_need_no_precalculation(body, member):
+    cpp, declared = inventory(body)
+    assert not declared
+    assert f"{member}.compute(" in cpp
+    assert f"{member}.recompute(" in cpp
+    assert "precalculate(" not in cpp
+    assert "_use_precalc = true" not in cpp
+    assert "(void)bars; (void)n; (void)allow_precalculation;" in cpp
+
+
+@pytest.mark.parametrize("setting", ["calc_on_order_fills", "calc_on_every_tick"])
+def test_repeated_bar_callbacks_keep_the_live_average(setting):
+    cpp = transpile(
+        f'//@version=6\nstrategy("repeated callbacks", {setting}=true)\n'
+        "average = ta.sma(close[1], 3)\nplot(average)\n"
+    )
+    # A second visit on the same bar replaces the open sample.
+    assert "history_advances_new_bar() ? _ta_sma_1.compute(" in cpp
+    assert " : _ta_sma_1.recompute(" in cpp
+    assert "_precalc__ta_sma_1" not in cpp
+
+
+@pytest.mark.parametrize("statement", [
+    "var x = ta.sma(close, 3)",
+    "varip x = ta.sma(close, 3)",
+    "float x = na\nx := ta.sma(close, 3)",
+    "x = ta.sma(close, 3)[1]",
+    "x = ta.sma(close, 3) + 0",
+])
+def test_expression_readers_keep_their_vector(statement):
+    cpp, declared = inventory(statement + "\nplot(x)\n")
+    assert declared == [("double", "_precalc__ta_sma_1")]
+    assert fallback_read(declared[0][1]).search(cpp)
+
+
+@pytest.mark.parametrize("source", [
+    "str.tonumber(str.substring(str.tostring(close), 0))",
+    "close[close > open ? 1 : 0]",
+])
+def test_checked_source_keeps_its_preparation_error_without_a_second_step(source):
+    # A checked source operation can stop preparation before the first callback.
+    # When it succeeds, the declaration must consume that prepared result.
+    cpp, declared = inventory(f"x = ta.ema({source}, 3)\nplot(x)\n")
+    assert declared == [("double", "_precalc__ta_ema_1")]
+    assert "_use_precalc ? _precalc__ta_ema_1[bar_index_] :" in cpp
 
 
 def test_a_crossover_site_declares_a_bool_vector():

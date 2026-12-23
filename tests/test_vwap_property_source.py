@@ -38,11 +38,9 @@ def test_bare_property_reads_hlc3_not_close():
         assert "current_bar_.close, current_bar_.volume" not in call, call
     for call in _calls(cpp, "_ta_vwap_1.recompute"):
         assert call.startswith("_ta_vwap_1.recompute(" + HLC3_CHART), call
-    # The historical precalculation loop feeds bars[i] with the same source.
-    precalc = [c for c in _calls(cpp, "_ta_vwap_1.compute") if "bars[i]" in c]
-    assert precalc, cpp
-    for call in precalc:
-        assert call.startswith("_ta_vwap_1.compute(((bars[i].high + bars[i].low + bars[i].close) / 3.0), bars[i].volume"), call
+    # A direct property declaration reads only the live object.
+    assert "_precalc__ta_vwap_1" not in cpp
+    assert len(_calls(cpp, "_ta_vwap_1.compute")) == 1
 
 
 def test_property_and_explicit_hlc3_call_agree():

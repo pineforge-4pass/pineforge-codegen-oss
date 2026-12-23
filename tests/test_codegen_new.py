@@ -67,7 +67,7 @@ def test_run_backtest_full_routes_to_tf_aware_run_when_only_script_tf_set():
     pins that cache preparation obeys the engine-owned lifecycle decision.
     The runtime's test_script_run_prepare covers empty/partial/explicit TFs.
     """
-    cpp = _generate('//@version=6\nstrategy("T")\nx = ta.sma(close, 14)\nplot(x)\n')
+    cpp = _generate('//@version=6\nstrategy("T")\nx = close - ta.sma(close, 14)\nplot(x)\n')
 
     # The C ABI shim guard must fire on a non-empty script_tf alone: the short
     # call is taken only when neither timeframe nor the magnifier is set.

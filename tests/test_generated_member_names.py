@@ -233,7 +233,7 @@ def test_every_fixed_generated_member_or_helper_name_is_reserved():
 
 
 _ACTIVATE_MEMBERS = (
-    "signal = ta.ema(close, 3)\n"
+    "signal = ta.ema(close, 3) + 0\n"
     "mark = line.new(bar_index, close, bar_index + 1, close)\n"
 )
 

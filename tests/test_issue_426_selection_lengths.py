@@ -155,8 +155,8 @@ z = ta.ema(close, p)
     cpp = transpile(source)
     assert _ctor_periods(cpp, "ema") == ["5"]
     resets = _reset_lines(cpp, "ema", factory="pineforge::source::PineEma(")
-    # First-bar setup and both sides of standalone precalculation size this site.
-    assert len(resets) == 3
+    # This direct declaration needs only the first-bar setup.
+    assert len(resets) == 1
     assert all('get_input_int("EMA period", 5)' in reset for reset in resets)
 
 

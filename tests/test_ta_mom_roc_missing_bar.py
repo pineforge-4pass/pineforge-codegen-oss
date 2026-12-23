@@ -128,7 +128,7 @@ _CONSUMERS = (
     "gappedSource = bar_index % 11 == 4 ? float(na) : close\n"
     "fixedValue = ta.FAMILY(gappedSource, 2)\n"
     "namedValue = ta.FAMILY(source = gappedSource, length = 3)\n"
-    "inputValue = ta.FAMILY(close, lengthInput)\n"
+    "inputValue = ta.FAMILY(close, lengthInput) + 0\n"
     "simpleValue = ta.FAMILY(close, simpleLength)\n"
     'requestedValue = request.security(syminfo.tickerid, "60", ta.FAMILY(close, 2))\n'
     "plot(fixedValue + namedValue + inputValue + simpleValue + requestedValue)\n"
@@ -177,7 +177,7 @@ def test_consumers_compile_against_the_paired_engine(family):
 def test_precalculation_builds_the_pine_layer_type_without_a_length_handler(family):
     cpp = transpile(
         '//@version=6\nstrategy("precalculated momentum")\n'
-        f"value = ta.{family}(close, 3)\nplot(value)\n"
+        f"value = ta.{family}(close, 3) + 0\nplot(value)\n"
     )
     precalc = cpp.split("void precalculate(const Bar* bars, int n)", 1)[1].split("\n    }", 1)[0]
     # Built for the replay and rebuilt for the run.

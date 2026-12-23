@@ -44,7 +44,7 @@ def test_ta_vwap_scalar_threads_symbol_clock():
 def test_ta_vwap_precalc_path_threads_symbol_clock():
     # The historical precalculation loop feeds bars[i] instead of current_bar_
     # and must carry the same symbol clock.
-    cpp = transpile(_pine("v = ta.vwap(close)"))
+    cpp = transpile(_pine("v = close - ta.vwap(close)"))
     precalc = [c for c in _calls(cpp, "_ta_vwap_1.compute") if "bars[i]" in c]
     assert precalc, cpp
     for call in precalc:

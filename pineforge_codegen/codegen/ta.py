@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import copy
 import re
+from functools import cached_property
 from typing import TYPE_CHECKING
 
 from .. import signatures as sigs
@@ -344,6 +345,46 @@ class TaSiteHelper:
     # A variable such as ``ta.obv`` is no call: it moves on every bar,
     # wherever the script reads it (``_emit_ta_variables``).
 
+    @cached_property
+    def _live_ta_initializers(self) -> set[int]:
+        """Whole initializers that need no work before the first bar.
+
+        Match the expression itself, not its children. A nested call, a
+        persistent initializer and a reassignment use the expression visitor,
+        which can read a precalculated value.
+        """
+        live = set()
+        for stmt in self.ctx.ast.body:
+            if (id(stmt) not in self._ordinary_global_var_decl_nodes
+                    and id(stmt) not in self._direct_program_tuple_decl_nodes):
+                continue
+            site = self._get_ta_site(stmt.value)
+            if site is None or not site.is_static:
+                continue
+            # Replay defers a bad indicator length to the live call, but
+            # errors in string operations and checked history reads escape
+            # preparation itself. Keep that ordering and consume the result
+            # if preparation succeeds.
+            if any(
+                (isinstance(part, Subscript) and not isinstance(part.index, NumberLiteral))
+                or (isinstance(part, FuncCall) and isinstance(part.callee, MemberAccess)
+                    and ValueBindings.namespace_name(part.callee.object) == "str")
+                for arg in site.compute_args if arg is not None
+                for part, _ in iter_ast_nodes(arg)
+            ):
+                continue
+            live.add(id(stmt.value))
+        return live
+
+    def _ta_initializer_cpp(self, site: "TACallSite") -> str:
+        """Step a direct declaration, using a required replay only when available."""
+        if self._ta_site_uses_precalc(site):
+            return self._visit_expr(site.node)
+        member = self._ta_member_name(site)
+        return self._staged_call_expr(
+            site.node, lambda: self._ta_step_cpp(member, self._ta_compute_args_for_site(site))
+        )
+
     def _ta_site_uses_precalc(self, site: "TACallSite") -> bool:
         """Whether the site's values are worked out before the run and read
         from ``_precalc_*``.
@@ -356,6 +397,9 @@ class TaSiteHelper:
         every other series is empty there."""
         if (not getattr(site, "is_static", False)
                 or id(site.node) not in self._statement_walk.reached):
+            return False
+        node = getattr(site, "node", None)
+        if id(node) in self._live_ta_initializers:
             return False
         if self._ta_dynamic_plan(site) is not None:
             # The length is read on the bar (its first execution, or every

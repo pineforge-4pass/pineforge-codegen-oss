@@ -216,8 +216,8 @@ def test_the_class_tables_and_their_headers_agree():
 
 
 # One hosted run per route on a handle of its own: the bare overload offers
-# the precalculated route, which replays the call over the whole feed before
-# the first bar, and the overload with a timeframe does not. Every bar's
+# the precalculated route for expressions, and the overload with a timeframe
+# does not. The tuple declaration always runs live. Every bar's
 # observed values are printed as "<route> <bar> <value>...", na spelled out
 # so that it is never a zero.
 _DRIVER = r"""
@@ -258,7 +258,7 @@ BAR_ROWS
             throw std::runtime_error(
                 std::string("hosted run failed: ") +
                 pineforge::run_failure_code_of(strategy) + ": " + strategy.last_error());
-        if (strategy._use_precalc != cached)
+        if (strategy._use_precalc != (cached && HAS_READER))
             throw std::runtime_error("the run did not take the requested route");
         if (strategy.rows.size() != static_cast<std::size_t>(count))
             throw std::runtime_error("the script did not run once per bar");
@@ -282,12 +282,12 @@ def _observe(family, body, observed, bars, label):
     ``bars`` are invented (open, high, low, close, volume) rows, one minute
     apart."""
     cpp = transpile('//@version=6\nstrategy("source type values")\n' + body)
-    # Precondition of the cached rows, on any emitter: the script has one
-    # call of the built-in, and the replay that runs before the first bar
-    # steps it.
+    # The scalar expressions read a vector. The DMI tuple steps its member
+    # directly on both routes.
     members = {name for _kind, name in _members(cpp, family)}
     replayed = set(re.findall(rf"\b_precalc_(_ta_{family}_\w+)\[i\] =", cpp))
-    assert len(members) == 1 and replayed == members, (members, replayed)
+    has_reader = len(observed) == 1
+    assert len(members) == 1 and replayed == (members if has_reader else set()), (members, replayed)
     rows = ",\n".join(
         "        {" + ", ".join(repr(float(value)) for value in bar)
         + f", {1743465600000 + index * 60000}LL}}"
@@ -295,7 +295,7 @@ def _observe(family, body, observed, bars, label):
     )
     driver = _DRIVER.replace(
         "OBSERVED_VALUES", ", ".join(f"observed_value({name})" for name in observed)
-    ).replace("BAR_ROWS", rows)
+    ).replace("BAR_ROWS", rows).replace("HAS_READER", str(has_reader).lower())
     out = run_emitted_tu(cpp, driver, opt="-O0", label=label)
     table = {}
     for line in out.splitlines():
@@ -342,7 +342,7 @@ def test_mfi_first_value_counts_the_first_bar_on_both_sides(first_volume, first_
     closes = [2.0, 4.0, 2.0, 4.0, 2.0, 4.0]
     volumes = [first_volume] + [1.0] * 5
     table = _observe(
-        "mfi", "observed = ta.mfi(close, 2)\nplot(observed)\n", ("observed",),
+        "mfi", "observed = ta.mfi(close, 2) + 0\nplot(observed)\n", ("observed",),
         _bars(closes, volumes), "source_type_mfi",
     )
     _assert_rows(table, [None, first_value] + [200.0 / 3.0] * 4)
@@ -356,7 +356,7 @@ def test_rci_is_na_through_bar_length_minus_one():
     #   bar 7: 17 13 10 16 19 ->  30
     closes = [11.0, 14.0, 12.0, 17.0, 13.0, 10.0, 16.0, 19.0, 15.0, 18.0]
     table = _observe(
-        "rci", "observed = ta.rci(close, 5)\nplot(observed)\n", ("observed",),
+        "rci", "observed = ta.rci(close, 5) + 0\nplot(observed)\n", ("observed",),
         _bars(closes), "source_type_rci",
     )
     _assert_rows(table, [None] * 5 + [-50.0, 0.0, 30.0, 60.0, 50.0])
@@ -368,7 +368,7 @@ def test_cci_of_a_flat_window_is_zero():
     # reads a mean deviation of one rounding step and answers -1 / 0.015,
     # about -66.67, from bar 2 on. The source-layer type answers 0.
     table = _observe(
-        "cci", "observed = ta.cci(close * 0 + 0.1, 3)\nplot(observed)\n", ("observed",),
+        "cci", "observed = ta.cci(close * 0 + 0.1, 3) + 0\nplot(observed)\n", ("observed",),
         _bars([20.0, 21.0, 19.0, 22.0, 20.5]), "source_type_cci",
     )
     _assert_rows(table, [None, None, 0.0, 0.0, 0.0])
@@ -386,7 +386,7 @@ def test_sar_reads_a_close_inside_the_band_as_equal():
         (9.5, 10.5, 8.5, 9.0, 1.0),
     ]
     table = _observe(
-        "sar", "observed = ta.sar(0.02, 0.02, 0.2)\nplot(observed)\n", ("observed",),
+        "sar", "observed = ta.sar(0.02, 0.02, 0.2) + 0\nplot(observed)\n", ("observed",),
         bars, "source_type_sar",
     )
     _assert_rows(table, [None, 12.0, 12.0])

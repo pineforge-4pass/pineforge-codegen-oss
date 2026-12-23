@@ -88,7 +88,7 @@ def test_guards_and_element_reads_use_the_float_operator(body, op):
     ("close, open * 1.0000000000000002", "{bar}.close, ({bar}.open * 1.0000000000000002)"),
 ])
 def test_cross_receives_both_unrounded_samples_on_one_member(name, kind, operands, values):
-    cpp = transpile(_HEADER + f"hit = ta.{name}({operands})\nplot(hit ? 1 : 0)\n")
+    cpp = transpile(_HEADER + f"hit = not ta.{name}({operands})\nplot(hit ? 0 : 1)\n")
     # Equal bars must reach the same member that saw the last unequal pair.
     members = re.findall(rf"ta::{kind} (_ta_{name}_\w+);", cpp)
     assert len(members) == 1, f"expected one ta::{kind} member, actual {members}"

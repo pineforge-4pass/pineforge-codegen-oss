@@ -436,7 +436,7 @@ def test_bool_cast_numeric_na_is_false_not_cpp_nan_truthy():
 def test_precalc_clears_replayed_input_source_series():
     cpp = _cpp(
         "src = input.source(high, \"High source\")\n"
-        "ph = ta.pivothigh(src, 5, 5)\n"
+        "ph = ta.pivothigh(src, 5, 5) + 0\n"
         "x = src[5]\n"
         "plot(na(ph) ? x : ph)"
     )
@@ -850,10 +850,11 @@ def test_ta_precalc_skips_short_circuit_and_rhs_call_sites():
         "stPred = close > open\n"
         "a = stPred and (volume < ta.sma(volume, 20))\n"
         "b = stPred and (volume > ta.sma(volume, 20) * 1.2)\n"
-        "v = ta.sma(volume, 20)\n"
+        "v = ta.sma(volume, 20) + 0\n"
         "c = stPred and (volume < v)\n"
         "plot(close)"
     )
+    # The eager expression can use a cache; the sites under `and` cannot.
     assert "_use_precalc ? _precalc__ta_sma_1" not in cpp
     assert "_use_precalc ? _precalc__ta_sma_2" not in cpp
     assert "stPred &&" in cpp
@@ -861,6 +862,7 @@ def test_ta_precalc_skips_short_circuit_and_rhs_call_sites():
     assert "_ta_sma_2.compute(current_bar_.volume)" in cpp
     # Every bar reaches the third SMA, so it is still eligible for precalc.
     assert "_precalc__ta_sma_3" in cpp
+    assert "_use_precalc ? _precalc__ta_sma_3" in cpp
 
 
 
@@ -894,7 +896,7 @@ def test_ta_precalc_lazy_scope_routes_recursive_ema_only():
         "f = pred ? ta.sma(close, 7) : close\n"
         "g = pred or ta.ema(close, 21) > close\n"
         "h = pred ? ta.ema(close, 22) : close\n"
-        "i = ta.ema(close, 23)\n"
+        "i = ta.ema(close, 23) + 0\n"
         "plot((a or b or c or d or e or g) ? f + h + i : close)"
     )
     for name in ("lowest", "highest", "sma", "roc"):

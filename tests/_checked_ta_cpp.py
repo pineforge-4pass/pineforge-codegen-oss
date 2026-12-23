@@ -116,6 +116,47 @@ _INVALID_LENGTH_HANDLER = (
 )
 
 
+def without_unread_ta_caches(cpp: str) -> str:
+    """Remove only the old replay of indicators stepped directly on the bar.
+
+    Work from the reference alone. Keep expression reads, requested copies
+    and every line of the live callback in the byte comparison.
+    """
+    if _PRECALCULATE not in cpp:
+        return cpp
+    before, start, tail = cpp.partition(_PRECALCULATE)
+    replay, end, after = tail.partition("\n    }\n\n")
+    assert end, "NOT COMPARED: expected a complete replay, got no closing brace"
+    caches = _CACHE_RESIZE.findall(replay)
+    assert caches, "NOT COMPARED: expected replay vectors, got none"
+    for cache in caches:
+        member = cache.removeprefix("_precalc_")
+        if f"{cache}[" in before or f" ? {member}.compute(" not in before:
+            continue
+        # These are the vector declaration and the cold reset emitted for it.
+        before, declarations = re.subn(
+            rf"^    std::vector<[^;\n]+> {cache};\n", "", before, flags=re.M
+        )
+        reset = f"        this->{cache} = decltype(this->{cache}){{}};\n"
+        counts = declarations, before.count(reset), replay.count(f"{cache}[i] = ")
+        assert counts == (1, 1, 1), f"NOT COMPARED: {cache} expected (1, 1, 1), got {counts}"
+        before = before.replace(reset, "")
+        # Keep other sites' writes and their surrounding loop verbatim.
+        replay = re.sub(rf"^ +(?:{cache}[.\[]|{member} = ).*\n", "", replay, flags=re.M)
+    if _CACHE_RESIZE.search(replay):
+        return before + start + replay + end + after
+    call = "        if (allow_precalculation) precalculate(bars, n);"
+    assert before.count(call) == 1, f"NOT COMPARED: expected one replay call, got {before.count(call)}"
+    before = before.replace(call, "        (void)bars; (void)n; (void)allow_precalculation;")
+    before = before.replace(_FAILURE_HEADERS + _MATH_HEADER, _MATH_HEADER)
+    # The loop used the host's input-source series even in scripts without
+    # source inputs. Remove only the reads that disappear with the loop.
+    for field in set(re.findall(r"\b_src_\w+_\b", replay)):
+        if not re.search(rf"\b{field}\b", before):
+            after = after.replace(rf'\"{field}\",', "")
+    return before + after
+
+
 def _with_checked_precalc(cpp: str) -> str:
     # Move publication into the successful replay. Use the historical loop
     # and cache inventory verbatim, including caches for other TA families.
@@ -152,8 +193,8 @@ def with_checked_ta(cpp: str, *, precalc: bool, kc: bool = False,
     neither ``kc`` nor ``supertrend`` is set, as before ``supertrend``
     existed.
 
-    Every other byte comes from the pinned reference, including initializer
-    arguments, reset getters, replay computations and requested state.
+    Keep the reference's initializer arguments, reset getters and requested
+    state. Only vectors with a reader still need a replay.
     """
     if ema is None:
         ema = not kc and not supertrend
@@ -176,7 +217,7 @@ def with_checked_ta(cpp: str, *, precalc: bool, kc: bool = False,
     if ema:
         cpp, changed = _EMA_TYPE.subn("pineforge::source::PineEma", cpp)
         assert changed
-    return _with_checked_precalc(cpp) if precalc else cpp
+    return without_unread_ta_caches(_with_checked_precalc(cpp) if precalc else cpp)
 
 
 _FLAT_RANGE_HEADER = "#include <pineforge/source/pine_ta_flat_range.hpp>\n"
@@ -310,9 +351,9 @@ def with_pine_source_ta(cpp: str) -> str:
     headers and the invalid-length handler of the replay. ta.atr and ta.tr get
     the bar alone.
 
-    A result type (``ta::DMIResult``) keeps its spelling. Every other byte is
-    the reference's, and a script with none of these calls is returned
-    unchanged. Apply it after ``with_checked_ta``, which may already have
+    A result type (``ta::DMIResult``) keeps its spelling. Drop replay only
+    for a direct declaration that never read its vector. Apply this after
+    ``with_checked_ta``, which may already have
     written the length header and the handler. A script whose only call of
     these is one the emitter declares no member for is not recognised.
     """
@@ -381,4 +422,4 @@ def with_pine_source_ta(cpp: str) -> str:
             assert cpp.count(_MATH_HEADER) == 1
             cpp = cpp.replace(_MATH_HEADER, _FAILURE_HEADERS + _MATH_HEADER, 1)
         cpp = _with_checked_precalc(cpp)
-    return cpp
+    return without_unread_ta_caches(cpp)

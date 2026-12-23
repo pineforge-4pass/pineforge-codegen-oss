@@ -26,8 +26,8 @@ check on the call's first execution and then is the type it wraps: the kernel
 class, or the Pine-layer type of ta.vwma, ta.mfi and ta.dmi.
 
 The routing and table tests are the emitter's shape. The hosted tests run the
-emitted translation unit on ten invented bars, on the precalculated route and
-on the live one. No row is a value recorded on TradingView: a stop is compared
+emitted translation unit on ten invented bars, with and without timeframes.
+No row is a value recorded on TradingView: a stop is compared
 with the engine's text for the call, and the values of a valid length with the
 wrapped type, built in the driver from the same length. What ta.vwma, ta.mfi
 and ta.dmi answer where their Pine-layer type differs from the kernel class is
@@ -199,7 +199,9 @@ def _assignment(family, name, length, second):
     call = _FAMILIES[family].call.format(length=length, second=second)
     if family == "dmi":
         return f"[{name}Plus, {name}Minus, {name}Value] = {call}\n"
-    return f"{name}Value = {call}\n"
+    # Keep the literal stop at a plain declaration. The input exercises
+    # the checked replay as well as the live call.
+    return f"{name}Value = {call}" + (" + 0" if length == "lengthInput" else "") + "\n"
 
 
 def _hosted_script(family, length, second, *, inputs=""):
@@ -274,6 +276,10 @@ def test_every_fixed_site_is_declared_with_the_checked_type(family):
     # The types' header is included once, before the math header.
     assert cpp.count(_HEADER) == 1
     assert cpp.index(_HEADER) < cpp.index("#include <pineforge/math.hpp>\n")
+    if family == "dmi":
+        # The tuple declaration steps the object directly.
+        assert all(f"_precalc_{name}" not in cpp for name in chart)
+        return
     # The replay that fills a call's cache leaves an invalid length to the
     # bar on which the call executes.
     assert _PRECALCULATE in cpp, "the top-level calls have no precalculated route"
@@ -450,12 +456,10 @@ def _hosted_rows(family, source, cases, *, label):
         .replace("WRAPPED_STEP", spec.step)
     )
     cpp = transpile(source)
-    # Precondition of the cached rows, on any emitter: the script has one
-    # call of the function, and the replay that runs before the first bar
-    # steps it.
+    # Both overloads must reach the same checked call on the real bar.
     members = _members(cpp, family)
     assert len(members) == 1, members
-    assert f"_precalc_{members[0][1]}[i] =" in cpp
+    assert f"{members[0][1]}.compute(" in cpp
     output = run_emitted_tu(cpp, driver, opt="-O0", label=label)
     print(output, end="")
     lines = output.splitlines()
@@ -554,7 +558,8 @@ def test_an_input_length_of_zero_stops_on_the_first_bar(family):
         assert row["RECORDED"] == str(BARS), row
         assert row["KERNEL"] == str(BARS), row
         assert int(row["PRESENT"]) >= 3, row
-        assert row["PUBLISHED"] == ("1" if route == "cached" else "0"), row
+        # The scalar input is an expression; the DMI tuple has no cache reader.
+        assert row["PUBLISHED"] == ("1" if route == "cached" and family != "dmi" else "0"), row
 
 
 @pytest.mark.parametrize("percentage,rule", [
