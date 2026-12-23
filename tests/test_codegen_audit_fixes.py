@@ -320,7 +320,10 @@ def test_array_join_numeric_elements():
         "fa = array.new<float>(0)\narray.push(fa, close)\n"
         's = array.join(fa, ",")\nplot(close)\n'
     )
-    assert "std::to_string(fa[__pf_i])" in cpp
+    # expectation corrected: std::to_string -> _pf_tv_plain, because TradingView joins
+    # floats with all their digits, not with six places (recorded on 2026-12-23).
+    assert "::_pf_tv_plain(fa[__pf_i])" in cpp
+    assert cpp.count("std::string _pf_tv_plain(double value) {") == 1
 
 
 def test_array_copy_int_elements():

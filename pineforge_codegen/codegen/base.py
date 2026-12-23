@@ -96,12 +96,14 @@ from .tables import (
     MATRIX_RETURNING_METHODS,
     MATRIX_SORT_ALLOWED_GENERIC_ELEMS,
     MATH_FUNC_MAP,
+    PINE_MATH_CPP,
     STR_FUNC_MAP,
     ROUND_TO_MINTICK_HELPER_CPP,
     SYMINFO_SESSION_HELPER_CPP,
     TIME_TRADINGDAY_HELPER_CPP,
     _MATH_SIGN_CPP_FN,
     _merge_kwargs,
+    calls_pine_math,
 )
 
 # A UDT field of array type. Pine arrays are references: ``T.new(a)`` holds
@@ -374,7 +376,10 @@ from .security import SecurityEmitter
 # constructor, on_bar, extern "C") plus the per-function emission helpers
 # (_emit_func_def / _emit_udt_method_cpp_name) used by both regular
 # Pine functions and UDT instance methods.
-from .emit_top import ENUM_STRING_INCLUDE, LOOP_CLOCK_INCLUDE, LOOP_WATCHDOG_CPP, TopLevelEmitter
+from .emit_top import (
+    ENUM_STRING_INCLUDE, LOOP_CLOCK_INCLUDE, LOOP_WATCHDOG_CPP, PINE_MATH_INCLUDE,
+    TopLevelEmitter,
+)
 
 # StmtVisitor owns the statement-level visitors (_visit_stmt dispatcher
 # plus the per-kind handlers for var-decl, assignment, tuple-assign,
@@ -6876,11 +6881,14 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # Function bodies and security evaluators can select the enum lookup.
         if self._uses_enum_string_lookup:
             lines.insert(0, ENUM_STRING_INCLUDE)
+        if any(map(calls_pine_math, lines)):
+            lines.insert(0, PINE_MATH_INCLUDE)
         # The same for the UTF-16 unit helpers of str.length, str.pos and
         # str.substring: any body or evaluator may emit one of those calls.
         # The per-bar pivot classes: a request.security copy may be the only
         # member declared with one of them.
         self._settle_ta_series_pivot(lines)
+        self._settle_tv_number_format(lines)
         self._settle_tv_string_units(lines)
         self._settle_tv_string_trim(lines)
         self._settle_case_mapping(lines)
@@ -7337,10 +7345,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         "rphi": "0.6180339887498949",
         "abs": "std::abs", "max": "std::max", "min": "std::min",
         "round": MATH_FUNC_MAP["round"], "floor": "std::floor", "ceil": "std::ceil",
-        "sqrt": "std::sqrt", "log": "std::log", "log10": "std::log10",
+        "sqrt": "std::sqrt", "log": "std::log",
         "exp": "std::exp", "pow": "std::pow",
         "sin": "std::sin", "cos": "std::cos", "tan": "std::tan",
-        "asin": "std::asin", "acos": "std::acos", "atan": "std::atan",
+        **PINE_MATH_CPP,
         "sign": _MATH_SIGN_CPP_FN,
     }
 
@@ -7508,7 +7516,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # boolean is part of a ternary whose branches are doubles, wrap the
         # whole expression in an explicit int cast so the TA ctor gets an
         # integer length. A constant can hold either.
-        if constants or "std::" in rewritten or re.search(r"\btimeframe\b", expanded):
+        if (constants or "std::" in rewritten or calls_pine_math(rewritten)
+                or re.search(r"\btimeframe\b", expanded)):
             if pine_type == PineType.FLOAT:
                 return self._coerce_double_slot(rewritten, None)
             return checked_int_length(rewritten)
@@ -7599,6 +7608,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # reads, and inline known compile-time consts (non-input) as literals.
         def _sub(p: re.Match) -> str:
             name = p.group(0)
+            if p.string.endswith("::", 0, p.start()):
+                return name  # A part of an engine name, such as pineforge::source.
             if self._known_var_is_lexically_shadowed(name):
                 return name
             if name in self._input_backed_vars:
@@ -7662,13 +7673,14 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         if not rendered:
             return None
         # Replace only the base renderer's narrowing of a float setting.
-        # Its test matches a ``std::*`` call, a ``(double)`` division coercion,
+        # Its test matches a ``std::*`` call or one of the engine's math
+        # functions, a ``(double)`` division coercion,
         # or a ``timeframe.*`` helper (which references script_tf_).
         # A bare int / identifier length carries none of these and is left
         # unwrapped, so simple sites stay byte-identical to the legacy output.
         # A constant can be a double.
-        if (lines or "std::" in rendered or "(double)" in rendered
-                or "script_tf_" in rendered):
+        if (lines or "std::" in rendered or calls_pine_math(rendered)
+                or "(double)" in rendered or "script_tf_" in rendered):
             if pine_type == PineType.FLOAT:
                 # Check an integer's sentinel before promoting it to double.
                 rendered = self._coerce_double_slot(rendered, node)

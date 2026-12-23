@@ -1,4 +1,4 @@
-"""What ``str.format`` prints for the parts of a pattern.
+"""What ``str.format`` prints for the parts of a pattern, and ``str.tostring`` for an empty one.
 
 TradingView reads a pattern as Java's ``MessageFormat`` does, in English and in
 UTC. A pattern or an argument that stops the run is in ``test_coded_run_stops``.
@@ -36,6 +36,20 @@ RECORDED = [
     ('str.format("{0,time}", int(na))', "12:00:00 AM"),
     ('str.format("{0,date,yyyy-MM-dd}", int(na))', "1970-01-01"),
     ('str.format("{0}", int(na))', "NaN"),
+    # str.tostring writes an infinity out only as a price on the tick grid (2026-12-23).
+    ('str.tostring(-1e300 * (1e300 + zero), format.mintick)', "-Infinity"),
+    # A rounded number below zero keeps its sign as a zero, but not one rounded to places.
+    ('str.format("{0} {1}", math.round(-0.4 + zero), math.round(-0.004 + zero, 2))', "-0 0"),
+    # An empty pattern isn't the same as none.
+    ('str.tostring(1234.56789012345 + zero, "")', "1,234.56789012345"),
+    ('str.tostring(1234.56789012345 + zero)', "1234.5678901235"),
+    # array.join writes a float as Java does without a pattern (2026-12-23).
+    ('array.join(array.from(1.5 + zero, 2.0 + zero, 1.0 / (7.0 + zero), 1234567.891 + zero, '
+     '-0.5 + zero, 0.00000000005 + zero, 1e21 + zero, 0.1 + zero + 0.2, float(na)), "|")',
+     "1.5|2.0|0.14285714285714285|1234567.891|-0.5|5.0E-11|1.0E21|0.30000000000000004|NaN"),
+    ('array.join(array.from(0.001 + zero, 0.00099 + zero, 9999999.9 + zero, 1e7 + zero, '
+     '12345678.9 + zero, -zero, 1e300 * (1e300 + zero)), "|")',
+     "0.001|9.9E-4|9999999.9|1.0E7|1.23456789E7|-0.0|Infinity"),
 ]
 # Not recorded: they follow from the public description of MessageFormat.
 DERIVED = [
@@ -50,12 +64,15 @@ DERIVED = [
     ('str.format("a {0,date,{", time)', "a "),
     ('str.format("{0,number,#.##}", big)', "∞"),
     ('str.format("{0}", -big)', "-∞"),
+    # As the recorded empty pattern: a whole number, and a pattern known only while it runs.
+    ('str.tostring(1234567 + int(zero), close > 0 ? "" : "#")', "1,234,567"),
 ]
 
 
 def test_the_parts_of_a_pattern_print_as_on_tradingview():
     rows = RECORDED + DERIVED
     cpp = transpile('//@version=6\nstrategy("format patterns")\nfloat big = 1e300 * 1e300\n'
+                    'float zero = close - close\n'
                     + "".join(f"row{n} = {call}\n" for n, (call, _) in enumerate(rows)))
     driver = r'''
 #include <iostream>

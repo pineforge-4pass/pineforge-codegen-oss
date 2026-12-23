@@ -139,7 +139,8 @@ pineforge_codegen/
     │                               choices that the analyzer's PineType
     │                               enum is too coarse for.
     ├── tv_number_format.py         TU-local numeric formatter emitted for
-    │                               str.tostring / str.format / log.*.
+    │                               str.tostring / str.format / log.* /
+    │                               array.join of floats.
     ├── tv_string_units.py          TU-local UTF-16 unit counting and cutting
     │                               emitted for str.length / str.pos /
     │                               str.substring.

@@ -36,6 +36,7 @@ INCLUDE_NAMES: tuple[str, ...] = (
     "pineforge/run_failure.hpp",
     "pineforge/series.hpp",
     "pineforge/session_time.hpp",
+    "pineforge/source/pine_math.hpp",
     "pineforge/source/pine_policy_support.hpp",
     "pineforge/source/pine_strategy_host.hpp",
     "pineforge/source/pine_ta_cci.hpp",

@@ -353,7 +353,9 @@ plot(out)
     assert 'get_input_int("Period", 144)' in reset
     assert 'get_input_int("Poles", 4)' in reset
     # math.* and the int() cast lower to valid C++; no Pine-namespace leak.
-    assert "std::asin" in reset
+    # expectation corrected: std::asin -> the engine's pine_asin, because TradingView
+    # ends it in another digit than a C library now and then (recorded on 2026-12-23).
+    assert "::pineforge::source::pine_asin" in reset
     assert "std::cos" in reset
     assert "std::sqrt" in reset
     assert "std::pow" in reset

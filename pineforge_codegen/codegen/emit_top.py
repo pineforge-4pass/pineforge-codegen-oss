@@ -121,14 +121,18 @@ from .helpers import SECURITY_SERIES_MARK, cpp_code_only
 from .memory_sites import note_list
 from .object_memory import object_lines
 from .timeframe_from_seconds import TIMEFRAME_FROM_SECONDS_MARKER, timeframe_from_seconds_cpp
-from .tv_number_format import TV_NUMBER_FORMAT_CPP
+from .tv_number_format import TV_NUMBER_FORMAT_CPP, TV_NUMBER_FORMAT_MARKER
 from .tv_string_trim import TV_STRING_TRIM_CPP, TV_STRING_TRIM_MARKER, TV_STRING_TRIM_NAME
 from .tv_string_units import TV_STRING_UNITS_CPP, TV_STRING_UNITS_MARKER
 from .unicode_case import CASE_MAPPING_CPP, CASE_MAPPING_MARKER
 
 
 # Keep the late-selected include beside the headers the C++ allowlist lists.
+TV_NUMBER_FORMAT_INCLUDES = (
+    "#include <charconv>", "#include <system_error>", "#include <stdexcept>",
+)
 ENUM_STRING_INCLUDE = '#include <pineforge/source/pine_policy_support.hpp>'
+PINE_MATH_INCLUDE = '#include <pineforge/source/pine_math.hpp>'
 LOOP_CLOCK_INCLUDE = '#include <array>\n#include <chrono>'
 LOOP_WATCHDOG_CPP = """struct @TYPE@ {
     static constexpr unsigned interval = 256;
@@ -591,8 +595,7 @@ class TopLevelEmitter:
                           "#include <stdexcept>", "#include <utility>"))
         self._emit_history_sharing_includes(lines)
         if self._uses_tv_number_format:
-            lines.extend(("#include <charconv>", "#include <system_error>",
-                          "#include <stdexcept>"))
+            lines.extend(TV_NUMBER_FORMAT_INCLUDES)
         if getattr(self, "_udt_defs", {}):
             lines.append("#include <deque>")
             lines.append("#include <functional>")
@@ -692,9 +695,9 @@ class TopLevelEmitter:
             lines.append(DRAWING_LIFETIME_CPP)
         if self._uses_polyline:
             lines.append(POLYLINE_HANDLE_CPP)
-        if self._uses_tv_number_format:
-            lines.append(TV_NUMBER_FORMAT_CPP)
-            lines.append("")
+        lines.append(TV_NUMBER_FORMAT_CPP if self._uses_tv_number_format
+                     else TV_NUMBER_FORMAT_MARKER)
+        lines.append("")
         # str.length, str.pos and str.substring count and cut in UTF-16 units
         # through the helpers of tv_string_units. Whether the body emits one of
         # those calls is known only after it is generated, so this place holds a
@@ -2944,6 +2947,16 @@ private:
             )
         if declared:
             lines[marker] = _TA_SERIES_PIVOT_CPP
+        else:
+            del lines[marker:marker + 2]
+
+    def _settle_tv_number_format(self, lines: list[str]) -> None:
+        """An array of floats that is joined can be the only user of the formatter."""
+        if self._uses_tv_number_format:
+            return
+        marker = lines.index(TV_NUMBER_FORMAT_MARKER)
+        if any("::_pf_tv_plain(" in line for line in lines):
+            lines[marker:marker + 1] = [*TV_NUMBER_FORMAT_INCLUDES, TV_NUMBER_FORMAT_CPP]
         else:
             del lines[marker:marker + 2]
 

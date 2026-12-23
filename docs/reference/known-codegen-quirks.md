@@ -46,15 +46,34 @@ you delete or weaken the special case, the test will tell you.
    The helper is emitted when any syntax child calls a formatter
    (`iter_ast_nodes`: `_walk_ast` skipped a tuple literal, so a
    `request.security` tuple payload's `str.tostring` left it undeclared;
-   `tests/test_e2e_tostring_tuple_payload.py`).
-   Numeric patterns that keep at most 16 significant digits round the shortest
-   round-trip decimal half-up at the pattern's last place. Wider patterns
-   round the exact binary value to nearest at 16 significant digits, ties to
-   even, when the integer part has fewer than 16 digits; larger integer parts
-   print in full. Both paths use C++17 `std::to_chars` and pad required
-   fraction places with zeros. That is `str.tostring`; in `str.format` a half
+   `tests/test_e2e_tostring_tuple_payload.py`), or when the body joins an array
+   of floats. `array.join` writes a float as Java does without a pattern: all its
+   digits, at least one behind the point (`2.0`), and an exponent below 0.001 and
+   from ten millions on (`5.0E-11`).
+   A number has all the digits of its shortest round-trip decimal
+   (`std::to_chars`), however wide the pattern is; a pattern rounds those digits
+   half-up at its last place and pads required fraction places with zeros.
+   That is `str.tostring` with a pattern; without one, and in `str.format`, a half
    goes to the even digit, by the number's exact value (`1.25` under `#.#`
-   prints `1.2`), and an infinity prints `∞` where `str.tostring` prints `NaN`.
+   prints `1.2`).
+   A whole number has all its digits below 2^58; from there to 2^63 its last
+   digit or two are zeros. Without a pattern a number of 10^21 and more has an
+   exponent (`1E21`), and so has one of 10^-21 and less (`1E-21`).
+   An infinity prints `∞` in `str.format`, `NaN` in `str.tostring`, but
+   `Infinity` with `format.mintick` and `NaNT` with `format.volume`.
+   A pattern is read as Java's `DecimalFormat` reads it: a text, the places for
+   the digits and a text again, and behind a `;` the two texts of a number below
+   zero. Quotes hide a sign. A `%` multiplies the number by 100, a `‰` by 1000,
+   and the places behind the last comma are the size of a group. With a `%` in
+   its pattern `str.tostring` rounds by the exact value too, a half up; with a `‰`
+   it rounds before it multiplies (`0.12345` under `#.##‰` prints `120‰`).
+   A negative number that rounds to zero keeps its minus sign in `str.format`
+   (`-0`), in `str.tostring` only under a pattern with a `%` or without a place.
+   An empty pattern (`str.tostring(x, "")`) isn't the same as none: it groups by
+   three, has every place behind the point and no 0 in front of it (`-.5`). The
+   last argument of `pine_str_tostring_tv` says that the call has a pattern.
+   `format.percent` always writes two places, and `NaN%` for a missing number;
+   `format.volume` writes up to three places from a thousand on (`12.345K`).
    `tests/test_tv_number_format_rounding.py` pins the edge cases on
    AppleClang arm64 and GCC 13 Linux amd64.
    `str.format` reads its pattern as Java's `MessageFormat` does: once, from
@@ -615,4 +634,11 @@ you delete or weaken the special case, the test will tell you.
     `helpers.evaluate_args_once` (quirk 16) those a template reads more than
     once, and the checked `array.*` lowerings receiver, index and value in
     turn.
+20. **Four math functions come from the engine.** While a script runs,
+    `math.asin`, `math.acos`, `math.atan` and `math.log10` end in another digit
+    on TradingView than in a C library now and then (`math.asin(0.507)` is
+    0.5317007169557098 there). The C++ calls `::pineforge::source::pine_asin`
+    and its like for them, and includes `pineforge/source/pine_math.hpp` only
+    when it calls one. `tests/test_running_math_functions.py` pins recorded
+    values.
 

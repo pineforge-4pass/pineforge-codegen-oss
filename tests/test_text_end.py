@@ -135,10 +135,11 @@ int main() {
         ends("join_words", true, [&](const std::string& more) {
             strategy.words = {some(5000), some(full - 5002), more};
             return strategy.join_words(letter); });
-        // "1.000000" twice: 16 units.
+        // "1.0" twice: 6 units. expectation corrected: 1.000000 -> 1.0, because TradingView
+        // joins a float without the zeros it doesn't need (recorded on 2026-12-23).
         ends("join_numbers", true, [&](const std::string& more) {
             strategy.numbers.assign(2, 1.0);
-            return strategy.join_numbers(with(some(full - 16 / units), more)); });
+            return strategy.join_numbers(with(some(full - 6 / units), more)); });
         ends("repeat", true, [&](const std::string& more) {
             return strategy.repeat_text(letter, full + static_cast<int>(more.size())); });
     }

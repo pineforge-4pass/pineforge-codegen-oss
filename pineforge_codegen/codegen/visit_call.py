@@ -5097,7 +5097,15 @@ class CallVisitor:
                 return (f'({condition} ? std::string("true") : '
                         'std::string("false"))')
             if len(args) >= 2:
-                return f"pine_str_tostring_tv({args[0]}, {args[1]}, syminfo_mintick_)"
+                # An empty pattern isn't the same as none. Only a text written here and a
+                # format constant are known not to be empty.
+                pattern = arg_nodes[1]
+                filled = (pattern.value != "" if isinstance(pattern, StringLiteral)
+                          else isinstance(pattern, MemberAccess)
+                          and ValueBindings.namespace_name(pattern.object) == "format")
+                given = "" if filled else ", true"
+                return (f"pine_str_tostring_tv({args[0]}, {args[1]}, "
+                        f"syminfo_mintick_{given})")
             if len(args) >= 1:
                 return f"pine_str_tostring_tv({args[0]}, std::string(), syminfo_mintick_)"
             return 'std::string("")'

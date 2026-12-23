@@ -4169,6 +4169,8 @@ class TypeInferer:
             operation = self._array_operation(method, node)
             if spec.element is not None and spec.element.name in DRAWING_ARENA:
                 operation = DRAWING_ARRAY_SEARCHES.get(method, operation)
+            elif method == "join" and elem_cpp == "double":
+                operation = partial(operation, write="::_pf_tv_plain")
 
             def lower_receiver(recv: str) -> str:
                 lowered = evaluate_args_once(

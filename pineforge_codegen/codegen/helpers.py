@@ -489,6 +489,7 @@ CPP_EMITTER_NAMES = frozenset("""
     pine_time_offset pine_hour pine_minute pine_second pine_dayofmonth
     pine_dayofweek pine_month pine_year pine_weekofyear
     pine_log_info pine_log_warning pine_log_error
+    pine_asin pine_acos pine_atan pine_log10
     pine_str_match pine_str_split pine_str_format_time
     pine_str_format_tv pine_str_tostring pine_str_tostring_tv
     pine_runtime_error pine_enum_str_at pine_session_ismarket
@@ -532,8 +533,9 @@ CPP_EMITTER_NAMES = frozenset("""
     _pf_run_backtest_full_impl _pf_array_id
     _pf_insert_concat_range
     _pf_derive_prefix _pf_derive_main_tickerid
-    _pf_tv_trim _pf_tv_increment_digits _pf_tv_decimal _pf_tv_pattern
-    _pf_tv_number_style _pf_tv_keyword _pf_tv_time_style
+    _pf_tv_trim _pf_tv_increment_digits _pf_tv_digits _pf_tv_round_digits _pf_tv_pattern
+    _PFTvPattern
+    _pf_tv_number_style _pf_tv_keyword _pf_tv_time_style _pf_tv_spelling _pf_tv_plain
     _pf_u16_length _pf_u16_pos _pf_u16_decode _pf_u16_encode _pf_u16_substr
     _pf_u16_substr_position _pf_u16_substr_checked
     _pf_u16_affix _pf_u16_contains _pf_u16_half_at _pf_u16_has_half _pf_u16_rejoin

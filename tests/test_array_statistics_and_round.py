@@ -73,7 +73,9 @@ string joined = values.join("|")
     expected.extend(nan if x is None else x for x in values)
     expected.extend(1 if variance == 0 else nan if x is None else (x - mean) / sqrt(variance)
                     for x in values)
-    joined = "|".join("NaN" if x is None else str(x) if kind == "int" else f"{x:.6f}"
+    # expectation corrected: 2.000000 -> 2.0, because TradingView joins a float with the
+    # digits it needs and at least one place (recorded on 2026-12-23).
+    joined = "|".join("NaN" if x is None else str(x) if kind == "int" else f"{x}.0"
                       for x in values)
     assert actual.pop() == ":" + joined
     assert [nan if x == "na" else float(x) for x in actual] == pytest.approx(expected, nan_ok=True)
@@ -111,7 +113,7 @@ plot(readings.size())
 
 def test_float_array_destination_promotes_integer_elements():
     # The declared element type converts 6 to 6.0 and keeps na missing:
-    # the float join is NaN|6.000000.
+    # the float join is NaN|6.0.
     cpp = transpile("""//@version=6
 strategy("Float destination")
 array<float> readings = array.from(int(na), 6)

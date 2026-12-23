@@ -317,7 +317,8 @@ inline double _pf_round_digits(double value, double digits) {
     if (std::isnan(digits)) return digits;
     if (!std::isfinite(value)) return value;
     const double scale = std::pow(10.0, digits), step = 1.0 / scale;
-    return step < 1.0 ? _pf_on_step(value, step) : _pf_whole_steps(value, step) / scale;
+    // Adding 0.0 keeps zero positive.
+    return (step < 1.0 ? _pf_on_step(value, step) : _pf_whole_steps(value, step) / scale) + 0.0;
 }"""
 
 ROUND_TO_MINTICK_HELPER_CPP = """    double _pf_round_to_mintick_(double price) const {
@@ -1446,13 +1447,17 @@ def _array_searches(same: str) -> dict:
 DRAWING_ARRAY_SEARCHES = _array_searches("_pf_item.id==_pf_needle.id")
 
 
-def _array_join(a: str, args: list[str]) -> str:
+def _array_join(a: str, args: list[str], write: str | None = None) -> str:
+    """The elements as one text; the C++ function ``write`` makes a float's, missing or not."""
     separator = args[0] if args else 'std::string(",")'
+    element = f"{a}[__pf_i]"
+    text = (f"{write}({element})" if write
+            else f'_pf_missing({element})?"NaN":std::to_string({element})')
     return (
-        f"[&](){{ {_array_missing()}::_PFText __pf_r; "
+        f"[&](){{ {'' if write else _array_missing()}::_PFText __pf_r; "
         f"for(size_t __pf_i=0;__pf_i<{a}.size();__pf_i++){{ "
         f"if(__pf_i>0)__pf_r+={separator}; "
-        f'__pf_r+=_pf_missing({a}[__pf_i])?"NaN":std::to_string({a}[__pf_i]); '
+        f"__pf_r+={text}; "
         "} return __pf_r.done(); }()"
     )
 
@@ -1940,6 +1945,17 @@ _MATH_SIGN_CPP_FN = (
 )
 
 
+# The engine's Pine adapter has the four functions that end in another digit on
+# TradingView than in a C library now and then.
+PINE_MATH_CPP = {
+    name: f"::pineforge::source::pine_{name}" for name in ("log10", "asin", "acos", "atan")
+}
+
+
+def calls_pine_math(cpp: str) -> bool:
+    return any(f"{name}(" in cpp for name in PINE_MATH_CPP.values())
+
+
 MATH_FUNC_MAP = {
     "abs": "std::abs", "max": "std::max", "min": "std::min",
     "ceil": "std::ceil", "floor": "std::floor",
@@ -1947,9 +1963,10 @@ MATH_FUNC_MAP = {
     "round": ("([](double _pf_round_v) { return std::isinf(_pf_round_v) "
               "? na<double>() : std::round(_pf_round_v); })"),
     "sqrt": "std::sqrt", "pow": "std::pow", "log": "std::log",
-    "log10": "std::log10", "exp": "std::exp",
+    "log10": PINE_MATH_CPP["log10"], "exp": "std::exp",
     "sin": "std::sin", "cos": "std::cos", "tan": "std::tan",
-    "asin": "std::asin", "acos": "std::acos", "atan": "std::atan",
+    "asin": PINE_MATH_CPP["asin"], "acos": PINE_MATH_CPP["acos"],
+    "atan": PINE_MATH_CPP["atan"],
     "atan2": "std::atan2({0}, {1})",
     "sign": _MATH_SIGN_CPP_FN,
     "avg": "(({0} + {1}) / 2.0)",
