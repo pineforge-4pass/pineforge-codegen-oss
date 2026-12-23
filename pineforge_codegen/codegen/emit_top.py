@@ -3246,8 +3246,17 @@ class TopLevelEmitter:
             # struct it lies in, which ``[m, s, h] = htf()`` decomposes.
             ret_type = self._ta_return_type(record)
         elif fi.returns_tuple:
-            # Infer actual tuple element types from function body's last expression
+            # Infer actual tuple element types from function body's last expression.
+            # A call in it gives what the copy gives that this one runs.
+            outer = self._active_call_site_idx, self._current_instance_name
+            self._active_call_site_idx = call_site_idx if instance is None else None
+            self._current_instance_name = (
+                instance["name"] if instance is not None
+                else self._func_variant_name(fi.name, call_site_idx)
+                if call_site_idx is not None else None
+            )
             tuple_types_list = self._infer_tuple_types(node, fi.tuple_element_count)
+            self._active_call_site_idx, self._current_instance_name = outer
             ret_type = f"std::tuple<{', '.join(tuple_types_list)}>"
         elif return_udt or return_udt_name in DRAWING_TYPE_TO_CPP:
             # A function returning a drawing handle must emit the C++ handle

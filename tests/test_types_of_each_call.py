@@ -68,6 +68,27 @@ def test_each_call_hands_on_its_own_types():
         name: shown for name, (*_calls, shown) in CALLS.items()}
 
 
+# On the last bar the index is 3, and a quarter of the close is 24.5.
+@pytest.mark.parametrize("lines", [
+    pytest.param("    [same(x), 1]\n", id="at-once"),
+    pytest.param("    kept = same(x)\n    [kept, 1]\n", id="by-its-name"),
+])
+def test_a_tuple_holds_what_another_function_gives_this_call(lines):
+    seen = ' + " " + '.join(f"str.tostring({name})" for name in "abcdef")
+    assert _run(f"""same(v) => v
+up(x) =>
+{lines}down(x) =>
+{lines}flag(x) =>
+{lines}[a, one] = up(bar_index)
+[b, two] = up(close / 4)
+[c, three] = down(close / 4)
+[d, four] = down(bar_index)
+[e, five] = flag(close < open)
+[f, six] = flag(close / 4)
+seen = {seen}
+""") == ["3", "24.5", "24.5", "3", "true", "24.5"]
+
+
 @pytest.mark.parametrize("calls", [
     pytest.param("held = same(Holder.new(1.5))\nnumber = same(2.5)\n", id="object-first"),
     pytest.param("number = same(2.5)\nheld = same(Holder.new(1.5))\n", id="number-first"),
