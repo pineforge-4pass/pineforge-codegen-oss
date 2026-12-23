@@ -619,6 +619,9 @@ UNTIL_BAR_2 = [(111,), (111,), (1100000,)]
     pytest.param(f"{FIVE_OR_NONE}\ny = request.security(syminfo.tickerid, timeframe.period, "
                  f"close == 11 ? x + 45 : x)\nseen = {_signs('y')}\n", UNTIL_BAR_2,
                  id="beside-a-sum-in-a-request"),
+    # The rounded number beside it is a double: 11 + 39 = 50.
+    pytest.param(f"{FIVE_OR_NONE}\nfloat y = close == 11 ? math.round(close) : -x\n"
+                 f"seen = {_signs('(y + 39)')}\n", UNTIL_BAR_2, id="beside-a-rounded-number"),
     # 44 + 1 = 45 and 45 + 1 = 46; then it is set to 5.
     pytest.param(f"var int x = 44\n{COUNTED}\nseen = x\n", [(45,), (46,), (5,)], id="present"),
 ])

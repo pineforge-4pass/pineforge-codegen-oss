@@ -439,7 +439,8 @@ class ExprVisitor:
         widen = set()
         if ternary_cpp_type is None and self._nz_beside_missing(node):
             ternary_cpp_type = "double"
-        elif not integer_target:
+        elif not integer_target and ternary_cpp_type != "double":
+            # Where every arm becomes a double, none goes through 64 bits.
             widen = self._ternary_wide_arm_ids(links)
         if len(links) < self._FLAT_TERNARY_CHAIN:
             c = self._coerce_bool_expr(

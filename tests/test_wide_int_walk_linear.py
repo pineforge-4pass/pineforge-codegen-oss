@@ -31,11 +31,12 @@ def _doubled_callables(size):
 
 
 # The values of the next two are known to fit in 32 bits, so that no walk for
-# a wider one ends early.
+# a wider one ends early. The last value is asked first: a question goes on
+# from what the ones before it have walked.
 def _doubled_remainders(size):
-    return ("int value0 = bar_index\n"
-            + "".join(f"int value{i} = value{i - 1} % 1000 + value{i - 1} % 1000\n"
-                      for i in range(1, size + 1))
+    return ("".join(f"var int value{i} = bar_index\n" for i in range(size, -1, -1))
+            + "".join(f"value{i} := value{i - 1} % 1000 + value{i - 1} % 1000\n"
+                      for i in range(size, 0, -1))
             + f"observed = value{size} + 0\n")
 
 

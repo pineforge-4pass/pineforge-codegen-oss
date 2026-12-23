@@ -5424,9 +5424,11 @@ class TypeInferer:
         number it can be (``_int_range``), or its C++ has 64 already. A map
         gives an ``int64_t``, however small its numbers are.
 
-        There is one visited set per query. Owner and return specialization
-        determine successors. Never reuse this set across queries: the outer
-        provenance fixpoint can grow.
+        ``seen`` holds what was asked. Owner and return specialization
+        determine successors. One yes among the parts makes the answer yes,
+        so all that a question with the answer no has asked is no. The next
+        question can go on with that set until a name, a parameter or a field
+        is added, which can turn a no into a yes (``_wide_int_provenance``).
         """
         if expr is None:
             return False
@@ -5783,21 +5785,25 @@ class TypeInferer:
         with self._int_width_scan():
             while changed:
                 changed = False
+                # One set for all questions until a name or a parameter is
+                # added: each of a thousand ``r += x`` reads ``r``, and so all
+                # that is written to it.
+                seen: set[tuple] = set()
                 for name, value, owner in bindings:
                     if name not in names and self._expr_returns_wide_int(
-                            value, owner, set(), None):
+                            value, owner, seen, None):
                         names.add(name)
-                        changed = True
+                        changed, seen = True, set()
                 for callee, bound, owner in calls:
                     for index, arg in bound:
                         key = (callee.name, index)
                         if (key not in params
                                 and self._param_is_integer_scalar(callee, index)
                                 and (self._expr_returns_wide_int(
-                                    arg, owner, set(), None)
+                                    arg, owner, seen, None)
                                      or self._holds_wide_int_constant(arg))):
                             params.add(key)
-                            changed = True
+                            changed, seen = True, set()
                 if changed:
                     # A value nothing is known of follows the parameters
                     # (``_int_range_or_held``).

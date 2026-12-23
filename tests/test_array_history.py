@@ -954,6 +954,31 @@ def test_many_bindings_work_count_rejects_quadratic_walk(monkeypatch):
         _assert_many_binding_work_is_linear(visits, 32)
 
 
+def test_the_writes_of_one_variable_are_asked_for_their_width_once(monkeypatch):
+    """Each ``r += p<i>.size()`` reads ``r``, and so all that is written to it."""
+    from pineforge_codegen.codegen.types import TypeInferer
+
+    original = TypeInferer._expr_returns_wide_int
+    visits = 0
+
+    def counted(self, *args, **kwargs):
+        nonlocal visits
+        visits += 1
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(TypeInferer, "_expr_returns_wide_int", counted)
+
+    def work(binding_count: int) -> int:
+        nonlocal visits
+        visits = 0
+        transpile(_script(_many_binding_script(binding_count)))
+        return visits
+
+    small, large = work(32), work(64)
+    assert 0 < small and large <= small * 2 + 128, (
+        "the walk over the writes is superlinear", small, large)
+
+
 def test_the_changing_methods_are_the_codegen_s_mutating_ones():
     # The checker's change tables follow the codegen's own list of the
     # built-ins that mutate a collection.
