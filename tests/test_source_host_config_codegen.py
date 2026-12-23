@@ -241,6 +241,8 @@ def test_a_limit_read_while_the_script_runs_starts_at_its_line(declarations, val
 
 # TradingView: 'An argument of "series int" type was used but a "simple float"
 # is expected.'
+# expectation corrected: a request of the number 10 -> of a price, because a request of a
+# constant counts as that constant on TradingView (tests/test_allow_entry_in_request_const.py).
 @pytest.mark.parametrize("declarations,value", [
     ("", "close"),
     ("", "strategy.equity / close"),
@@ -248,7 +250,7 @@ def test_a_limit_read_while_the_script_runs_starts_at_its_line(declarations, val
     ("", "bar_index + 1"),
     ("half(v) => v / 2\n", "half(close)"),
     ("cap = switch\n    bar_index > 0 => 2\n    => 1\n", "cap"),
-    ("", 'request.security(syminfo.tickerid, "1D", 10)'),
+    ("", 'request.security(syminfo.tickerid, "1D", close)'),
 ], ids=("price", "equity", "series-call", "bar-index", "function-of-the-price",
         "switch-on-the-bar", "request"))
 def test_a_limit_that_changes_from_bar_to_bar_is_refused(declarations, value):
