@@ -1186,9 +1186,9 @@ class TypeInferer:
         with ``_EXACT_RANGE``, a float made whole too: an ``int64_t`` holds
         each one exactly, and every sum with it is a double. A variable has
         the values written to it, a field of an own type those written to it,
-        a parameter those its calls give it, and a function those its last
-        lines leave. Their C++ type is chosen from this answer and isn't
-        asked here.
+        a parameter those its calls give it, a function those its last lines
+        leave, and a name of a tuple those of each tuple it can come from.
+        Their C++ type is chosen from this answer and isn't asked here.
 
         ``owner_info`` is the function ``node`` stands in. Each node is worked
         out once and kept, so the answer is the same whoever asks.
@@ -1409,13 +1409,16 @@ class TypeInferer:
             if self._expr_returns_wide_int(node, owner_info, set()):
                 return self._int_range_of_elements()
         elif isinstance(written, TupleAssign):
+            # The name has the values of each tuple it can come from. Their C++
+            # type isn't asked: it is chosen from this answer.
+            owner = None if id(written) in self._direct_program_tuple_decl_nodes else owner_info
+            tuples, always = self._tuple_literals(written.value, owner)
+            if not always:
+                # A part that no line writes out is an indicator's float or an array.
+                return None
             index = written.names.index(node.name)
-            if self._tuple_element_value(written.value, index, owner_info) is None:
-                # A part that isn't written out has the type its tuple gives it.
-                types = self._tuple_binding_cpp_types(written)
-                held = self._int_range_of_type(types[index] if index < len(types) else None)
-                return self._joined_int_range(
-                    (held, self._int_range_of_values(("value", declaration), values, held)))
+            values = [*((part.elements[index], holder) for part, holder in tuples
+                        if index < len(part.elements)), *values]
         elif not values:
             info = next((info for info in (owner_info, *self.ctx.func_infos)
                          if id(getattr(info, "node", None)) == declaration[0]), None)
@@ -5661,7 +5664,8 @@ class TypeInferer:
                             params.add(key)
                             changed = True
                 if changed:
-                    # The types of a tuple's parts follow the parameters.
+                    # A value nothing is known of follows the parameters
+                    # (``_int_range_or_held``).
                     self._int_ranges = {}
                 if changed and not getattr(
                         self, "_wide_udt_int_field_scanning", False):

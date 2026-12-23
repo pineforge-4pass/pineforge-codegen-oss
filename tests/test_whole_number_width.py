@@ -67,6 +67,11 @@ ROWS = {
     "variable_of_a_requested_function": (
         "held() =>\n    var int v = 4000000000\n    v\n"
         'o0 = request.security(syminfo.tickerid, "15", held())\n', 4000000000),
+    # The sum goes back into the tuple it came from: 0 + 1 on the first bar and 1 + 1 on the
+    # second, times 1500000000.
+    "part_that_goes_back_into_its_tuple": (
+        "var int p = 0\n[a, b] = if close > open\n    [p, 1]\nelse\n    [0, 2]\n"
+        "p := a + b\no0 = p * 1500000000\n", 3000000000),
 }
 
 DRIVER = r"""
