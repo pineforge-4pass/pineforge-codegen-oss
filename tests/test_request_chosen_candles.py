@@ -17,6 +17,7 @@ import pytest
 
 from pineforge_codegen import transpile, transpile_with_request_inventory
 from tests._compile import run_emitted_tu
+from tests.test_declared_scalar_assignments import _refusal
 from tests.test_external_requests import PINNED
 from tests.test_strategy_capabilities import emitted_confirmed_receipt
 from tests.test_table_receiver_types import HEADER
@@ -153,6 +154,66 @@ candleOpen = request.security(candleId, "15", open)
 ''', "direct byName rewritten undone plainOpen candleOpen") == {
         "direct": MOVES, "byName": MOVES, "rewritten": MOVES, "undone": MOVES,
         "plainOpen": PLAIN, "candleOpen": CANDLES}
+
+
+@pytest.mark.parametrize("body, expected", [
+    pytest.param("undo = candleId", CANDLES, id="copy"),
+    pytest.param("firstId = candleId\nundo = firstId", CANDLES, id="second-copy"),
+    pytest.param("var undo = candleId", CANDLES, id="persistent"),
+    pytest.param("makeId() => ticker.heikinashi(syminfo.tickerid)\n"
+                 "made = makeId()\nundo = made", CANDLES, id="returned"),
+    pytest.param("ids = array.from(candleId)\nundo = array.get(ids, 0)", CANDLES, id="array"),
+    # Only inherit takes the donor's candle type. The other three give plain ids.
+    pytest.param("made = ticker.new(ticker=syminfo.ticker, prefix=syminfo.prefix)\n"
+                 "undo = made", PLAIN, id="new"),
+    pytest.param("made = ticker.modify(tickerid=syminfo.tickerid)\nundo = made",
+                 PLAIN, id="modify"),
+    pytest.param("made = ticker.inherit(candleId, syminfo.tickerid)\nundo = made",
+                 CANDLES, id="inherit"),
+    pytest.param("made = ticker.standard(candleId)\nundo = made", PLAIN, id="standard"),
+])
+def test_a_request_reads_the_id_a_copy_holds(body, expected):
+    assert _read(body + '\nseen = request.security(undo, "15", open)\n', "seen") == {
+        "seen": expected}
+
+
+def test_copies_can_change_from_either_kind_of_candle():
+    # The first bar takes the candles; the next two take the plain opens.
+    assert _read('''undo = candleId
+if moves
+    undo := plainId
+applyId = plainId
+if not moves
+    applyId := candleId
+removed = request.security(undo, "15", open)
+added = request.security(applyId, "15", open)
+''', "removed added") == {"removed": "100.5 101 102", "added": "100.5 101 102"}
+
+
+def test_a_copied_id_is_text_in_calls_and_history():
+    # The id is nonempty and constant. Only the first bar has no previous id.
+    assert _read('''passId(id) => id
+asText(string id) => id
+fixed(simple string id) => id
+sizeOf(float value) => 0
+sizeOf(string value) => str.length(value)
+string named = ticker.heikinashi(syminfo.tickerid)
+var string kept = ticker.heikinashi(syminfo.tickerid)
+undo = candleId
+same = candleId == undo ? 1 : 0
+nonempty = str.length(undo) > 0 ? 1 : 0
+previous = undo[1] == candleId ? 1 : 0
+passed = passId(undo) == named and asText(undo) == kept and fixed(undo) == named ? 1 : 0
+selected = sizeOf(undo) > 0 ? 1 : 0
+''', "same nonempty previous passed selected") == {
+        "same": "1 1 1", "nonempty": "1 1 1", "previous": "0 1 1",
+        "passed": "1 1 1", "selected": "1 1 1"}
+
+
+def test_a_ticker_id_cannot_initialize_a_float():
+    # A ticker id gets the same diagnostic as any other string expression.
+    assert _refusal("float x = ticker.standard(syminfo.tickerid)") == _refusal(
+        "float x = str.tostring(close)")
 
 
 def test_an_if_and_a_switch_choose_the_candles():

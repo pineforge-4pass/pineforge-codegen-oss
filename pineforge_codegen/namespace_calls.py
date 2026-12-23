@@ -24,10 +24,6 @@ _REQUEST_FUNCTIONS = frozenset({
     "currency_rate", "dividends", "earnings", "economic", "financial", "footprint",
     "quandl", "security", "security_lower_tf", "seed", "splits",
 })
-_TICKER_FUNCTIONS = frozenset({
-    "heikinashi", "inherit", "kagi", "linebreak", "modify", "new", "pointfigure",
-    "renko", "standard",
-})
 # What a call must give the functions of a table, the table included.
 _TABLE_FUNCTIONS = {
     "new": 0, "delete": 1, "cell": 3, "clear": 3, "merge_cells": 5,
@@ -82,7 +78,7 @@ def _needed_arguments(namespace: str, name: str) -> int | None:
         "strategy": sigs.STRATEGY_FUNCTIONS,
         "syminfo": sigs.SYMINFO_FUNCTIONS,
         "ta": known.SUPPORTED_TA,
-        "ticker": _TICKER_FUNCTIONS,
+        "ticker": sigs.TICKER_FUNCTIONS,
         "timeframe": known.SUPPORTED_TIMEFRAME_FUNC,
         **known._DRAWING_SUPPORTED_BY_NS,
     }.get(namespace, ())

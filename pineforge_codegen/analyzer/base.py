@@ -7531,8 +7531,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                         return PineType.INT
                     if callee.member == "tonumber":
                         return PineType.FLOAT
-                if callee.object.name == "timeframe" and callee.member == "from_seconds":
-                    return PineType.STRING
+                return sigs.NAMESPACE_RESULTS.get(
+                    (callee.object.name, callee.member), PineType.UNKNOWN)
             return PineType.UNKNOWN
         return PineType.UNKNOWN
 
@@ -8821,10 +8821,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 visited_member_arg_types[id(arg)] = self._visit(arg)
             for val in node.kwargs.values():
                 visited_member_arg_types[id(val)] = self._visit(val)
-            if (isinstance(obj, Identifier) and obj.name == "timeframe"
-                    and member == "from_seconds"
-                    and not ValueBindings.has_value_binding(obj)):
-                return PineType.STRING
+            if isinstance(obj, Identifier) and not ValueBindings.has_value_binding(obj):
+                result = sigs.NAMESPACE_RESULTS.get((obj.name, member))
+                if result is not None:
+                    return result
             # UDT method call-site typing.  Method definitions may contain an
             # untyped parameter history read; resolve receiver + args here and
             # apply the same deferred map-history gate as regular UDFs before
@@ -10510,10 +10510,6 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             # A constant that is a whole number, or a member refused later.
             if ns in CONSTANT_GROUPS and not self._declares_type(ns):
                 return PineType.INT
-
-            # ticker.* functions
-            if ns == "ticker":
-                return PineType.STRING
 
             # request.* (security, etc.) — skipped but valid
             if ns == "request":

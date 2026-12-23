@@ -51,10 +51,9 @@ from .matrix_overloads import matrix_right_side
 from .method_binding import (
     MethodBindError, bind_method_call, method_receiver_is_used, signature_from_method_def,
 )
-from .namespace_calls import _TICKER_FUNCTIONS
 from .pine_spelling import expr_start
 from .signatures import (
-    ARRAY_METHOD_PARAMETERS, BUILTIN_FUNCTIONS, KEY, MATH_CONSTANTS, MEAN, NUMBER,
+    ARRAY_METHOD_PARAMETERS, BUILTIN_FUNCTIONS, KEY, MATH_CONSTANTS, MEAN, NAMESPACE_RESULTS, NUMBER,
     SYMINFO_WHOLE_NUMBERS, TRADE_ACCESSOR_FUNCTIONS, get_intrinsic, get_return_type,
     get_variable_type_spec, method_result, pine_collection_result, resolve_overload,
 )
@@ -523,9 +522,10 @@ class _CallTypes(WrittenTypes):
         namespace = self._namespace(owner)
         if namespace == "color" and member in COLOR_PARAMETERS:
             return "float"  # Color constructors were handled above; these read components.
-        if namespace == "ticker" and member in _TICKER_FUNCTIONS:
-            return "string"
         if namespace is not None:
+            fixed = NAMESPACE_RESULTS.get((namespace, member))
+            if fixed is not None:
+                return fixed.value
             result = builtin_result(get_intrinsic(namespace, member), call)
             if result is not None and result.kind == "primitive":
                 return result.name

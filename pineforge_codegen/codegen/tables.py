@@ -26,7 +26,7 @@ from .. import signatures as sigs
 from ..array_binding import ARRAY_SCALAR_CTORS
 from ..collection_history import ARRAY_CHANGING_METHODS, MAP_CHANGING_METHODS, MATRIX_CHANGING_METHODS
 from ..intrinsic_binding import bound_parameters, validate_intrinsic_keywords
-from ..namespace_calls import _REQUEST_FUNCTIONS, _TICKER_FUNCTIONS
+from ..namespace_calls import _REQUEST_FUNCTIONS
 from ..signatures import ARRAY_OPTIONAL_PARAMS, CHECKED_ARRAY_METHOD_KWARGS, MATRIX_REMOVALS, IntrinsicFunc
 from ..symbols import PineType
 from ..color_constants import COLOR_CONSTANT_VALUES
@@ -1998,7 +1998,7 @@ def _builtin_effects() -> dict[str, CallEffect]:
                          else CallEffect.DISPLAY)
     for name in (*DRAWING_NS, "color", "table", sigs.STRATEGY_DECLARATION.name):
         effects[name] = CallEffect.RESULT
-    for namespace, names in (("request", _REQUEST_FUNCTIONS), ("ticker", _TICKER_FUNCTIONS)):
+    for namespace, names in (("request", _REQUEST_FUNCTIONS), ("ticker", sigs.TICKER_FUNCTIONS)):
         for name in names:
             effects[f"{namespace}.{name}"] = CallEffect.RESULT
 

@@ -552,9 +552,9 @@ class TypeHelper:
                 return TypeSpec.udt(cal.name)
             func = cal.member if isinstance(cal, MemberAccess) else None
             ns = cal.object.name if isinstance(cal, MemberAccess) and isinstance(cal.object, Identifier) else None
-            if (ns == "timeframe" and func == "from_seconds"
-                    and not ValueBindings.has_value_binding(cal.object)):
-                return TypeSpec.primitive("string")
+            result = sigs.NAMESPACE_RESULTS.get((ns, func))
+            if result is not None and not ValueBindings.has_value_binding(cal.object):
+                return self._pine_type_to_spec(result)
             targs = self._template_args_from_call(value)
             if isinstance(cal, MemberAccess):
                 # The call already chose a scalar overload in its lexical

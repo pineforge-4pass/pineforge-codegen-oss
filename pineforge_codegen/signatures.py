@@ -895,6 +895,19 @@ _builtin("input", *(_sig([("defval", _type)] + _PLAIN, ret=_type, type_of=("defv
                     for _type in (F, I, B, S)))
 
 
+# Fixed results for namespace calls whose arguments are handled separately.
+# Every ticker function gives a string, even when no bars are available for
+# that kind of chart. Namespace resolution uses the same names.
+TICKER_FUNCTIONS = frozenset({
+    "heikinashi", "inherit", "kagi", "linebreak", "modify", "new", "pointfigure",
+    "renko", "standard",
+})
+NAMESPACE_RESULTS = {
+    **{("ticker", name): S for name in TICKER_FUNCTIONS},
+    ("timeframe", "from_seconds"): BUILTIN_FUNCTIONS["timeframe.from_seconds"].primary.return_type,
+}
+
+
 # ============================================================================
 # input.* functions
 # ============================================================================
@@ -1583,7 +1596,7 @@ def get_return_type(namespace: str | None, func_name: str,
         func = BUILTIN_FUNCTIONS.get(func_name)
 
     if func is None:
-        return PineType.UNKNOWN
+        return NAMESPACE_RESULTS.get((namespace, func_name), PineType.UNKNOWN)
     sig = resolve_overload(func, num_args)
     return sig.return_type
 

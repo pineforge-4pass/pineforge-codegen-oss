@@ -3828,10 +3828,10 @@ class TypeInferer:
                     "double": "float", "int64_t": "int64", "std::string": "string",
                 }.get(element, element)
                 return TypeSpec.array(TypeSpec.primitive(name))
-            if (namespace == "timeframe" and func_name == "from_seconds"
-                    and isinstance(node.callee.object, Identifier)
+            result = sigs.NAMESPACE_RESULTS.get((namespace, func_name))
+            if (result is not None and isinstance(node.callee.object, Identifier)
                     and not ValueBindings.has_value_binding(node.callee.object)):
-                return TypeSpec.primitive("string")
+                return TypeSpec.primitive(result.value)
             if (namespace is None and func_name in ("line", "box")
                     and len(node.args) == 1 and not node.kwargs
                     and self._is_na_expr(node.args[0])):
@@ -3896,12 +3896,6 @@ class TypeInferer:
                     and node.callee.member == "copy"
                 ):
                     return recv_spec
-            # ticker.* constructors (inherit/standard/heikinashi) return a symbol
-            # string; without this the member-type inference defaults to double
-            # and a ``haTicker = ticker.heikinashi(...)`` global mis-declares as
-            # double then assigns a std::string. (Analyzer agrees: ticker.* -> STRING.)
-            if namespace == "ticker":
-                return TypeSpec.primitive("string")
             targs = self._template_args_from_call(node)
             # Creating or copying a drawing returns a handle of its own type.
             # linefill.get_line1 and linefill.get_line2 return line handles.
