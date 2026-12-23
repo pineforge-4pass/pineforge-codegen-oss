@@ -66,7 +66,9 @@ a block or a loop, in an arm of `?:`, behind `and` or `or`, in the first value o
 a `var`, or in a function that is called from there. Nor has one whose expression
 makes a request itself, or whose lines can't run on the requested bars. The chart
 would keep the old content there without a word, so the script is refused
-(PF-E3126), and the message names the list or the object. Where each bar makes it
+(PF-E3126), and the message names the list or the object. Where the expression
+can't be worked out for the request either, as `q.pop()` beside another request,
+that is said first (PF-E3054). Where each bar makes the list or the object
 anew, nothing in it outlives the bar: such a script runs as before, the chart
 reads what the bar made, and a warning names it (PF-W3018;
 `requested_run.settle_chart_turns`, `tests/test_requested_objects.py`).
