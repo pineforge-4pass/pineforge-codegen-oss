@@ -71,13 +71,14 @@ def test_an_int_literal_keeps_its_spelling():
 
 
 def test_an_expression_of_int_literals_keeps_its_spelling():
-    # So does an expression of literals a double holds exactly; one past
-    # 2**53, which no double holds, is converted at run time.
+    # So does an expression of small literals. One past 2**53 is worked out in
+    # doubles, as on TradingView, and written as the number it gives
+    # (docs/reference/known-codegen-quirks.md, 9).
     cpp = transpile(_script("c = Cell.new(1 + 2, 5 * 2)\n"))
     assert "_PFUdtRecord_Cell{.v = (1 + 2), .w = (5 * 2)}" in cpp
     compile_cpp(cpp, label="int literal expression")
     wide = transpile(_script("c = Cell.new(3000000000 * 4000000)\n"))
-    assert "_PFUdtRecord_Cell{.v = [&](){ auto _pf_w" in wide
+    assert "_PFUdtRecord_Cell{.v = 1.2e+16" in wide
     compile_cpp(wide, label="wide int literal expression")
 
 

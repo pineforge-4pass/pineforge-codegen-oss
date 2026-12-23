@@ -25,18 +25,15 @@ plot(htf)
     ast = Parser(Lexer(source).tokenize(), source=source).parse()
     requests = Analyzer(ast).analyze().security_calls
     assert [call.mutable_globals for call in requests] == [("u",)]
-    values = _four_hour_values_after_warmup(source)
-    # At the closing bars of groups 2..4 (closes 316, 2024, 5), saved is
-    # 11, 15, 19 and the previous chart bar's u is 10002, 100002, 1000002.
-    # Replaying u makes direct f() read requested u: 20963, 206091, 2000038
-    # when m() reads chart u, or 1591, 10135, 44 when m() also reads
-    # requested u. Without u in the replay set both f() calls read chart u
-    # and produce 40335, 402047, 4000032.
-    assert values in ([20963, 206091, 2000038], [1591, 10135, 44]), (
-        f"read {values}; expected direct f() on the requested clock "
-        "([20963, 206091, 2000038] with chart m or [1591, 10135, 44] with "
-        "inlined m; un-replayed u reads [40335, 402047, 4000032])"
-    )
+    # The method, both calls of f() and the line that counts `saved` run on the
+    # requested bars (docs/reference/support-contracts.md, "What a request reads
+    # is ordinary code of the script that runs on the requested bars"; recorded
+    # on TradingView for a `var`, tests/test_codegen_ta_stable_var_literal.py).
+    # A bar gives close + saved + 2 * close + 2 * close. The third to fifth
+    # requested bars close at 316, 2024 and 5, and saved is 3, 4 and 5:
+    # 5 * 316 + 3 = 1583, 5 * 2024 + 4 = 10124 and 5 * 5 + 5 = 30.
+    # With the chart's u, f() would read 10002, 100002 and 1000002 for the close.
+    assert _four_hour_values_after_warmup(source) == [1583, 10124, 30]
 
 
 def test_helper_in_later_payload_statement_keeps_requested_reads():
