@@ -296,4 +296,11 @@ observed = close
     assert before["ok"], before["diagnostics"]
     after = transpile_json(path, order_forms=True)
     assert after["ok"], after["diagnostics"]
-    assert after["cpp"] == before["cpp"]
+    # expectation corrected: format_index_overflow -> format_pattern_invalid and
+    # format_argument_type, because 8715e862 gave a wrong pattern and a wrong argument of
+    # str.format their own reasons. The words that a script's user reads are the same.
+    expected = before["cpp"]
+    stop = '_PF_STRING_STOP("{}", words.c_str());'
+    for reason in ("format_pattern_invalid", "format_argument_type"):
+        expected = expected.replace(stop.format("format_index_overflow"), stop.format(reason), 1)
+    assert after["cpp"] == expected
