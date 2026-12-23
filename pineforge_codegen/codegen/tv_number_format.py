@@ -398,10 +398,11 @@ static std::string _pf_tv_time_style(double value, bool date, const std::string&
     if (!(std::fabs(value) < 9.2e18)) return _pf_tv_number_style(value, "");
     const std::string form = _pf_tv_keyword(style);
     std::string pattern = style;
-    if (form.empty() || form == "medium") pattern = date ? "MMM d, yyyy" : "h:mm:ss a";
-    else if (form == "short") pattern = date ? "M/d/yy" : "h:mm a";
-    else if (form == "long") pattern = date ? "MMMM d, yyyy" : "h:mm:ss a z";
-    else if (form == "full") pattern = date ? "EEEE, MMMM d, yyyy" : "h:mm:ss a zzzz";
+    // TradingView puts a narrow no-break space in front of AM and PM here.
+    if (form.empty() || form == "medium") pattern = date ? "MMM d, yyyy" : "h:mm:ss\u202Fa";
+    else if (form == "short") pattern = date ? "M/d/yy" : "h:mm\u202Fa";
+    else if (form == "long") pattern = date ? "MMMM d, yyyy" : "h:mm:ss\u202Fa z";
+    else if (form == "full") pattern = date ? "EEEE, MMMM d, yyyy" : "h:mm:ss\u202Fa zzzz";
     // By this name the zone is called UTC, by the name "UTC" it is called GMT.
     return pine_str_format_time(static_cast<long long>(value), pattern, "Etc/UTC");
 }

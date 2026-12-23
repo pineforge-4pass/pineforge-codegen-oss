@@ -19,21 +19,22 @@ RECORDED = [
     # Recorded half an hour earlier, as 15:00:00, on a chart in New York.
     ('str.format("{0,time,HH:mm:ss}", time)', "15:30:00"),
     ('str.format("{0,date,short}", time)', "10/6/26"),
-    ('str.format("{0,date} {0,time}", time)', "Oct 6, 2026 3:30:00 PM"),
+    # In front of AM and PM the named forms have a narrow no-break space.
+    ('str.format("{0,date} {0,time}", time)', "Oct 6, 2026 3:30:00\u202fPM"),
     ('str.format("{0}", 1e300 * 1e300)', "∞"),
     # Recorded on 23 December 2026 with this moment: the eight named forms.
     ('str.format("{0,date,short}", 1700000000000)', "11/14/23"),
     ('str.format("{0,date}", 1700000000000)', "Nov 14, 2023"),
     ('str.format("{0,date,long}", 1700000000000)', "November 14, 2023"),
     ('str.format("{0,date,full}", 1700000000000)', "Tuesday, November 14, 2023"),
-    ('str.format("{0,time,short}", 1700000000000)', "10:13 PM"),
-    ('str.format("{0,time}", 1700000000000)', "10:13:20 PM"),
-    ('str.format("{0,time,long}", 1700000000000)', "10:13:20 PM UTC"),
-    ('str.format("{0,time,full}", 1700000000000)', "10:13:20 PM Coordinated Universal Time"),
+    ('str.format("{0,time,short}", 1700000000000)', "10:13\u202fPM"),
+    ('str.format("{0,time}", 1700000000000)', "10:13:20\u202fPM"),
+    ('str.format("{0,time,long}", 1700000000000)', "10:13:20\u202fPM UTC"),
+    ('str.format("{0,time,full}", 1700000000000)', "10:13:20\u202fPM Coordinated Universal Time"),
     # expectation corrected: NaN -> the first moment of 1970, because a missing
     # time was recorded on 23 December 2026 and prints as that moment.
     ('str.format("{0,date}", int(na))', "Jan 1, 1970"),
-    ('str.format("{0,time}", int(na))', "12:00:00 AM"),
+    ('str.format("{0,time}", int(na))', "12:00:00\u202fAM"),
     ('str.format("{0,date,yyyy-MM-dd}", int(na))', "1970-01-01"),
     ('str.format("{0}", int(na))', "NaN"),
     # str.tostring writes an infinity out only as a price on the tick grid (2026-12-23).
