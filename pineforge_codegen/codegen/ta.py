@@ -548,7 +548,10 @@ class TaSiteHelper:
     #   codegen/emit_top.py; for a request.security copy
     #   ``_security_fixed_ctor_arg``), and the site keeps the class of a
     #   constant length with its constructor, reset and precalculation. The
-    #   class decides about a length it cannot use.
+    #   class decides about a length it cannot use. Where the class takes any
+    #   length, the call decides: its first execution checks the one that was
+    #   worked out and builds the class from it, as below
+    #   (``_ta_call_checks_length``).
     # * made of a name that a line below writes again -- the name itself, one
     #   declared from it, or either handed over by a function's caller: the
     #   call takes the value of its own line (``_ta_ctor_arg_at_line``). A
@@ -808,22 +811,26 @@ class TaSiteHelper:
                 and ((text := self._runtime_ctor_arg_for_reset(arg)) is None
                      or (pos not in final and self._ta_reads_the_symbol(text))))
         ]
+        checked = set()
         if len(bound) == len(site.ctor_args):
             # What holds from before the first bar is worked out once, when
-            # the run is set up, and the constructor takes it from there.
+            # the run is set up, and the constructor takes it from there. A
+            # length that only the call checks waits there for the call.
             set_up = [pos for pos in refused
                       if pos not in read and self._ta_value_is_fixed(bound[pos])
                       and not (pos < len(nodes) and self._ta_is_float_var(site, pos, nodes[pos]))]
             if not final:
                 self.__dict__.setdefault("_ta_set_up_arguments", {})[id(site)] = {
                     pos: self._ta_run_argument(site, pos) for pos in set_up}
-            refused = [pos for pos in refused if pos not in set_up]
-        return self._ta_plan_of_refused(site, refused, bound, read)
+                checked = {pos for pos in set_up if self._ta_call_checks_length(site, pos)}
+            refused = [pos for pos in refused if pos not in set_up or pos in checked]
+        return self._ta_plan_of_refused(site, refused, bound, read, checked)
 
     def _ta_plan_of_refused(self, site: "TACallSite", refused: list,
-                            bound: list, read: set) -> dict | None:
+                            bound: list, read: set, checked: set) -> dict | None:
         """The plan of ``site`` whose ``refused`` constructor arguments the
-        constructor cannot take; the call itself reads those in ``read``."""
+        constructor cannot take; the call itself reads those in ``read``, and
+        checks those in ``checked``, which are worked out by then."""
         if not refused and site.class_name != "ta::Supertrend":
             return None
         # The omitted-anchor VWAP multiplier has only a bound node. Its
@@ -831,7 +838,8 @@ class TaSiteHelper:
         if len(bound) != len(site.ctor_args):
             return {"kind": "refused", "refused": refused} if refused else None
         simple = {
-            pos: (self._ta_read_by_the_call(bound[pos]) if pos in read
+            pos: ("" if pos in checked
+                  else self._ta_read_by_the_call(bound[pos]) if pos in read
                   else self._simple_ta_arg_cpp_node(bound[pos]))
             for pos in refused
         }
@@ -1529,9 +1537,12 @@ class TaSiteHelper:
         read = {pos for pos, literal in self._security_ta_literals.get(key, {}).items()
                 if not literal}
         reset = self._ta_reset_args(site, ctor_args, stability)
-        own = {pos for pos, text in reset.items() if self._ta_reads_the_symbol(text)}
+        own = {pos for pos, text in reset.items()
+               if self._ta_reads_the_symbol(text)
+               or pos in fixed and self._ta_call_checks_length(site, pos)}
         # The positions that the call reads itself, those that read the
-        # symbol, and those the runtime-reset path would refuse
+        # symbol, the worked-out lengths that only the call checks, and those
+        # the runtime-reset path would refuse
         # (``_collect_ta_runtime_resets``); none -> that path, unchanged.
         refused = [
             pos for pos, arg in enumerate(ctor_args)
@@ -2029,6 +2040,23 @@ class TaSiteHelper:
         row = self._TA_PINE_LAYER_CLASSES.get(site.class_name)
         return row is not None and row[2]
 
+    def _ta_argument_is_a_length(self, site: "TACallSite", position: int) -> bool:
+        """Whether a constructor argument is a length: a whole number that only
+        the constructor gets and that doesn't count from zero
+        (``_TA_NUMBERS_FROM_ZERO``)."""
+        param = self._ta_ctor_param(site, position)
+        given = self._ta_call_param_names(self._ta_site_function(site))
+        return (param is not None and param.pine_type == PineType.INT
+                and param.name not in (self._TA_NUMBERS_FROM_ZERO | given))
+
+    def _ta_call_checks_length(self, site: "TACallSite", position: int) -> bool:
+        """Whether a constructor argument is a length that the site's class
+        takes as it is (``_ta_fixed_type_is_checked``). The call's first
+        execution checks one that the script works out for the run
+        (``simple_ta_length``)."""
+        return (self._ta_argument_is_a_length(site, position)
+                and not self._ta_fixed_type_is_checked(site))
+
     def _ta_plan_cpp_type(self, site: "TACallSite", plan: dict | None) -> str:
         """The type of a site's member. It depends on the function and on its
         lengths, never on the place the call is written in: on which bars the
@@ -2213,11 +2241,11 @@ class TaSiteHelper:
             param = self._ta_ctor_param(site, position)
             if (position in plan["refused"] and param is not None
                     and not self._ta_ctor_arg_is_bool(site, position)):
-                if param.name in self._TA_NUMBERS_FROM_ZERO | given:
-                    value = checked_int_length(value)
-                elif param.pine_type == PineType.INT:
+                if self._ta_argument_is_a_length(site, position):
                     value = (f'pineforge::source::simple_ta_length({value}, '
                              f'"{family}", "{param.name}")')
+                elif param.pine_type == PineType.INT:
+                    value = checked_int_length(value)
                 elif not plan["simple"].get(position):
                     # Read where the call runs: a whole number that is
                     # missing there stays missing in a setting with decimals.

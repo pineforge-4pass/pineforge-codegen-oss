@@ -14,9 +14,11 @@ rules and their tapes are in the engine header
   passed on every call;
 * simple length (fixed for the run) of any family, however the script makes it:
   worked out once, when the run is set up (``prepare_script_run``), for the
-  class of a constant length, which keeps its reset and its sweep;
-* a length known only at the call's own line, between two writes of its name,
-  and in a request one that reads the symbol, which is the requested one there:
+  class of a constant length, which keeps its reset and its sweep where it
+  checks the length itself;
+* such a length where the class takes any, one known only at the call's own
+  line, between two writes of its name, and in a request one that reads the
+  symbol, which is the requested one there:
   ``pineforge::source::FirstCallBound<class>``, the constant-length class built
   on the call's first execution, the length checked by ``simple_ta_length``
   (``tests/test_constant_folding.py``);
@@ -33,6 +35,7 @@ objects use the paired checked source adapters for every qualifier.
 
 from __future__ import annotations
 
+import functools
 import math
 import re
 from pathlib import Path
@@ -502,15 +505,19 @@ plot(r + e + m + a + adx + mc + w + s + total + lo)
     # lengths, so they no longer wait for the call's first execution. They
     # are worked out once, before the run, and the class of a constant length
     # takes them in its reset and in the sweep.
-    assert "FirstCallBound" not in cpp
     for cls in ("pineforge::source::PineFixedRsi", "pineforge::source::PineFixedRma",
                 "pineforge::source::PineFixedAtr", "pineforge::source::PineFixedDmi",
-                "pineforge::source::PineMacd",
-                "ta::WMA", "pineforge::source::PineFixedMathSum",
+                "pineforge::source::PineMacd", "pineforge::source::PineFixedMathSum",
                 "pineforge::source::PineFixedSma",
                 "pineforge::source::PineFixedLowest"):
         [member] = _members(cpp, cls)
         assert _reset(cpp, member).startswith(f"{member} = {cls}(_pf_ta_arg0{member}"), cls
+    # The class of ta.wma takes any length, so the call's first execution
+    # checks the one that was worked out.
+    assert re.findall(r"FirstCallBound<(.*)> _ta_", cpp) == ["ta::WMA"]
+    [weighted] = _members(cpp, "pineforge::source::FirstCallBound<ta::WMA>")
+    assert ("return ta::WMA(pineforge::source::simple_ta_length("
+            f'_pf_ta_arg0{weighted}, "wma", "length"));') in cpp
     [average] = _members(cpp, "pineforge::source::PineFixedSma")
     assert f"_precalc_{average}[i] = {average}.compute(" in cpp
     # ``lenP`` alone is an input.string choice: input-derived, so its EMA keeps
@@ -770,6 +777,79 @@ float held = na
     stop = ("Error on bar 0: Invalid value of the 'length' argument (0) in the "
             f"{function} function. It must be > 0.")
     assert output.splitlines() == [stop] * len(lengths) + ["no stop"]
+
+
+# The class of these functions takes any length, so their call has to check it.
+_CALLS_THAT_CHECK = {
+    **{name: f"held := ta.{name}(close, n)" for name in (
+        "wma", "dev", "median", "mode", "cci", "mom", "roc", "cmo", "cog", "rci")},
+    **{name: f"held := ta.{name}(close, n) ? 1 : 0" for name in ("rising", "falling")},
+    "correlation": "held := ta.correlation(close, open, n)",
+    "bbw": "held := ta.bbw(close, n, 2)",
+    "bb": "[middle, upper, lower] = ta.bb(close, n, 2)\n    held := middle",
+}
+
+
+@functools.cache
+def _stops_of_a_length_from_the_symbol() -> list[str]:
+    """Five ways for each call: it gets 0, -1, na and 2, and on the fifth
+    nothing reaches it with a 0."""
+    calls = "".join(
+        f"if way >= {5 * index} and way < {5 * index + 4}\n    {call}\n"
+        for index, call in enumerate(_CALLS_THAT_CHECK.values()))
+    src = f"""//@version=6
+strategy("length from the symbol")
+way = input.int(0, "Way")
+kind = way % 5
+n = str.length(syminfo.type) < 0 ? 5 : kind == 1 ? -1 : kind == 2 ? int(na) : kind == 3 ? 2 : 0
+float held = na
+{calls}plot(held)
+"""
+    return run_emitted_tu(
+        transpile(src), _STOP_DRIVER.replace("@WAYS@", str(5 * len(_CALLS_THAT_CHECK))),
+        opt="-O0", label="length_from_the_symbol").splitlines()
+
+
+@pytest.mark.parametrize("function", _CALLS_THAT_CHECK)
+def test_a_length_from_the_symbol_is_checked_where_its_call_runs(function: str) -> None:
+    # The words are TradingView's, recorded for ta.ema and ta.rsi with a simple
+    # length of zero, below zero and na (pine_ta_length.hpp).
+    first = 5 * list(_CALLS_THAT_CHECK).index(function)
+    argument = "Error on bar 0: Invalid value of the 'length' argument"
+    named = f"in the '{function}' function. It must"
+    assert _stops_of_a_length_from_the_symbol()[first:first + 5] == [
+        f"{argument} (0) {named} be > 0.", f"{argument} (-1) {named} be > 0.",
+        f"{argument} {named} not be na", "no stop", "no stop"]
+
+
+def test_a_length_of_zero_is_checked_however_the_run_works_it_out() -> None:
+    # Each way but the last makes one of the six lengths zero: that of a function
+    # of one line, of several, of an ``if`` and of a tuple, and in a request that
+    # of a function and one that a function hands on.
+    src = """//@version=6
+strategy("worked-out length of zero")
+way = input.int(0, "Way")
+oneLine(int made) => way == made ? 0 : 2
+twoLines(int made) =>
+    x = way == made ? 1 : 3
+    x - 1
+pair(int made) => [made, way == made ? 0 : 2]
+chosen = if way == 2
+    0
+else
+    2
+[first, paired] = pair(3)
+asked(int k) => request.security(syminfo.tickerid, timeframe.period, ta.wma(close, k))
+held = ta.wma(close, oneLine(0)) + ta.wma(close, twoLines(1)) + ta.wma(close, chosen)
+held := held + ta.wma(close, paired) + asked(twoLines(5))
+held := held + request.security(syminfo.tickerid, timeframe.period, ta.wma(close, twoLines(4)))
+if held > 0
+    strategy.entry("L", strategy.long)
+"""
+    stops = run_emitted_tu(transpile(src), _STOP_DRIVER.replace("@WAYS@", "7"),
+                           opt="-O0", label="worked_out_length_of_zero").splitlines()
+    words = "Invalid value of the 'length' argument (0) in the 'wma' function. It must be > 0."
+    assert all(stop.endswith(words) for stop in stops[:6]) and stops[6:] == ["no stop"], stops
 
 
 def test_supertrend_factor_is_passed_on_the_call() -> None:

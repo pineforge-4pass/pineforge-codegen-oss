@@ -155,13 +155,16 @@ def test_every_object_of_the_call_is_the_pine_layer_type(family):
     requested = [name for _kind, name in members if name.startswith("_sec")]
     assert len(chart) >= 4, members
     assert requested, members
-    assert {kind for kind, _name in members} == {expected}, members
-    # The per-run reset builds the declared type from the input's length and
-    # from the simple one. The simple one's text moved with the rule, no value
-    # did: its number is worked out when the run is set up, no longer by a
-    # factory on the first call.
+    assert {kind for kind, _name in members} == {
+        expected, f"pineforge::source::FirstCallBound<{expected}>",
+    }, members
+    # The input length's per-run reset and the simple length's first call
+    # build the declared type. The object takes any length, so the first call
+    # checks the simple one, which was worked out when the run was set up.
     assert re.search(rf"= {re.escape(expected)}\(.*get_input_int", cpp)
-    assert re.search(rf"= {re.escape(expected)}\(_pf_ta_arg0_ta_{family}_", cpp)
+    assert re.search(
+        rf"return {re.escape(expected)}\(pineforge::source::simple_ta_length\("
+        rf'_pf_ta_arg0_ta_{family}_\w+, "{family}", "length"\)\);', cpp)
     # No declaration, reset or factory names the engine class any more.
     assert _KERNEL[family] not in cpp_code_only(cpp)
 
