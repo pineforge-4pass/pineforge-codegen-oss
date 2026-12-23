@@ -7342,7 +7342,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
     # constants map to their engine-side macro / literal.
     _MATH_MEMBER_CPP: dict[str, str] = {
         "pi": "M_PI", "e": "M_E", "phi": "1.618033988749895",
-        "rphi": "0.6180339887498949",
+        "rphi": "0.6180339887498948",
         "abs": "std::abs", "max": "std::max", "min": "std::min",
         "round": MATH_FUNC_MAP["round"], "floor": "std::floor", "ceil": "std::ceil",
         "sqrt": "std::sqrt", "log": "std::log",

@@ -1221,7 +1221,7 @@ class ExprVisitor:
                 if node.member == "phi":
                     return "1.618033988749895"
                 if node.member == "rphi":
-                    return "0.6180339887498949"
+                    return "0.6180339887498948"
                 if node.member not in self._enum_defs.get(ns, ()):
                     self._refuse_unknown_member(node, "PF-E5036")
             if ns == "ta":

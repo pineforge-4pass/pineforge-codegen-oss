@@ -50,6 +50,8 @@ RECORDED = [
     ('array.join(array.from(0.001 + zero, 0.00099 + zero, 9999999.9 + zero, 1e7 + zero, '
      '12345678.9 + zero, -zero, 1e300 * (1e300 + zero)), "|")',
      "0.001|9.9E-4|9999999.9|1.0E7|1.23456789E7|-0.0|Infinity"),
+    # A zero that the script is written with loses its sign before the run (2026-12-23).
+    ('str.format("{0} {1}", -0.0 * (0.5 + zero), -zero)', "0 -0"),
 ]
 # Not recorded: they follow from the public description of MessageFormat.
 DERIVED = [

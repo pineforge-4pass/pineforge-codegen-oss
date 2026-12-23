@@ -60,8 +60,16 @@ retains written argument order and source locations.
   (`namespace_calls.NamespaceCalls`). Any other name is a method of the value.
   With those bindings, `analyzer.qualifiers.settle_requested_direction` puts a
   constant in the place of the request, or of the read of a requested tuple's
-  part, that hands it to `strategy.risk.allow_entry_in`. Then, before any
-  request lowering,
+  part, that hands it to `strategy.risk.allow_entry_in`, and
+  `constant_places.ConstantPlaces` rounds
+  constants where TradingView does. What a script makes of constants alone, through names and
+  through its own functions, is worked out with all digits and reaches the
+  running script with 16 places: `1.0 / 7.0` is 0.1428571428571428 and
+  `(1.0 / 7.0) * 7.0` is 1. A number nearer to zero than 0.001 and the default of
+  an input keep all digits. The constant takes the place of its calculation only
+  where the C++ would hold another number. If a later pass refuses the changed
+  tree, the pipeline runs once more on the tree as written.
+  Then, before any request lowering,
   `analyzer.callable_history_names.separate_builtin_script_declarations` gives
   a declaration of the script's top level, blocks or loops that is named like a
   built-in variable, and exactly the uses bound to it, a private spelling

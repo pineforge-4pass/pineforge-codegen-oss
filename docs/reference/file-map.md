@@ -20,6 +20,10 @@ pineforge_codegen/
 │                                   right side, grouped from the left as
 │                                   TradingView works them out, before the
 │                                   analysis.
+├── constant_places.py              Constants worked out with all digits and
+│                                   handed to the running script with 16
+│                                   places, as TradingView does, before the
+│                                   analysis.
 ├── operator_chains.py              The shallow tree of a long chain of one
 │                                   operator, and its operands in order.
 ├── pragmas.py                      // @pf-trace extraction

@@ -807,7 +807,8 @@ MATH_CONSTANTS = {
     "pi":   3.141592653589793,
     "e":    2.718281828459045,
     "phi":  1.618033988749895,
-    "rphi": 0.6180339887498949,
+    # TradingView's number, one step below the nearest one.
+    "rphi": 0.6180339887498948,
 }
 
 

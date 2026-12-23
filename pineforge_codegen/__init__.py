@@ -14,6 +14,7 @@ from .analyzer.value_bindings import ValueBindings
 from .array_binding import bind_array_namespace_calls
 from .codegen import CodeGen
 from .codegen.capacities import validate_codegen_options as _validate_codegen_options
+from .constant_places import ConstantPlaces
 from .cpp_allowlist import REASONS, check_generated_cpp
 from .diagnostic_codes import diagnostics_catalog, render_diagnostic
 from .errors import (
@@ -70,27 +71,28 @@ def _generate(pine_source: str, check_support: bool, filename: str,
               drawing_capacity: int | None = None,
               loop_timeout_ms: int | None = None):
     """Run the pipeline (``_generate_tree``) with sums and products grouped
-    from the left (``left_grouping``).
+    from the left (``left_grouping``) and constants rounded (``constant_places``).
 
-    A refusal quotes the script as it is written: if the grouping changed the
+    A refusal quotes the script as it is written: if one of the two changed the
     tree, the written tree gives the refusal, or the result if it has none."""
     budget = TimeBudget(filename)
-    grouping = LeftGrouping()
+    grouping, places = LeftGrouping(), ConstantPlaces()
     options = {"history_capacity": history_capacity, "drawing_capacity": drawing_capacity,
                "loop_timeout_ms": loop_timeout_ms}
     try:
         return _generate_tree(pine_source, check_support, filename, libraries,
-                              grouping, budget, **options)
+                              grouping, places, budget, **options)
     except CompileError:
-        if not grouping.used:
+        if not (grouping.used or places.used):
             raise
     return _generate_tree(pine_source, check_support, filename, libraries,
-                          None, budget, **options)
+                          None, None, budget, **options)
 
 
 def _generate_tree(pine_source: str, check_support: bool, filename: str,
                    libraries: Mapping[str, str] | None,
-                   grouping: LeftGrouping | None, budget: TimeBudget, *,
+                   grouping: LeftGrouping | None, places: ConstantPlaces | None,
+                   budget: TimeBudget, *,
                    history_capacity: int | None, drawing_capacity: int | None,
                    loop_timeout_ms: int | None):
     """The pipeline, first without the per-call clones of functions that read
@@ -141,6 +143,8 @@ def _generate_tree(pine_source: str, check_support: bool, filename: str,
         bindings = ValueBindings(ast, filename, budget)
         bindings.resolve()
         settle_requested_direction(ast, bindings.declaration_bindings, filename, budget)
+        if places is not None:
+            places.apply(ast, bindings, budget)
         # Freeze declaration keys before request copies and TA argument text
         # lose the original input call's identity.
         assign_input_keys(ast, budget)
