@@ -11,6 +11,7 @@ from pineforge_codegen.diagnostic_codes import render_diagnostic
 from pineforge_codegen.errors import CompileError, Level, Phase
 from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import legacy_tickerid_cpp, without_udt_namespace
+from tests._numeric_expected import require_numeric_hunk
 from tests._older_codegen import with_utf16_units
 
 
@@ -115,6 +116,12 @@ def _assert_unchanged(source, reference, tmp_path):
     assert before["ok"], before
     # The reference counted str.length in bytes, through no unit helper.
     cpp = legacy_tickerid_cpp(transpile(source))
+    if "    float omitted\n" in source:
+        # Pine starts the field left out of Book.new() at na. Require that
+        # exact change before comparing the rest to the older converter.
+        cpp = require_numeric_hunk(
+            cpp, "    double omitted = 0.0;", "    double omitted = na<double>();",
+        )
     assert without_udt_namespace(cpp) == with_utf16_units(before["cpp"])
 
 

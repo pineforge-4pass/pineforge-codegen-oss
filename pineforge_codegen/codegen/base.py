@@ -5583,6 +5583,24 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 continue
             self._closed_trade_folds[plan.for_node_id] = (node, plan)
 
+    @cached_property
+    def _udt_implicit_na_fields(self) -> set[tuple[str, str]]:
+        """Numeric fields left to the record initializer by at least one call."""
+        omitted = set()
+        if not self._udt_defs:
+            return omitted
+        for call, _ in iter_ast_nodes(self.ctx.ast):
+            if not (isinstance(call, FuncCall) and isinstance(call.callee, MemberAccess)
+                    and call.callee.member == "new" and isinstance(call.callee.object, Identifier)):
+                continue
+            name = call.callee.object.name
+            fields = self._udt_defs.get(name, ())
+            for field in fields[len(call.args):]:
+                if (field.default is None and field.name not in call.kwargs
+                        and field.type_name in ("float", "int", "color")):
+                    omitted.add((name, field.name))
+        return omitted
+
     def _generate_cpp(self) -> str:
         # Titles already carry assigned declaration keys. Refuse an unproved
         # title first, then flag any remaining shared fallback/suffix keys.
@@ -6009,7 +6027,13 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 if cpp_type == "int":
                     cpp_type = "int64_t"
                 cpp_type = self._index_int_type(cpp_type, (type_name, f.name))
-                default = self._default_for_spec(spec)
+                # An omitted field without a default keeps this initializer.
+                # Use the member's final type: an int can live in a double,
+                # and widening na<int>() does not give na<int64_t>().
+                if (type_name, f.name) in self._udt_implicit_na_fields:
+                    default = f"na<{cpp_type}>()"
+                else:
+                    default = self._default_for_spec(spec)
                 lines.append(f"    {cpp_type} {self._safe_name(f.name)} = {default};")
                 record_fields.append((self._safe_name(f.name), cpp_type))
             lines.append("};")

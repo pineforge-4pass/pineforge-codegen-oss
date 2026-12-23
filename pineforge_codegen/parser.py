@@ -1138,7 +1138,8 @@ class Parser:
             self._advance()  # INDENT
             self._skip_newlines()
             while not self._check(TokenType.DEDENT) and not self._at_end():
-                # Parse field: type_name field_name [= default]
+                # Parse field: [varip] type_name field_name [= default]
+                is_varip = self._match(TokenType.VARIP) is not None
                 type_name = self._parse_type_hint_string()
 
                 field_name = self._consume_name().value
@@ -1146,7 +1147,8 @@ class Parser:
                 if self._check(TokenType.EQUALS) and self._peek().type != TokenType.EQUALS:
                     self._advance()  # =
                     default = self._parse_expression_in_slot("type field default")
-                fields.append(TypeField(type_name=type_name, name=field_name, default=default))
+                fields.append(TypeField(type_name=type_name, name=field_name,
+                                        default=default, is_varip=is_varip))
                 self._skip_newlines()
             self._consume(TokenType.DEDENT)
         node = TypeDecl(name=name, fields=fields)

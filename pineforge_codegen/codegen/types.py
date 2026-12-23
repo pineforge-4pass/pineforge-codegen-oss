@@ -2567,7 +2567,9 @@ class TypeInferer:
         if (self._holds_wide_int_constant(value_node)
                 or self._expr_returns_wide_int(value_node, None, set(), None)):
             return na_preserving_int_cast(cpp_val, "int")
-        if self._emitted_value_is_double(value_node):
+        # Even a field with no wide numeric writes occupies a 64-bit slot.
+        # Let the same conversion as an int variable handle a possible na.
+        if isinstance(value_node, MemberAccess) or self._emitted_value_is_double(value_node):
             return self._coerce_int_slot(cpp_val, value_node, "int")
         return cpp_val
 
@@ -2640,6 +2642,9 @@ class TypeInferer:
         writes: list = []
         for (type_name, name), index in int_fields.items():
             default = udt_defs[type_name][index].default
+            if (type_name, name) in self._udt_implicit_na_fields:
+                # All omissions supply the same value, in any caller's scope.
+                default = NaLiteral()
             if default is not None:
                 writes.append(((type_name, name), default, None))
 
@@ -6663,11 +6668,10 @@ class TypeInferer:
         return spec is not None and self._type_spec_to_cpp(spec) == "double"
 
     def _udt_field_may_hold_na(self, node, owner) -> bool:
-        """A missing callable actual stored in a field changes sentinel width.
+        """Can an integer field contain na when read into a narrower slot?
 
-        Records already store ints in 64 bits. Finite count writes keep their
-        established read lowering; a missing actual needs its sentinel restored
-        when the callable returns through a narrower slot.
+        An omitted argument, a default or a later write can supply na.
+        Fields that only receive present values keep their plain reads.
         """
         type_name = self._udt_receiver_type_name(node.object, owner)
         if type_name is None:
@@ -6681,8 +6685,8 @@ class TypeInferer:
             if key in seen:
                 return False
             seen.add(key)
-            if crossed_parameter and (
-                    self._is_na_expr(value) or self._selection_contains_na(value)):
+            if self._is_na_expr(value) or (
+                    crossed_parameter and self._selection_contains_na(value)):
                 return True
             if isinstance(value, Identifier):
                 declaration = self.ctx.identifier_decl_bindings.get(id(value))

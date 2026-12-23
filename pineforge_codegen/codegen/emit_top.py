@@ -1471,13 +1471,13 @@ private:
         # and matrix fields still enter their specialized recursive traits.
         for type_name, fields in self._udt_defs.items():
             record_type = self._udt_record_cpp_type(type_name)
-            emitted_fields = [
-                field
+            # A varip field starts like its neighbours but keeps writes
+            # made during earlier calculations of the same bar.
+            checkpoint_fields = [
+                self._safe_name(field.name)
                 for field in fields
-                if field.name not in self._udt_omitted_fields.get(type_name, set())
+                if not field.is_varip and field.name not in self._udt_omitted_fields.get(type_name, ())
             ]
-            checkpoint_fields = [self._safe_name(field.name)
-                                 for field in emitted_fields]
             lines.append("template <>")
             lines.append(f"struct {checkpoint_traits}<{record_type}> {{")
             lines.append("    struct snapshot_type {")

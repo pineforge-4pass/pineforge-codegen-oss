@@ -313,6 +313,7 @@ class TypeField:
     type_name: str = ""
     name: str = ""
     default: ASTNode | None = None
+    is_varip: bool = False
 
 @dataclass
 class TypeDecl(ASTNode):
