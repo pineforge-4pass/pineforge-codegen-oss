@@ -334,7 +334,11 @@ and places. Every call of `na()`, `nz()`, `fixnan()`, the
 casts `int()`, `float()`, `bool()` and `string()`, `time()`, `time_close()`,
 `timestamp()`, the calendar functions such as `hour()`, `max_bars_back()` and
 `input()`, of `input.*`, `math.*`, `str.*`, `strategy.*`, `strategy.risk.*`,
-`syminfo.*`, `ta.*` and `timeframe.*`, of `request.security`,
+`syminfo.*`, `ta.*` and `timeframe.*`, of `runtime.error`, of the functions that
+only show something (`plot()` and the other plots, `fill()`, `hline()`,
+`bgcolor()`, `barcolor()`, `alert()`, `alertcondition()`, `log.*`, `color.*`,
+`label.*`, `line.*`, `linefill.*`, `box.*`, `table.*`, `polyline.*` and
+`chart.point.*`), of `request.security`,
 `request.security_lower_tf`, `request.currency_rate`, `request.economic`,
 `request.quandl` and `request.seed`, and `strategy()` itself, must bind to that
 table, also in a function that the script never calls.
@@ -360,8 +364,9 @@ nothing. `str.format` takes any number of values
 behind its text. An argument means the same by place and by name: `int(x = v)` is
 `int(v)`, and the choices of `input.timeframe`, `input.session` and
 `input.enum` may stand in the third place. `input.int` and `input.float` have
-one form with a range and one with choices; a call that names both is taken,
-and its setting has both.
+one form with a range and one with choices; a call that names both is refused.
+What a library of version 5 draws isn't asked: these functions had other
+arguments then, and nothing of it moves a trade.
 
 A value of another kind than the function asks for is refused with PF-E2095 at
 the value, as TradingView refuses it (CE10123): in every order and
@@ -465,8 +470,8 @@ stay unchanged.
 Generated run stops use `codegen/run_stops.py`'s shims. Coded helpers receive
 only compile-time request provenance and closed metadata words, never computed
 symbols or the English as metadata.
-`runtime.error` passes positional and named `message` arguments (an omitted
-message stays empty), and `str.tonumber` evaluates its argument outside the
+`runtime.error` passes its message, given by place or by name, and
+`str.tonumber` evaluates its argument outside the
 numeric parser's narrow catches so a run stop propagates. Run wrappers preserve
 an inner exception's code; a legacy setter's first failure latches its text and
 `setting_rejected` identity for both batch and native execution.

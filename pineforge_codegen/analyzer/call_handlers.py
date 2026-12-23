@@ -1210,13 +1210,12 @@ class CallHandlers:
         return {name: arg for name, arg in zip(params, bound) if arg is not None}
 
     def _check_nonnegative_literal_argument(self, node: FuncCall) -> None:
-        if not isinstance(node.callee, MemberAccess):
-            return
         name = self._parameter_qualifiers.builtin_name(node)
         namespace, _, member = (name or "").rpartition(".")
-        if namespace not in ("strategy", "strategy.risk"):
-            return
-        record = sigs.get_intrinsic(namespace, member)
+        if namespace in ("strategy", "strategy.risk"):
+            record = sigs.get_intrinsic(namespace, member)
+        else:
+            record = sigs.DISPLAY_FUNCTIONS.get(name) if self._is_source_form(node) else None
         if record is None:
             return
         parameters = record.primary.params

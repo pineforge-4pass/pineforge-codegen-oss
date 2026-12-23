@@ -52,7 +52,6 @@ TEMPORARIES = (
 @pytest.mark.parametrize("statement, expected", [
     ('runtime.error("positional")', 'pine_runtime_error(std::string("positional"))'),
     ('runtime.error(message = "named")', 'pine_runtime_error(std::string("named"))'),
-    ('runtime.error()', 'pine_runtime_error("")'),
     ('string text = switch\n    => runtime.error(message = "arm"), ""',
      'pine_runtime_error(std::string("arm"))'),
 ])
@@ -63,7 +62,6 @@ def test_runtime_error_messages(statement, expected):
 
 @pytest.mark.parametrize("statement, expected", [
     ('runtime.error(message = "named")', "named"),
-    ('runtime.error()', ""),
     ('string text = switch\n    => runtime.error(message = "arm"), ""', "arm"),
 ])
 def test_runtime_error_really_throws(statement, expected):

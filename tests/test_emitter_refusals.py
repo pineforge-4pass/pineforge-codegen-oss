@@ -229,10 +229,11 @@ def test_open_trade_exit_accessor_is_refused(name: str) -> None:
     ("color.from_gradient(close, 0, 100, color.red)",
      "color.from_gradient", "top_color"),
     ("color()", "color", "x"),
+    ("color.new(color.red)", "color.new", "transp"),
 ])
 def test_color_builder_without_a_required_argument_is_refused(
         call: str, key: str, parameter: str) -> None:
     """A color builder or cast that leaves a required parameter without an
     argument was lowered to 0."""
     _assert_refused(_script(f"c = {call}"), "PF-E2025",
-                    {"key": key, "name": parameter}, 3, 5)
+                    {"key": key, "name": parameter}, 3, 5, check_support=False)

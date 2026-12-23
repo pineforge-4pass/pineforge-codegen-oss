@@ -10,6 +10,8 @@ def test_every_intrinsic_registry_record_is_reachable():
         for name, registry in vars(signatures).items()
         if isinstance(registry, dict) and registry
         and all(isinstance(record, IntrinsicFunc) for record in registry.values())
+        # The checks alone ask this one: nothing is bound by it.
+        and name != "DISPLAY_FUNCTIONS"
     }
     assert registries, "no intrinsic registries discovered"
     for registry_name, registry in registries.items():

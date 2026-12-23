@@ -174,6 +174,7 @@ from ..external_requests import (
 from ..intrinsic_binding import (
     bind_intrinsic_arguments, signature_problem, signature_refusal, validate_intrinsic_keywords,
 )
+from ..library_inline import is_source_form
 from ..limits import iter_ast_nodes, syntax_children
 from ..loop_types import has_int_type
 from ..reference_casts import na_reference_cast_kind
@@ -3224,9 +3225,8 @@ class CallVisitor:
         # runtime.error() and other runtime.* calls
         if namespace == "runtime":
             if func_name == "error":
-                message = node.args[0] if node.args else node.kwargs.get("message")
-                msg_arg = self._visit_expr(message) if message is not None else '""'
-                return f'pine_runtime_error({msg_arg})'
+                bound = self._bound_arguments(node, sigs.BUILTIN_FUNCTIONS["runtime.error"])
+                return f'pine_runtime_error({self._visit_expr(bound["message"])})'
             if not own_type:
                 self._refuse_unknown_function(node)
 
@@ -4764,9 +4764,8 @@ class CallVisitor:
         if func_name == "rgb":
             # The transparency of color.rgb has a default.
             required = required[:3]
-        elif func_name == "new":
-            # A v6 color.new(c) is refused before codegen (PF-E2088); a
-            # function of an older library may still call it, and that
+        elif func_name == "new" and not is_source_form(node):
+            # An older library may leave the transparency out, and that
             # one-argument form keeps the lowering it had (an open gap).
             required = required[:1]
         self._require_arguments(f"color.{func_name}", node, required, arg_nodes, code="PF-E2025")

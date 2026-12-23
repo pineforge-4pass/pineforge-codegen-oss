@@ -987,6 +987,13 @@ other call that lacks an argument it needs, and so is one that gives the count
 another name than `repeat`. `PF-W5007`, which warned about such a call, is
 retired too.
 
+A call that only shows something, such as `plot()`, `fill()`, `label.new()` or
+`alert()`, is asked for its arguments like any other call: one that lacks an
+argument it needs, has one too many or names one that the function does not have
+reports `PF-E1088`, as TradingView refuses it. `PF-E2088` and `PF-E2089`, which
+refused a `color.new()` without its transparency and a `fill()` with `transp`,
+are retired: the codes stay in the catalog and are no longer emitted.
+
 A Pine v6 `for` loop whose counter start has positive int evidence reports
 `PF-E2079` for a float-typed step. This fatal analyzer diagnostic points at the
 step expression, with the hint "Use an int step or a float counter."

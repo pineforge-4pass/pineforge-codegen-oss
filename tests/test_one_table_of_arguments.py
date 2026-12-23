@@ -57,7 +57,7 @@ def _table_records() -> dict[str, sigs.IntrinsicFunc]:
     registries = (*sigs.FUNCTION_REGISTRIES, sigs.TRADE_ACCESSOR_FUNCTIONS)
     records = [record for registry in registries for record in registry.values()]
     records += [sigs.STRATEGY_DECLARATION, sigs.SECURITY_LOWER_TF, sigs.MATRIX_NEW,
-                *sigs.UNSERVED_REQUESTS.values()]
+                *sigs.UNSERVED_REQUESTS.values(), *sigs.DISPLAY_FUNCTIONS.values()]
     return {record.name: record for record in records}
 
 
@@ -80,7 +80,7 @@ def test_the_table_has_tradingviews_places():
     for name, record in records.items():
         if record.variadic or record.open_ended:
             # No name stands for the further values, so the names are our own.
-            assert recorded[name][0][-1][0] == "...", name
+            assert any(form[-1][0] == "..." for form in recorded[name]), name
             continue
         ours = [[(parameter.name, parameter.default is not None)
                  for parameter in signature.params] for signature in record.signatures]
@@ -92,10 +92,14 @@ def test_the_table_has_tradingviews_places():
         if names != tuple(name for name, _ in form):
             different.add(f"array.{method}")
     assert different == set(_DIFFERENT)
-    # No function of these namespaces is missing from the table.
-    namespaces = ("input", "map", "math", "str", "strategy", "syminfo", "ta", "timeframe")
-    assert [name for name in recorded
-            if name.partition(".")[0] in namespaces and name not in records] == []
+    # No function of these namespaces is missing from the table, and no bare one
+    # but the casts to a kind of drawing.
+    namespaces = ("box", "chart", "color", "input", "label", "line", "linefill", "log", "map",
+                  "math", "polyline", "runtime", "str", "strategy", "syminfo", "ta", "table",
+                  "timeframe")
+    assert [name for name in recorded if name not in records
+            and ("." not in name or name.partition(".")[0] in namespaces)
+            ] == ["box", "color", "label", "line", "linefill", "table"]
 
 
 def test_the_table_says_how_fixed_tradingview_wants_a_value():
@@ -125,12 +129,15 @@ _RECORDS = {
         sigs.REQUEST_VALUE_FUNCTIONS["security"], sigs.SECURITY_LOWER_TF,
     ) if record.name not in _DIFFERENT and not record.variadic
 }
+# The functions that only show something, too. The table has no kinds for their
+# values, so they are asked for the three mistakes alone.
+_ASKED = {**_RECORDS, **sigs.DISPLAY_FUNCTIONS}
 # The calls that the generator binds itself, for a caller that skips the
 # support check.
 _BOUND_TWICE = {
     *(record.name for record in (
         *sigs.STRATEGY_FUNCTIONS.values(), *sigs.STRATEGY_RISK_FUNCTIONS.values())),
-    "timestamp", *TIME_FIELD_EXPRS,
+    "timestamp", "runtime.error", *TIME_FIELD_EXPRS,
 }
 # A value for each argument, by its name or by its kind.
 _VALUES = {
@@ -138,7 +145,7 @@ _VALUES = {
     "symbol": "syminfo.tickerid", "timeframe": '"60"', "dateString": '"2020-01-02 08:30"',
 }
 _KINDS = {PineType.FLOAT: "close", PineType.INT: "3", PineType.BOOL: "true",
-          PineType.STRING: '"a"'}
+          PineType.STRING: '"a"', PineType.UNKNOWN: "1"}
 _DEFAULTS = {"input.float": "1.5", "input.price": "1.5", "input.color": "color.red",
              "input.timeframe": '"60"', "input.session": '"0930-1600"',
              "input.enum": "Side.up"}
@@ -255,10 +262,10 @@ def test_an_input_has_a_range_or_choices_and_not_both(name, limit):
 
 @pytest.mark.parametrize("name, missing", [
     pytest.param(name, parameter.name, id=f"{name}-{parameter.name}")
-    for name, record in _RECORDS.items() for parameter in _needed_parameters(record)
+    for name, record in _ASKED.items() for parameter in _needed_parameters(record)
 ])
 def test_a_needed_argument_is_missing(name, missing):
-    record = _RECORDS[name]
+    record = _ASKED[name]
     arguments = {key: value for key, value in _needed(record).items() if key != missing}
     for diagnostic in _refusals(record, _by_name(arguments)):
         assert diagnostic.code == "PF-E1088"
@@ -276,9 +283,9 @@ def test_one_number_is_too_few_for_a_function_of_many(name):
 
 
 @pytest.mark.parametrize("name", [
-    name for name, record in _RECORDS.items() if not record.open_ended])
+    name for name, record in _ASKED.items() if not record.open_ended])
 def test_an_argument_too_many(name):
-    record = _RECORDS[name]
+    record = _ASKED[name]
     places = len(record.param_names)
     for diagnostic in _refusals(record, ", ".join(["1"] * (places + 1))):
         assert diagnostic.code == "PF-E1088"
@@ -288,13 +295,38 @@ def test_an_argument_too_many(name):
                     in diagnostic.message)
 
 
-@pytest.mark.parametrize("name", _RECORDS)
+@pytest.mark.parametrize("name", _ASKED)
 def test_a_name_that_the_function_does_not_have(name):
     """TradingView: 'The "..." function does not have an argument with the name "nonsense"'."""
-    record = _RECORDS[name]
+    record = _ASKED[name]
     for diagnostic in _refusals(record, _by_name({**_needed(record), "nonsense": "1"})):
         assert diagnostic.code in ("PF-E1088", "PF-E2027", "PF-E5090")
         assert name in diagnostic.message and "'nonsense'" in diagnostic.message
+
+
+def test_the_functions_that_only_show_something_take_all_their_arguments():
+    """Every form of a plot, a fill, an alert and a message, each value at its place."""
+    transpile(_script('''upper = plot(high, "High", color.red, 2, plot.style_line, false, 0.0, 0, false, true, 100, display.all, format.price, 2, false, plot.linestyle_solid)
+lower = plot(low)
+fill(upper, lower)
+fill(upper, lower, color.new(color.red, 80), "Between", true, 100, false, display.all)
+fill(upper, lower, 2.0, 1.0, color.red, color.blue, "Shade", display.all, true, true)
+top = hline(70, "Top", color.gray, hline.style_dashed, 1, true, display.all)
+bottom = hline(30)
+fill(top, bottom, color.new(color.gray, 90), "Band", true, false, display.all)
+fill(hline1 = top, hline2 = bottom, color = color.red, fillgaps = true)
+barcolor(color.red, 0, true, 100, "Bars", display.all)
+bgcolor(color.new(color.red, 90), 0, true, 100, "Back", display.all, false)
+plotshape(close > open, "Up", shape.triangleup, location.belowbar, color.green, 0, "up", color.white, true, size.small, 100, display.all, format.price, 2, false)
+plotchar(close > open, "Char", "a", location.top, color.green, 0, "up", color.white, true, size.small, 100, display.all, format.price, 2, false)
+plotarrow(close - open, "Arrow", color.green, color.red, 0, 5, 100, true, 100, display.all, format.price, 2, false)
+plotbar(open, high, low, close, "Bar", color.green, true, 100, display.all, format.price, 2, false)
+plotcandle(open, high, low, close, "Candle", color.green, color.gray, true, 100, color.black, display.all, format.price, 2, false)
+alert("message", alert.freq_once_per_bar)
+alertcondition(close > open, "Title", "message")
+log.info("plain")
+log.warning("{0} and {1}", close, open)
+log.error(message = "plain")'''))
 
 
 # -- How fixed the value of an argument must be ------------------------------

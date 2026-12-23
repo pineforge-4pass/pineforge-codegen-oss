@@ -56,6 +56,7 @@ from .array_binding import bind_array_constructor_arguments
 from .intrinsic_binding import (
     intrinsic_keyword_diagnostics, signature_problem, signature_refusal,
 )
+from .library_inline import is_source_form
 from .limits import iter_ast_nodes
 from .builtin_constants import CONSTANT_GROUPS
 from .diagnostic_codes import render_diagnostic
@@ -1456,7 +1457,7 @@ class SupportChecker:
         # A script value hides a namespace only at its own uses. Check the
         # call here even if a plot or table will discard its result. Some
         # members, such as syminfo.prefix, have both a value and a function.
-        record = self._signature_record(ns, name)
+        record = self._signature_record(node)
         if record is not None:
             if not self._check_builtin_arguments(node, record):
                 self._visit_children(node)
@@ -1786,6 +1787,10 @@ class SupportChecker:
         for node, _ in iter_ast_nodes(default):
             if isinstance(node, FuncCall):
                 self._callee_node_ids.add(id(node.callee))
+                if isinstance(node.callee, Identifier) or not self._starts_at_script_name(node.callee):
+                    record = self._signature_record(node)
+                    if record is not None:
+                        self._check_builtin_arguments(node, record)
             elif isinstance(node, MemberAccess):
                 self._check_constant_member(node)
 
@@ -2199,9 +2204,16 @@ class SupportChecker:
             return f"ta.{name}({', '.join(parts)})"
         return " or ".join(spell(sig) for sig in sigs.TA_FUNCTIONS[name].signatures)
 
-    @staticmethod
-    def _signature_record(ns: str | None, name: str) -> sigs.IntrinsicFunc | None:
+    def _signature_record(self, node: FuncCall) -> sigs.IntrinsicFunc | None:
         """The signature record for a built-in call, after resolving its receiver."""
+        ns, name = _qualified_name(node.callee)
+        shown = sigs.DISPLAY_FUNCTIONS.get(f"{ns}.{name}" if ns else name)
+        if shown is not None:
+            # These functions had other arguments in older versions. What a
+            # library of such a version draws moves no trade: it isn't asked.
+            if not is_source_form(node) or self._visual_name_binds_user_function(node.callee):
+                return None
+            return shown
         if ns is None:
             return sigs.BUILTIN_FUNCTIONS.get(name)
         if (ns, name) == ("request", "security_lower_tf"):

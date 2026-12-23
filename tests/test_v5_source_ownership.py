@@ -151,7 +151,8 @@ def test_source_checks_resume_in_untranslated_import():
 
 
 @pytest.mark.parametrize("body,validate,code", [
-    pytest.param("color.new(color.blue)", validate_v6_forms, "PF-E2088", id="forms"),
+    pytest.param('input.time(timestamp("UTC", 2023, 1, 1, 0, 0))', validate_v6_forms, "PF-E2090",
+                 id="forms"),
     pytest.param("ta.sma(length=3, close)", validate_call_argument_order, "PF-E2074", id="order"),
 ])
 def test_raw_source_eligibility(body, validate, code):

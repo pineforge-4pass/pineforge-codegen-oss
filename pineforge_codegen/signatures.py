@@ -869,6 +869,7 @@ _builtin("minute",   _sig([("time", I, None), ("timezone", S, "")], ret=I))
 _builtin("second",   _sig([("time", I, None), ("timezone", S, "")], ret=I))
 _builtin("weekofyear", _sig([("time", I, None), ("timezone", S, "")], ret=I))
 _builtin("max_bars_back", _sig([("var", F), ("num", I)], ret=VOID))
+_builtin("runtime.error", _sig([("message", S)], ret=VOID), keyword_names_verified=True)
 
 # Type casts
 _builtin("int",      _sig([("x", F)], ret=I))
@@ -944,6 +945,191 @@ _input("text_area", _sig([("defval", S), ("title", S, "")] + _C[:1] + _C[2:], re
 _input("enum",   _sig([("defval", F), ("title", S, ""), ("options", PineType.UNKNOWN, NA)] + _C,
                       ret=I, type_of=("defval",)),
        default_type=PineType.UNKNOWN)
+
+
+# ============================================================================
+# The functions that only show something
+# ============================================================================
+
+# Each form in the words of Pine's own signature: its arguments in their places,
+# a "?" behind one that may be left out, "..." for any number of further ones.
+# The kind of a value isn't written here, so a call is asked for the names, the
+# places and the needed arguments alone.
+_DISPLAY_FORMS = """
+alert(message, freq?)
+alertcondition(condition, title?, message?)
+barcolor(color, offset?, editable?, show_last?, title?, display?)
+bgcolor(color, offset?, editable?, show_last?, title?, display?, force_overlay?)
+box.copy(id)
+box.delete(id)
+box.get_bottom(id)
+box.get_left(id)
+box.get_right(id)
+box.get_top(id)
+box.new(left, top, right, bottom, border_color?, border_width?, border_style?, extend?, xloc?,
+    bgcolor?, text?, text_size?, text_color?, text_halign?, text_valign?, text_wrap?,
+    text_font_family?, force_overlay?, text_formatting?)
+box.new(top_left, bottom_right, border_color?, border_width?, border_style?, extend?, xloc?,
+    bgcolor?, text?, text_size?, text_color?, text_halign?, text_valign?, text_wrap?,
+    text_font_family?, force_overlay?, text_formatting?)
+box.set_bgcolor(id, color)
+box.set_border_color(id, color)
+box.set_border_style(id, style)
+box.set_border_width(id, width)
+box.set_bottom(id, bottom)
+box.set_bottom_right_point(id, point)
+box.set_extend(id, extend)
+box.set_left(id, left)
+box.set_lefttop(id, left, top)
+box.set_right(id, right)
+box.set_rightbottom(id, right, bottom)
+box.set_text(id, text)
+box.set_text_color(id, text_color)
+box.set_text_font_family(id, text_font_family)
+box.set_text_formatting(id, text_formatting)
+box.set_text_halign(id, text_halign)
+box.set_text_size(id, text_size)
+box.set_text_valign(id, text_valign)
+box.set_text_wrap(id, text_wrap)
+box.set_top(id, top)
+box.set_top_left_point(id, point)
+box.set_xloc(id, left, right, xloc)
+chart.point.copy(id)
+chart.point.from_index(index, price)
+chart.point.from_time(time, price)
+chart.point.new(time, index, price)
+chart.point.now(price?)
+color.b(color)
+color.from_gradient(value, bottom_value, top_value, bottom_color, top_color)
+color.g(color)
+color.new(color, transp)
+color.r(color)
+color.rgb(red, green, blue, transp?)
+color.t(color)
+fill(hline1, hline2, color?, title?, editable?, fillgaps?, display?)
+fill(plot1, plot2, color?, title?, editable?, show_last?, fillgaps?, display?)
+fill(plot1, plot2, top_value, bottom_value, top_color, bottom_color, title?, display?, fillgaps?,
+    editable?)
+hline(price, title?, color?, linestyle?, linewidth?, editable?, display?)
+label.copy(id)
+label.delete(id)
+label.get_text(id)
+label.get_x(id)
+label.get_y(id)
+label.new(x, y, text?, xloc?, yloc?, color?, style?, textcolor?, size?, textalign?, tooltip?,
+    text_font_family?, force_overlay?, text_formatting?)
+label.new(point, text?, xloc?, yloc?, color?, style?, textcolor?, size?, textalign?, tooltip?,
+    text_font_family?, force_overlay?, text_formatting?)
+label.set_color(id, color)
+label.set_point(id, point)
+label.set_size(id, size)
+label.set_style(id, style)
+label.set_text(id, text)
+label.set_text_font_family(id, text_font_family)
+label.set_text_formatting(id, text_formatting)
+label.set_textalign(id, textalign)
+label.set_textcolor(id, textcolor)
+label.set_tooltip(id, tooltip)
+label.set_x(id, x)
+label.set_xloc(id, x, xloc)
+label.set_xy(id, x, y)
+label.set_y(id, y)
+label.set_yloc(id, yloc)
+line.copy(id)
+line.delete(id)
+line.get_price(id, x)
+line.get_x1(id)
+line.get_x2(id)
+line.get_y1(id)
+line.get_y2(id)
+line.new(x1, y1, x2, y2, xloc?, extend?, color?, style?, width?, force_overlay?)
+line.new(first_point, second_point, xloc?, extend?, color?, style?, width?, force_overlay?)
+line.set_color(id, color)
+line.set_extend(id, extend)
+line.set_first_point(id, point)
+line.set_second_point(id, point)
+line.set_style(id, style)
+line.set_width(id, width)
+line.set_x1(id, x)
+line.set_x2(id, x)
+line.set_xloc(id, x1, x2, xloc)
+line.set_xy1(id, x, y)
+line.set_xy2(id, x, y)
+line.set_y1(id, y)
+line.set_y2(id, y)
+linefill.delete(id)
+linefill.get_line1(id)
+linefill.get_line2(id)
+linefill.new(line1, line2, color)
+linefill.set_color(id, color)
+log.error(message)
+log.error(formatString, arg0, arg1?, ...)
+log.info(message)
+log.info(formatString, arg0, arg1?, ...)
+log.warning(message)
+log.warning(formatString, arg0, arg1?, ...)
+plot(series, title?, color?, linewidth?, style?, trackprice?, histbase?, offset?, join?,
+    editable?, show_last?, display?, format?, precision?, force_overlay?, linestyle?)
+plotarrow(series, title?, colorup?, colordown?, offset?, minheight?, maxheight?, editable?,
+    show_last?, display?, format?, precision?, force_overlay?)
+plotbar(open, high, low, close, title?, color?, editable?, show_last?, display?, format?,
+    precision?, force_overlay?)
+plotcandle(open, high, low, close, title?, color?, wickcolor?, editable?, show_last?,
+    bordercolor?, display?, format?, precision?, force_overlay?)
+plotchar(series, title?, char?, location?, color?, offset?, text?, textcolor?, editable?, size?,
+    show_last?, display?, format?, precision?, force_overlay?)
+plotshape(series, title?, style?, location?, color?, offset?, text?, textcolor?, editable?, size?,
+    show_last?, display?, format?, precision?, force_overlay?)
+polyline.delete(id)
+polyline.new(points, curved?, closed?, xloc?, line_color?, fill_color?, line_style?, line_width?,
+    force_overlay?)
+table.cell(table_id, column, row, text?, width?, height?, text_color?, text_halign?, text_valign?,
+    text_size?, bgcolor?, tooltip?, text_font_family?, text_formatting?)
+table.cell_set_bgcolor(table_id, column, row, bgcolor?)
+table.cell_set_height(table_id, column, row, height?)
+table.cell_set_text(table_id, column, row, text?)
+table.cell_set_text_color(table_id, column, row, text_color?)
+table.cell_set_text_font_family(table_id, column, row, text_font_family)
+table.cell_set_text_formatting(table_id, column, row, text_formatting)
+table.cell_set_text_halign(table_id, column, row, text_halign?)
+table.cell_set_text_size(table_id, column, row, text_size?)
+table.cell_set_text_valign(table_id, column, row, text_valign?)
+table.cell_set_tooltip(table_id, column, row, tooltip?)
+table.cell_set_width(table_id, column, row, width?)
+table.clear(table_id, start_column, start_row, end_column?, end_row?)
+table.delete(table_id)
+table.merge_cells(table_id, start_column, start_row, end_column, end_row)
+table.new(position, columns, rows, bgcolor?, frame_color?, frame_width?, border_color?,
+    border_width?, force_overlay?)
+table.set_bgcolor(table_id, bgcolor?)
+table.set_border_color(table_id, border_color?)
+table.set_border_width(table_id, border_width?)
+table.set_frame_color(table_id, frame_color?)
+table.set_frame_width(table_id, frame_width?)
+table.set_position(table_id, position)
+"""
+# Of these only plot() is known to refuse a number that the script writes.
+_DISPLAY_RANGES = {("plot", "linewidth"): NumberRange(1, code="PF-E2091")}
+
+
+def _display_functions(forms: str) -> dict[str, IntrinsicFunc]:
+    functions: dict[str, IntrinsicFunc] = {}
+    # A line that begins with blanks goes on with the one before it.
+    for form in forms.strip().replace("\n    ", " ").splitlines():
+        name, _, arguments = form.rstrip(")").partition("(")
+        written = arguments.split(", ")
+        function = functions.setdefault(name, IntrinsicFunc(name=name))
+        function.open_ended |= "..." in written
+        function.signatures.append(FuncSig(
+            params=[Param(argument.rstrip("?"), PineType.UNKNOWN,
+                          NA if argument.endswith("?") else None,
+                          number_range=_DISPLAY_RANGES.get((name, argument.rstrip("?"))))
+                    for argument in written if argument != "..."],
+            return_type=VOID))
+    return functions
+
+
+DISPLAY_FUNCTIONS = _display_functions(_DISPLAY_FORMS)
 
 
 # Value-level inventory, including namespaces whose storage/binding has a

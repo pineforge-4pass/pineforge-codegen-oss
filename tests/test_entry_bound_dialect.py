@@ -55,7 +55,7 @@ export walk() =>
 
 
 @pytest.mark.parametrize("expr,validate,code", [
-    ("color.new(color.blue)", validate_v6_forms, "PF-E2088"),
+    ('input.time(timestamp("UTC", 2023, 1, 1, 0, 0))', validate_v6_forms, "PF-E2090"),
     ("ta.sma(length=3, close)", validate_call_argument_order, "PF-E2074"),
 ])
 def test_program_validators_use_entry_dialect(expr, validate, code):
