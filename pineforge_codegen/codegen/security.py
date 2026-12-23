@@ -92,7 +92,7 @@ from ..external_requests import _nodes as walk_request_nodes
 from ..binding_memo import BindingMemo
 from ..limits import iter_ast_nodes, limit_error, syntax_children
 from ..loop_types import FLOAT_REASSIGNMENT, counted_loop
-from ..operator_chains import is_long_chain
+from ..operator_chains import COMPARISONS, is_long_chain
 from ..parser import short_circuits
 from ..pine_spelling import name_span
 from ..requested_lines import authored_payload
@@ -14679,8 +14679,9 @@ class SecurityEmitter:
                     sec_id, operand, ta_range, ta_results, resolving, security_mutable_names, helper_binding_stack, emitted_lines
                 )
 
-            if (is_long_chain(expr_node)
-                    and self._security_emits_double(expr_node, helper_binding_stack)):
+            if is_long_chain(expr_node) and (
+                    expr_node.op in COMPARISONS
+                    or self._security_emits_double(expr_node, helper_binding_stack)):
                 return self._long_chain_cpp(
                     expr_node, operand_cpp,
                     lambda cpp, operand: self._security_float_cpp(

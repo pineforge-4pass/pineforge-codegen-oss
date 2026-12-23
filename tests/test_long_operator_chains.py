@@ -17,13 +17,13 @@ from pineforge_codegen.ast_nodes import BinOp
 from pineforge_codegen.codegen.constant_fold import fold_constant_expression
 from pineforge_codegen.errors import CompileError
 from pineforge_codegen.lexer import Lexer
-from pineforge_codegen.limits import MAX_NESTING_DEPTH
+from pineforge_codegen.limits import MAX_NESTING_DEPTH, check_ast_depth
 from pineforge_codegen.parser import Parser
 from tests._compile import compile_cpp, run_emitted_tu
 from tests.test_right_nested_arithmetic import DRIVER
 
 
-# Up to this many operands the C++ nests a bracket for each operator.
+# Up to this many operands a plain sum nests a bracket for each operator.
 NESTED = 200
 
 HEAD = '//@version=6\nstrategy("Long chains")\n'
@@ -42,7 +42,19 @@ def _bracket_depth(line: str) -> int:
 @pytest.mark.parametrize("chain", [
     pytest.param("px" + " + px" * 512, id="513_terms"),
     pytest.param("px" + " + px - px" * 5000, id="10001_terms"),
+    pytest.param("px" + " - px" * 599, id="differences"),
     pytest.param("px" + " * px" * 1999, id="2000_factors"),
+    pytest.param("px" + " / px" * 599, id="quotients"),
+    pytest.param("px" + " % px" * 599, id="remainders"),
+    # The double casts nest a second pair of brackets at each step.
+    pytest.param("px" + " / px % px" * 99, id="cast_brackets"),
+    pytest.param("px" + " * px / px % px" * 300, id="mixed_factors"),
+    # The first comparison takes numbers. Each later one takes bools.
+    pytest.param("close == open" + " == up" * 598, id="equality"),
+    pytest.param("close != open" + " != up" * 598, id="inequality"),
+    pytest.param('request.security(syminfo.tickerid, "60", close'
+                 + " / 2 % 3" * 300 + " == open" + " != true" * 600
+                 + " ? 1.0 : 0.0)", id="requested_comparison"),
     pytest.param("up" + " and up" * 1999, id="2000_times_and"),
     pytest.param("up" + " or up" * 1999, id="2000_times_or"),
 ])
@@ -51,6 +63,55 @@ def test_the_length_of_a_chain_has_no_limit(chain):
     # clang reads at most 256 nested brackets.
     assert max(map(_bracket_depth, cpp.splitlines())) < 256
     compile_cpp(cpp, label="a long chain")
+
+
+@pytest.mark.parametrize("op", ["==", "!=", "<", "<=", ">", ">="])
+def test_a_long_comparison_reports_the_same_bad_operand_as_a_short_one(op):
+    # The second operator sees a bool on the left and a number on the right.
+    # In particular it cannot compare the third and fourth numbers as a pair.
+    def refusal(count):
+        with pytest.raises(CompileError) as caught:
+            transpile(HEAD + "result = close" + f" {op} 1.0" * count + "\n")
+        error = caught.value.diagnostics[0]
+        return error.code, error.message, error.location
+
+    assert refusal(599) == refusal(2)
+
+
+@pytest.mark.parametrize("expression,expected", [
+    # 96 / 2 = 48, 48 / 4 = 12, 12 / 3 = 4. Dividing by one leaves four.
+    ("96 / 2 / 4 / 3" + " / 1" * 600, 4.0),
+    # -23 % 7 = -2. Larger divisors keep the dividend and its sign.
+    ("-23 % 7 % 5 % 3" + " % 4" * 600, -2.0),
+    # Each group multiplies 2 by 6, divides by 2 and takes 6 % 4 = 2.
+    ("2" + " * 6 / 2 % 4" * 300, 2.0),
+])
+def test_a_long_quotient_or_remainder_folds_from_the_left(expression, expected):
+    script = HEAD + f"x = {expression}\n"
+    chain = Parser(Lexer(script).tokenize()).parse().body[-1].value
+    assert fold_constant_expression(chain, {}, {}) == (expected, True)
+
+
+@pytest.mark.parametrize("operator", ["/", "%"])
+def test_only_trailing_factors_leave_a_group(operator):
+    # As for a short product, x * (y / z * w) means (x * (y / z)) * w.
+    # Moving x inside the division can change rounding, or even overflow.
+    group = "px" + f" {operator} px" * 600
+    assert transpile(PARTS + f"result = px * ({group} * px)\n") == transpile(
+        PARTS + f"result = px * ({group}) * px\n")
+
+
+@pytest.mark.parametrize("count", [3, NESTED, NESTED + 1, 601])
+def test_a_chain_spends_one_level_at_the_depth_boundary(count):
+    # Program, declaration, one sum and its deepest operand
+    # account for four nodes. Each unary sign adds one real level.
+    def parse(signs):
+        expression = "- " * signs + " + ".join(["px"] * count)
+        return Parser(Lexer(PARTS + f"result = {expression}\n").tokenize()).parse()
+
+    check_ast_depth(parse(MAX_NESTING_DEPTH - 4), "chain.pine")
+    with pytest.raises(CompileError, match="AST nesting depth exceeds"):
+        check_ast_depth(parse(MAX_NESTING_DEPTH - 3), "chain.pine")
 
 
 def test_brackets_around_a_long_chain_still_count():
@@ -76,6 +137,16 @@ def test_a_long_chain_of_floats_takes_a_statement_for_each_operand():
     assert (
         f"result = ([&]() -> double {{ double _pf_chain = px;{steps} return _pf_chain; }}());"
     ) in transpile(PARTS + f"result = {chain}\n")
+
+
+def test_comparisons_use_the_first_result_then_each_boolean_in_order():
+    # The first operands are numbers; alternating the later operators makes
+    # their order visible even though the right operand is always the same.
+    chain = "close == open" + " != up == up" * 300
+    steps = " _pf_chain = (_pf_chain != up); _pf_chain = (_pf_chain == up);" * 300
+    cpp = transpile(PARTS + f"result = {chain}\n")
+    assert "bool _pf_chain = " in cpp
+    assert f"{steps} return _pf_chain;" in cpp
 
 
 def _whole_value(node) -> int:

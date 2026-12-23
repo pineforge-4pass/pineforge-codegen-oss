@@ -93,7 +93,7 @@ from ..collection_history import history_annotation
 from ..dialects import PeriodFormat
 from ..drawing_all import TABLE_CHANGES, drawing_all_kind, drawing_all_result_spec
 from ..errors import CodegenInvariantError, CompileError, Phase
-from ..operator_chains import chain_operands, is_long_chain
+from ..operator_chains import COMPARISONS, chain_operands, is_chain_part, is_long_chain
 from ..parser import short_circuits
 from ..pine_spelling import expr_start, member_path, name_span
 from ..session_reads import builtin_variable
@@ -176,7 +176,7 @@ _BUILTIN_NAMESPACE_NAMES: frozenset[str] = frozenset({
 # finite float operands at most 1e-10 apart as equal, independent of their
 # magnitude. Naive C++ relationals honour neither rule completely, so numeric
 # comparisons route through the shared lowering below.
-_RELATIONAL_OPS: frozenset[str] = frozenset({"==", "!=", "<", ">", "<=", ">="})
+_RELATIONAL_OPS = COMPARISONS
 
 # C++ scalar types carrying a detectable ``na`` sentinel via ``is_na``:
 # ``double`` -> NaN (IEEE), ``int``/``int64_t`` -> ``numeric_limits<T>::min()``.
@@ -1671,7 +1671,7 @@ class ExprVisitor:
             lambda left, right: f"(({left}).id {node.op} ({right}).id)")
 
     def _visit_binop(self, node: BinOp) -> str:
-        if node.op in ("==", "!="):
+        if node.op in ("==", "!=") and not is_long_chain(node):
             identity = self._reference_equality_cpp(node)
             if identity is not None:
                 return identity
@@ -1683,8 +1683,9 @@ class ExprVisitor:
         if folded is not None:
             return (str(float(folded)) if self._emitted_value_is_double(node)
                     else f"static_cast<int64_t>({folded}LL)")
-        if (is_long_chain(node) and self._infer_type(node) == "double"
-                and self._emitted_value_is_double(node)):
+        if is_long_chain(node) and (
+                node.op in _RELATIONAL_OPS
+                or self._infer_type(node) == "double" and self._emitted_value_is_double(node)):
             return self._long_chain_cpp(
                 node, self._visit_binop_operand, self._coerce_double_slot, self._binop_cpp)
         left = self._visit_binop_operand(node.left, node.op, node.right)
@@ -1693,23 +1694,34 @@ class ExprVisitor:
 
     @staticmethod
     def _long_chain_cpp(node: BinOp, render, to_double, join) -> str:
-        """A long chain of floats, one operand after the other.
+        """A long chain of arithmetic or comparisons, one step at a time.
 
-        The rounding of every step belongs to the value, so the operands may
-        not be grouped another way, and a bracket for each operator would pass
-        the compiler's limit. ``render(operand, operator, other)`` gives an
+        A bracket for each operator would pass the compiler's limit.
+        ``render(operand, operator, other)`` gives an
         operand's C++, ``to_double(cpp, operand)`` its value as a double and
         ``join(operation, left, right)`` the C++ of one operation. The chart
         and the ``request.security`` expression builder share this."""
-        # Any float literal stands for the value so far: a double, never na.
-        total = NumberLiteral(value=0.5)
         (_, first), *rest = chain_operands(node)
-        steps = [f"double _pf_chain = {to_double(render(first, node.op, total), first)};"]
+        if node.op in _RELATIONAL_OPS:
+            # Render the original first pair with its own comparison rules
+            # (numbers, references, ...). Each step after that sees a bool.
+            pair = node
+            while is_chain_part(pair.left):
+                pair = pair.left
+            kind, total = "bool", BoolLiteral()
+            initial = render(pair, pair.op, total)
+            rest = rest[1:]
+        else:
+            # The literal tells the lowering the type of the running value.
+            kind, total = "double", NumberLiteral(value=0.5)
+            initial = to_double(render(first, rest[0][0], total), first)
+        steps = [f"{kind} _pf_chain = {initial};"]
         for op, operand in rest:
-            step = BinOp(left=total, op=op, right=operand, loc=node.loc)
+            step = BinOp(left=total, op=op, right=operand, loc=node.loc,
+                         annotations=node.annotations)
             steps.append(
                 f"_pf_chain = {join(step, '_pf_chain', render(operand, op, total))};")
-        return f"([&]() -> double {{ {' '.join(steps)} return _pf_chain; }}())"
+        return f"([&]() -> {kind} {{ {' '.join(steps)} return _pf_chain; }}())"
 
     def _binop_cpp(self, node: BinOp, left: str, right: str) -> str:
         """The C++ of one operation over its rendered operands."""

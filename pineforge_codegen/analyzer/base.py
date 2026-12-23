@@ -69,7 +69,9 @@ from ..method_binding import (
     method_receiver_is_used,
     validate_call_argument_order,
 )
-from ..operator_chains import as_written, written_operations
+from ..operator_chains import (
+    COMPARISONS, as_written, chain_operands, is_chain_part, is_long_chain, written_operations,
+)
 from ..pragmas import PfTracePragma
 from .. import signatures as sigs
 from .. import tv_input_choices as tv_in
@@ -8341,6 +8343,22 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         """Resolve all operator domains through the shared overload table."""
         if not self._is_source_form(node):
             return False
+        if op in COMPARISONS:
+            # Only the first comparison can take two numbers (or two texts,
+            # references, ...). The groups in a shallow tree are not pairs
+            # the script compared. Check the written steps at the root.
+            if is_chain_part(node):
+                return False
+            if is_long_chain(node):
+                (_, left), *rest = chain_operands(node)
+                for operator, right in rest:
+                    self._check_one_operator(node, operator, (left, right), parameter_types)
+                    # Every comparison gives a bool at the same source location.
+                    left = node
+                return False
+        return self._check_one_operator(node, op, operands, parameter_types)
+
+    def _check_one_operator(self, node, op, operands, parameter_types) -> bool:
         types = tuple(
             self._operator_operand_type(expr, parameter_types) for expr in operands
         )

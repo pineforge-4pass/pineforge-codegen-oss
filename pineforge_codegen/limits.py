@@ -16,6 +16,7 @@ import time
 
 from .ast_nodes import ASTNode, TypeField
 from .errors import CompileError, Diagnostic, Level, Phase, SourceLocation
+from .operator_chains import MAX_LEFT_DEEP_OPERANDS, nesting_cost
 
 
 # TradingView: "The size of the compilation request for a script cannot exceed
@@ -28,8 +29,7 @@ MAX_SOURCE_CHARS = 5 * 1024 * 1024
 
 # Nesting of every kind: brackets, blocks, prefix operators, ``?:`` and
 # ``else if`` chains, and the syntax tree that the recursive passes walk.
-# A chain of ``+`` and ``-``, of ``*``, of ``and`` or of ``or`` is not nested,
-# however long it is: its tree is kept shallow (``operator_chains``).
+# A binary chain at one precedence level counts once, however long it is.
 # TradingView documents no nesting limit.  The public corpus and the gate
 # fixtures nest at most 10 levels.  Before this budget, Python's default
 # recursion limit stopped the transpiler at about 500 levels of ``?:``,
@@ -38,6 +38,10 @@ MAX_SOURCE_CHARS = 5 * 1024 * 1024
 # calls, blocks or ``else if`` branches, and on freeing a tree about 4,000
 # levels deep.
 MAX_NESTING_DEPTH = 512
+
+# Leave room for the longest chain stored in its original shape. Repeatedly
+# nesting such chains must still leave a tree the recursive passes can walk.
+MAX_TREE_DEPTH = MAX_NESTING_DEPTH + MAX_LEFT_DEEP_OPERANDS
 
 # A closed per-bar timeframe set allocates one requested stream per value.
 # Refuse larger inventories rather than silently dropping possible values.
@@ -167,14 +171,18 @@ def iter_ast_nodes(root: ASTNode):
 
 
 def check_ast_depth(root: ASTNode, filename: str) -> None:
-    """Catch a deep tree, such as that of ``a / b / c / ...``, before
-    recursive analysis/codegen."""
-    for node, depth in iter_ast_nodes(root):
-        if depth > MAX_NESTING_DEPTH:
+    """Count source levels separately from links used to store a chain."""
+    stack = [(root, 0, 1)]
+    while stack:
+        node, depth, height = stack.pop()
+        depth += nesting_cost(node)
+        if depth > MAX_NESTING_DEPTH or height > MAX_TREE_DEPTH:
             raise limit_error(
                 f"AST nesting depth exceeds {MAX_NESTING_DEPTH} nodes.",
                 node.loc or SourceLocation(filename, 1, 1, 2), Phase.PARSER,
             )
+        for child in syntax_children(node):
+            stack.append((child, depth, height + 1))
 
 
 class TimeBudget:

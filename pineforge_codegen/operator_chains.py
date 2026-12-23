@@ -1,15 +1,15 @@
-"""The tree of a long chain of one operator, such as ``a + b + c + ...``.
+"""The tree of a long chain at one precedence level, such as ``a / b * c / ...``.
 
 A chain is worked out from the left, so its plain tree is as deep as the
 chain is long. The passes recurse over that tree, and C++ compilers limit
-nested brackets. A chain of more than ``MAX_LEFT_DEEP_OPERANDS`` operands is
-therefore stored as a shallow tree: the operands keep their order, and the
-operations between them are marked as parts of one chain.
+nested brackets. Long chains are therefore stored as shallow trees: the
+operands keep their order, and the operations between them are marked as
+parts of one chain.
 
-Whatever asks for types, names or effects reads that tree like one written
-with brackets, and whole numbers, text, ``and`` and ``or`` have the same value
-in it. Floats round after every step, so what works them out has to take the
-``chain_operands`` one by one.
+Names and effects can be read directly from the tree. Its groups are not
+parentheses: arithmetic that rounds, division and remainder need the
+``chain_operands`` one by one. Comparisons need them too: only the first
+comparison has the original left operand, the others have a boolean.
 
 An operation that is changed because it is worked out in another order than it
 is written in (``left_grouping``) keeps the written one: ``as_written``.
@@ -23,13 +23,16 @@ from .ast_nodes import ArgOrder, BinOp
 
 
 # clang reads at most 256 nested brackets by default. The C++ of a tree that
-# leans to the left opens one for each operator; the rest of the 256 is for
+# leans to the left opens at least one per operator; the rest of the 256 is for
 # what stands around the chain and inside its operands.
 MAX_LEFT_DEEP_OPERANDS = 200
+
+COMPARISONS = frozenset({"==", "!=", "<", ">", "<=", ">="})
 
 _CHAIN = "operator_chain"
 _WHOLE = "whole"
 _PART = "part"
+_LEFT = "left"
 
 # Inside a group that follows a minus the signs turn round.
 _TURNED = {"+": "-", "-": "+"}
@@ -66,19 +69,30 @@ def is_chain_part(node) -> bool:
     return _mark(node) == _PART
 
 
+def nesting_cost(node) -> int:
+    """Only the root of a chain spends a level, in either tree shape."""
+    return 0 if _mark(node) in (_PART, _LEFT) else 1
+
+
 def chain_tree(operands, join):
     """The tree of ``operands``, a list of ``(operator before it, operand)``.
 
-    ``join(left, operator, right)`` makes one operation. The operators are any
-    of ``+`` and ``-``, or all the same one of ``*``, ``and`` and ``or``. The
-    first operand has no operator before it; the one given there is not read.
+    ``join(left, operator, right)`` makes one operation. All operators have
+    the same precedence. The first operand has no operator before it; the
+    one given there is not read.
     """
-    if len(operands) <= MAX_LEFT_DEEP_OPERANDS:
+    if len(operands) == 1:
+        return operands[0][1]
+    # A cast around the left side of / or % nests another pair of brackets.
+    room = MAX_LEFT_DEEP_OPERANDS - len(operands)
+    if room >= 0 and sum(op in ("/", "%") for op, _ in operands[1:]) <= room:
         tree = operands[0][1]
-        for op, operand in operands[1:]:
-            tree = join(tree, op, operand)
-        return tree
-    groups = [(None, operands[0][1]), *operands[1:]]
+        for op, operand in operands[1:-1]:
+            tree = _marked(join(tree, op, operand), _LEFT)
+        return join(tree, *operands[-1])
+    # Keep the last operation at the root. In x * (a / b * c), for example,
+    # left_grouping needs to see the product, not a division inside it.
+    groups = [(None, operands[0][1]), *operands[1:-1]]
     while len(groups) > 1:
         # Join neighbours, so every round halves the number of groups.
         joined = [
@@ -88,7 +102,7 @@ def chain_tree(operands, join):
         if len(groups) % 2:
             joined.append(groups[-1])
         groups = joined
-    return _marked(groups[0][1], _WHOLE)
+    return _marked(join(groups[0][1], *operands[-1]), _WHOLE)
 
 
 def turn_into(node, tree):

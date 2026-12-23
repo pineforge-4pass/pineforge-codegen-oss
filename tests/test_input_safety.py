@@ -104,11 +104,6 @@ def _limit_probe(which: str) -> tuple[str, str]:
     if which == "source":
         return (BASE + "//" + "x" * MAX_SOURCE_CHARS,
                 f"Source size exceeds {MAX_SOURCE_CHARS} characters.")
-    # README, "Limits": a chain such as a / b / c takes one level per operator,
-    # one of + is not nested (tests/test_long_operator_chains.py).
-    if which == "terms":
-        return (BASE + "x = " + " / ".join(["1"] * 10000) + "\n",
-                f"AST nesting depth exceeds {N} nodes.")
     if which == "delimiters":
         return (BASE + "x = " + "(" * 1000 + "1" + ")" * 1000 + "\n",
                 f"Delimiter nesting depth exceeds {N} levels.")
@@ -116,7 +111,9 @@ def _limit_probe(which: str) -> tuple[str, str]:
         return (BASE + "".join("    " * i + "if true\n" for i in range(N + 2)),
                 f"Block nesting depth exceeds {N} levels.")
     if which == "ast":
-        return (BASE + "x = " + " / ".join(["1"] * (N + 2)) + "\n",
+        # Program, declaration, N - 2 nested divisions and the last literal
+        # make N + 1 nodes, with fewer than N pairs of parentheses.
+        return (BASE + "x = " + "1 / (" * (N - 2) + "1" + ")" * (N - 2) + "\n",
                 f"AST nesting depth exceeds {N} nodes.")
     if which == "postfix":
         return (BASE + "a = array.from(1.0)\nb = a" + ".copy()" * N + "\n",
@@ -135,8 +132,14 @@ def _limit_probe(which: str) -> tuple[str, str]:
 
 
 @pytest.mark.parametrize("entrypoint", [transpile, transpile_full])
+def test_flat_divisions_do_not_spend_the_nesting_budget(entrypoint) -> None:
+    # One precedence level, even with ten thousand operands.
+    entrypoint(BASE + "x = " + " / ".join(["1"] * 10000) + "\n")
+
+
+@pytest.mark.parametrize("entrypoint", [transpile, transpile_full])
 @pytest.mark.parametrize("which", [
-    "source", "terms", "delimiters", "blocks", "ast", "postfix", "prefix",
+    "source", "delimiters", "blocks", "ast", "postfix", "prefix",
     "ternary", "else_if",
 ])
 def test_size_and_depth_budgets_have_stable_located_errors(entrypoint, which: str) -> None:

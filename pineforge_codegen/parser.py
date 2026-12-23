@@ -20,9 +20,9 @@ from .lexer import KEYWORDS, NAME_KEYWORDS, Token, Tokens, TokenType
 from .errors import (
     CompileError, Diagnostic, Level, Phase, SourceLocation, _reduce_exception,
 )
-from .limits import MAX_NESTING_DEPTH, TimeBudget, limit_error, syntax_children
+from .limits import MAX_NESTING_DEPTH, MAX_TREE_DEPTH, TimeBudget, limit_error, syntax_children
 from .method_binding import method_receiver_is_used
-from .operator_chains import chain_tree
+from .operator_chains import chain_tree, nesting_cost
 from .ast_nodes import (
     ELSE_IF_ANNOTATION, HISTORY_MEMBER_ANNOTATION,
     ASTNode, ArgOrder,
@@ -89,7 +89,7 @@ class Parser:
         # operator/postfix chain subtree measured so far (held by id; the
         # parser never discards a node it built, so ids stay unique).
         self._depth = 0
-        self._subtree_depths: dict[int, tuple[ASTNode, int]] = {}
+        self._subtree_depths: dict[int, tuple[ASTNode, int, int]] = {}
         # These parent productions admit expressions, not local blocks.
         # Keep the role active through a simple statement's initializer too.
         self._expression_slots: list[str] = []
@@ -212,7 +212,7 @@ class Parser:
     def _chain(self, operands, tok: Token, annotations: dict | None = None) -> ASTNode:
         """The tree of ``operands``, each with the operator before it.
 
-        However long the chain is, it counts as a few levels (``chain_tree``)."""
+        However long the chain is, it counts as one level (``chain_tree``)."""
         def join(left, op, right):
             return self._set_loc(BinOp(
                 left=left, op=op, right=right,
@@ -232,7 +232,7 @@ class Parser:
         return node
 
     def _subtree_depth(self, root: ASTNode) -> int:
-        """Depth of ``root``'s subtree, reusing the depths measured so far."""
+        """Count written levels while bounding the tree the passes recurse over."""
         known = self._subtree_depths
         stack: list[tuple[ASTNode, bool]] = [(root, False)]
         while stack:
@@ -244,11 +244,15 @@ class Parser:
                 if id(child) not in known
             ]
             if expanded or not children:
-                depth = 1 + max(
-                    (known[id(child)][1] for child in syntax_children(node)),
-                    default=0,
-                )
-                known[id(node)] = (node, depth)
+                depth = height = 0
+                for child in syntax_children(node):
+                    _, levels, nodes = known[id(child)]
+                    depth = max(depth, levels)
+                    height = max(height, nodes)
+                height += 1
+                if height > MAX_TREE_DEPTH:
+                    return height
+                known[id(node)] = (node, depth + nesting_cost(node), height)
             else:
                 stack.append((node, True))
                 stack.extend((child, False) for child in children)
@@ -1568,69 +1572,37 @@ class Parser:
         return self._parse_logical(TokenType.AND, self._parse_comparison)
 
     def _parse_logical(self, operator: TokenType, parse_operand):
-        start_tok = self._current()
-        operands = [(None, parse_operand())]
-        # The lexer has joined a line that begins with the operator.
-        while (op := self._match(operator)) is not None:
-            operands.append((op.value, parse_operand()))
         # A library expression can be emitted in its caller (e.g. a default
         # argument). Its control flow belongs to the source that wrote it.
         evaluation = self._dialect.grammar.operations.logical
-        return self._chain(operands, start_tok, {"logical_evaluation": evaluation})
+        return self._parse_chain(
+            parse_operand, operator, annotations={"logical_evaluation": evaluation})
 
     def _parse_not(self):
         return self._parse_unary()
 
     def _parse_comparison(self):
-        start_tok = self._current()
-        left = self._parse_relational()
-        equality_ops = {
-            TokenType.EQEQ: "==", TokenType.NOTEQ: "!=",
-        }
-        while self._current().type in equality_ops:
-            op = equality_ops[self._advance().type]
-            right = self._parse_relational()
-            left = BinOp(left=left, op=op, right=right)
-            self._set_loc(left, start_tok)
-            self._check_chain(left, start_tok)
-        return left
+        return self._parse_chain(self._parse_relational, TokenType.EQEQ, TokenType.NOTEQ)
 
     def _parse_relational(self):
+        return self._parse_chain(
+            self._parse_addition, TokenType.GT, TokenType.LT, TokenType.GE, TokenType.LE)
+
+    def _parse_chain(self, parse_operand, *operators: TokenType, annotations=None):
+        """Collect the operands at one precedence level before building the tree."""
         start_tok = self._current()
-        left = self._parse_addition()
-        relational_ops = {
-            TokenType.GT: ">", TokenType.LT: "<",
-            TokenType.GE: ">=", TokenType.LE: "<=",
-        }
-        while self._current().type in relational_ops:
-            op = relational_ops[self._advance().type]
-            right = self._parse_addition()
-            left = BinOp(left=left, op=op, right=right)
-            self._set_loc(left, start_tok)
-            self._check_chain(left, start_tok)
-        return left
+        operands = [(None, parse_operand())]
+        while (op := self._match(*operators)) is not None:
+            operands.append((op.value, parse_operand()))
+        return self._chain(operands, start_tok, annotations)
 
     def _parse_addition(self):
-        start_tok = self._current()
-        operands = [(None, self._parse_multiplication())]
-        while self._current().type in (TokenType.PLUS, TokenType.MINUS):
-            op = "+" if self._advance().type == TokenType.PLUS else "-"
-            operands.append((op, self._parse_multiplication()))
-        return self._chain(operands, start_tok)
+        return self._parse_chain(
+            self._parse_multiplication, TokenType.PLUS, TokenType.MINUS)
 
     def _parse_multiplication(self):
-        start_tok = self._current()
-        operands = [(None, self._parse_not())]
-        mul_ops = {TokenType.STAR: "*", TokenType.SLASH: "/", TokenType.PERCENT: "%"}
-        while self._current().type in mul_ops:
-            op = mul_ops[self._advance().type]
-            operands.append((op, self._parse_not()))
-            if op != "*":
-                # Only factors can be grouped another way. A quotient or a
-                # remainder is one operand of what follows it.
-                left = self._chain(operands[:-1], start_tok)
-                operands = [(None, self._chain([(None, left), operands[-1]], start_tok))]
-        return self._chain(operands, start_tok)
+        return self._parse_chain(
+            self._parse_not, TokenType.STAR, TokenType.SLASH, TokenType.PERCENT)
 
     def _parse_unary(self):
         if self._check(TokenType.NOT):

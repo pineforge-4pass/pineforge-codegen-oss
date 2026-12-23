@@ -121,8 +121,15 @@ def _parts(op, value):
             inner = _float_argument(inner)
         if (isinstance(inner, BinOp) and inner.op in _JOINED.get(op, ())
                 and _mark(inner) != _ONE_VALUE):
-            (_, first), *rest = chain_operands(inner)
-            pending.extend(reversed([(op, first), *rest]))
+            operands = chain_operands(inner)
+            while operands[-1][0] in _JOINED[op]:
+                pending.append(operands.pop())
+            if len(operands) == 1:
+                pending.append((op, operands[0][1]))
+            else:
+                # Only trailing factors come out of a product. Everything
+                # through its last division or remainder stays together.
+                parts.append((op, _chain_at(inner, operands)))
         else:
             parts.append((op, value))
     return parts
