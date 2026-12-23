@@ -181,11 +181,13 @@ def test_plain_assignment_records_the_accepted_value():
 @pytest.mark.parametrize("switch", (False, True))
 def test_requested_outer_store_uses_evaluator_storage(switch):
     cpp = transpile(outer_source(True, switch=switch))
-    evaluator = cpp.split("void _eval_security_0(", 1)[1].split(
-        "void evaluate_security(", 1)[0]
+    evaluator = cpp.split("void _eval_security_0(", 1)[1].split("\n    }\n", 1)[0]
     # A request writes its copy; only the chart executes the chart's write.
-    # The existing if rewrite already isolated its store; switch was refused.
-    assert "_sec0_balance_v" in evaluator
+    # expectation corrected: a copy named _sec0_balance_v -> the request's own lines, because
+    # a request runs the script's lines now, while the chart's variables are put aside. The
+    # rows below run both and compare the values.
+    assert "_PFRequestedRun<_PFRequestedState_0> _pf_run(*this," in evaluator
+    assert "_pf_requested_lines_0_();" in evaluator
     assert not re.search(r"(?<!\w)balance_v\b", evaluator)
 
 
