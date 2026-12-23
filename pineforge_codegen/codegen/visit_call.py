@@ -3246,8 +3246,9 @@ class CallVisitor:
         # Only the fixed calendar keys can select a pine_* callee.
         if namespace is None and func_name in TIME_FIELD_EXPRS:
             bound = self._bound_arguments(node, sigs.BUILTIN_FUNCTIONS[func_name])
-            ts_node = bound["time"]
-            ts_arg = self._coerce_int_slot(self._visit_expr(ts_node), ts_node, "int64_t")
+            ts_node = bound.get("time")
+            ts_arg = ("current_bar_.timestamp" if ts_node is None else
+                      self._coerce_int_slot(self._visit_expr(ts_node), ts_node, "int64_t"))
             tz_node = bound.get("timezone")
             tz_arg = self._visit_expr(tz_node) if tz_node is not None else None
             if tz_arg is None:
