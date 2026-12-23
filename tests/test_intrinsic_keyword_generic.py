@@ -239,16 +239,18 @@ def test_shared_parameter_names_resolve_each_callable_record(
         for short_name, record in records.items():
             patch.setitem(signatures.MATH_FUNCTIONS, short_name, record)
         for short_name, record in records.items():
-            positional = _source(context.format(expression=_call(record, ["2.0"])))
+            # expectation corrected: the argument 2.0 -> close, because math.exp of a constant is
+            # worked out before the run, as on TradingView, and leaves no call to compare.
+            positional = _source(context.format(expression=_call(record, ["close"])))
             expected = transpile(positional, check_support=check_support)
             named = _source(context.format(expression=_call(
-                record, [f"{shared_name} = 2.0"],
+                record, [f"{shared_name} = close"],
             )))
             assert _expressions(transpile(
                 named, check_support=check_support,
             ), record) == _expressions(expected, record)
             source = _source(context.format(expression=_call(
-                record, ["2.0", f"{unknown} = 3.0"],
+                record, ["close", f"{unknown} = 3.0"],
             )))
             if short_name == verified_short_name:
                 with pytest.raises(CompileError) as caught:
