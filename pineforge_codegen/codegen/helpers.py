@@ -558,7 +558,8 @@ CPP_EMITTER_NAMES = frozenset("""
     _pf_settings_inputs _pf_settings_overrides _pf_set_input_checked
     _pf_set_override_checked _pf_settings_receipt _pf_requested_periods
     _pf_close_entries_rule_word _pf_default_qty_type_word _pf_commission_type_word
-    _pf_recorded _pf_symbol_is_chart _pf_symbol_data_installed _pf_symbol_column
+    _pf_recorded _pf_recorded_by_close
+    _pf_symbol_is_chart _pf_symbol_data_installed _pf_symbol_column
     _pf_symbol_invalid _pf_symbol_feed_named _pf_symbol_feed_names
     _pf_bar_in_currency
     _pf_run_backtest_full_impl _pf_array_id

@@ -89,6 +89,23 @@ PAID_ON_EACH = (
         ", ".join(f"{10 * k}.0" for k in range(1, 13)))
 
 
+def test_a_value_in_another_request_is_the_last_one_of_the_requested_bar():
+    # With gaps a value stands on one bar of the chart only, here on the second.
+    on_the_second = (
+        "static const std::int64_t when[] = {%dLL};\n"
+        "static const double amount[] = {5.0};\n"
+        'strategy.set_recorded_series("dividends|PF:A|gross|-|gaps_on|lookahead_off", '
+        "when, amount, 1);\n") % (MIDNIGHT + 900_000)
+    (read, stop), = _runs(PAID + '''once = request.dividends("PF:A", gaps = barmerge.gaps_on)
+hourly = request.security(syminfo.tickerid, "60", paid)
+hourlyOnce = request.security(syminfo.tickerid, "60", once)
+''', "hourly hourlyOnce", PAID_ON_EACH + on_the_second, bars=QUARTERS)
+    assert stop == ""
+    assert read == {
+        "hourly": "na na na 40 40 40 40 80 80 80 80 120",
+        "hourlyOnce": "na na na 5 5 5 5 na na na na na"}
+
+
 def test_an_earlier_value_in_another_request_is_that_of_the_requested_bar_before():
     # The hours have 40, 80 and 120, and each shows from its last bar on.
     (read, stop), = _runs(PAID + '''before = request.security(syminfo.tickerid, "60", paid[1])

@@ -223,6 +223,31 @@ _SECURITY_SHARED_CALL_MIN_CHARS = 256
 # bars (``hour``, ``time_tradingday``). The evaluator keeps their past as it
 # keeps that of an expression.
 _SECURITY_CLOCK_WORDS = frozenset(CURRENT_BAR_BUILTINS) - SECURITY_BAR_FIELDS
+# A requested bar is worked out before the engine goes on to the chart bar that
+# completes it, so its own time finds its value, not the current chart bar's.
+_RECORDED_BY_CLOSE = (
+    "    // The last value recorded for a chart bar that opens before the requested bar",
+    "    // closes, na where that one opens before `_pf_from`.",
+    "    double _pf_recorded_by_close(",
+    "            const std::string& key, bool& missing,",
+    "            std::int64_t _pf_from = std::numeric_limits<std::int64_t>::min()) const {",
+    "        const auto _pf_found = recorded_series_.find(key);",
+    "        missing = _pf_found == recorded_series_.end();",
+    "        if (missing) return na<double>();",
+    "        const auto& _pf_rows = _pf_found->second.rows;",
+    "        const std::int64_t _pf_closes = pineforge::source::PineStrategyHost::time_close();",
+    "        std::size_t _pf_first = 0, _pf_last = _pf_rows.size();",
+    "        while (_pf_first < _pf_last) {",
+    "            const std::size_t _pf_middle = _pf_first + (_pf_last - _pf_first) / 2;",
+    "            if (_pf_rows[_pf_middle].open_ms < _pf_closes) _pf_first = _pf_middle + 1;",
+    "            else _pf_last = _pf_middle;",
+    "        }",
+    "        if (_pf_first == 0) return na<double>();",
+    "        const auto _pf_row = _pf_rows[_pf_first - 1];",
+    "        return _pf_row.open_ms < _pf_from ? na<double>() : _pf_row.value;",
+    "    }",
+    "",
+)
 
 
 def _security_tuple_binding(func_name: str, name: str) -> str:
@@ -6451,6 +6476,17 @@ class SecurityEmitter:
         symbol = self._ticker_id_symbol(self._visit_expr(request.args[0]))
         return (f'(std::string("{fn}|") + {symbol} + '
                 f'std::string("{self._cpp_string_escape(tail)}"))')
+
+    def _recorded_value_expr(self, request) -> str:
+        """The value of a recorded request on the bar that is read. A requested
+        bar has the last one of the chart's bars that open before it closes;
+        where the request has gaps, only a value of its own time."""
+        read = f"{self._recorded_key_expr(request)}, _pf_rec_missing_{self._recorded_site(request)}"
+        if not self._security_payload_depth:
+            return f"_pf_recorded({read})"
+        if request.annotations[RECORDED_KEY_ANNOTATION]["gaps"] == "on":
+            read += ", current_bar_.timestamp"
+        return f"_pf_recorded_by_close({read})"
 
     def _ticker_id_symbol(self, ticker_id: str) -> str:
         """The symbol in a ticker id that may name its candles as well."""
@@ -13146,6 +13182,8 @@ class SecurityEmitter:
         self._settle_requested_runs(lines, written)
         self._warn_of_the_strategy()
         self._emit_candle_requirements(lines)
+        if any("_pf_recorded_by_close(" in line for line in lines):
+            lines.extend(_RECORDED_BY_CLOSE)
 
         # Dispatch method. Security evaluators fire BEFORE on_bar, so we also
         # gate a TA reset here: whichever path fires first (evaluate_security

@@ -3180,8 +3180,7 @@ class CallVisitor:
             # request.earnings / dividends / splits / financial reading the
             # series recorded under their key (external_requests).
             if RECORDED_KEY_ANNOTATION in (node.annotations or {}):
-                return (f"_pf_recorded({self._recorded_key_expr(node)}, "
-                        f"_pf_rec_missing_{self._recorded_site(node)})")
+                return self._recorded_value_expr(node)
             # Only a declared feed can have a missing data value. A trade's read
             # of one stops the run (external_requests).
             if func_name in NO_DATA_REQUEST_FUNCS or func_name in ABSENT_REQUEST_FUNCS:
