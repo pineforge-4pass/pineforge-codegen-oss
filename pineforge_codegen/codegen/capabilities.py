@@ -33,13 +33,16 @@ READ_ONLY_STRATEGY_CALLS = frozenset(
 
 
 def _authored(emitter, text):
-    """``text`` with the private spelling of a script-scope declaration as
-    the script wrote it (``pine_spelling.AUTHORED_SCRIPT_NAMES``); any other
-    value as it is."""
-    names = (emitter.ctx.ast.annotations or {}).get(AUTHORED_SCRIPT_NAMES)
-    if not names or not isinstance(text, str):
+    """``text`` with the private spelling of a declaration as the script wrote
+    it, of one in the script (``pine_spelling.AUTHORED_SCRIPT_NAMES``) and of
+    one in a function; any other value as it is."""
+    if not isinstance(text, str):
         return text
-    return _IDENTIFIER.sub(lambda match: names.get(match[0], match[0]), text)
+    from ..analyzer.callable_history_names import authored_callable_text
+
+    names = (emitter.ctx.ast.annotations or {}).get(AUTHORED_SCRIPT_NAMES) or {}
+    return authored_callable_text(
+        emitter.ctx.ast, _IDENTIFIER.sub(lambda match: names.get(match[0], match[0]), text))
 
 
 def _expression(node):
