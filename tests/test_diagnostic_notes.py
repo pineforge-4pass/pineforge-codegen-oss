@@ -358,6 +358,7 @@ CATALOG_ADDITIONS = {"PF-E0038", "PF-E0039", "PF-E0040", "PF-E0041", "PF-E0042",
                      # A request whose context PineForge cannot follow to the call: a variable of
                      # the function, a value of one pass of a loop, a name that the script changes.
                      "PF-E3119", "PF-E3120", "PF-E3121", "PF-E3122", "PF-E3123", "PF-E3124",
+                     "PF-E3125",  # The past, in a request, of one that only the chart's bars have.
                      "PF-W3014", "PF-W3015",  # What a request takes from the strategy, and an order in it.
                      "PF-W3016",  # A request inside another one that cannot run on its bars.
                      "PF-E5093",  # max_bars_back(): num must resolve to a positive compile-time integer.

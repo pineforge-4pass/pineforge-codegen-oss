@@ -6905,9 +6905,8 @@ class SecurityEmitter:
             # Retain the call lowerings' own type checks and diagnostics.
             if self._security_user_call_key(value) is not None:
                 return value if isinstance(value.callee, Identifier) else None
-            func, namespace = self._resolve_callee(value.callee)
-            if namespace == "request":
-                return value if func == "security" else None
+            if self._resolve_callee(value.callee) == ("security", "request"):
+                return value
             # TA sites and source inputs already keep requested series.
             if (self._get_ta_site(value) is not None
                     or self._security_source_input_call(value) is not None):
@@ -6927,6 +6926,25 @@ class SecurityEmitter:
         return (symbol is not None
                 and (symbol.type_spec is None or symbol.type_spec.kind == "primitive")
                 and symbol.pine_type in (PineType.INT, PineType.FLOAT, PineType.BOOL))
+
+    def _security_told_at_close(self, sec_id: int, node) -> bool | None:
+        """Whether the chart bar that completes a bar of request ``sec_id`` has
+        the value of ``node``, a request without bars of its own, for that bar.
+        None for any other ``node``.
+
+        Such a request, a recorded series or a currency's rate, has one value
+        for each bar of the chart. With lookahead a requested bar is worked out
+        ahead of the chart bar that completes it, and behind it where a request
+        opens during the run. A value with gaps can stand on an earlier bar of
+        the chart, and an array takes several bars within one."""
+        callee = getattr(node, "callee", None)
+        if (not isinstance(callee, MemberAccess) or _request_name(node) is not None
+                or ValueBindings.namespace_name(callee.object) != "request"):
+            return None
+        info = self._security_eval_info[sec_id]
+        key = (node.annotations or {}).get(RECORDED_KEY_ANNOTATION) or {}
+        return (info["lookahead_on"] is False and key.get("gaps") != "on"
+                and not info["is_lower_tf_array"] and not info.get("runtime_context"))
 
     def _security_reads_helper_binding(self, node, helper_binding_stack) -> bool:
         """Whether ``node`` reads a name a helper binds on ``helper_binding_stack``
@@ -7072,6 +7090,10 @@ class SecurityEmitter:
             # A session.* flag is a bool: its history reads false, not na,
             # before the first requested bar.
             value = self._security_global_history_value(node)
+            if self._security_told_at_close(sec_id, value) is False:
+                # No series: the read is refused where it stands, or stays the
+                # chart's inside a built-in call.
+                continue
             word = self._security_is_bar_word(value or node.object)
             if self._is_session_flag(value or node.object):
                 cpp_t = "bool"
@@ -13685,7 +13707,10 @@ class SecurityEmitter:
                 expr_node,
                 lambda part: self._build_security_expr(sec_id, part, *args, **options))
         marker = (getattr(expr_node, "annotations", None) or {}).get(UNPINNED_ANNOTATION)
-        if marker is not None and "in_id" not in marker:
+        if (marker is not None and "in_id" not in marker
+                # A variable's own line, worked out for every requested bar, reads nothing.
+                and getattr(expr_node, "name", None) not in (
+                    getattr(self, "_security_sampling_bound_globals", None) or ())):
             # A read of a request without data stops the run here as it does on
             # the chart, whether the request stands here or a name holds it.
             return self._unpinned_read(
@@ -14312,6 +14337,16 @@ class SecurityEmitter:
                     and expr_node.object.name not in resolving
                     and not self._security_reads_global_history(sec_id, expr_node)
                 ):
+                    request = self._security_global_history_value(expr_node)
+                    if self._security_told_at_close(sec_id, request) is False:
+                        request_name = request.callee.member
+                        self._codegen_error(
+                            expr_node,
+                            f"an earlier value of request.{request_name}() can be read in "
+                            "request.security() only without lookahead and without gaps, "
+                            "and not in a request inside another one",
+                            hint="Leave lookahead and gaps out, or use barmerge.lookahead_off "
+                                 "and barmerge.gaps_off.")
                     resolving.add(expr_node.object.name)
                     resolved = self._build_security_expr(
                         sec_id,
@@ -14372,20 +14407,25 @@ class SecurityEmitter:
                         expr_node, sec_id, expr_node.object.name)
                 elif cpp_t == "double" and self._security_is_bar_word(expr_node.object):
                     self._security_double_hist_nodes.add(id(expr_node))
-                inner = self._build_security_expr(
-                    sec_id,
-                    expr_node.object,
-                    ta_range,
-                    ta_results,
-                    resolving,
-                    security_mutable_names,
-                    helper_binding_stack,
-                    emitted_lines,
-                )
-                if cpp_t == "double":
-                    # A missing whole number is na in the history too.
-                    inner = self._security_float_cpp(
-                        inner, expr_node.object, helper_binding_stack)
+
+                def value_now():
+                    value = self._build_security_expr(
+                        sec_id,
+                        expr_node.object,
+                        ta_range,
+                        ta_results,
+                        resolving,
+                        security_mutable_names,
+                        helper_binding_stack,
+                        emitted_lines,
+                    )
+                    if cpp_t == "double":
+                        # A missing whole number is na in the history too.
+                        value = self._security_float_cpp(
+                            value, expr_node.object, helper_binding_stack)
+                    return value
+
+                inner = value_now()
                 pushes = getattr(self, "_security_global_hist_pushes", None)
                 fallback = None
                 if pushes is not None and (hist, cpp_t) not in pushes:
@@ -14400,8 +14440,15 @@ class SecurityEmitter:
                             else f"{hist}[0]")
                     elif (meta.get("sampled_global")
                             and expr_node.object.name in self._security_arg_global_values):
-                        # The sample stands in the evaluator's own scope.
-                        fallback = inner
+                        # The sample stands in the evaluator's own scope. Kept
+                        # unread, it doesn't ask for a request's data.
+                        sampling = self._security_sampling_bound_globals
+                        self._security_sampling_bound_globals = {
+                            *sampling, expr_node.object.name}
+                        try:
+                            fallback = value_now()
+                        finally:
+                            self._security_sampling_bound_globals = sampling
                     elif (meta["may_skip"] and value is not None
                             and self._security_pure_expr(value, set())):
                         # The global has a value even on a skipped read.
@@ -15130,7 +15177,10 @@ class SecurityEmitter:
                 )
             )
             if chart_read is not None:
-                if self._security_requested_used:
+                # The chart bar that completes a requested bar has the value of
+                # a request without bars of its own for it.
+                own_value = self._security_told_at_close(sec_id, expr_node)
+                if self._security_requested_used and not own_value:
                     # Beside, or inside, what the evaluator already inlined.
                     self._codegen_error(
                         expr_node, f"the payload reads {chart_read} on the chart's bar"
@@ -15148,9 +15198,10 @@ class SecurityEmitter:
                         f"the expression around it reads {chart_read} on the chart's bar"
                         if self._security_call_inlinable(call) else None,
                     )
-                self._security_note_chart_read(
-                    expr_node, f"the payload reads {chart_read} on the chart's bar"
-                )
+                if not own_value:
+                    self._security_note_chart_read(
+                        expr_node, f"the payload reads {chart_read} on the chart's bar"
+                    )
         if chart or not (self._security_requested_calls or self._security_fixed_argument):
             self._security_check_chart_variables(expr_node, args, chart)
         return self._security_render_fallback(expr_node, args, chart, values=argument_values)
