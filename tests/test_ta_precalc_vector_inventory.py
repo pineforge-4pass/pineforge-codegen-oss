@@ -95,6 +95,10 @@ def test_only_the_expression_in_a_mixed_script_has_a_vector():
     ("float x = ta.sma(close, 3)\nplot(x[1])\n", "_ta_sma_1"),
     ("int x = ta.highestbars(high, 3)\nplot(x)\n", "_ta_highestbars_1"),
     (MACD_SITE, "_ta_macd_1"),
+    # expectation corrected: a vector for each bar -> none, because the first value of a var is
+    # worked out on one bar only. It is the same value.
+    ("var x = ta.sma(close, 3)\nplot(x)\n", "_ta_sma_1"),
+    ("varip x = ta.sma(close, 3)\nplot(x)\n", "_ta_sma_1"),
 ])
 def test_direct_declarations_need_no_precalculation(body, member):
     cpp, declared = inventory(body)
@@ -119,8 +123,6 @@ def test_repeated_bar_callbacks_keep_the_live_average(setting):
 
 
 @pytest.mark.parametrize("statement", [
-    "var x = ta.sma(close, 3)",
-    "varip x = ta.sma(close, 3)",
     "float x = na\nx := ta.sma(close, 3)",
     "x = ta.sma(close, 3)[1]",
     "x = ta.sma(close, 3) + 0",
