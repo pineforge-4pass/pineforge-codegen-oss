@@ -93,7 +93,8 @@ def test_join_inserts_the_supplied_separator(form, separator):
     ("values", "covariance", ("peers",), "float", "return __pf_c/__pf_n;"),
     ("values", "max", (), "float", "std::greater<>()"),
     ("values", "min", (), "float", "std::less<>()"),
-    ("words", "join", (), "string", 'if(__pf_i>0)__pf_r+=std::string(",");'),
+    ("words", "join", (), "string", 'if(__pf_i>0)__pf_r+=std::string("");'),
+    ("values", "join", (), "string", 'if(__pf_i>0)__pf_r+=std::string("");'),
 ))
 def test_omitting_the_option_keeps_the_default(form, receiver, method, args, result_type, expected):
     cpp, line = _emit(form, receiver, method, *args, result_type=result_type)

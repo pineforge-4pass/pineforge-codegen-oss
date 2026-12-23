@@ -1365,7 +1365,7 @@ def _array_join(
     """The elements as one text; the C++ function ``write`` makes a float's,
     missing or not. ``whole`` numbers are written without decimals, also when
     the array holds them as doubles."""
-    separator = args[0] if args else 'std::string(",")'
+    separator = args[0] if args else 'std::string("")'
     element = f"{a}[__pf_i]"
     number = na_preserving_int_cast(element, "int64_t") if whole else element
     text = (f"{write}({element})" if write

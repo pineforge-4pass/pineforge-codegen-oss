@@ -4226,7 +4226,7 @@ class TypeInferer:
                 view_function=view_function,
             )
         elif method == "join" and elem_cpp == "std::string":
-            join_args = list(args) or ['std::string(",")']
+            join_args = list(args) or ['std::string("")']
             result = self._rejoin_string_units("__pf_r.done()")
             lower_receiver = lambda recv: evaluate_args_once(
                 join_args, ARRAY_ARGS_READ_REPEATEDLY["join"],

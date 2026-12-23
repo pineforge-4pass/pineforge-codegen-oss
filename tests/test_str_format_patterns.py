@@ -51,6 +51,9 @@ RECORDED = [
     ('array.join(array.from(0.001 + zero, 0.00099 + zero, 9999999.9 + zero, 1e7 + zero, '
      '12345678.9 + zero, -zero, 1e300 * (1e300 + zero)), "|")',
      "0.001|9.9E-4|9999999.9|1.0E7|1.23456789E7|-0.0|Infinity"),
+    # Without a separator nothing stands between the elements (2026-12-23).
+    ('array.join(array.from("x", "y"))', "xy"),
+    ('array.join(array.from("x", "y"), "")', "xy"),
     # A zero that the script is written with loses its sign before the run (2026-12-23).
     ('str.format("{0} {1}", -0.0 * (0.5 + zero), -zero)', "0 -0"),
 ]
@@ -69,6 +72,8 @@ DERIVED = [
     ('str.format("{0}", -big)', "-∞"),
     # As the recorded empty pattern: a whole number, and a pattern known only while it runs.
     ('str.tostring(1234567 + int(zero), close > 0 ? "" : "#")', "1,234,567"),
+    # As the recorded list of texts.
+    ('array.join(array.from(1.5 + zero, 2.0 + zero))', "1.52.0"),
 ]
 
 
