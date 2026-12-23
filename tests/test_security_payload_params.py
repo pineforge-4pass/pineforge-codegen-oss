@@ -42,9 +42,10 @@ XSYM_TV = Path(__file__).parent / "fixtures" / "xsym_tv"
 PRELUDE = '//@version=6\nstrategy("T")\n'
 TRADE = 'if x > close\n    strategy.entry("L", strategy.long)\n'
 UNBOUND = "whose argument PineForge does not recompute on the requested bars: it reads na"
-# A request that reads the value of another one, here ``other``, has no lines of
-# its own, so it keeps the warning.
+# A request in Heikin-Ashi bars that reads the value of another one, here ``other``,
+# has no lines of its own, so it keeps the warning: that value is the chart's there.
 OTHER = 'other = request.security(syminfo.tickerid, "240", close)\n'
+CANDLES = "ticker.heikinashi(syminfo.tickerid)"
 
 
 def _evaluators(cpp: str) -> list[str]:
@@ -342,7 +343,7 @@ def test_symbol_and_timeframe_parameters_beside_the_payload_compile(body, read):
 def test_warning_names_a_global_of_the_parameters_name(declare):
     result = transpile_full(PRELUDE + OTHER + declare + (
         'y = src[3]\n'
-        'f(src) => request.security(syminfo.tickerid, "D", src[1] + other)\n'
+        f'f(src) => request.security({CANDLES}, "D", src[1] + other)\n'
         'x = f(src) + y * 0\n') + TRADE)
     assert any(d.message.endswith("it reads the global 'src' instead")
                for d in result["diagnostics"])
@@ -350,7 +351,7 @@ def test_warning_names_a_global_of_the_parameters_name(declare):
 
 def test_helper_copies_warn_once_under_the_helpers_name():
     result = transpile_full(PRELUDE + OTHER + (
-        'g(tf, _e) => request.security(syminfo.tickerid, tf, _e[1] + other)\n'
+        f'g(tf, _e) => request.security({CANDLES}, tf, _e[1] + other)\n'
         'h(tf, _e) => g(tf, _e)\nx = h("60", close[1]) + h("D", close[1])\n') + TRADE)
     warned = [d.message for d in result["diagnostics"] if d.message.endswith(UNBOUND)]
     assert len(warned) == 1 and "parameter of 'g'" in warned[0]

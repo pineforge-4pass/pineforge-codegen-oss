@@ -15,6 +15,9 @@ So do the stores of the script's objects, if the lines use any.
 A function that both of them call needs no second text either. The copies are
 made as a run starts, ahead of the first bar.
 
+Where the text reads the value of another request, the chart has it at hand. The
+lines ask that request where they run, on the bars of theirs (``_asked_inside``).
+
 A requested bar can be worked out several times until it is complete. Each time
 starts from what the bar before it left (``_PFRequestedKept_N``).
 
@@ -79,7 +82,10 @@ _LOOP_PLACE = re.compile(r"\{bar_index_, \d+\}|\bstd::to_string\(bar_index_\)")
 # What stands for one bar of the chart in the text of a calculation.
 _BAR_NAMES = frozenset({
     "current_bar_", "bar_index_", "history_advances_new_bar", "prev_bar_timestamp_"})
-_RESULTS = re.compile(r"_req_sec_|_runtime_request_|_pf_(?:sec|rec)_missing_")
+# What a request gave the chart, with its id, and what tells that it has no value.
+_RESULTS = re.compile(
+    r"_req_sec_(?:lower_tf_)?(\d+)|_runtime_request_"
+    r"|_pf_(?:sec|rec)_(?:missing|missed|rate|currency)_")
 # What only the chart does: an order, a risk rule, a line in the log.
 _ORDERS = re.compile(r"strategy_(?!convert_)\w+|set_pine_risk_\w+")
 _LOGS = re.compile(r"pine_log_(?:info|warning|error)")
@@ -234,6 +240,12 @@ class RequestedRunEmitter:
         self._requested_reach: dict[str, tuple] = {}
         # The functions that ask for the timeframe of the bar they run on.
         self._requested_retimed: set[str] = set()
+        # The requests behind what each one asks for (``_requests_of``).
+        self._requests_behind: dict[int, list[dict]] = {}
+        # Whether the lines of a request read what they should where they read
+        # another one, by the ids of both; and whether any of them ask one.
+        self._result_fits: dict[tuple[int, int], bool] = {}
+        self._lines_ask: bool = False
 
     # ------------------------------------------------------------------
     # What the chart's calculation is made of
@@ -328,12 +340,14 @@ class RequestedRunEmitter:
     @cached_property
     def _requested_members(self) -> dict[str, str]:
         """The members a request can have for itself, in the order of their
-        declarations, each with its C++ type."""
+        declarations, each with its C++ type. What another request gave the
+        chart is none of them."""
         journal = getattr(self, "_array_journal_member_name", None)
         members = {
             name: cpp for name, cpp in _member_types(
                 self, self._runtime_security_declarations).items()
-            if name != journal and not self._history_version_clock_member(name)}
+            if name != journal and not self._history_version_clock_member(name)
+            and _RESULTS.match(name) is None}
         members.update((member, "std::pair") for member, _node in self._period_members.values())
         if self._requested_streams is not None:
             members[self._requested_streams] = "std::array"
@@ -361,8 +375,7 @@ class RequestedRunEmitter:
         for name in self._udt_defs:
             types[self._udt_arena_member_name(name)] = " ".join(
                 cpp for _field, cpp in fields.get(name, ()))
-        kinds = {name: set(_SHARED.findall(cpp)) for name, cpp in types.items()
-                 if _RESULTS.match(name) is None}
+        kinds = {name: set(_SHARED.findall(cpp)) for name, cpp in types.items()}
         if any("_PFArrayField" in held for held in kinds.values()):
             # Such a field can be a list that a variable holds.
             for name, held in kinds.items():
@@ -495,6 +508,91 @@ class RequestedRunEmitter:
         return [taken[place] for place in sorted(taken)], named, functions
 
     # ------------------------------------------------------------------
+    # The value of another request
+    # ------------------------------------------------------------------
+
+    def _requests_of(self, item: dict) -> list[dict]:
+        """The requests that lead to the value of ``item``. Lines of its own are
+        whole statements: the condition around a write is a part of them, and so
+        is what a call puts into a list."""
+        payload = item["expr_node"]
+        if item.get("own_lines") is None:
+            return self._requests_in((payload,))
+        found = self._requests_behind.get(id(payload))
+        if found is None:
+            if self._budget is not None:
+                self._budget.check(item["own_lines"].loc, Phase.CODEGEN)
+            roots, place = [payload], self._request_places.get(id(payload))
+            if place is not None:
+                above = self._security_tf_inventory().index.ways().lines_above(place, roots)
+                roots += [self.ctx.ast.body[index] for index in sorted(above)]
+            found = self._requests_behind[id(payload)] = self._requests_in(roots)
+        return found
+
+    @cached_property
+    def _asked_by_lines(self) -> dict[int, list[int]]:
+        """For each request, those whose own lines read its value, by their ids."""
+        asked: dict[int, list[int]] = {}
+        for outer in self._security_calls:
+            if outer.get("own_lines") is not None:
+                for request in self._requests_of(outer):
+                    asked.setdefault(request["sec_id"], []).append(outer["sec_id"])
+        return asked
+
+    def _asked_inside(self, node: FuncCall, item: dict, value: str) -> str:
+        """``value``, which reads the request ``node`` from the chart, in a text
+        that the lines of other requests run as well. They ask it where they
+        run: what it gives there belongs to the requested bar."""
+        copies: dict[int, list[str]] = {}
+        for outer in self._asked_by_lines.get(item["sec_id"], ()):
+            inside = self._security_inner_request(outer, node)
+            self._result_fits[outer, item["sec_id"]] = (
+                inside is not None or self._chart_result_fits(self._security_calls[outer], node))
+            if inside is not None:
+                copies.setdefault(inside["sec_id"], []).append(f"_pf_in_request_({outer})")
+        for sec_id, places in copies.items():
+            inside = self._security_calls[sec_id]
+            asked = self._security_by_candles(node, inside, self._runtime_security_call(
+                inside, node, self._visit_expr,
+                lambda name, part: self._request_text(inside, name, part), nested=True),
+                self._visit_expr)
+            if inside is not item and item.get("is_lower_tf_array"):
+                asked = self._own_arrays(asked)
+            if asked != value:
+                value = f"({' || '.join(places)} ? {asked} : {value})"
+            self._lines_ask = True
+        return value
+
+    def _chart_result_fits(self, outer: dict, node: FuncCall) -> bool:
+        """Whether what the request ``node`` gives the chart is what it gives on
+        the bars of ``outer``, where it can't be asked: they are the chart's
+        own, or a feed of another symbol gives the same to both."""
+        item = self._security_call_for_request(node)
+        if outer.get("runtime_context") or item.get("heikinashi"):
+            return False
+        if self._runtime_security_call_for_request(node) is None:
+            return not self._security_asks_chart_timeframe(item)
+        return (self._security_asks_chart_timeframe(outer)
+                and not (outer.get("foreign") or outer.get("heikinashi")))
+
+    def _results_fit(self, item: dict, named) -> bool:
+        """Whether each value of another request that a text with ``named`` reads
+        is right for the lines of ``item`` (``_asked_inside``). A series that
+        the run was given counts the chart's bars."""
+        for name in named:
+            result = _RESULTS.match(name)
+            if result is None:
+                continue
+            if name.startswith("_pf_rec_"):
+                return False
+            if result[1] is not None:
+                payload = self._security_calls[int(result[1])]["expr_node"]
+                request = self._security_by_payload[id(payload)]
+                if not self._result_fits.get((item["sec_id"], request["sec_id"])):
+                    return False
+        return True
+
+    # ------------------------------------------------------------------
     # The calculation of one request
     # ------------------------------------------------------------------
 
@@ -512,9 +610,10 @@ class RequestedRunEmitter:
 
     def _requested_run(self, item: dict) -> _Run | None:
         """How the lines of ``item`` run on the requested bars. None where
-        they can't: they read the value of another request, or what they give
-        can't be held, or holds an object, which the chart can't look into:
-        it stands in the request's own store."""
+        they can't: they read a value that only the chart's bars have
+        (``_results_fit``), or what they give can't be held, or holds an
+        object, which the chart can't look into: it stands in the request's own
+        store."""
         payload = item["expr_node"]
         parts = payload.elements if isinstance(payload, TupleLiteral) else [payload]
         types = self._requested_types(item)
@@ -543,7 +642,7 @@ class RequestedRunEmitter:
         own = [lines[place] for place in sorted(lines)]
         pieces, named, functions = self._requested_choice(own)
         plan = self._retained_alias_plan
-        if (any(_RESULTS.match(name) for name in named)
+        if (not self._results_fit(item, named)
                 or not named.isdisjoint(getattr(self, "_array_journal_members", {}))
                 or not named.isdisjoint((*plan.sources.values(), *plan.copies.values()))
                 or any("::pfudt::" in cpp_type for cpp_type in types)):
@@ -597,6 +696,12 @@ class RequestedRunEmitter:
             f"            {at}._pf_timeframe = {self._security_timeframe_expr(sec_id)};",
             "        }",
         ))
+        if self._lines_ask:
+            lines.extend((
+                f"        {at}._pf_request = {sec_id};",
+                f"        {at}._pf_outside = current_bar_;",
+                f"        {at}._pf_outside_index = bar_index_;",
+            ))
         if self._script_has_input_source():
             fields = ", ".join(
                 f"static_cast<double>({SECURITY_BAR_FIELD_EXPRS[name]})" for name in _SOURCE_FIELDS)
@@ -705,19 +810,19 @@ class RequestedRunEmitter:
 
     def _needs_requested_lines(self, item: dict, text: list[str]) -> bool:
         """Whether the evaluator of ``item`` works something out from the
-        chart's bar, reads what the chart changes from bar to bar, repeats a
-        statement that stands below the call, leaves one out, or misses bars in
-        a past."""
+        chart's bar, reads what the chart changes from bar to bar or what
+        another request gave it, repeats a statement that stands below the call,
+        leaves one out, or misses bars in a past."""
         code = cpp_code_only("\n".join(text))
         names, _writes = _read(code)
         _functions, behind, writes = self._requested_calls(names)
         if (not _BAR_NAMES.isdisjoint(names) or not _BAR_NAMES.isdisjoint(behind)
-                or not behind.isdisjoint(("pine_bar_index", "get_input_source"))):
+                or not behind.isdisjoint(("pine_bar_index", "get_input_source"))
+                or self._reads_a_result(item, names | behind)):
             return True
         # An object that an evaluator makes changes none of the chart's, and what
         # a request gives is its own.
-        own = {name for name in self._requested_members.keys() - self._requested_stores
-               if _RESULTS.match(name) is None}
+        own = self._requested_members.keys() - self._requested_stores
         if not writes.isdisjoint(own):
             return True
         for name in ((names - _declared(code)) | behind) & own:
@@ -726,6 +831,18 @@ class RequestedRunEmitter:
                 return True
         return (self._security_eval_info[item["sec_id"]].get("misses_a_line", False)
                 or self._repeats_a_later_line(item) or self._misses_bars_in_a_past(item))
+
+    def _reads_a_result(self, item: dict, names) -> bool:
+        """Whether a text with ``names`` takes from the chart what another
+        request gave it, where ``item`` can ask that one on its own bars."""
+        if not item.get("own_inner_requests"):
+            return False
+        read = [self._security_calls[int(result[1])] for name in names
+                if (result := _RESULTS.match(name)) and result[1] is not None]
+        return any(
+            request["expr_node"] is not item["expr_node"]
+            and not (request.get("foreign") or request.get("heikinashi")
+                     or request.get("kept_on_chart")) for request in read)
 
     def _misses_bars_in_a_past(self, item: dict) -> bool:
         """Whether a requested bar can leave out an expression or a call with
@@ -798,10 +915,12 @@ class RequestedRunEmitter:
         if not self._requested_runs:
             return
         sources = self._script_has_input_source()
-        declarations.extend(_BAR_WITH_SOURCES if sources else _BAR)
+        declarations.extend(_bar_struct(sources, self._lines_ask))
         declarations.extend(_WHILE_A_REQUEST_RUNS)
         if sources:
             declarations.extend(_SOURCES)
+        if self._lines_ask:
+            declarations.extend(_WHERE_LINES_ASK)
         for name in sorted({name for run in self._requested_runs.values() for name in run.silent}):
             owner = "pineforge" if _LOGS.fullmatch(name) else "pineforge::source::PineStrategyHost"
             declarations.extend((
@@ -914,25 +1033,54 @@ class RequestedRunEmitter:
 _SOURCE_FIELDS = ("open", "high", "low", "close", "volume", "hl2", "hlc3", "ohlc4", "hlcc4")
 
 
-def _bar_struct(member: str, first: str, observed: str) -> tuple[str, ...]:
+def _bar_struct(sources: bool, asks: bool) -> tuple[str, ...]:
+    """What the class knows of a requested bar. ``sources``: the script lets the
+    user choose a price; ``asks``: lines of a request read another request."""
     return (
         "    // The requested bar whose lines run now, null while the chart's do.",
         "    struct _PFRequestedBar {",
         "        int _pf_index;",
         "        std::string _pf_timeframe;",
-        *((f"        {member}",) if member else ()),
-        f"        _PFRequestedBar() : _pf_index(-1){first} {{}}",
+        *(("        std::vector<Series<double>> _pf_sources;",) if sources else ()),
+        *(("        int _pf_request = -1;",
+           "        Bar _pf_outside{};  // the engine's own as the lines begin",
+           "        int _pf_outside_index = 0;") if asks else ()),
+        f"        _PFRequestedBar() : _pf_index(-1){', _pf_sources(9)' * sources} {{}}",
         "        void observe_owned_storage(pineforge::OwnedStorage& _pf_out) const noexcept {",
-        f"            pineforge::observe_owned_members(_pf_out, _pf_timeframe{observed});",
+        f"            pineforge::observe_owned_members(_pf_out, _pf_timeframe{', _pf_sources' * sources});",
         "        }",
         "    };",
         "    const _PFRequestedBar* _pf_requested_bar_ = nullptr;",
     )
 
 
-_BAR = _bar_struct("", "", "")
-_BAR_WITH_SOURCES = _bar_struct(
-    "std::vector<Series<double>> _pf_sources;", ", _pf_sources(9)", ", _pf_sources")
+# Whether the lines of a request run, and what a request that they ask begins
+# with: the engine takes from its own bar how far that one may read.
+_WHERE_LINES_ASK = (
+    "    bool _pf_in_request_(int _pf_request) const {",
+    "        return _pf_requested_bar_ && _pf_requested_bar_->_pf_request == _pf_request;",
+    "    }",
+    "    struct _PFOutside {",
+    "        GeneratedStrategy& _pf_script;",
+    "        const _PFRequestedBar* const _pf_at;",
+    "        const Bar _pf_bar;",
+    "        const int _pf_index;",
+    "        explicit _PFOutside(GeneratedStrategy& _pf_owner)",
+    "            : _pf_script(_pf_owner), _pf_at(_pf_owner._pf_requested_bar_),",
+    "              _pf_bar(_pf_owner.current_bar_), _pf_index(_pf_owner.bar_index_) {",
+    "            if (_pf_at == nullptr) return;",
+    "            _pf_script.current_bar_ = _pf_at->_pf_outside;",
+    "            _pf_script.bar_index_ = _pf_at->_pf_outside_index;",
+    "        }",
+    "        ~_PFOutside() {",
+    "            if (_pf_at == nullptr) return;",
+    "            _pf_script.current_bar_ = _pf_bar;",
+    "            _pf_script.bar_index_ = _pf_index;",
+    "        }",
+    "        _PFOutside(const _PFOutside&) = delete;",
+    "        _PFOutside& operator=(const _PFOutside&) = delete;",
+    "    };",
+)
 
 # What the text of the chart asks about its bar, answered for the requested one.
 _WHILE_A_REQUEST_RUNS = (

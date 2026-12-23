@@ -3174,8 +3174,9 @@ class CallVisitor:
                 value = (self._security_series_tf_value(chosen, node)
                          if chosen.get("series_tf_sites")
                          else self._request_value_cpp(chosen))
+                value = self._security_by_candles(node, chosen, value)
                 return self._request_as_read(
-                    node, chosen, self._security_by_candles(node, chosen, value))
+                    node, chosen, self._asked_inside(node, chosen, value))
             # request.earnings / dividends / splits / financial reading the
             # series recorded under their key (external_requests).
             if RECORDED_KEY_ANNOTATION in (node.annotations or {}):

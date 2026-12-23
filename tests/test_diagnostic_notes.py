@@ -528,6 +528,9 @@ def test_exact_catalog_delta_and_legacy_pin():
         "PF-W1523": {"message", "explanation", "args"},
         "PF-W2001": {"message", "explanation"},
         "PF-W3001": {"explanation"},
+        # No line of the program says these any more.
+        **dict.fromkeys(("PF-W3004", "PF-W3005", "PF-W3007", "PF-W3008", "PF-W3011"),
+                        {"explanation"}),
         "PF-W5010": {"message", "explanation"},
     }
     # The meaning pin includes the message and hint, not the explanation.
@@ -1002,13 +1005,14 @@ def test_a_refused_call_has_the_error_sentence_wherever_it_stands(place):
 
 # expectation corrected: an array of an earlier bar in a request is refused with PF-E6062
 # -> taken, because the request keeps it on its own bars. So is a matrix now, except in a
-# request that reads the value of another one, here ``h``: such a request has no lines of
-# its own (pineforge_codegen/requested_lines.py).
+# request in Heikin-Ashi bars that reads the value of another one, here ``h``: that value is
+# the chart's there, so such a request has no lines of its own
+# (pineforge_codegen/codegen/requested_run.py).
 MATRIX_HISTORY_IN_REQUEST = (
     '//@version=6\nstrategy("shape", overlay = true, max_lines_count = 500)\n'
     "m = matrix.new<float>(1, 1, close)\n"
     'h = request.security(syminfo.tickerid, "240", close)\n'
-    'r = request.security(syminfo.tickerid, "60", matrix.get(m[1], 0, 0) + h)\n'
+    'r = request.security(ticker.heikinashi(syminfo.tickerid), "60", matrix.get(m[1], 0, 0) + h)\n'
     "if r > 0\n"
     '    strategy.entry("L", strategy.long)\n')
 

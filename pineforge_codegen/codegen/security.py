@@ -993,7 +993,7 @@ class SecurityEmitter:
             # The timeframes and the candles it can have.
             sites = [item for item in calls if item["expr_node"] is request["expr_node"]
                      and bool(item.get("is_lower_tf_array")) == bool(request.get("is_lower_tf_array"))]
-            inner_requests = self._requests_in((request["expr_node"],))
+            inner_requests = self._requests_of(request)
             inner_on_chart = set()
             for site in sites:
                 other_bars = has_own_feed(site) or bool(site.get("heikinashi"))
@@ -1016,7 +1016,7 @@ class SecurityEmitter:
             if outer.get("own_inner_requests"):
                 continue
             outer["own_inner_requests"] = True
-            for inner in self._requests_in((outer["expr_node"],)):
+            for inner in self._requests_of(outer):
                 if has_own_feed(inner) and self._security_asks_chart_timeframe(inner):
                     kept_on_chart[inner["sec_id"]] = inner
                 if has_own_feed(inner) or inner.get("heikinashi"):
@@ -1443,6 +1443,7 @@ class SecurityEmitter:
             "        });",
             "    }",
             f"    {result_type} _runtime_request_{sec_id}({parameters}) {{",
+            *(("        const _PFOutside _pf_outside(*this);",) if self._lines_ask else ()),
         ))
         if ignores:
             # No bars are asked for, so none of a symbol can be missing.
@@ -12198,12 +12199,12 @@ class SecurityEmitter:
             self._security_requested_calls = True
             self._security_chart_reason = None
         location, message = reason
+        location = location or item["expr_node"].loc
         self._codegen_warning(
             item["expr_node"],
             "request.security payload keeps its user calls under builtin calls and its "
-            f"methods on the chart's bar, as before: {message}"
-            + (f" (line {location.line})" if location is not None else "")
-            + "; TradingView evaluates them on the requested bar.",
+            f"methods on the chart's bar, as before: {message} (line {location.line}); "
+            "TradingView evaluates them on the requested bar.",
         )
         lines.extend(body)
         self._security_eval_info[item["sec_id"]]["chart_fallback"] = True

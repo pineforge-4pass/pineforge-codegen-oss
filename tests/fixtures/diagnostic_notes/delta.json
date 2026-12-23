@@ -103,6 +103,21 @@
       "explanation": "With the chart's symbol the request reads the chart's bars. PineForge has no bars of another symbol for it: a value that is only drawn or sent as an alert is na then, and the run stops where anything else reads the value.",
       "args": {"call": {"kind": "identifier"}}
     },
+    "PF-W3004": {
+      "explanation": "PineForge no longer reports this warning."
+    },
+    "PF-W3005": {
+      "explanation": "PineForge no longer reports this warning."
+    },
+    "PF-W3007": {
+      "explanation": "PineForge no longer reports this warning."
+    },
+    "PF-W3008": {
+      "explanation": "PineForge no longer reports this warning."
+    },
+    "PF-W3011": {
+      "explanation": "PineForge no longer reports this warning."
+    },
     "PF-W5010": {
       "message": "{object_name}[...] reads the current {kind} in PineForge because the parameter has no stored history.",
       "explanation": "Indexing a function parameter's array or matrix with [] reads the current collection in PineForge, because PineForge stores no history for the parameter."

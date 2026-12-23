@@ -124,13 +124,15 @@ def test_mincontract_warning_explains_symbol_metadata():
 
 # A function keeps the history of what it declares, of its parameters and of the
 # script variables it reads, but renders none of a parameter. A function of a
-# request that reads the value of another one, here ``h``, keeps none: such a
-# request has no lines of its own (pineforge_codegen/requested_lines.py).
+# request in Heikin-Ashi bars that reads the value of another one, here ``h``,
+# keeps none: that value is the chart's there, so such a request has no lines of
+# its own (pineforge_codegen/codegen/requested_run.py).
 OTHER = 'h = request.security(syminfo.tickerid, "240", close)\n'
+CANDLES = "ticker.heikinashi(syminfo.tickerid)"
 COLLECTION_HISTORY_CASES = {
     "PF-E6067": (
         OTHER + "f(float v) =>\n    m = matrix.new<float>(1, 1, v)\n    (m[1]).rows()\n"
-        'r = request.security(syminfo.tickerid, "60", f(close) + h)\n',
+        f'r = request.security({CANDLES}, "60", f(close) + h)\n',
         {"label": "m[1]", "kind": "matrix"}),
     "PF-E6068": (
         "f(matrix<float> x) => str.length(str.tostring(x[1]))\n"
@@ -138,11 +140,11 @@ COLLECTION_HISTORY_CASES = {
         {"label": "x[1]", "kind": "matrix"}),
     "PF-E6069": (
         OTHER + "m = matrix.new<float>(1, 1, close)\nf() => (m[1]).rows()\n"
-        'r = request.security(syminfo.tickerid, "60", f() + h)\n',
+        f'r = request.security({CANDLES}, "60", f() + h)\n',
         {"label": "m[1]", "kind": "matrix"}),
     "PF-E6072": (
         OTHER + "f(float v) =>\n    var a = array.from(v)\n    (a[1]).size()\n"
-        'r = request.security(syminfo.tickerid, "60", f(close) + h)\n',
+        f'r = request.security({CANDLES}, "60", f(close) + h)\n',
         {"label": "a[1]", "kind": "array"}),
     "PF-E6073": (
         "f(array<float> x) => str.length(str.tostring(x[1]))\n"
@@ -150,11 +152,11 @@ COLLECTION_HISTORY_CASES = {
         {"label": "x[1]", "kind": "array"}),
     "PF-E6074": (
         OTHER + "a = array.from(close)\nf() => (a[1]).size()\n"
-        'r = request.security(syminfo.tickerid, "60", f() + h)\n',
+        f'r = request.security({CANDLES}, "60", f() + h)\n',
         {"label": "a[1]", "kind": "array"}),
     "PF-W5010": (
         OTHER + "method f(float v, array<float> x) => array.size(x[1]) + v\n"
-        'a = array.from(close)\nr = request.security(syminfo.tickerid, "60", close.f(a) + h)\n',
+        f'a = array.from(close)\nr = request.security({CANDLES}, "60", close.f(a) + h)\n',
         {"object_name": "x", "kind": "array"}),
 }
 

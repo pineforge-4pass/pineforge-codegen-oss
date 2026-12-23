@@ -199,13 +199,13 @@ def test_requested_members_are_copied_but_never_restored(matrix, label, helpers,
 
 
 # TradingView reading e2d057c3, recorded 12-14: g[1] alone reads the previous requested bar.
-# ``barstate.isfirst`` alongside the inlined method forces fallback in a request that
-# also reads the value of another one: such a request has no lines of its own
-# (pineforge_codegen/requested_lines.py).
+# ``barstate.isfirst`` alongside the inlined method forces fallback in a request in
+# Heikin-Ashi bars that also reads the value of another one: that value is the chart's
+# there, so such a request has no lines of its own (pineforge_codegen/codegen/requested_run.py).
 _FALLBACK = """other = request.security(syminfo.tickerid, "15", close)
 float g = close - open
 method m(float x) => x * 2
-fallback = request.security(syminfo.tickerid, "5", g.m() - nz(g[1], barstate.isfirst ? 1.0 : 0.0) + close[1] + ta.ema(close, 2)[1] + bar_index + other, lookahead=barmerge.lookahead_on)
+fallback = request.security(ticker.heikinashi(syminfo.tickerid), "5", g.m() - nz(g[1], barstate.isfirst ? 1.0 : 0.0) + close[1] + ta.ema(close, 2)[1] + bar_index + other, lookahead=barmerge.lookahead_on)
 """
 
 

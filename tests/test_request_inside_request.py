@@ -62,6 +62,14 @@ int main() {
     pytest.param('b = request.security(syminfo.tickerid, timeframe.period, close[1])\n'
                  'v = request.security(syminfo.tickerid, "60", b) * 100 + b\n',
                  "na na na na na na na 407 408 409 410 811", id="in a variable"),
+    # Only the chart has a position. None is open, and the first hour has no b.
+    pytest.param('b = request.security(syminfo.tickerid, "", close[1])\n'
+                 'v = request.security(syminfo.tickerid, "60", nz(b, strategy.position_size))\n',
+                 "na na na 0 0 0 0 4 4 4 4 8", id="in a variable beside the position"),
+    pytest.param('type Pair\n    float first\n'
+                 'p = request.security(syminfo.tickerid, "", Pair.new(close[1]))\n'
+                 'v = request.security(syminfo.tickerid, "60", p.first)\n',
+                 "na na na na na na na 4 4 4 4 8", id="in a field of an object"),
     # The last hour of the first two, and the hour before it.
     pytest.param(BEFORE + 'last() => request.security(syminfo.tickerid, "60", before())\n'
                  'v = request.security(syminfo.tickerid, "120", last())\n',
@@ -172,15 +180,6 @@ def test_an_inner_request_of_other_bars_stays_on_the_chart_with_a_warning(body):
     compile_cpp(result["cpp"], label="an inner request on the chart's bars")
 
 
-def test_a_variable_read_beside_the_position_stays_on_the_chart_with_a_warning():
-    # Only the chart has a position, so all of the call is worked out there.
-    result = transpile_full(HEADER + """b = request.security(syminfo.tickerid, "", close[1])
-v = request.security(syminfo.tickerid, "60", nz(b, strategy.position_size))
-""" + TAPE)
-    assert [d.location.line for d in result["diagnostics"] if d.code == "PF-W3016"] == [3]
-    compile_cpp(result["cpp"], label="an inner request beside the position")
-
-
 def test_a_loop_that_keeps_state_is_refused_inside_heikin_ashi_bars():
     source = HEADER + STEPS + """inner() => request.security(syminfo.tickerid, "", steps())
 v = request.security(ticker.heikinashi(syminfo.tickerid), "60", inner())
@@ -190,12 +189,11 @@ v = request.security(ticker.heikinashi(syminfo.tickerid), "60", inner())
     assert [(d.code, d.location.line) for d in refused.value.diagnostics] == [("PF-E3030", 6)]
 
 
-@pytest.mark.parametrize("symbol", ["syminfo.tickerid", "ticker.heikinashi(syminfo.tickerid)"])
-def test_an_object_of_the_chart_is_refused_in_another_request(symbol):
-    source = HEADER + f"""type Pair
+def test_an_object_of_the_chart_is_refused_inside_heikin_ashi_bars():
+    source = HEADER + """type Pair
     float first
 p = request.security(syminfo.tickerid, "", Pair.new(close[1]))
-v = request.security({symbol}, "60", p.first)
+v = request.security(ticker.heikinashi(syminfo.tickerid), "60", p.first)
 """ + TAPE
     with pytest.raises(CompileError) as refused:
         transpile_full(source)
