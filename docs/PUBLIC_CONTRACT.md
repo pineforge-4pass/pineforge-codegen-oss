@@ -1027,10 +1027,6 @@ field, another function. `PF-E5023` stays in the catalog and is no longer
 reported. A `chart.point` is an object as every other, and its history holds the
 point itself. `PF-E5050` stays in the catalog and is no longer reported.
 
-The matrix functions that work with numbers take a matrix of ints as they take
-one of floats, whatever gives the matrix. `PF-E2095` refuses a matrix of another
-type.
-
 `PF-E5002`, `PF-E5031` and `PF-W1505` stay in the catalog so readers can
 interpret older diagnostics. PineForge no longer reports these codes.
 
@@ -1106,10 +1102,14 @@ when there is one.
 `args.key` names the function and `args.name` is `"when"`; the location
 covers the keyword name. The message explains that Pine v6 removed the
 argument and recommends placing the call inside an `if` statement.
-Other unknown names keep `PF-E2027` and its generic wording. A v5 source
-keeps its existing refusal: generic `PF-E2027` with support checking,
-or the unsupported-version diagnostic `PF-E2002` when support checking is
-disabled.
+Other unknown names keep `PF-E2027` and its generic wording.
+
+A script that is not written for Pine v6 is refused before its code is read,
+with support checking or without it. Version 5 gives `PF-E2102`, versions 4 and
+3 give `PF-E2103`, versions 2 and 1 give `PF-E2109`, and a script without a
+version line gives `PF-E2104`. Each hint names the way to v6 in TradingView's
+editor. `PF-E2002` remains for a number that is no version of Pine, such as 7.
+`PF-E2001` is retired: the code stays in the catalog and is no longer emitted.
 
 From 1.5.0 on, receivers translate by stable code using their own locale
 catalogs; the English `user_message` template is the translation source and
