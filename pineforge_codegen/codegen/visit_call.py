@@ -561,8 +561,15 @@ class CallVisitor:
         form (``time("", "", -1)`` is the next bar's open, ``time("60", -1)``
         the hour of the next bar)."""
         def numeric(index) -> bool:
-            return (index < len(node.args)
-                    and self._infer_type(node.args[index]) in ("int", "int64_t", "double"))
+            if index >= len(node.args):
+                return False
+            arg = node.args[index]
+            # In a requested function the caller supplies the type of a
+            # parameter. Plain chart inference can see only its name here.
+            if self._security_names and self._security_value_is_string(
+                    arg, self._security_names, ()):
+                return False
+            return self._infer_type(arg) in ("int", "int64_t", "double")
 
         with_timezone, with_session, alone = (
             [param.name for param in overload.params] for overload in sigs.TIME_OVERLOADS)
