@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from pineforge_codegen import transpile
+from pineforge_codegen import transpile, transpile_full
 from pineforge_codegen.collection_history import (
     HISTORICAL_CHANGE_MESSAGE, NA_ARRAY_MESSAGE, NA_MATRIX_MESSAGE,
 )
@@ -23,6 +23,21 @@ if bar_index == 0 and not na(b)
 if bar_index == 20
     strategy.close_all()
 """
+DELAYED_ARRAY = """var array<float> a = na
+if bar_index == 3
+    a := array.new<float>(1, close)
+b = a[1]
+"""
+
+
+def test_only_na_reads_the_previous_collection():
+    result = transpile_full(HEADER + DELAYED_ARRAY + """if na(b[1])
+    strategy.entry("L", strategy.long)
+""")
+    # Both offsets count bars. Neither asks for element 1 of the single item.
+    assert "_pf_collection_hist_a.reference(1)" in result["cpp"]
+    assert "_pf_collection_hist_b.is_na(1)" in result["cpp"]
+    assert not {"PF-W5010", "PF-W5012"} & {d.code for d in result["diagnostics"]}
 
 
 def witness(body: str) -> str:
@@ -69,6 +84,10 @@ b = a[1]
 c = b[1]
 valid = bar_index < 2 ? na(c) : not na(c) and c.get(0) == bar_index - 2
 """), 1),
+    # a first exists on bar 3, b on bar 4, and b[1] on bar 5. The witness
+    # enters once on bar 3 and checks the missing ID on every bar.
+    "array_history_only_na": (witness(DELAYED_ARRAY +
+        "valid = na(b[1]) == (bar_index < 5)\n"), 1),
     "matrix_float": (witness("""a = matrix.new<float>(1, 1, float(bar_index))
 b = a[1]
 far = a[bar_index + 10]

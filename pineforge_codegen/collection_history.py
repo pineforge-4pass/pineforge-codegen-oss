@@ -1414,12 +1414,9 @@ class CollectionHistoryChecker:
                 if isinstance(parent, Assignment) and parent.target is read:
                     continue
                 if isinstance(parent, Subscript) and parent.object is read:
-                    # The name's own history, a read of its own: the name
-                    # must hold a collection where that read needs one.
-                    own = NameUses()
-                    own.add(self.use(parent, kind, f"{name}[...]"))
-                    if own.needs_collection():
-                        names.add(Use("read", read, form="history"))
+                    # A name's history holds the same collection type as the
+                    # name, even when only na() reads the previous ID.
+                    names.add(Use("read", read, form="history"))
                     continue
                 names.add(self.use(read, kind, name))
         finally:
