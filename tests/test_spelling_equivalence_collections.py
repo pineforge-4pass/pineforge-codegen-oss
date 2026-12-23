@@ -134,9 +134,14 @@ def test_selection_of_one_history_binding():
     def read(receiver):
         cpp = _cpp(NUMBERS + "k = bar_index % 2\n"
                    f"observed = array.size({receiver}[k])\n")
-        return re.findall(r"\b_pf_collection_hist_a\.(open_slot|at|close)\(", cpp)
+        return re.findall(r"\b_pf_(collection_hist_a|local_hist_chart_0_marked)\.(\w+)\(", cpp)
 
-    assert read("a") == read("(close > open ? a : a)") == ["open_slot", "at", "close"]
+    assert read("a") == [("collection_hist_a", step) for step in ("open_slot", "at", "close")]
+    # expectation corrected: the history of ``a`` -> a history of the choice, because
+    # ``(c ? a : b)[1]`` is the array that the choice gave on the bar before.
+    # tests/test_local_array_history.py has the values recorded on TradingView.
+    assert read("(close > open ? a : a)") == [
+        ("local_hist_chart_0_marked", step) for step in ("choose", "at")]
 
 
 def _shadow(outer, inner):
