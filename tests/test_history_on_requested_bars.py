@@ -1,11 +1,12 @@
 """In a request, ``x[1]`` is what ``x`` was on the requested bar before.
 
 That holds for every value and wherever it stands: an indicator that a function
-works out from its own names, one behind a condition, a yes or no, a text. An
-indicator with a history mark is a variable of the block its statement stands
-in. It is worked out before the statement, whenever that block runs, and a bar
-that skips the block keeps the value given last. TradingView's recordings of it
-are in ``tests/test_marked_calls.py`` and ``tests/test_history_in_every_body.py``.
+works out from its own names, an expression or a call behind a condition, a yes
+or no, a text. What has a history mark is a variable of the block its statement
+stands in. It is worked out before the statement, whenever that block runs, and
+a bar that skips the block keeps the value given last. TradingView's recordings
+of it are in ``tests/test_marked_calls.py`` and
+``tests/test_history_in_every_body.py``.
 
 The feed is that of ``tests/test_requested_loop_state.py``: five hours, each
 asked for from a chart of 15 minutes. They end at 7, 3, 9, 4 and 10.
@@ -100,6 +101,54 @@ f() =>
 counted() => str.tostring(ta.cum(1.0))
 string said = counted()
 """, 'close > 5.0 ? (said[1] == "2" ? 1.0 : 0.0) : -1.0', [0, -1, 1, -1, 0]),
+    # The close of the hour before, which nothing asked for in hours 1 and 3.
+    "of_an_expression_in_an_arm": (
+        "", "close > 5.0 ? (close + 0.0)[1] : -1.0", [NA, -1, 3, -1, 4]),
+    "handed_to_a_function_with_an_arm": ("""
+chosen(float v) => close > 5.0 ? v : -1.0
+""", "chosen((close + 0.0)[1])", [NA, -1, 3, -1, 4]),
+    "of_a_function_handed_to_one_with_an_arm": ("""
+before(float v) => (v + 0.0)[1]
+chosen(float v) => close > 5.0 ? v : -1.0
+""", "chosen(before(close))", [NA, -1, 3, -1, 4]),
+    # The function counts every hour, 1 to 5.
+    "of_a_call_in_an_arm": ("""
+counted() =>
+    var float n = 0.0
+    n += 1.0
+    n
+""", "close > 5.0 ? counted()[1] : -1.0", [NA, -1, 2, -1, 4]),
+    # The variable's line runs on every hour, whoever reads the variable.
+    "in_a_variable_that_an_arm_reads": ("""
+before(float v) => (v + 0.0)[1]
+float past = before(close)
+""", "close > 5.0 ? past : -1.0", [NA, -1, 3, -1, 4]),
+    # As for the indicator: the hours 1 and 3 keep 7 and 9. One hour back
+    # counts a hundredfold: 7 * 100 + 7 and 9 * 100 + 9.
+    "of_an_expression_in_a_block": ("""
+f() =>
+    float out = 0.0
+    if close > 5.0
+        out := (close + 0.0)[1] * 100.0 + (close + 0.0)[2]
+    out
+""", "f()", [NA, 0, 707, 0, 909]),
+    "of_an_expression_in_an_arm_of_a_switch": ("""
+f() =>
+    switch
+        close > 5.0 => (close + 0.0)[1] * 100.0 + (close + 0.0)[2]
+        => 0.0
+""", "f()", [NA, 0, 707, 0, 909]),
+    "of_an_expression_in_a_call_that_some_hours_skip": ("""
+f() =>
+    float v = close
+    (v + 0.0)[1] * 100.0 + (v + 0.0)[2]
+""", "close > 5.0 ? f() : 0.0", [NA, 0, 707, 0, 909]),
+    # The hours 1 and 3 keep what the variable was given before.
+    "in_a_line_that_fills_a_variable": ("""
+var float kept = 0.0
+if close > 5.0
+    kept := (close + 0.0)[2]
+""", "kept", [NA, NA, 7, 7, 9]),
 }
 
 

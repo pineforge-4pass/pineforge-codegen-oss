@@ -681,8 +681,8 @@ class RequestedRunEmitter:
 
     def _needs_requested_lines(self, item: dict, text: list[str]) -> bool:
         """Whether the evaluator of ``item`` works something out from the
-        chart's bar, reads what the chart changes from bar to bar, or repeats
-        a statement that stands below the call."""
+        chart's bar, reads what the chart changes from bar to bar, repeats a
+        statement that stands below the call, or misses bars in a past."""
         code = cpp_code_only("\n".join(text))
         names, _writes = _read(code)
         _functions, behind, writes = self._requested_calls(names)
@@ -699,7 +699,17 @@ class RequestedRunEmitter:
             if any(self._requested_varies(piece, name)
                    for piece in self._requested_writers.get(name, ())):
                 return True
-        return self._repeats_a_later_line(item)
+        return self._repeats_a_later_line(item) or self._misses_bars_in_a_past(item)
+
+    def _misses_bars_in_a_past(self, item: dict) -> bool:
+        """Whether a requested bar can leave out an expression or a call with
+        a history mark. The evaluator keeps such a value only where it reads
+        it, but the value belongs to the block its statement stands in
+        (``marked_calls.py``). A variable's own line runs on every bar."""
+        return any(
+            request == item["sec_id"] and kept.get("may_skip") and not kept.get("bar_word")
+            and not isinstance(kept["object"], Identifier)
+            for (request, _node), kept in self._security_expr_hist_by_node.items())
 
     def _requested_varies(self, piece: _Piece, name: str) -> bool:
         """Whether ``piece`` can give ``name`` another value than the first
