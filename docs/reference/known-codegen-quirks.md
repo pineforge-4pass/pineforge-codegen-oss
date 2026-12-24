@@ -51,7 +51,11 @@ you weaken one of these rules, its test will tell you.
    `tests/test_e2e_tostring_tuple_payload.py`), or when the body joins an array
    of floats. `array.join` writes a float as Java does without a pattern: all its
    digits, at least one behind the point (`2.0`), and an exponent below 0.001 and
-   from ten millions on (`5.0E-11`).
+   from ten millions on (`5.0E-11`). A list that TradingView types as one of whole
+   numbers shows the whole part of each, `1,1` for `array.from(1, 3 / 2)`, while
+   the numbers keep their fractions. `array.abs()`, `array.standardize()` and
+   `matrix.eigenvalues()` make such a list of whole numbers, and `matrix.inv()`
+   such a matrix, though the C++ holds floats.
    A number has all the digits of its shortest round-trip decimal
    (`std::to_chars`), however wide the pattern is; a pattern rounds those digits
    half-up at its last place and pads required fraction places with zeros.
@@ -65,12 +69,31 @@ you weaken one of these rules, its test will tell you.
    `Infinity` with `format.mintick` and `NaNT` with `format.volume`.
    A pattern is read as Java's `DecimalFormat` reads it: a text, the places for
    the digits and a text again, and behind a `;` the two texts of a number below
-   zero. Quotes hide a sign. A `%` multiplies the number by 100, a `‰` by 1000,
+   zero. Places behind a text go on counting, and all of the text stands at the
+   end: `1.5` under `0 0` prints `02 `, `1234.5` under `# ##0.00` `1234.50 `.
+   Quotes hide a sign. A `%` multiplies the number by 100, a `‰` by 1000,
    and the places behind the last comma are the size of a group. With a `%` in
    its pattern `str.tostring` rounds by the exact value too, a half up; with a `‰`
    it rounds before it multiplies (`0.12345` under `#.##‰` prints `120‰`).
+   A pattern that Java refuses stops the run, as on TradingView: a place that
+   may stay empty on the wrong side (`0#`, `#.#0`), a comma without a place
+   behind it, a second point (also behind a text: `#.## pts.`) or percent sign, an
+   `E` behind the places without a `0` (`0.00EUR`) or a quote that stays open
+   (`_pf_tv_pattern_fault`).
+   `str.format` says it in Java's words, `str.tostring` in TradingView's own.
    A negative number that rounds to zero keeps its minus sign in `str.format`
    (`-0`), in `str.tostring` only under a pattern with a `%` or without a place.
+   TradingView leaves an array or a matrix as it was first filled while every
+   value that comes is equal to that, so a calculated minus zero can lose its
+   sign there. `array.from` begins with plain zeros, here too
+   (`_plain_first_zeros`). On TradingView the past counts (recorded): a list that
+   has held another number takes the sign, also when nothing but plain zeros is
+   left in it. `set`, `fill`, `push`, `insert` and `unshift` of an array and `set`
+   and `fill` of a matrix all go by that there; here they always write the zero
+   as it comes, as 1.16.0 did. A script that wants no sign adds 0.0 to the value.
+   `array.sum` of minus zeros gives 0, as on TradingView. So does `array.avg`;
+   there it gives -0 for an array that has never held another number.
+   `array.sort` puts -0 before 0 there; here the two count as equal.
    An empty pattern (`str.tostring(x, "")`) isn't the same as none: it groups by
    three, has every place behind the point and no 0 in front of it (`-.5`). The
    fourth argument of `pine_str_tostring_tv` says that the call has a pattern.
@@ -85,19 +108,26 @@ you weaken one of these rules, its test will tell you.
    time in milliseconds, in UTC, through the engine's `pine_str_format_time`
    (`tests/test_str_format_patterns.py`), which also stops the run at a letter
    that is no pattern letter. A missing time prints as the first moment of 1970.
-   `{0,choice,...}` isn't converted and prints as it is written.
+   `{0,choice,0#none|1#one|1<{0} of them}` takes a text by the number, as Java's
+   `ChoiceFormat` does, and reads one with a brace in it as a pattern once more.
    The lowering is `visit_call._str_format_expr`, shared with
    `log.info` / `log.warning` / `log.error(fmt, arg0, ...)` (TradingView:
    the second overloads of `log.*()` have "the same parameter signature and
    formatting behaviors as str.format()"; the arguments used to be dropped);
-   `log.*(message)` logs its message as is. The engine's `str_format` only
-   substitutes plain `{i}`; its `str_tostring` uses six fixed decimals by
-   default, multiplies `format.percent` by 100, and retains two decimals for
-   every volume. The codegen helper covers those gaps without an engine ABI
-   change. `tests/test_e2e_tv_number_rendering.py` pins 28 TradingView order
+   `log.*(message)` logs its message as is. A generated program has the helper
+   in itself and asks the engine only for `format.mintick` and for dates and
+   times. For programs written in C++ the engine's own `str_tostring` and
+   `str_format_values` read and write numbers by the same rules
+   (`pineforge/str_utils.hpp`); its `str_format` puts texts into plain `{i}`.
+   `tests/test_e2e_tv_number_rendering.py` pins 28 TradingView order
    Signals, while `tests/test_e2e_log_format.py` pins dynamic log lines.
    `signatures.py` names the first `str.format` parameter `formatString`,
-   and the call visitor binds `str.format(formatString="...")`.
+   and the call visitor binds `str.format(formatString="...")`. `str.format`
+   and a log call take their first two values by name as well, `arg0` and
+   `arg1`, in any order (`builtin_keywords._bind_logged_values`). Whether
+   TradingView takes a name from `arg2` on, or `arg1` without `arg0`, isn't
+   recorded: the text of such a call stands as it is written, and `PF-W1558`
+   names it.
 4. **Per-call-site TA cloning.** Multiple `ta.sma(close, ...)` call
   sites need separate `ta::SMA` instances (one per call site),
    addressed via `_cs0`, `_cs1`, … suffixes. The analyzer assigns
@@ -129,7 +159,8 @@ you weaken one of these rules, its test will tell you.
    chart's own symbol and timeframe, however that timeframe is written, it
    holds for the whole script. Only the run knows the chart's timeframe, so
    the emitted class lists what each request says (`last_chart_bars`) and the
-   engine decides. A number of zero or less stops the run.
+   engine decides. A number of zero or less stops the run. One that turns out to
+   be missing or infinite is no number, like a written `na`.
    Another symbol reads its pinned feed, `ignore_invalid_symbol`
    honoured ("Requests of other symbols" above), or lowers to na or a
    deferred refusal ("Requests with no data").
@@ -145,10 +176,16 @@ you weaken one of these rules, its test will tell you.
    chart and another one its pinned feed, or stops the run where read
    (never the chart's bars in its place); one reaching display sinks only
    warns, and is `na` for another symbol. Safe
-   forms include `syminfo.tickerid`, `syminfo.ticker`, the empty string
+   forms include `syminfo.tickerid`, the empty string
    `""` and `ticker.inherit/standard/heikinashi(<chart sym>)`
    (`ticker.inherit`'s symbol is its second argument), and a `?:`, an `if`
-   or a `switch` with such a form in every arm. An input that starts
+   or a `switch` with such a form in every arm. `syminfo.ticker` reads the
+   chart's own market, too, but it names no exchange. Where the chart's
+   isn't TradingView's first choice for that ticker, TradingView reads
+   another market, so `PF-W2020` warns of each such request
+   (`tests/test_ticker_without_its_exchange.py`), and the run stops before
+   its first bar if the host has told that market as `pro_name`
+   (`tests/test_ticker_beside_another_listing.py`). An input that starts
    empty can select the chart's or another symbol, as a ternary does. The
    id names the candles as well, plain or Heikin-Ashi, on each bar anew
    ("Candles of a request" in the support contracts).
@@ -181,10 +218,10 @@ you weaken one of these rules, its test will tell you.
    engine's contract (`include/pineforge/na.hpp`) is that an integer
    `na` IS `std::numeric_limits<T>::min()`, which is what `is_na(T)`
    tests. The cast helper checks the original numeric type before narrowing:
-   converting `na<int64_t>()` to `double` first loses its sentinel. A
+   converting `na<int64_t>()` to `double` first loses its sentinel. A finite
    `double` outside the range of `int` or `int64_t` stops at the largest whole
-   number of that type, or at its negative, and so does an infinity; only a
-   NaN narrows to `na`. Dynamic
+   number of that type, or at its negative. A NaN narrows to `na`, and so does
+   an infinity. Dynamic
    history and matrix indices use `pine_index_int_cast` for the same
    reason. One bench slot booked 2412 trades built at `-O3` and 2411
    (TradingView's count) at `-O1` from the same source. A plain
@@ -197,38 +234,79 @@ you weaken one of these rules, its test will tell you.
    for shapes it cannot resolve (integer arithmetic, loop binders,
    colour constants, `bar_index`). Both directions of that mismatch
    are enumerated there; extend it, not `_infer_type`, when adding a
-   lowering. The check that keeps the class closed is the compiler:
+   lowering. A place that takes the C++ text as it is, such as a store or an
+   argument, goes through `types._coerce_raw_slot`: it also converts a whole
+   number that is worked out from inputs or constants (`k = length * 2`). Such
+   a number counts as a whole one in a calculation and a comparison, and its
+   slot is a `double`. The check that keeps the class closed is the compiler:
    `tests/test_na_int_narrowing.py` compiles a per-site battery with
    `-Wfloat-conversion` and requires an empty diagnostic list.
    Numeric values entering a boolean context must use the Pine truthiness
    helper: `na` is false, while C++ would treat both NaN and the integer
    `na` sentinel as true. `types._coerce_bool_expr` covers `if` / `while` /
-   ternary / `and` / `or` and user-function or TA bool parameters;
+   ternary / `and` / `or` and user-function or TA bool parameters, and `==`,
+   `!=` and a `switch` between bools of which C++ keeps one as a number, as it
+   does with the past of `ta.crossover()`
+   (`types._compares_a_bool_kept_as_number`);
    compile-time literals and already-boolean values are proven non-`na` and
    stay native. `tests/test_na_truthiness.py` pins the generated form and
    runtime rows. The integer narrowing and truthiness batteries together are
-   the closed conversion-site check. An int of TradingView can be infinite:
-   it keeps the +Infinity of a division by zero wherever it is stored. One
-   question decides the storage of a variable of the script, a function or a
-   block, of a `var`, a history, a field, a parameter, a script function's
-   result, a part of a tuple and the counter of a loop, to which its start and
-   its step are written: can an infinity be written there
-   (`types._plan_index_int_reads`)? Then it is a `double`, and so is every
+   the closed conversion-site check. An int of TradingView is not always a
+   finite whole number: it can be na, it keeps the +Infinity of a division by
+   zero, and it keeps the fraction of a quotient (`n = 5`, then `n /= 2`, is
+   2.5), wherever it is stored
+   (`tests/test_fraction_in_a_whole_number_place.py`). One question decides the
+   storage of a variable of the script, a function or a block, of a `var`, a
+   history, a field, a parameter, a script function's result, a part of a tuple
+   and the counter of a loop, to which its start and its step are written: is
+   every value written there always a finite whole number
+   (`types._plan_index_int_reads`)? If not, it is a `double`, and so is every
    other place that has one type with it: the same part in the tuples of the
-   other arms. Such a counter counts like a float (`types._counted_loop`).
-   The whole numbers in all arrays, matrices and maps of a
-   script, the keys of maps too, are one place, with the variables of
-   `for ... in` over them: an array has many names, and each can write to it.
-   So one infinity that can be written there makes all these containers hold
+   other arms. Such a counter counts like a float (`types._counted_loop`); na
+   alone does not make a counter one, for a loop from or to na makes no pass.
+   `timestamp()` of numbers is never na: on TradingView a missing part of the
+   date, as `month[1]` is on the first bar, counts as 0
+   (`visit_call._date_parts_that_can_lack`). Month 0 is the December before, day
+   0 the last day of the month before. A missing year is the year 0, which
+   TradingView counts by the old calendar, two days earlier than PineForge.
+   The whole numbers in all arrays, matrices and maps of a script, the keys of
+   maps too, are one place, with the variables of `for ... in` over them: an
+   array has many names, and each can write to it. An inverse of whole numbers
+   is one of whole numbers in Pine and holds floats, and so are some results of
+   arrays (`signatures.pine_collection_result`): a parameter for whole numbers
+   that takes one writes these floats there.
+   So one such value that can be written there makes all these containers hold
    doubles (`types._element_cpp_type`), which are exact up to 2^53. As a key
    of a map an infinity is an entry apart from that of na. An infinity can be
    written when a written value contains a division by anything but a fixed
    number other than zero, or `math.exp` / `log` / `log10` / `pow` of
-   something not fixed, followed through names, fields, elements, signs, sums,
-   products, selected values, parameters and script functions
-   (`types._may_be_infinite`). Who reads the number does
-   not matter, and every read takes it as it is: it compares and calculates
-   like a float, as recorded on TradingView. +Infinity is above every number,
+   something not fixed. A fraction can be, when it contains a quotient that is
+   no fixed whole number, or a mean. And na can be, when it contains `na`, an
+   earlier value (`x[1]`), a built-in that `signatures.NEVER_NA` does not name,
+   an input with the default na, an element read at an index that can be, an
+   array or an object made without a value, or a block or a function that can
+   end without one. All of them are
+   followed through names, fields, elements, signs, sums, products, selected
+   values, parameters and script functions (`types._can_be`,
+   `types._whole_number_parts`). A method call whose receiver has no type where
+   it is written, as `v.twice()` in `f(v) => v.twice()`, is a call of each method
+   it can mean (`types._possible_callable_args`): the copy of `f` tells which one
+   runs, and their results have one type. In the same way a parameter without a
+   type, as `list` in `add(list, v) => list.push(v)`, stands for a list of each
+   type that a call hands it (`types._collection_specs`). A list, an object and a
+   tuple are no number, so nobody asks whether one is missing: where no
+   signature tells what a call gives, as with `array.from(close, open)`, its
+   type does (`types._kinds_without_signature`). And a list of numbers holds
+   numbers alone, whatever other lists the script has.
+   An earlier value, such a built-in and such an
+   element become a `double` where they are read, but not where nobody reads
+   them, as in a line that is only `sizes.put("a", 1)`
+   (`types._missing_number_cpp`), so a missing number is the na of a `double`
+   for whoever takes it. Where another call of the function hands over a color,
+   a bool or a text, each copy goes by its own call (`types._is_number_here`).
+   Who reads the number does not matter, and every read
+   takes it as it is: it compares and calculates like a float, as recorded on
+   TradingView. +Infinity is above every number,
    and `==` / `!=` with it are false. Adding a number, multiplying or dividing
    by one leaves it infinite, `-n` is minus infinity, and `n - n`, `n % 2` and
    `n * 0` are na. `math.max(n, 5)` is infinite, `math.min(n, 5)` is 5 and
@@ -236,9 +314,21 @@ you weaken one of these rules, its test will tell you.
    entry quantity of it trades the default quantity (the engine's rule;
    `tests/test_e2e_nonfinite_int.py`, `fixtures/nonfinite_int_tv`). As an
    index, a row or a column of an array's or a matrix's call it stops the
-   script. A loop to an infinite end, up or down, goes on until something in it
-   leaves it (`visit_stmt._for_test_and_advance`). The size of a new array and
-   the count of `str.repeat` read na.
+   script. Everything else that needs a whole number of C++ reads na: a length,
+   an offset in bars, the size of a new array, the count of `str.repeat`, the
+   occurrence of `str.replace`, a time, a coordinate, a channel of a color. All
+   this is as in version 1.16.0; what TradingView
+   does there is not recorded. A missing offset in bars is another matter:
+   TradingView reads the bar itself there, so `high[ta.barssince(x)]` is the
+   bar's own high before the first event (`run_stops.missing_offset_as_zero`).
+   And an infinite limit is never reached: with an infinite count
+   `strategy.risk.max_cons_loss_days` lets the script trade on, as recorded on
+   TradingView, and `max_intraday_filled_orders` does so by the same rule, which
+   is not recorded for it (`helpers.limit_int_cast`). Minus infinity stops the
+   run, as every count below 1 does; that is not recorded, either.
+   A loop from an infinite start or to an infinite
+   end, up or down, goes on until something in it leaves it
+   (`visit_stmt._for_test_and_advance`).
    Among the elements of an array,
    `array.sort`, `array.sort_indices`, `array.mode`, `array.median`, the two
    percentiles, `array.min` and `array.max` with a rank, the binary searches and
@@ -249,23 +339,21 @@ you weaken one of these rules, its test will tell you.
    `tables._is_na_or_infinite`, `tests/test_array_missing_elements.py`,
    `tests/test_array_recorded_values.py`).
    It is also na where C++ still keeps a whole number
-   (`types._index_int_in_slot`): a parameter whose history its function
-   reads, a number whose history a method reads, and the parameters and the
-   result of a method when one call can reach more than one. A finite number
-   beyond 2^63 stops there at 2^63. A whole number that isn't known to stay
-   below 2^53 (`types._leaves_exact_range`) has the same storage, by the same
-   walk: a whole number of TradingView is a double, and its sums, differences
-   and products are rounded to 53 bits ("Int products" in
-   [support contracts](support-contracts.md)). A number that can never be
-   infinite and is known to stay below 2^53 is an ordinary whole number,
-   whoever reads it.
-   A fraction asks for the same places. `n / 2` is an int of TradingView that
-   keeps its half, recorded in an element, a field and a parameter for an
-   `int`: a place for whole numbers that one can be written to is a `double`,
-   too, and so is a place that takes its type from a value read there
-   (`types._fraction_sources`). `int()` cuts, and so does a store into any
-   other place (`types._index_int_store`,
-   `tests/test_fraction_in_a_whole_number_place.py`).
+   (`types._index_int_in_slot`): a place that takes something that is no number
+   as well, such as an untyped parameter that another call gives a color. A
+   fraction is cut there, a finite number beyond 2^63 stops at 2^63,
+   and na is the smallest number of the type, which each read turns into the na
+   of a `double`. A whole number that isn't known to stay below 2^53
+   (`types._leaves_exact_range`) has the same storage, by the same walk: a whole
+   number of TradingView is a double, and its sums, differences and products are
+   rounded to 53 bits ("Int products" in
+   [support contracts](support-contracts.md)). A number that is always a finite
+   whole number and is known to stay below 2^53 is an ordinary whole number of
+   C++, whoever reads it.
+   An index of `array.get` or `array.set` is taken at once where it lies in the
+   array, in a `double` as well as in a whole number of C++. Only any other one,
+   such as a missing or a negative one, goes through the whole check
+   (`tables._checked_array_index_prelude`, `tests/test_array_checked_access.py`).
    The other direction: a non-constant integer reaching a user-defined
    record's `float` field (`Cell.new(v = bar_index)`, an epoch) is
    converted where the designated initializer would narrow it, an
@@ -279,8 +367,8 @@ you weaken one of these rules, its test will tell you.
    Float destinations share the same original-type check: an integer `na`
    becomes floating `na` before a write, numeric branch join or float argument.
    Explicit float declarations retain double storage, including integer
-   initializers followed by fractional writes. Integer arithmetic checks
-   missing operands before computing; integer destinations retain their type.
+   initializers followed by fractional writes. Integer arithmetic takes no
+   missing operand: a number that can be na is a `double` before it gets there.
    `tests/test_e2e_na_float_boundaries.py` checks native values and quantities.
 10. **An inline `input.*()` call is one leaf of a TA length.** TA ctor
    args (and derived / user-function lengths) reach the codegen as Pine
@@ -512,6 +600,8 @@ you weaken one of these rules, its test will tell you.
     value its body's last statement produced on the last iteration that
     reached it (`na` when none did; an if without else or a switch without
     default ending the body is `na` after an iteration that ran no arm).
+    A loop behind `=` or `:=` gives that value, too: the parser reads it as
+    the value of an `if` that always runs (`_parse_value`).
     `emit_top`'s function emitter and `visit_stmt._emit_body_with_assign`
     handle each through `_statement_value_node` / `_emit_loop_with_assign`,
     and return a value that fits the slot (`_tail_value_fits`, judged from
@@ -564,7 +654,11 @@ you weaken one of these rules, its test will tell you.
     in the on_bar preamble, updated at the body's entry;
     `tests/test_e2e_function_global_history.py`,
     `tests/test_history_in_every_body.py`). A body that only a request runs, and
-    a method that one call can mean among several, keep the chart's history. In a
+    a method that one call can mean among several, keep the chart's history. The
+    rule holds on requested bars, too (recorded on TradingView for a script
+    variable, `hour`, `bar_index` and a constant): a request that calls such a
+    function on some of its bars only gets lines of its own, and with them each
+    call site's history (`tests/test_history_on_requested_bars.py`). In a
     callable body the clone var remap lists every callable's members for
     nested-instance composition, so a read the analyzer resolved to a global,
     a loop binder or a parameter is not renamed (`_call_site_var_name`):
@@ -602,20 +696,22 @@ you weaken one of these rules, its test will tell you.
     element or the field it was read from; an array, a map or a matrix stays
     the thing itself. A script function that never mentions a parameter does
     not get that argument worked out: the missing value of its type stands
-    there instead when the argument has an effect. Both the order and the
+    there instead when the argument has an effect. What a request in the
+    function asks for is a part of its text, as the script wrote it
+    (`requested_lines.written_payload`). Both the order and the
     argument that is left out are recorded on TradingView for functions; a
     method called with names is not recorded and follows the same rule.
     `tests/test_argument_order.py` pins the form and the values. A call with
-    at most one such part keeps its C++. Not covered: a script function
-    written out inside a requested expression, whose arguments stand where
-    its body reads them
-    ([#779](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/779)).
-    Nor, in the constructor of an object with a `table` field, an earlier
-    `int` argument written as a conditional `na` (`c ? f() : na`): it runs
-    after an effect in the table's argument
-    ([#779](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/779)).
-    There an earlier array that a call with an effect makes runs after it too
-    ([#779](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/779)).
+    at most one such part keeps its C++. An argument that the C++ has no place
+    for, such as a label's tooltip or what an object is given for a `table`
+    field, has its turn as well: `_call_keeping_effects` works each earlier
+    argument that its effect can change out into a local first
+    (`tests/test_argument_order_with_dropped_values.py`). The expression of a
+    request follows the same order, because its lines run as lines of the
+    script (`requested_lines.py`; `tests/test_requested_call_arguments.py`).
+    A request that changes a list of the script and can't have lines of its
+    own, as where one line of a loop calls its function twice, is refused (PF-E3126;
+    [#779](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/779)).
     Some lowerings bind their arguments anyway:
     `helpers.evaluate_args_once` (quirk 16) those a template reads more than
     once, and the checked `array.*` lowerings receiver, index and value in

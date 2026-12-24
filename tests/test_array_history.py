@@ -356,6 +356,19 @@ SHAPES = {
     "selection": (
         "a = array.from(close)\nb = array.from(open)\n"
         "float r = 0.0\nif bar_index > 0\n    r := ((close > open ? a : b)[1]).get(0)\n"),
+    "history_of_history": (
+        "a = array.from(close)\n"
+        "float r = 0.0\nif bar_index > 1\n    r := ((a[1])[1]).size()\n"),
+    # --- the history as a text (test_tv_collection_text.py plays the values) ---
+    "string_tostring": (
+        "a = array.from(\"x\")\n"
+        "s = str.tostring(a[1])\nr = str.length(s)\n"),
+    "copy_rendered": (
+        "a = array.from(close, open)\nf() => str.length(str.tostring(array.copy(a[1])))\n"
+        "r = f()\n"),
+    # --- a function without written types, given an array's history and a number ---
+    "untyped_argument_na": (
+        "isNa(v) => na(v) ? 1 : 0\na = array.from(close)\nr = isNa(a[1]) + isNa(close)\n"),
     # --- the history handed on ---
     "ternary_arm": (
         "a = array.from(close)\nb = array.from(open)\n"
@@ -531,12 +544,6 @@ def test_a_bare_history_statement_is_refused():
 
 # Forms TradingView accepts whose collection value PineForge does not keep.
 NOT_SUPPORTED = {
-    "history_of_history": (
-        "a = array.from(close)\n"
-        "float r = 0.0\nif bar_index > 1\n    r := ((a[1])[1]).size()\n", "array's history"),
-    "string_tostring": (
-        "a = array.from(\"x\")\n"
-        "s = str.tostring(a[1])\nr = str.length(s)\n", "a[1]"),
     "slice_changed": (
         "a = array.from(close, open)\nfloat r = 0.0\n"
         "if bar_index > 0\n    s = (a[1]).slice(0, 1)\n    s.set(0, 5.0)\n"
@@ -545,9 +552,6 @@ NOT_SUPPORTED = {
         "a = array.from(close, open)\nfloat r = 0.0\n"
         "if bar_index > 0\n    s = array.slice(a[1], 0, 1)\n    s.set(0, 5.0)\n"
         "    r := s.get(0)\n", "RE10051"),
-    "copy_rendered": (
-        "a = array.from(close, open)\nf() => str.length(str.tostring(array.copy(a[1])))\n"
-        "r = f()\n", "array.copy"),
     # A variable bound to the history, or a function's parameter given it,
     # that the script changes: TradingView stops the run there (RE10051,
     # fixtures ahist_bound_push / ahist_param_push), which PineForge does not
@@ -595,24 +599,12 @@ def test_function_scope_probe_history(name):
     assert any(d.location is not None for d in error.diagnostics)
 
 
-# Where the use can still consume an element, retain the warning. In a
-# callable the corresponding collection reads now use the written call's slot.
+# Whatever reads the past gets the whole array, in a function that of the written
+# call's own slot, and never an element of the current one, with this warning.
 CURRENT_ELEMENT = "array history indexing uses the current collection element"
 # The whole array that the script's variable held on the bar before.
 THE_BAR_BEFORE = "the array of the bar before"
 HISTORY_LOWERING = {
-    "tostring": (
-        "a = array.from(close)\ns = str.tostring(a[1])\nr = str.length(s)\n",
-        CURRENT_ELEMENT),
-    "format": (
-        "a = array.from(close)\nr = str.length(str.format(\"{0}\", a[1]))\n",
-        CURRENT_ELEMENT),
-    "bound_tostring": (
-        "a = array.from(close)\npb = a[1]\nr = str.length(str.tostring(pb))\n",
-        CURRENT_ELEMENT),
-    "untyped_argument_na": (
-        "isNa(v) => na(v) ? 1 : 0\na = array.from(close)\nr = isNa(a[1])\n",
-        CURRENT_ELEMENT),
     "request_security_na": (
         "a = array.from(close)\n"
         'r = request.security(syminfo.tickerid, "60", na(a[1]) ? 0 : 1)\n',
@@ -621,7 +613,7 @@ HISTORY_LOWERING = {
         "a = array.from(close)\nf() => na(a[1]) ? 0 : 1\nr = f()\n", None),
     "function_local_tostring": (
         "f(float y) =>\n    la = array.from(y)\n    str.length(str.tostring(la[1]))\n"
-        "r = f(close)\n", CURRENT_ELEMENT),
+        "r = f(close)\n", None),
     # The loop's variable of the bar before, not the current array
     # (test_e2e_loop_local_history.py).
     "loop_local_na": (
@@ -659,6 +651,19 @@ HISTORY_LOWERING = {
         "method add(T this, float z) => this.v + z\n"
         "a = array.from(close, open)\nt = T.new(1.0)\nr = t.add(a[1])\n",
         THE_BAR_BEFORE),
+    # The method of either type can be meant until the call's type is known.
+    "method_of_two_types_called_on_a_call": (
+        "type Cell\n    float v\ntype Wall\n    float w\n"
+        "method lacks(Cell this, xs) => na(xs) ? this.v : 0.0\n"
+        "method lacks(Wall this, xs) => na(xs) ? this.w : 0.0\n"
+        "a = array.from(close)\ncells = array.from(Cell.new(1.0))\n"
+        "r = cells.get(0).lacks(a[1])\n", THE_BAR_BEFORE),
+    # What nothing reads is no element of the present array either.
+    "selection_that_nothing_reads": (
+        "a = array.from(close)\nb = array.from(open)\nc = (close > open ? a : b)[1]\n"
+        "r = a.size()\n", None),
+    "result_that_nothing_reads": (
+        "a = array.from(close)\npast() => a[1]\npast()\nr = 1\n", None),
     "string_pop_statement_in_a_function": (
         "s = array.from(\"a\", \"bc\")\nf() =>\n    array.pop(s[1])\n    1\nr = f()\n",
         None),
@@ -681,12 +686,9 @@ def test_history_storage_and_warnings(name):
         assert any(call in result["cpp"]
                    for call in (".enter(", ".open_slot_at(this->", ".choose("))
         assert not any(CURRENT_ELEMENT in m or "reads the current array" in m for m in messages)
-    elif warning == THE_BAR_BEFORE:
+    else:
         assert "_PFCollectionHistory<decltype(a)> _pf_collection_hist_a{" in result["cpp"]
         assert not messages
-    else:
-        assert any(warning in m for m in messages), messages
-        assert "_PFCollectionHistory" not in result["cpp"]
     compile_cpp(result["cpp"], label=name)
 
 
@@ -726,6 +728,8 @@ TRADINGVIEW_REFUSED_USES = {
         "m = matrix.new<float>(2, 2, a[1])\nr = m.rows()\n", "CE10123"),
     "array_from_element": ("c = array.from(a[1])\nr = c.size()\n", "CE10122"),
     "bound_nz": ("pb = a[1]\nx = nz(pb)\nr = 1\n", "CE10123"),
+    # The array of this bar is no number either.
+    "bound_nz_at_a_zero_offset": ("pb = a[0]\nx = nz(pb)\nr = 1\n", "CE10123"),
     "log_message": ("log.info(a[1])\nr = 1\n", "CE10123"),
     "label_text": ("label.new(bar_index, high, a[1])\nr = 1\n", "CE10123"),
     "colors_tostring": (

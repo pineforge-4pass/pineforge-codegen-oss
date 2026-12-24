@@ -30,6 +30,13 @@ BOTH = """both(float v) =>
 """
 # With a hundred times the close of the hour before: 0, 400, 800 and 1200 more.
 BOTH_AND_BEFORE = (5, 413, 821, 1229)
+# The request in the expression of another one. It gives the close of the hour before, and
+# so does the past of a matrix. Each is 0 on the first hour.
+INNER = 'nz(request.security(syminfo.tickerid, "", close[1]))'
+GRID = "grid = matrix.new<float>(1, 1, close)\n"
+OF_GRID = "(bar_index > 0 ? (grid[1]).get(0, 0) : 0.0)"
+# 0, 4, 8 and 12, with a hundred times the same.
+TWO_WAYS = (0, 404, 808, 1212)
 
 # For each row a script and what its variables show at the end of each hour.
 ROWS = {
@@ -104,6 +111,56 @@ ROWS = {
         BEFORE + BOTH + "hourly = " + HOURS.format("nz(both(close)) + 100 * nz(before)")
         + "p = " + HOURS.replace('"60"', '"120"').format("nz(both(close)) + 1000 * hourly"),
         {"p": (NA, 413009, 413009, 1229025)}),
+    # The scripts from here on were refused.
+    "the_past_of_a_matrix_beside_it": (
+        GRID + "p = " + HOURS.format(f"{OF_GRID} + 100 * {INNER}"), {"p": TWO_WAYS}),
+    "the_past_of_a_matrix_in_a_function_that_asks_for_both": (
+        GRID + "asks() =>\n    " + BEFORE + "    "
+        + HOURS.format(f"{OF_GRID} + 100 * nz(before)") + "p = asks()\n", {"p": TWO_WAYS}),
+    # The hour's close, and a hundred times the one before.
+    "the_past_of_a_map_that_it_reads": (
+        'held = map.new<string, float>()\nheld.put("k", close)\np = ' + HOURS.format(
+            'close + 100 * request.security(syminfo.tickerid, "", '
+            'bar_index > 0 ? (held[1]).get("k") : 0.0)'),
+        {"p": (4, 408, 812, 1216)}),
+    "a_tuple_that_it_gives": (
+        GRID + f'pair() => request.security(syminfo.tickerid, "", [close[1], {OF_GRID}])\n'
+        + "[p, q] = " + HOURS.format("pair()"),
+        {"p": (NA, 4, 8, 12), "q": (0, 4, 8, 12)}),
+    # The average of two hours' closes is none, 6, 10 and 14: 1, 6, 10 and 14 rounds.
+    "a_loop_that_ends_at_an_average": (
+        "rounds() =>\n    float s = 0.0\n    for i = 1 to int(nz(ta.sma(close, 2), 1))\n"
+        "        s += 1\n    s\np = " + HOURS.format(f"rounds() + 100 * {INNER}"),
+        {"p": (1, 406, 810, 1214)}),
+    # Once and twice the close of the hour before.
+    "a_loop_that_makes_it": (
+        f"thrice() =>\n    float s = 0.0\n    for i = 1 to 2\n        s += i * {INNER}\n    s\np = "
+        + HOURS.format("thrice()"),
+        {"p": (0, 12, 24, 36)}),
+    # Two hours show what their last hour gives.
+    "three_in_one_another": (
+        GRID + "p = " + HOURS.replace('"60"', '"120"').format(
+            HOURS.strip().format(f"{OF_GRID} + 100 * {INNER}")),
+        {"p": (NA, 404, 404, 1212)}),
+    # The hours of Heikin-Ashi bars close at 2.5, 6.5, 10.5 and 14.5.
+    "both_on_heikin_ashi_bars": (
+        GRID + "p = " + HOURS.replace("syminfo.tickerid", "ticker.heikinashi(syminfo.tickerid)")
+        .format(f"{OF_GRID} + 100 * {INNER}"),
+        {"p": (0, 252.5, 656.5, 1060.5)}),
+    # The inner request reads a ``var`` that only a line below it writes: 1.5 for good.
+    "a_line_below_it": (
+        "var float held = 1.5\np = " + HOURS.format(
+            'request.security(syminfo.tickerid, "", held) + 100 * close') + "held := close\n",
+        {"p": (401.5, 801.5, 1201.5, 1601.5)}),
+    "a_line_below_the_call_of_its_function": (
+        'var float held = 1.5\nasks() => request.security(syminfo.tickerid, "", held)\np = '
+        + HOURS.format("asks() + 100 * close") + "held := close\n",
+        {"p": (401.5, 801.5, 1201.5, 1601.5)}),
+    # The second and the fourth hour have no value of their own and keep the one before.
+    "a_kept_value_in_it": (
+        "p = " + HOURS.format('request.security(syminfo.tickerid, "", '
+                              "fixnan(close % 8 == 0 ? na : close)) + 100 * close"),
+        {"p": (404, 804, 1212, 1612)}),
 }
 
 
@@ -131,6 +188,8 @@ def test_an_hour_that_is_known_ahead_asks_with_its_first_quarter():
     assert [p for p, in bars] == [value for value in BOTH_AND_BEFORE for _quarter in range(4)]
 
 
-def test_a_request_that_needs_no_lines_keeps_its_expression():
-    cpp = transpile(HEAD + BEFORE + "plot(" + HOURS.format("before * 2 + close").strip() + ")\n")
+@pytest.mark.parametrize("asked", ["before * 2 + close", f"{INNER} * 2 + close"],
+                         ids=["in_a_variable", "in_the_expression"])
+def test_a_request_that_needs_no_lines_keeps_its_expression(asked):
+    cpp = transpile(HEAD + BEFORE + "plot(" + HOURS.format(asked).strip() + ")\n")
     assert "_pf_requested_lines_" not in cpp and "_pf_in_request_" not in cpp

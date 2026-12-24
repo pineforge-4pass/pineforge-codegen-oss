@@ -105,6 +105,32 @@ def test_a_function_gets_the_list_as_it_is_at_the_call(kind):
 
 
 @pytest.mark.parametrize("kind", KINDS)
+def test_a_function_gives_the_list_beside_a_number(kind):
+    # Two drawings stand. Each function gives the list and a 2 beside it, and
+    # two is at place 1 of every list. The last gives the oldest of them.
+    ways = {
+        "written": "written() => [@.all, @.all.size()]\n",
+        "named": "named() =>\n    living = @.all\n    [living, living.size()]\n",
+        "of_the_script": "every = @.all\nof_the_script() => [every, every.size()]\n",
+        "beside": "beside(more) => [@.all, more]\n",
+        "handed": "handed(xs) => [xs, xs.size()]\n",
+        "typed": "typed(array<@> xs) => [xs, xs.size()]\n",
+        "through": "through() =>\n    [xs, n] = written()\n    [xs, n]\n",
+        "chosen": "chosen(yes) =>\n    if yes\n        [@.all, 2]\n"
+                  "    else\n        [array.new<@>(), 0]\n",
+    }
+    given = {"beside": "2", "handed": "@.all", "typed": "@.all", "chosen": "true"}
+    script = new(kind, "one", "two") + "".join(
+        made + f"[in_{way}, beside_{way}] = {way}({given.get(way, '')})\n"
+        f"place_{way} = in_{way}.indexof(two)\n" for way, made in ways.items())
+    script += "oldest() => [@.all.first(), 2]\n[first, beside_first] = oldest()\n"
+    script += "place_first = @.all.indexof(first)\n"
+    check(script.replace("@", kind), {
+        **{f"beside_{way}": 2 for way in (*ways, "first")},
+        **{f"place_{way}": 1 for way in ways}, "place_first": 0})
+
+
+@pytest.mark.parametrize("kind", KINDS)
 def test_a_search_in_an_array_of_the_script_compares_the_drawing(kind):
     # The array holds one, two, one: one stands first at 0 and last at 2, two
     # stands in it, and three does not, although its points are the same.
@@ -193,6 +219,22 @@ behind(line drawn, int count) => na(drawn) ? 0 : count
 place = line.all.indexof(line.new(0, 1.0, 1, 2.0))
 counted = behind(line.new(0, 1.0, 1, 2.0), line.all.size())
 """, {"place": -1, "counted": 3}, id="beside-an-argument-that-draws"),
+    # The list is read before the index is worked out: the function draws a
+    # second line and asks for the last one.
+    pytest.param("""
+draw() =>
+    two = line.new(0, 3.0, 1, 3.0)
+    -1
+""" + new("line", "one") + """
+first_y = line.get_y1(line.all.get(draw()))
+""", {"first_y": 1}, id="at-a-place-that-a-drawing-function-gives"),
+    # TradingView refuses a method that never uses its first parameter (PF-E5087 in
+    # docs/PUBLIC_CONTRACT.md), so this one reads it.
+    pytest.param("method drawn(float this) => na(this) ? 0 : line.all.size()\n"
+                 + new("line", "one") + """
+var counts = array.from(close.drawn())
+found = counts.get(0)
+""", {"found": 1}, id="read-by-a-method-in-a-var-array"),
 ])
 def test_the_list_is_a_copy_of_the_live_handles(script, expected):
     check(script, expected)

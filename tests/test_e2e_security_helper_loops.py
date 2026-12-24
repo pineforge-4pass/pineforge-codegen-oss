@@ -97,3 +97,22 @@ if x > 0
 def test_a_loop_runs_on_the_requested_bar_whatever_it_holds(rounds, body, values):
     src = HELPER.replace("{rounds}", rounds).replace("{body}", body)
     _assert_completed(_run_requested(transpile(src))["chart15"], values)
+
+
+def test_a_loop_reads_the_script_variable_not_a_parameter_of_its_caller():
+    script = '''//@version=6
+strategy("a script variable read below a parameter of its name")
+src = close
+inner() =>
+    s = 0.0
+    for i = 0 to 2
+        s += src
+    s
+outer(src) => inner() + src
+x = request.security(syminfo.tickerid, "60", outer(ta.sma(close, 3)))
+if x > 0
+    strategy.entry("L", strategy.long)
+'''
+    # Three times the hour's close, and the average of the last three closes.
+    values = (float("nan"), float("nan"), 33, 45, 57)
+    _assert_completed(_run_requested(transpile(script))["chart15"], values)

@@ -172,9 +172,10 @@ def test_pivot_point_levels_global_initializes_as_vector():
     assert "Series<double> _s_low;" in cpp
     assert "Series<double> _s_close;" in cpp
     assert "x = levels[0];" not in cpp
-    assert "const auto& _pf_history_array = levels;" in cpp
-    assert ("static_cast<size_t>(_pf_history_offset) >= _pf_history_array.size()) "
-            "return na<double>();") in cpp
+    # expectation corrected: x is the first level -> x is the whole list, because a list with
+    # the offset 0 is the list itself (tests/fixtures/array_history_tv/README.md).
+    assert "    _PFArrayHistoryValue<std::vector<double>> x;" in cpp
+    assert "x = _PFArrayHistoryValue<std::vector<double>>(levels);" in cpp
 
 
 def test_pivot_point_levels_helper_uses_open_price_parameter():

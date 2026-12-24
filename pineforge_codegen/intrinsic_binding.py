@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import NamedTuple
 
 from .ast_nodes import ASTNode, BoolLiteral, FuncCall, NumberLiteral, StringLiteral
@@ -120,6 +121,30 @@ class SignatureProblem(NamedTuple):
     at: ASTNode | None   # the argument to point at, None for the call itself
 
 
+# What str.format() and a log call can name: the text and the two values that TradingView's
+# lists spell out.
+_LOGGED_NAMES = ("formatString", "arg0", "arg1")
+
+
+def logged_in_order(node: FuncCall) -> list[ASTNode] | None:
+    """The text and the values of a ``str.format`` or a log call that names some
+    of them, as a call without names has them. None where a name isn't one of
+    ``_LOGGED_NAMES``, or one in front of it is missing."""
+    first = len(node.args)
+    names = _LOGGED_NAMES[first:first + len(node.kwargs)]
+    if set(names) != set(node.kwargs):
+        return None
+    return [*node.args, *(node.kwargs[name] for name in names)]
+
+
+def numbered_names(intrinsic: IntrinsicFunc, node: FuncCall) -> set[str]:
+    """The names ``arg0``, ``arg1``, ``arg2`` and so on that ``str.format`` or a
+    log call gives its values. No other function takes any number of them."""
+    if not intrinsic.open_ended:
+        return set()
+    return {name for name in node.kwargs if re.fullmatch("arg[0-9]+", name)}
+
+
 def _binding_problem(intrinsic: IntrinsicFunc, sig: FuncSig, node: FuncCall):
     """Why ``node``'s arguments do not bind to ``sig``, as ``(rank, message,
     TradingView's sentence, node to point at)``, or None when they bind. A
@@ -127,6 +152,12 @@ def _binding_problem(intrinsic: IntrinsicFunc, sig: FuncSig, node: FuncCall):
     name = intrinsic.name
     names = [p.name for p in sig.params]
     bound = set(names[:len(node.args)]) | set(node.kwargs)
+    # TradingView's lists of str.format() and of a log call end in dots. Whether it takes a name
+    # from arg2 on, or arg1 without arg0, isn't recorded: such a call runs, with a warning
+    # (PF-W1558).
+    numbered = numbered_names(intrinsic, node) if "formatString" in names else set()
+    if numbered:
+        bound.add("arg0")
     missing = [p.name for p in sig.params if p.default is None and p.name not in bound]
     if len(node.args) > len(names) and not intrinsic.open_ended:
         return ((2, 0), f"takes at most {len(names)} arguments, got {len(node.args)}",
@@ -134,6 +165,8 @@ def _binding_problem(intrinsic: IntrinsicFunc, sig: FuncSig, node: FuncCall):
                 node.args[len(names)])
     for key, value in node.kwargs.items():
         if key not in names:
+            if key in numbered:
+                continue
             return ((3, len(missing)), f"has no parameter '{key}'",
                     f'The "{name}" function does not have an argument with the name "{key}"',
                     value)
@@ -176,15 +209,19 @@ def signature_problem(intrinsic: IntrinsicFunc, node: FuncCall) -> SignatureProb
         message, theirs if len(forms) == 1 else "", " or ".join(forms), at)
 
 
+def bound_forms(intrinsic: IntrinsicFunc, node: FuncCall) -> list[FuncSig]:
+    """The signatures that ``node`` binds to, whatever its arguments' types."""
+    return [sig for sig in intrinsic.signatures
+            if _binding_problem(intrinsic, sig, node) is None]
+
+
 def bound_parameters(
     intrinsic: IntrinsicFunc, node: FuncCall,
 ) -> list[list[tuple[Param, ASTNode]]]:
     """For each signature that ``node`` binds to, its parameters with the
     values that the call gives them. One left out isn't among them."""
     forms = []
-    for sig in intrinsic.signatures:
-        if _binding_problem(intrinsic, sig, node) is not None:
-            continue
+    for sig in bound_forms(intrinsic, node):
         values = {**dict(zip((p.name for p in sig.params), node.args)), **node.kwargs}
         forms.append([(p, values[p.name]) for p in sig.params if p.name in values])
     return forms

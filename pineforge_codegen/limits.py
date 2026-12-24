@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from dataclasses import fields
 from functools import cache
+import re
 import sys
 import time
 
@@ -57,6 +58,26 @@ MAX_FUNCTION_COPIES_CHARS = 64 * 1024 * 1024
 # The shortest of those copies; their number is known before they are written.
 MIN_FUNCTION_COPY_CHARS = 160
 
+# How far a script may grow while it is unfolded: the parts (nodes) of its
+# syntax tree that the passes copy or write again, beyond the ones the user
+# wrote.  They are counted before they are made, so a chain of functions that
+# each call the one before twice, which doubles with every line, stops before
+# it fills the memory.  ``expansion_limit`` replaces this default.
+# Of the 1,199 scripts counted on 24 December 2026 with scripts/count_growth.py
+# the largest one grows by 1,303 parts, so the default is far from any of them.
+# The copies take time as well: in a request the generator writes some 20,000 parts
+# a second, and a script that doubles with every line is refused after a few.
+DEFAULT_EXPANSION_LIMIT = 100_000
+
+# A constant text that a script joins from others can be longer than any source.
+# But texts that are each joined from the one before twice double with every line.
+MAX_CONSTANT_TEXT_CHARS = 4 * MAX_SOURCE_CHARS
+
+# What the passes add to the name of a function: to an overload of it, to its
+# copy for a request, and to a function made for one.
+_COPY_MARKS = re.compile(
+    r"pf_overload_(.+?)_[0-9]+(?:__pf(?:ctx|req)[0-9]+)*$|(?:__pf(?:ctx|req)[0-9]+)+$")
+
 # The parser's recursive descent spends up to 12 Python frames per nesting
 # level (a nested call), the later passes a few per tree level; this is more
 # than three times the most either needs.
@@ -93,9 +114,10 @@ def ensure_recursion_headroom() -> None:
         sys.setrecursionlimit(RECURSION_HEADROOM)
 
 
-def limit_error(message: str, location: SourceLocation, phase: Phase) -> CompileError:
+def limit_error(message: str, location: SourceLocation, phase: Phase,
+                hint: str | None = None) -> CompileError:
     error = CompileError([Diagnostic(
-        level=Level.ERROR, phase=phase, location=location, message=message,
+        level=Level.ERROR, phase=phase, location=location, message=message, hint=hint,
     )])
     # A limit is no refusal a caller may recover from by lowering the
     # script another way (codegen/security.py re-raises it).
@@ -125,6 +147,11 @@ def check_source_size(source: str, filename: str) -> None:
         f"Source size exceeds {MAX_SOURCE_CHARS} characters.",
         SourceLocation(filename, line, col, col + 1), Phase.LEXER,
     )
+
+
+def joined_text(left: str, right: str) -> str | None:
+    """Two constant texts in one; None for one past ``MAX_CONSTANT_TEXT_CHARS``."""
+    return left + right if len(left) + len(right) <= MAX_CONSTANT_TEXT_CHARS else None
 
 
 # The values of most fields: neither a node nor something that holds nodes.
@@ -186,12 +213,70 @@ def check_ast_depth(root: ASTNode, filename: str) -> None:
 
 
 class TimeBudget:
-    """One CPU budget across passes, falling back to elapsed time if necessary."""
+    """One CPU budget across passes, falling back to elapsed time if necessary,
+    and one count of how far they unfold the script."""
 
-    def __init__(self, filename: str) -> None:
+    def __init__(self, filename: str, expansion_limit: int | None = None) -> None:
         self.filename = filename
         self.deadline = _clock() + MAX_TRANSPILE_SECONDS
         self.last_location = SourceLocation(filename, 1, 1, 2)
+        self.expansion_limit = (DEFAULT_EXPANSION_LIMIT if expansion_limit is None
+                                else expansion_limit)
+        # The parts copied or written again so far, over all passes.
+        self.expanded = 0
+        # Each size with its node, which keeps the id its own.
+        self._sizes: dict[int, tuple[ASTNode, int]] = {}
+
+    def size(self, node: ASTNode, *, keep: bool = True) -> int:
+        """The parts of ``node``: the nodes of its tree, one that stands at two
+        places twice. ``keep`` counts a tree once that is asked for again."""
+        kept = self._sizes.get(id(node))
+        if kept is not None:
+            return kept[1]
+        parts = 0
+        for _ in iter_ast_nodes(node):
+            parts += 1
+            if parts > self.expansion_limit:
+                # A value whose parts are shared can be far larger still.
+                break
+        if keep:
+            self._sizes[id(node)] = (node, parts)
+        return parts
+
+    def forget_sizes(self) -> None:
+        """Let go of the trees of a pass that is over."""
+        self._sizes.clear()
+
+    def expand(self, parts: int, location: SourceLocation | None, phase: Phase,
+               name: str | None = None) -> None:
+        """Count ``parts`` a pass is about to copy or write again, before it
+        does: those of the function ``name``, or of a value read at
+        ``location``."""
+        self.expanded += parts
+        if self.expanded <= self.expansion_limit:
+            return
+        # The product of a long chain has more digits than a message can hold.
+        self.expanded = min(self.expanded, max(10 ** 15, self.expansion_limit + 1))
+        location = location or self.last_location
+        if name is None:
+            error = limit_error(
+                f"The value read here makes the script grow to {self.expanded} copied parts; "
+                f"the limit is {self.expansion_limit}.",
+                location, phase,
+                hint="Let each step of the value read the step before it only once, "
+                     "or raise expansion_limit.",
+            )
+        else:
+            name = _COPY_MARKS.sub(r"\1", name)
+            error = limit_error(
+                f"Function '{name}' makes the script grow to {self.expanded} copied parts; "
+                f"the limit is {self.expansion_limit}.",
+                location, phase,
+                hint="Call it once and keep the result in a variable, or raise expansion_limit.",
+            )
+        # However the script is lowered, it grows: no other try may answer for it.
+        error.grown = True
+        raise error
 
     def check(self, location: SourceLocation | None = None,
               phase: Phase = Phase.PARSER) -> None:

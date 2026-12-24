@@ -456,6 +456,34 @@ second = holder.sample(open)
     ) == "30.0 2.5\n"
 
 
+@pytest.mark.parametrize("calls, expected", [
+    # The first call is typed where it stands, the wrapper's by its caller.
+    pytest.param("through(x) => x.sample()\n"
+                 "first = time >= 60000 ? close.sample() : 0.0\n"
+                 "second = time >= 120000 ? through(open) : 0.0\n",
+                 "25.0 35.0\n", id="wrapper-beside-a-typed-call"),
+    pytest.param("through(x) => x.sample()\n"
+                 "first = time >= 60000 ? through(close) : 0.0\n"
+                 "second = time >= 120000 ? through(open) : 0.0\n",
+                 "25.0 35.0\n", id="two-wrapped-calls"),
+    pytest.param("first = time >= 60000 ? close.sample() : 0.0\n"
+                 "second = time >= 120000 ? bar_index.sample() : 0.0\n",
+                 "25.0 2.0\n", id="whole-number-beside-a-float"),
+])
+def test_a_call_of_a_number_method_keeps_its_own_state(
+    calls: str, expected: str
+) -> None:
+    source = """//@version=6
+strategy("number method written callsite lifecycle")
+method sample(float this) =>
+    var float state = this
+    state
+""" + calls
+    assert _compile_and_run(
+        transpile(source) + _driver(["first", "second"])
+    ) == expected
+
+
 def test_stateless_method_does_not_gain_clone_state() -> None:
     source = """//@version=6
 strategy("pure method remains single")

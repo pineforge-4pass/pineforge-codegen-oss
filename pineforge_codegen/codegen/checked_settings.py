@@ -107,6 +107,9 @@ def emit_settings_members(emitter, lines: list[str], constructor: list[str]) -> 
         "            catch (...) { _pf_setting_failure_info_ = ::pineforge::RunFailureInfo(::pineforge::RunFailureCode::out_of_memory, {}); }",
         "        }",
         "        _pf_refuse_failed_setting(nullptr);",
+        # As after a refused setter of the engine's own. A run or a stream that
+        # goes on keeps its status.
+        "        if (!pineforge::source::PineStrategyHost::settings_in_use()) pineforge::source::PineStrategyHost::last_run_status_ = 1;",
         "    }",
         "    void _pf_require_settings_ok() const {",
         '        if (_pf_setting_failed_) throw _pf_latched_setting_error(_pf_setting_failure_.empty() ? "legacy strategy setter failed" : _pf_setting_failure_, _pf_setting_failure_info_);',
@@ -159,7 +162,7 @@ def emit_settings_members(emitter, lines: list[str], constructor: list[str]) -> 
         arguments.update(node.kwargs)
         if emitter._is_source_input(node):
             value_type = "source"
-            source = emitter._source_defval_to_base_series(default)[5:-1]
+            source = emitter._source_base_series(node)[5:-1]
             default_cpp = emitter._input_key_literal(source)
             effective = f'(inputs_.count({key}) ? inputs_.at({key}) : {default_cpp})'
             options = [emitter._input_key_literal(value)

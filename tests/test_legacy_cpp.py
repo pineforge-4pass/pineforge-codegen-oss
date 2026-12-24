@@ -11,7 +11,7 @@ from tests._legacy_cpp import without_source_rename
 
 
 def test_legacy_tickerid_preserves_other_bytes() -> None:
-    from tests._legacy_cpp import legacy_tickerid_cpp
+    from tests._legacy_cpp import legacy_tickerid_cpp, without_text_views
 
     fixture = Path(__file__).parent / "fixtures/diagnostic_notes/product.before.json"
     frozen = json.loads(json.loads(fixture.read_text())["wire"]["chart_ema"])["cpp"]
@@ -19,7 +19,8 @@ def test_legacy_tickerid_preserves_other_bytes() -> None:
     stop = frozen.index("\n// --- end syminfo derivation helpers ---", start)
     other = "#include <regex>\nint n = 1;\n"
     current = other + _PREFIX_CPP + "\n#include <regex>\n" + TV_STRING_UNITS_CPP
-    expected = other + frozen[start:stop] + "\n" + TV_STRING_UNITS_CPP
+    # The helpers that only read a text took it by reference then.
+    expected = other + frozen[start:stop] + "\n" + without_text_views(TV_STRING_UNITS_CPP)
     assert legacy_tickerid_cpp(current) == expected
     assert legacy_tickerid_cpp(current.replace("n = 1", "n = 2")) != expected
     partial = other + _PREFIX_CPP[:-1] + "\n#include <regex>\n"

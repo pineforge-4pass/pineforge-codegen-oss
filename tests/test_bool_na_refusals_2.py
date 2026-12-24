@@ -531,6 +531,15 @@ LEGACY_CASES = [
         id="bool-array-set-legacy",
     ),
     pytest.param(
+        # In version 5 a number still stands for a bool.
+        "export check(float value) =>\n"
+        "    flags = array.new_bool(1, 0)\n"
+        "    flags.push(value)\n"
+        "    flags.get(1)\n",
+        "value = legacy.check(close)\nplot(value ? 1 : 0)\n",
+        id="number-in-a-bool-array-legacy",
+    ),
+    pytest.param(
         "export check(bool selected) =>\n"
         "    if selected\n"
         "        true\n"

@@ -9,7 +9,7 @@ from ..ast_nodes import ASTNode, FuncCall
 from ..builtin_constants import constant_value, is_builtin_enum
 from ..intrinsic_binding import deciding_arguments
 from ..signatures import MEAN, NUMBER, FuncSig, IntrinsicFunc, Param
-from ..symbols import PineType, TypeSpec
+from ..symbols import PineType, TypeSpec, public_type_name
 
 
 def reference_value_type(name: str | None) -> TypeSpec | None:
@@ -182,15 +182,34 @@ def is_refused_value(
     What TradingView refuses comes first. What is not recorded is taken, except
     where no C++ can hold the value: a text is no number, a list is neither. A
     number that is ``assigned`` to a text that is there already compiles.
+
+    The place "element" is that of a value in an array, a matrix or a map and
+    of a map's key. TradingView asks for the type of the elements there
+    (CE10123), and only an int for a float is another one that goes in.
     """
-    refused = REFUSED_VALUES.get((place, declared), frozenset())
     # "number" is an int or a float: which one is open.
+    numbers = {"int", "float", "number"}
+    if place == "element":
+        return actual not in (declared, "na") and (
+            not {actual, declared} <= numbers or (actual, declared) == ("float", "int"))
+    refused = REFUSED_VALUES.get((place, declared), frozenset())
     if actual in refused or actual == "number" and refused >= {"int", "float"}:
         return True
     held, wanted = (_HELD_AS.get(name.partition("<")[0]) for name in (actual, declared))
     if None in (held, wanted) or held == wanted:
         return False
     return not (assigned and (held, wanted) == ("number", "string"))
+
+
+def refuses_elements(declared: TypeSpec, actual: TypeSpec) -> bool:
+    """Whether a collection of one type refuses the elements of another one, as
+    a matrix those of an array that becomes its row."""
+    return any(
+        is_refused_value(public_type_name(given), public_type_name(wanted), "element")
+        for wanted, given in (
+            (declared.element, actual.element), (declared.key, actual.key),
+            (declared.value, actual.value))
+        if None not in (wanted, given))
 
 
 # The operators of one script ask for the same few pairs of types.

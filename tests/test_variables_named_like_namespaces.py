@@ -252,6 +252,20 @@ strategy.entry("L", strategy.long, qty = amount, comment = str.tostring(given))
     ]
 
 
+def test_a_drawing_is_placed_by_the_field_of_a_parameter():
+    # ``xloc.bar_time`` is the parameter's field, as ``size.small`` is above, and
+    # it holds the other axis. A line that is placed by time has no price at a bar.
+    source = """//@version=6
+strategy("an axis in a field")
+type Axis
+    string bar_time
+placed(Axis xloc) => line.new(0, 2.0, 4, 6.0, xloc = xloc.bar_time)
+line drawn = placed(Axis.new(xloc.bar_index))
+float beside = line.get_price(drawn, 1)
+"""
+    assert rows(source, "beside") == [(3,)] * oracle.BARS
+
+
 def test_a_method_the_namespace_does_not_have_is_the_values_own():
     """Recorded on TradingView: a variable named math calls the script's method
     bump, and its method abs does not take math.abs over. A list, a parameter

@@ -23,7 +23,7 @@ import pytest
 
 from pineforge_codegen import transpile, transpile_full
 from pineforge_codegen.codegen.requested_run import _function_name
-from tests.test_requested_loop_state import HOUR_MS, _closed_and_open_runs
+from tests.test_requested_loop_state import HOUR_MS, HOURS as QUARTERS, _closed_and_open_runs
 from tests.test_requests_in_functions import HEAD, HOURS, NA, _shown
 
 # The hours close at 7, 3, 9, 4 and 10; open, high and low are the close. This
@@ -75,9 +75,9 @@ s = 0.0
 for i = 0 to 1
     s := s + back(i)
 """, {"s": SUMS}),
-    # The close before, where this one is above 5. Where a line reads ``t``,
-    # TradingView refuses the script; where none does, a request runs the write
-    # on its bars (tests/fixtures/request_replay_tv/README.md, R-B and R-F).
+    # The close before, where this one is above 5. Where a line reads ``t`` and the
+    # request doesn't, TradingView refuses the script; where none does, a request runs
+    # the write on its bars (tests/fixtures/request_replay_tv/README.md, R-B and R-F).
     "a_write_in_a_value": ("""
 s = 0.0
 t = if close > 5.0
@@ -355,6 +355,130 @@ def test_nothing_that_a_request_reads_stays_the_charts(name):
     assert not [d.message for d in diagnostics if "request.security" in d.message]
 
 
+# Requests that give a text: the lines, what is asked for, and the text of each hour.
+TEXTS = {
+    # Recorded on TradingView with an hour asked for from 15 minutes. The function is
+    # called from a given hour on, here the third one. Its first call finds no constant
+    # before it, and the next ones do.
+    "a_call_that_reads_the_past_of_a_constant": ("""
+seventh = 1.0 / 7.0
+ofConstant() => na(seventh[1]) ? "-" : "n"
+""", 'time >= timestamp("01 Jan 1970 02:00 +0000") ? ofConstant() : "."',
+        (".", ".", "-", "n", "n")),
+    "a_walk_over_a_list_of_texts": ("""
+said = ""
+for letter in array.from("a", "b")
+    said := said + (close > 5.0 ? letter : "-")
+""", "said", ("ab", "--", "ab", "--", "ab")),
+    # The whole list that the hour before left, by itself and out of a choice, and in a
+    # function, which reads the past of its parameter.
+    "a_list_a_bar_before": ("""
+a = array.from(close, bar_index)
+""", 'bar_index > 0 ? str.tostring(a[1]) : "."', (".", "[7, 0]", "[3, 1]", "[9, 2]", "[4, 3]")),
+    "a_choice_a_bar_before": ("""
+a = array.from(close)
+b = array.from(-close)
+""", 'bar_index > 0 ? str.tostring((close > 5.0 ? a : b)[1]) : "."',
+        (".", "[7]", "[-3]", "[9]", "[-4]")),
+    "a_parameter_a_bar_before": ("""
+a = array.from(close)
+shown(array<float> v) => na(v[1]) ? "." : str.tostring(v[1])
+""", "shown(a)", (".", "[7]", "[3]", "[9]", "[4]")),
+}
+
+
+@pytest.mark.parametrize("name", list(TEXTS))
+def test_a_request_that_gives_a_text_runs_its_lines_too(name):
+    lines, expression, texts = TEXTS[name]
+    choices = list(dict.fromkeys(texts))
+    source = (lines + f'given = request.security(syminfo.tickerid, "60", {expression})\np = '
+              + "".join(f'given == "{text}" ? {place} : ' for place, text in enumerate(choices))
+              + "-1\n")
+    assert _at_the_hours_ends(source, ["p"]) == {"p": [choices.index(text) for text in texts]}
+    diagnostics = transpile_full(HEAD + source)["diagnostics"]
+    assert not [d.message for d in diagnostics if "request.security" in d.message]
+
+
+# The lines, what is asked for, and the sum of the list that each hour gives. The chart's
+# own list would hold a value for each quarter.
+@pytest.mark.parametrize("lines, expression, sums", [
+    # Each close twice: 14, and 6, 18, 8 and 20 more.
+    pytest.param("""
+var samples = array.new<float>()
+for i = 1 to 2
+    samples.push(close)
+""", "samples", (14, 20, 38, 46, 66), id="that a loop fills"),
+    # A close above 5 as it is, another one as 1: 7, and 1, 9, 1 and 10 more.
+    pytest.param("""
+made(float v) =>
+    var list = array.new<float>()
+    switch
+        v > 5.0 => list.push(v)
+        => list.push(1.0)
+    list
+""", "made(close)", (7, 8, 17, 18, 28), id="that a function keeps"),
+    # Each close twice. The declaration alone holds it once.
+    pytest.param("""
+samples = array.from(close)
+again = samples
+again.push(close)
+""", "samples", (14, 6, 18, 8, 20), id="that a line fills by another name"),
+    pytest.param("""
+fill(array<float> list) =>
+    list.push(close)
+    0
+samples = array.from(close)
+fill(samples)
+""", "samples", (14, 6, 18, 8, 20), id="that a function fills"),
+    # The close, the open and the close again. An hour has one price.
+    pytest.param("""
+samples = array.from(close)
+samples.push(open)
+again = samples
+again.push(close)
+""", "samples", (21, 9, 27, 12, 30), id="that lines fill by both names"),
+])
+def test_a_request_that_gives_a_list_runs_its_lines_too(lines, expression, sums):
+    source = (lines + f'given = request.security(syminfo.tickerid, "60", {expression})\n'
+              + "p = given.sum()\n")
+    assert _at_the_hours_ends(source, ["p"]) == {"p": list(sums)}
+
+
+IN_BOTH_ARMS = """if close > open
+    stored := close
+    close - open
+else
+    stored := open
+    open - close
+"""
+BOTH = '[p, q] = request.security(syminfo.tickerid, "60", [stored, chosen])\n'
+
+
+# The hours go from 3 to 7, 8 to 3, 5 to 9, 11 to 4 and 5 to 10: the higher end is stored,
+# and the distance is the value. A quarter has one price, so the chart's own distance is 0.
+@pytest.mark.parametrize("lines", [
+    # Recorded on TradingView (tests/fixtures/request_replay_tv/README.md, R-G).
+    pytest.param("float stored = na\nfloat chosen = " + IN_BOTH_ARMS + BOTH, id="a declaration"),
+    pytest.param("float stored = na\nfloat chosen = " + IN_BOTH_ARMS + """both() => [stored, chosen]
+[p, q] = request.security(syminfo.tickerid, "60", both())
+""", id="in a function"),
+    # The price is written as a text here.
+    pytest.param("""string said = ""
+float chosen = if close > open
+    said := str.tostring(close)
+    close - open
+else
+    said := str.tostring(open)
+    open - close
+[p, q] = request.security(syminfo.tickerid, "60", [str.tonumber(said), chosen])
+""", id="a text"),
+])
+def test_one_request_reads_what_an_arm_stores_and_what_the_selection_gives(lines):
+    bars = _shown(lines, ["p", "q", "chosen"], [price for hour in QUARTERS for price in hour],
+                  parts=1, chart="15")
+    assert bars[3::4] == [[7, 4, 0], [8, 5, 0], [9, 4, 0], [11, 7, 0], [10, 5, 0]]
+
+
 def test_a_request_sees_only_the_lines_above_its_call():
     # The closes so far, never doubled; the first value, for ever; and each close.
     source = """
@@ -487,6 +611,10 @@ for i = 0 to 1
     array.push(seen, close)
 """, "array.sum(seen)",
                (6, 18, 10, 14, 30, 22, 18, 20, 30, 36, 40, 38, 60, 48, 50, 46, 56, 62, 68, 66)),
+    # A close of 4.5 or less gives what the hour before left: nothing, 7, 7, 9 and 9.
+    "what_fixnan_keeps": (
+        "", "nz(fixnan(close > 4.5 ? close : na), -1)",
+        (-1, 9, 5, 7, 8, 7, 7, 7, 5, 8, 10, 9, 11, 5, 6, 9, 5, 8, 11, 10)),
 }
 
 
@@ -505,6 +633,26 @@ def test_an_open_hour_starts_each_time_from_what_the_hour_before_left(name):
         (index // 4, pytest.approx(value)) for index, value in enumerate(expected)]
     assert values["closed"] == [
         (hour, pytest.approx(value)) for hour, value in enumerate(expected[3::4])]
+
+
+@pytest.mark.parametrize("closes, source, expected", [
+    # The half hours close at 8, 7, 9 and 2, the hours at 7 and 2. Above 5 that is 8, 7, 9
+    # and 9 for the ones, 7 and 7 for the others. Every second bar asks for the hour.
+    ((1, 8, 1, 7, 1, 9, 1, 2), """
+wanted = bar_index % 2 == 0 ? "30" : "60"
+seen = request.security(syminfo.tickerid, wanted, fixnan(close > 5 ? close : na))
+""", (NA, NA, 8, 7, 7, 7, 9, 7)),
+    # The chart's own last value is 9 when the second hour ends, the hour's is 7.
+    ((8, 1, 1, 7, 9, 1, 1, 2), """
+kept(float x) => fixnan(x)
+mine = kept(close > 5 ? close : na)
+plot(mine)
+seen = request.security(syminfo.tickerid, "60", kept(close > 5 ? close : na))
+""", (NA, NA, NA, 7, 7, 7, 7, 7)),
+], ids=["two-timeframes", "the-chart-beside-it"])
+def test_fixnan_keeps_a_value_for_each_timeframe(closes, source, expected):
+    bars = _shown(source, ["seen"], closes, parts=1, chart="15")
+    assert [seen for [seen] in bars] == pytest.approx(list(expected), nan_ok=True)
 
 
 def test_a_request_that_needs_no_lines_has_none():

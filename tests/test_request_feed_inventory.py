@@ -157,11 +157,20 @@ def test_a_request_opened_while_the_bars_run_is_listed_by_its_timeframe():
 
 
 def test_deferred_refusal_is_listed_by_its_timeframe_as_written():
-    """No feed serves a request inside another's expression, so the run stops
-    where the value is read; each is still a request the script makes."""
+    """No feed serves a request whose expression asks for earnings, so the run stops
+    where the value is read; it is still a request the script makes."""
+    assert _entries('c = request.security("BINANCE:ETHUSDT", "60", '
+                    'close + request.earnings("NASDAQ:AAPL"))\n' + TRADE) == [_token("60")]
+
+
+def test_a_request_inside_another_is_listed_once():
     assert _entries('c = request.security("BINANCE:ETHUSDT", "60", '
                     'request.security("BINANCE:BTCUSDT", "D", close))\n' + TRADE) == [
         _token("60"), _token("D")]
+    # The chart reads the first one as well.
+    assert _entries('b = request.security("BINANCE:BTCUSDT", "D", close)\n'
+                    'c = request.security("BINANCE:ETHUSDT", "60", b) + b\n' + TRADE) == [
+        _token("D"), _token("60")]
 
 
 def test_lower_timeframe_request_is_listed():

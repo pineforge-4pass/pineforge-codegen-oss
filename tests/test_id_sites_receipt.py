@@ -37,6 +37,7 @@ import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError, Level, Phase
 from tests._legacy_cpp import without_id_sites_receipt
+from tests._saved_state import without_saved_state
 
 
 HEADER = '//@version=6\nstrategy("id sites")\n'
@@ -505,7 +506,9 @@ def id_sites_block(cpp: str) -> tuple[int, int]:
 
 @pytest.mark.parametrize("body", HELPER_SCRIPTS)
 def test_helper_removes_exactly_the_two_id_sites_exports(body):
-    original = transpiled(HEADER + body)
+    # The helper also takes out what a live run saves (pineforge/save/strategy.hpp),
+    # which is not what this test is about: it is out of the text from the start.
+    original = without_saved_state(transpiled(HEADER + body))
     for name in ID_SITES_NAMES:
         assert len(re.findall(rf"\b{name}\b", original)) == 1, f"{name} must appear once before the helper runs"
     start, end = id_sites_block(original)

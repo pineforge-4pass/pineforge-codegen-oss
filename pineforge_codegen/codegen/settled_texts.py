@@ -110,7 +110,7 @@ def _replaced(source, target, replacement, occurrence=0):
             + target.join(parts[occurrence + 1:]))
 
 
-# An empty target raises ValueError in ``split``: nobody asked TradingView.
+# An empty target raises ValueError in ``split``: such a text is read on the bar.
 _TEXT_CALLS = {
     "string": lambda x: _text_of(x),
     "str.tostring": _text_of,

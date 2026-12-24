@@ -1,9 +1,9 @@
 """Give overloads distinct identities before helper lowering.
 
 A call means a definition above it whose parameters its arguments fit, by type
-and by qualifier, and of several the one they fit closest. A parameter without
-a type takes every value, so what it holds shows in the call: a function is
-worked out once for every kind of arguments its calls pass.
+and by qualifier, and of several the first that no other one is narrower than.
+A parameter without a type takes every value, so what it holds shows in the
+call: a function is worked out once for every kind of arguments its calls pass.
 
 Every later pass finds a callable by its name, so the names are told apart
 before the first of them. The parser and the library linker run earlier and
@@ -30,9 +30,9 @@ from .analyzer.tables import BUILTIN_VARS
 from .analyzer.value_bindings import ValueBindings
 from .array_binding import array_result_spec
 from .ast_nodes import (
-    ArgOrder, ASTNode, BinOp, EnumDecl, ForInStmt, ForStmt, FuncCall,
-    FuncDef, Identifier, IfStmt, MemberAccess, MethodDef, Program, Subscript, SwitchStmt,
-    TupleAssign, TupleLiteral, TypeDecl, UnaryOp, VarDecl, WhileStmt,
+    ArgOrder, ASTNode, BinOp, BoolLiteral, EnumDecl, ForInStmt, ForStmt, FuncCall,
+    FuncDef, Identifier, IfStmt, MemberAccess, MethodDef, NaLiteral, Program, Subscript,
+    SwitchStmt, TupleAssign, TupleLiteral, TypeDecl, UnaryOp, VarDecl, WhileStmt,
 )
 from .builtin_constants import TA_PROPERTY_INDICATORS, constant_value
 from .codegen.drawing import _DRAWING_GETTER_RET, ALL_DRAWING_METHODS
@@ -44,8 +44,10 @@ from .diagnostic_codes import render_diagnostic
 from .errors import CompileError, Diagnostic, Level, Phase
 from .input_defaults import plain_input_default
 from .intrinsic_binding import deciding_arguments
-from .library_inline import CALLED_NAME, WRITTEN_PARAMETERS, drop_unmeant_definitions
-from .library_v5 import BY_CALL, Kinds
+from .library_inline import (
+    CALLED_NAME, WRITTEN_PARAMETERS, drop_unmeant_definitions, is_source_form,
+)
+from .library_v5 import BY_CALL, Kinds, _keep_order, _like
 from .limits import TimeBudget, syntax_children
 from .matrix_overloads import matrix_right_side
 from .method_binding import (
@@ -53,12 +55,15 @@ from .method_binding import (
 )
 from .pine_spelling import expr_start
 from .signatures import (
-    ARRAY_METHOD_PARAMETERS, BUILTIN_FUNCTIONS, KEY, MATH_CONSTANTS, MEAN, NAMESPACE_RESULTS, NUMBER,
-    SYMINFO_WHOLE_NUMBERS, TRADE_ACCESSOR_FUNCTIONS, get_intrinsic, get_return_type,
-    get_variable_type_spec, method_result, pine_collection_result, resolve_overload,
+    ARRAY_METHOD_PARAMETERS, BUILTIN_FUNCTIONS, DISPLAY_FUNCTIONS, KEY, MATH_CONSTANTS, MEAN,
+    NAMESPACE_RESULTS, NUMBER, SYMINFO_WHOLE_NUMBERS, TRADE_ACCESSOR_FUNCTIONS, get_intrinsic,
+    get_return_type, get_variable_type_spec, method_result, pine_collection_result,
+    resolve_overload,
 )
 from .symbols import PineType, TypeSpec
-from .written_types import DRAWN_TYPES, WrittenTypes, _results, compact_type, element_type
+from .written_types import (
+    DRAWN_TYPES, WrittenTypes, _results, compact_type, element_type, text_argument,
+)
 
 
 _SCALAR_TYPES = {
@@ -88,6 +93,12 @@ for _kind in ("array", "matrix"):
     _OPEN_TYPES[_actual] = {_whole, _stored}
     _STEPS[_actual, _stored] = 1
 _LISTS = frozenset({"array", "map", "matrix"})
+# A table is a number in C++, and only ``na()`` of a table asks which ones stand.
+_TABLE = frozenset({"table"})
+# Under this name a definition holds the type of the array, the matrix or the
+# map that each parameter without a type gets, by its place. It isn't written
+# in the script: a check of what is asks for ``param_type_hints``.
+KNOWN_LISTS = "known_param_lists"
 _OWNERS = DRAWN_TYPES | _LISTS
 _BUILT_IN_METHODS = (
     ARRAY_METHODS.keys() | MAP_METHODS.keys() | MATRIX_METHODS.keys() | ALL_DRAWING_METHODS
@@ -117,11 +128,11 @@ def _nodes(root: ASTNode):
 
 
 def _holds_lists(program: Program) -> bool:
-    """Whether a script asks for an array, a matrix or a map at all."""
+    """Whether a script asks for an array, a matrix, a map or a table at all."""
     return any(
         isinstance(node, MemberAccess)
         and (node.member in ("split", "security_lower_tf", "pivot_point_levels")
-             or isinstance(node.object, Identifier) and node.object.name in _LISTS)
+             or isinstance(node.object, Identifier) and node.object.name in _LISTS | _TABLE)
         for node in _nodes(program))
 
 
@@ -171,6 +182,17 @@ def _bind(definition: FuncDef | MethodDef, call: FuncCall) -> dict[int, ASTNode]
     return values
 
 
+def _holds_misfit(program: Program, definitions: list[FuncDef | MethodDef]) -> bool:
+    """Whether a function of the script can't take a call of its name."""
+    named: dict[str, list[FuncDef | MethodDef]] = {}
+    for item in definitions:
+        named.setdefault(_called_name(item), []).append(item)
+    return any(
+        isinstance(node, FuncCall) and isinstance(node.callee, Identifier)
+        and any(_bind(item, node) is None for item in named.get(node.callee.name, ()))
+        for node in _nodes(program))
+
+
 def _with_defaults(definition: FuncDef | MethodDef,
                    values: dict[int, ASTNode]) -> dict[int, ASTNode | None]:
     """Fill omitted arguments only after a definition has been chosen."""
@@ -187,6 +209,16 @@ def _fits(actual: str | None, declared: str | None) -> bool:
     if actual.endswith("<?>"):
         return declared.startswith(actual[:-2])
     return declared in _OPEN_TYPES.get(actual, ())
+
+
+def _has_built_in_method(kind: str | None, name: str) -> bool:
+    """Whether a type itself has a built-in method of this name: ``put`` is one
+    of a map and none of a table."""
+    owner = (kind or "").partition("<")[0]
+    lists = {"array": ARRAY_METHODS, "map": MAP_METHODS, "matrix": MATRIX_METHODS}
+    if owner in lists:
+        return name in lists[owner]
+    return owner in DRAWN_TYPES and f"{owner}.{name}" in DISPLAY_FUNCTIONS
 
 
 def _known_argument_type(kind: str | None) -> bool:
@@ -218,15 +250,33 @@ def _is_no_cpp_argument(actual: str | None, declared: str | None) -> bool:
     return is_refused_value("int" if actual == "quotient" else actual, declared)
 
 
-def _step(actual: str | None, declared: str | None) -> int | None:
-    """How far a value is from a parameter, None if the parameter can't take it."""
+def _step(actual: str | None, declared: str | None, is_bare: bool = False) -> int | None:
+    """How far a value is from a parameter, None if the parameter can't take it.
+    ``is_bare`` is the word ``na`` itself, which has no type of its own."""
     if declared is None:
         return 2  # It takes a value of any type.
+    if is_bare:
+        # Any plain value first, a bool as well, then a list, a drawing or an object.
+        return 0 if declared in _SCALAR_TYPES else 1
     if not _fits(actual, declared):
         return None
     if actual == "na":
-        return 0 if declared in _NUMBERS else 1  # A bare na is a number first.
+        return 0 if declared in _NUMBERS else 1  # A name that holds na is a number first.
     return _STEPS.get((actual, declared), 0)
+
+
+def _is_within(one: tuple, other: tuple) -> bool:
+    """Whether one of two parameters for the same argument is at least as
+    narrow as the other, in its type and in its qualifier.
+
+    The word ``na`` tells nothing of its type: an int is narrower than a float
+    for it, and other types that fit it equally well don't compare.
+    """
+    (step, limit, declared, is_bare), (other_step, other_limit, other_type, _) = one, other
+    if (is_bare and step == other_step
+            and declared != other_type and (declared, other_type) != ("int", "float")):
+        return False
+    return step <= other_step and limit <= other_limit
 
 
 def _limits(definition: FuncDef | MethodDef) -> tuple[int | None, ...]:
@@ -276,6 +326,14 @@ def _joined(types: Iterable[str | None]) -> str | None:
 def _worked_out(result: TypeSpec, numbers: str) -> str:
     """The type of a ``NUMBER`` or a ``MEAN`` that is made from ``numbers``."""
     return "quotient" if result == MEAN and numbers == "int" else numbers
+
+
+def _collection_of(kind: str, element: str | None) -> str:
+    """The type of an array or a matrix that is made of values of a type."""
+    if element == "quotient":
+        return f"{kind}<float>"  # The collection holds the fractional value.
+    unknown = (None, "na", "number", "plain")
+    return f"{kind}<{'?' if element in unknown else element}>"
 
 
 class _CallTypes(WrittenTypes):
@@ -482,10 +540,13 @@ class _CallTypes(WrittenTypes):
                 types.append(self._item_type(node.value, index))
             elif isinstance(node, FuncCall):
                 payload = self._payload(node)
+                finer = self._payload(node, "security_lower_tf")
                 if self._definitions(node):
                     types.append(self._result_type(node, index))
                 elif payload is not None:
                     types.append(self._item_type(payload, index))
+                elif finer is not None:
+                    types.append(_collection_of("array", self._item_type(finer, index)))
                 else:
                     types.append(self.type_of(node))
         return _joined(types)
@@ -494,14 +555,6 @@ class _CallTypes(WrittenTypes):
         """The type a script function gives for a call, or one item of its tuple."""
         results = {self._declared(id(found), item) for found in self._definitions(call)}
         return results.pop() if len(results) == 1 else None
-
-    def _payload(self, call: FuncCall) -> ASTNode | None:
-        """The expression ``request.security`` evaluates."""
-        callee = call.callee
-        if (isinstance(callee, MemberAccess) and callee.member == "security"
-                and self._namespace(callee.object) == "request"):
-            return call.kwargs.get("expression", *call.args[2:3])
-        return None
 
     def _call_type(self, call: FuncCall) -> str | None:
         if self._definitions(call):
@@ -553,11 +606,7 @@ class _CallTypes(WrittenTypes):
     def _collection_type(self, kind: str, call: FuncCall) -> str | None:
         if call.callee.member != "from":
             return super()._collection_type(kind, call) or f"{kind}<?>"
-        element = _joined(map(self.type_of, call.args))
-        if element == "quotient":
-            return f"{kind}<float>"  # The collection holds the fractional value.
-        unknown = (None, "na", "number", "plain")
-        return f"{kind}<{'?' if element in unknown else element}>"
+        return _collection_of(kind, _joined(map(self.type_of, call.args)))
 
 
 class _Run:
@@ -580,6 +629,10 @@ class _Run:
         self.local: set[int] = set()  # The declarations inside.
         # By id(): a call inside, the definition it means and that one's run.
         self.calls: dict[int, tuple[FuncCall, FuncDef | MethodDef | None, _Run | None]] = {}
+        # By id(): a call inside of a method on a number, and the method's type.
+        self.numbers: dict[int, str] = {}
+        # By id(): a call inside that makes the text of an enum's member, and the enum.
+        self.titles: list[tuple[int, str]] = []
         self.refusals: dict[int, Diagnostic] = {}  # By call, in this run.
         # A parameter that passes a value on to an overload needs its type
         # even when the calls inside this body all mean the same thing.
@@ -621,6 +674,8 @@ class _Meanings(_CallTypes):
     """
 
     def _infer(self, program: Program) -> None:
+        from .analyzer.callable_history_names import AUTHORED_LOCAL_NAMES
+
         self._run = self._script = _Run()
         self._ranks: _Qualifiers | None = None
         self._walk(program)  # Binds the names.
@@ -631,15 +686,26 @@ class _Meanings(_CallTypes):
             if isinstance(statement, (FuncDef, MethodDef)):
                 self._homes[id(statement)] = index
                 self._named.setdefault(_called_name(statement), []).append(statement)
+        self._int_methods = {
+            name for name, group in self._named.items()
+            if any(isinstance(item, MethodDef) and _signature(item)[0] == "int" for item in group)}
         self._by_rank = any(
             limit is not None and limit < _SERIES
             for group in self._named.values() if len(group) > 1
             for definition in group for limit in _limits(definition))
         self._by_kind = any(BY_CALL in (definition.annotations or {})
                             for group in self._named.values() for definition in group)
+        authored = (program.annotations or {}).get(AUTHORED_LOCAL_NAMES, {})
+        # The built-in functions of which the script has namesakes, by their names.
+        self._namesakes = {name: authored[name] for name in self._named if name in authored}
+        # By id(): a call that means the built-in one in some run, and both names.
+        self.left: dict[int, tuple[str, str]] = {}
+        # By id(): the methods whose name would hide the built-in one from a call.
+        self.hiding: set[int] = set()
         self._ranks = _Qualifiers(program, self._bindings, self._script, self._budget)
         self._script.kinds = Kinds(self._bindings, self._ranks.nodes, self._ranks.writes)
         self._runs: dict[tuple, _Run] = {}
+        self._read: set[int] = set()  # The definitions that have a run.
         self._active: dict[int, _Run] = {}
         self._finished: list[_Run] = []
         self._known, self._scopes = self._script.known, [{}]
@@ -729,60 +795,132 @@ class _Meanings(_CallTypes):
                 pending.extend(syntax_children(node))
         return helpers
 
-    def _has_list(self, kind: str | None, inside: tuple[str, ...] = ()) -> bool:
-        """Whether a value of a type is an array, a matrix or a map, or an
-        object with one of these in it."""
+    def _holds(self, kind: str | None, wanted: frozenset[str],
+               inside: tuple[str, ...] = ()) -> bool:
+        """Whether a value of a type is one of the ``wanted``, or an object with
+        one of these in it."""
         return kind is not None and kind not in inside and (
-            kind.partition("<")[0] in _LISTS
-            or any(self._has_list(field, (*inside, kind))
+            kind.partition("<")[0] in wanted
+            or any(self._holds(field, wanted, (*inside, kind))
                    for field in self._fields.get(kind, {}).values()))
 
     def _lists(self) -> Callable[[_Run], tuple[str | None, ...]]:
         """The type that each parameter without a type has in a run, where it
-        holds an array, a matrix or a map, and None for every other one. A
-        missing value is one of the first kind that the parameter gets, and so
-        is a value of no known type in a body that nobody calls."""
+        holds an array, a matrix, a map or a table, and None for every other
+        one. That of a method has the kind of its number as well: a function
+        gets a body for whole numbers and one for decimals later, a method
+        doesn't. A missing value is one of the first kind that the parameter
+        gets. So is a value of no known type in a body that nobody calls, and
+        one beside a table."""
         first: dict[tuple[int, int], str] = {}
         reached = {id(run): run for run in self.reached()[1:]}
+
+        def told(run: _Run, kind: str | None) -> str | None:
+            number = isinstance(run.definition, MethodDef) and kind in _NUMBERS
+            return kind if number or self._holds(kind, _LISTS | _TABLE) else None
+
+        def joins_first(run: _Run, kind: str | None, other: str | None) -> bool:
+            return kind == "na" or kind is None and (
+                id(run) not in reached
+                or self._holds(other, _TABLE) and not self._holds(other, _LISTS))
+
         for run in (*reached.values(), *self._runs.values()):
             for index, kind in enumerate(run.types):
-                if self._has_list(kind):
+                if told(run, kind) is not None:
                     first.setdefault((id(run.definition), index), kind)
 
         def lists(run: _Run) -> tuple[str | None, ...]:
-            return tuple(
-                first.get((id(run.definition), index))
-                if kind == "na" or kind is None and id(run) not in reached
-                else kind if self._has_list(kind) else None
-                for index, (kind, written) in enumerate(
-                    zip(run.types, _signature(run.definition))) if written is None)
+            kinds = ((kind, first.get((id(run.definition), index)))
+                     for index, (kind, written) in enumerate(
+                         zip(run.types, _signature(run.definition))) if written is None)
+            return tuple(other if joins_first(run, kind, other) else told(run, kind)
+                         for kind, other in kinds)
 
         return lists
 
     def lists_differ(self) -> bool:
         """Whether two calls give a parameter without a type arrays, matrices or
-        maps of two types, or one of these and something else."""
+        maps of two types, or one of these or a table and something else, or
+        give that of a method a whole number and a decimal."""
         lists, kinds = self._lists(), {}
         return any(kinds.setdefault(id(run.definition), found) != found
                    for run in self.reached()[1:] for found in (lists(run),))
 
-    def unused(self) -> set[int]:
-        """By id(): the definitions that the script never reaches, if one of
-        them hands a function that it does reach an array, a matrix or a map of
-        another type than the script. The later passes read them all, and what
-        a function holds would go by the first call, which never runs."""
+    def titles_differ(self) -> bool:
+        """Whether a function makes texts of the members of one enum for a call,
+        and of another enum or of something else for the next. A text looks up
+        the titles of one enum."""
+        titles = {}
+        return any(titles.setdefault(id(run.definition), run.titles) != run.titles
+                   for run in self.reached()[1:])
+
+    def note_numbers(self) -> None:
+        """``_note_number`` where a function has one body for all its calls: they
+        have to mean the same method."""
+        told: dict[int, tuple[FuncCall, FuncDef | MethodDef | None, set[str | None]]] = {}
+        for run in self.reached():
+            for call, item, _ in run.calls.values():
+                told.setdefault(id(call), (call, item, set()))[2].add(run.numbers.get(id(call)))
+        for call, item, kinds in told.values():
+            if len(kinds) == 1 and None not in kinds:
+                _note_number(call, item, *kinds)
+
+    def _can_run(self) -> dict[int, _Run]:
+        """By id(): the runs that the script's own statements lead to."""
         named: dict[str, list[_Run]] = {}
         for run in self._runs.values():
             named.setdefault(_called_name(run.definition), []).append(run)
-        used: dict[int, _Run] = {}
+        found: dict[int, _Run] = {}
         pending = [self._script]
         for run in pending:
-            if id(run) not in used:
-                used[id(run)] = run
+            if id(run) not in found:
+                found[id(run)] = run
                 for call, _, inner in run.calls.values():
                     # A call that means none for sure can mean each of its name.
                     name = getattr(call.callee, "member", getattr(call.callee, "name", None))
                     pending += named.get(name, ()) if inner is None else (inner,)
+        return found
+
+    def _fits_none(self, call: FuncCall) -> bool:
+        """Whether a call names functions or methods of the script and gives
+        none of them one value for each parameter."""
+        callee = call.callee
+        name = getattr(callee, "member", getattr(callee, "name", None))
+        group = self._named.get(name, [])
+        if isinstance(callee, MemberAccess):
+            owner = self.type_of(callee.object)
+            group = [] if owner is None or _has_built_in_method(owner, name) else [
+                item for item in group
+                if isinstance(item, MethodDef) and _fits(owner, _signature(item)[0])]
+        return (bool(group) and id(call) not in self.left
+                and all(_bind(item, call) is None for item in group))
+
+    def misfits(self) -> set[int]:
+        """By id(): the definitions that the script never reaches and in which
+        a call fits no function or method of its name, and those that call one
+        of these. TradingView runs a script as if they were absent."""
+        live = {id(run.definition) for run in self._can_run().values()}
+        idle = [run for run in self._runs.values() if id(run.definition) not in live]
+        found: set[int] = set()
+        for run in idle:
+            with self._inside(run):
+                if any(item is None and self._fits_none(call)
+                       for call, item, _ in run.calls.values()):
+                    found.add(id(run.definition))
+        more = found
+        while more:
+            more = {id(run.definition) for run in idle
+                    if any(id(item) in found for _, item, _ in run.calls.values())} - found
+            found = found | more
+        return found
+
+    def unused(self) -> set[int]:
+        """By id(): the definitions that the script never reaches, if one of
+        them hands a function that it does reach an array, a matrix or a map of
+        another type than the script, or a table where the script doesn't. The
+        later passes read them all, and what a function holds would go by the
+        first call, which never runs."""
+        used = self._can_run()
         lists, handed = self._lists(), {}
         for run in [*used.values()][1:]:
             handed.setdefault(id(run.definition), set()).add(lists(run))
@@ -791,9 +929,26 @@ class _Meanings(_CallTypes):
             return set()
         return {id(run.definition) for run in self._runs.values()}.difference(handed)
 
+    def known_lists(self) -> dict[int, list[str | None]]:
+        """By id(run): the array, the matrix or the map that each parameter
+        without a type holds in it, by its place. A later pass reads a body
+        before the calls that tell it. The numbers of an ``array<quotient>``
+        are floats and its type says ints, so that one stays unknown."""
+        lists, found = self._lists(), {}
+        for run in self._runs.values():
+            kinds = iter(lists(run))
+            told = [next(kinds) if written is None else None
+                    for written in _signature(run.definition)]
+            told = [kind if kind is not None and kind.partition("<")[0] in _LISTS
+                    and "?" not in kind and "quotient" not in kind else None for kind in told]
+            if any(told):
+                found[id(run)] = told
+        return found
+
     def variants(self) -> dict[int, dict[int | None, _Run]]:
         """Keep one body per distinct signature, choice of calls and v5 reading,
-        and one for each type of the arrays, matrices and maps it gets."""
+        and one for each type of the arrays, matrices and maps it gets and for
+        each enum whose members it makes texts of."""
         reached = self.reached()
         helpers = self._overload_helpers(reached)
         lists = self._lists()
@@ -807,7 +962,7 @@ class _Meanings(_CallTypes):
             meant = tuple((id(found), inner.shape) for _, found, inner in run.calls.values()
                           if inner is not None)
             key = (id(run.definition), run.hints, meant, tuple(run.settled), tuple(run.looks),
-                   lists(run))
+                   lists(run), tuple(run.titles))
             run.shape = shapes.setdefault(key, len(shapes))
 
         found: dict[int, dict[int | None, _Run]] = {}
@@ -842,10 +997,19 @@ class _Meanings(_CallTypes):
         if self._ranks is None:
             return
         if isinstance(node, FuncCall):
+            self._leave_to_built_in(node)
             definition = self._meant(node)
-            run = (None if definition is None
-                   else self._start(definition, _bind(definition, node) or {}))
+            values = {} if definition is None else _bind(definition, node) or {}
+            run = None if definition is None else self._start(definition, values)
             self._run.calls[id(node)] = node, definition, run
+            around = self._run.definition
+            if (around is not None and None in _signature(around)
+                    and isinstance(definition, MethodDef)
+                    and _called_name(definition) in self._int_methods
+                    and self.type_of(values.get(0)) in ("int", "quotient", "float")):
+                self._run.numbers[id(node)] = _signature(definition)[0]
+            if self._enums and (enum := self.type_of(text_argument(node))) in self._enums:
+                self._run.titles.append((id(node), enum))
         kinds = self._run.kinds
         if kinds.takes(node):
             self._run.settled[id(node)] = node
@@ -867,6 +1031,12 @@ class _Meanings(_CallTypes):
         # A function that calls itself has a refusal of its own.
         run = self._runs.get(key) or self._active.get(id(definition))
         if run is None:
+            if self._budget is not None and id(definition) in self._read:
+                # Each further run reads the body again, and can write it again.
+                self._budget.expand(
+                    self._budget.size(definition), definition.loc, Phase.ANALYZER,
+                    self._namesakes.get(definition.name, definition.name))
+            self._read.add(id(definition))
             run = self._runs[key] = self._active[id(definition)] = _Run(definition, types, ranks)
             run.kinds = kinds
             self._work_out(run)
@@ -974,8 +1144,8 @@ class _Meanings(_CallTypes):
         if name == "input" or self._payload(call) is not None:
             return None  # The base class tells these.
         if name == "request.security_lower_tf":
-            element = self.type_of(call.kwargs.get("expression", *call.args[2:3]))
-            return f"array<{element if element in _SCALAR_TYPES else '?'}>"
+            return _collection_of(
+                "array", self.type_of(self._payload(call, "security_lower_tf")))
         if isinstance(call.callee, MemberAccess):
             found = self._collection_result(call, namespace)
             if found is not None or namespace in ("array", "map", "matrix"):
@@ -1036,8 +1206,40 @@ class _Meanings(_CallTypes):
 
     # -- The choice -------------------------------------------------------
 
+    def _leave_to_built_in(self, call: FuncCall) -> None:
+        """Name the built-in function in a call that no function of the script's
+        with that name takes: ``nz(close)`` beside ``nz(string s)``.
+
+        No built-in function of a bare name takes a collection or an object, so
+        a call that passes one stays the script's, with the refusal it has.
+        """
+        callee = call.callee
+        if not isinstance(callee, Identifier):
+            return
+        own, built_in = self.left.get(id(call)) or (callee.name, self._namesakes.get(callee.name))
+        if built_in is None:
+            return
+        callee.name = own  # In another run the same line can pass a text.
+        plain = {None, "na", "number", "plain", "quotient", *_SCALAR_TYPES}
+        given = (*call.args, *call.kwargs.values())
+        if (all(self.type_of(value) in plain for value in given)
+                and not any(self._takes(item, call) for item in self._named[own])):
+            self.left[id(call)] = own, built_in
+            callee.name = built_in
+
+    def _takes(self, item: FuncDef | MethodDef, call: FuncCall) -> bool:
+        """Whether a definition has a parameter for every argument of a call."""
+        def fits(value: ASTNode, declared: str | None) -> bool:
+            kind = self.type_of(value)
+            # Version 5 takes a number or na for a bool as well.
+            return _fits(kind, declared) or declared == "bool" and kind in {"na", *_NUMBERS}
+
+        values, written = _bind(item, call), _signature(item)
+        return values is not None and all(
+            fits(value, written[index]) for index, value in values.items())
+
     def _meant(self, call: FuncCall) -> FuncDef | MethodDef | None:
-        """The definition above a call that its arguments fit closest."""
+        """The definition above a call that the call means."""
         callee, home = call.callee, self._program.body[self._here]
         dotted = isinstance(callee, MemberAccess)
         if dotted and not self._is_built_in(call):
@@ -1053,6 +1255,7 @@ class _Meanings(_CallTypes):
         found = [item for item in found if _library(item) == _library(home)
                  or (item.annotations or {}).get("exported")
                  and (dotted or isinstance(item, FuncDef))]
+        shown = found
         if found:
             above = [item for item in found if self._homes[id(item)] < self._here]
             if not above and any(item is home for item in found):
@@ -1069,19 +1272,27 @@ class _Meanings(_CallTypes):
             choices = [(item, values) for item, values in choices
                        if isinstance(item, FuncDef) or self.type_of(values[0]) is not None]
         if not choices:
+            if dotted and name in built_in:
+                self._note_hiding(call, shown)
             return None
         ranked = [(self._distance(item, values), item, values) for item, values in choices]
         nearest = min(distance[:2] for distance, _, _ in ranked)
         ranked = [choice for choice in ranked if choice[0][:2] == nearest]
         # The script's own method comes before one of a library that is as close.
         ranked.sort(key=lambda choice: _library(choice[1]) != _library(home))
-        # The one that is closest for every argument is meant, else the first.
-        closest = tuple(map(min, zip(*(distance[2] for distance, _, _ in ranked))))
-        distance, item, values = next(
-            (choice for choice in ranked if choice[0][2] == closest), ranked[0])
+
+        def covers(one: tuple, other: tuple) -> bool:
+            return all(map(_is_within, one[0][2], other[0][2]))
+
+        # A definition is out where another one is as narrow for every argument
+        # and narrower for one. Of those that are left the first is meant.
+        chosen = next(choice for choice in ranked if not any(
+            covers(other, choice) and not covers(choice, other) for other in ranked))
+        distance, item, values = chosen
         if distance[0] and _library(home) is None:
-            owner = (self.type_of(values.get(0)) or "").partition("<")[0]
-            if dotted and owner in _OWNERS and name in built_in:
+            if (dotted and name in built_in
+                    and _has_built_in_method(self.type_of(values.get(0)), name)):
+                self._note_hiding(call, shown)
                 return None  # The built-in method of that name.
             # The analyzer holds the arguments of a single definition against
             # what TradingView refuses. Only what no C++ takes stops here.
@@ -1089,7 +1300,7 @@ class _Meanings(_CallTypes):
                 call, item, values, _misfit if len(group) > 1 else _is_no_cpp_argument)
         elif not distance[0] and len(ranked) > 1:
             self._refuse_untold(call, [
-                (tied, given) for close, tied, given in ranked if close == distance])
+                other[1:] for other in ranked if covers(chosen, other) and covers(other, chosen)])
         if len(group) == 1:
             return item
         written = _signature(item)
@@ -1098,6 +1309,24 @@ class _Meanings(_CallTypes):
             if written[index] == "int" and self.type_of(value) == "quotient":
                 item.annotations = {**(item.annotations or {}), "scalar_overload_fallback": True}
         return item
+
+    def _note_hiding(self, call: FuncCall, methods: list[MethodDef]) -> None:
+        """Note the methods of the script that can't take a call of the built-in
+        method with their name: ``saved.get(0)`` beside
+        ``method get(array<line> items, int index, int offset)``.
+
+        The later passes go by the type of the receiver and by the name, so such
+        a method would hide the built-in one from the call.
+        """
+        owner = self.type_of(call.callee.object)
+        if not _has_built_in_method(owner, call.callee.member):
+            return
+        for method in methods:
+            written, values = _signature(method), _bind(method, call)
+            if _fits(owner, written[0]) and (values is None or any(
+                    _misfit(self.type_of(value), written[index])
+                    for index, value in values.items())):
+                self.hiding.add(id(method))
 
     def _is_built_in(self, call: FuncCall) -> bool:
         """Whether a dotted call names a function of a built-in namespace."""
@@ -1113,17 +1342,20 @@ class _Meanings(_CallTypes):
 
         The arguments that do not fit by type come first, then whether one
         exceeds the qualifier of its parameter. Last comes each argument by
-        itself, in the order of the call: how far its type is, and how weak the
-        qualifier of its parameter is.
+        itself, in the order of the call: how far its type is, how weak the
+        qualifier of its parameter is, the type of that one, and whether the
+        argument is the word ``na`` (``_is_within``).
         """
         written, limits = _signature(item), _limits(item)
-        steps = [_step(self.type_of(value), written[index]) for index, value in values.items()]
+        steps = [_step(self.type_of(value), written[index], isinstance(value, NaLiteral))
+                 for index, value in values.items()]
         exceeds = self._by_rank and any(
             limits[index] is not None and self._rank(value) > limits[index]
             for index, value in values.items())
         return steps.count(None), exceeds, tuple(
-            (3 if step is None else step, _SERIES if limits[index] is None else limits[index])
-            for step, index in zip(steps, values))
+            (3 if step is None else step, _SERIES if limits[index] is None else limits[index],
+             written[index], isinstance(value, NaLiteral))
+            for step, (index, value) in zip(steps, values.items()))
 
     def _refuse_misfit(
             self, call: FuncCall, item: FuncDef | MethodDef, values: dict[int, ASTNode],
@@ -1302,6 +1534,9 @@ def separate_builtin_functions(program: Program, budget: TimeBudget | None = Non
             if name not in visible:
                 visible[name] = allocate(f"pf_user_{name}")
             statement.name = visible[name]
+            # What a call passes can still show that it means the built-in one.
+            statement.annotations = {
+                **(statement.annotations or {}), CALLED_NAME: statement.name}
         bind_visible_calls(statement, visible, budget)
     program.annotations = {
         **(program.annotations or {}),
@@ -1318,8 +1553,9 @@ def bind_table_methods(program: Program, budget: TimeBudget | None = None) -> No
     A table has no C++ value on which a method could be dispatched, so
     ``panel.row(0)`` calls a function whose first parameter is the table. A
     call the script's method cannot take is the table's own method of that
-    name. A definition that repeats the parameters of another one, or never
-    reads its receiver, keeps the checks of a method.
+    name, and refused where a table has none. A definition that repeats the
+    parameters of another one, or never reads its receiver, keeps the checks
+    of a method.
     """
     from .analyzer.callable_history_names import AUTHORED_LOCAL_NAMES
 
@@ -1345,8 +1581,12 @@ def bind_table_methods(program: Program, budget: TimeBudget | None = None) -> No
             continue
         try:
             bind_method_call(signatures[callee.member], node)
-        except MethodBindError:
-            continue
+        except MethodBindError as error:
+            if f"table.{callee.member}" in DISPLAY_FUNCTIONS:
+                continue
+            raise CompileError([Diagnostic(
+                level=Level.ERROR, phase=Phase.ANALYZER, location=node.loc,
+                message=str(error))]) from error
         receiver = callee.object
         node.callee = Identifier(name=names[callee.member], loc=callee.loc)
         node.args = [receiver, *node.args]
@@ -1387,6 +1627,29 @@ def _spell(call: FuncCall, definition: FuncDef | MethodDef, name: str) -> None:
         callee.name = name
 
 
+def _note_number(call: FuncCall, method: MethodDef, kind: str) -> None:
+    """Keep on a number the type of the method that is called on it. In a
+    function the calls of that function tell it, and the later passes can hold a
+    whole number like ``math.floor(x)`` as a double."""
+    receiver = _bind(method, call)[0]
+    receiver.annotations = {
+        **(receiver.annotations or {}), "scalar_method_receiver": TypeSpec.primitive(kind)}
+
+
+def _settle_bools(call: FuncCall, definition: FuncDef | MethodDef) -> None:
+    """Write false for the word na where the choice of ``definition`` makes it a
+    bool, which is never missing."""
+    written = _signature(definition)
+    bools = {id(value) for index, value in (_bind(definition, call) or {}).items()
+             if written[index] == "bool" and isinstance(value, NaLiteral)}
+    if not bools:
+        return
+    before, count = [*call.args, *call.kwargs.values()], len(call.args)
+    after = [_like(BoolLiteral(), value) if id(value) in bools else value for value in before]
+    call.args, call.kwargs = after[:count], dict(zip(call.kwargs, after[count:]))
+    _keep_order(call, before)
+
+
 def _parameters(definition: FuncDef | MethodDef) -> object:
     """What tells a definition from another one of its name. Of a function only
     the parameters that every call must give count."""
@@ -1405,11 +1668,15 @@ def bind_scalar_overloads(program: Program, *,
     A function whose own calls mean other definitions for other arguments, or
     that version 5 reads in another way for them, is written once for each of
     them. So is one whose calls give a parameter without a type arrays,
-    matrices or maps of two types: the later passes plan what a body holds for
-    a definition and not for each of its calls. If one of the types comes only
+    matrices or maps of two types, or a table and something else, or that makes
+    texts of the members of two enums: the later passes plan what a body holds for
+    a definition and not for each of its calls. A method is also written once for
+    whole numbers and once for decimals. If one of the types comes only
     from a body that nobody calls, the bodies that nobody calls are left out.
+    Such a body is left out as well if a call in it fits no definition.
     Functions with the same required parameters share a name, and so do methods
-    with the same parameters, which leaves them the refusal they have.
+    with the same parameters, which leaves them the refusal they have. A method
+    gives up a name that a call means as the built-in one's.
     """
     from .analyzer.callable_history_names import AUTHORED_LOCAL_NAMES
 
@@ -1419,19 +1686,31 @@ def bind_scalar_overloads(program: Program, *,
                    or any({CALLED_NAME, BY_CALL} & (item.annotations or {}).keys()
                           for item in definitions))
     has_types = any(any(_signature(item)) for item in definitions)
-    if not needs_names and not has_types and not (definitions and _holds_lists(program)):
+    has_enums = any(isinstance(item, EnumDecl) for item in program.body)
+    if not needs_names and not has_types and not (definitions and (
+            has_enums or _holds_lists(program) or _holds_misfit(program, definitions))):
         return program
 
     meanings = _Meanings(program, budget)
     refusals = meanings.refusals() if needs_names or has_types else ()
     if refusals:
         raise CompileError(refusals)
-    if unused := meanings.unused():
+    if unused := meanings.unused() | meanings.misfits():
         # What they call is checked by now, and they never run.
         program.body = [item for item in program.body if id(item) not in unused]
         definitions = [item for item in definitions if id(item) not in unused]
         meanings = _Meanings(program, budget)
-    if not needs_names and not meanings.lists_differ():
+    known = meanings.known_lists()
+
+    def note_lists(run: _Run, body: FuncDef | MethodDef) -> None:
+        if id(run) in known:
+            body.annotations = {**(body.annotations or {}), KNOWN_LISTS: known[id(run)]}
+
+    if not (needs_names or meanings.hiding
+            or meanings.lists_differ() or meanings.titles_differ()):
+        for run in meanings.reached()[1:]:
+            note_lists(run, run.definition)
+        meanings.note_numbers()
         return program
     for item in definitions:
         # From here on a call spells the name that its definition has.
@@ -1446,8 +1725,11 @@ def bind_scalar_overloads(program: Program, *,
     for item in definitions:
         receiver = _signature(item)[0] if isinstance(item, MethodDef) else None
         groups.setdefault((receiver, item.name), []).append(item)
+    # The definitions that share their name with another one.
+    chosen = {id(item) for group in groups.values() if len(group) > 1 for item in group}
     for (_, name), group in groups.items():
-        own = {_parameters(group[-1]): name}
+        hides = any(id(item) in meanings.hiding for item in group)
+        own = {} if hides else {_parameters(group[-1]): name}
         for ordinal, item in enumerate(group, 1):
             key = _parameters(item)
             if key not in own:
@@ -1468,7 +1750,15 @@ def bind_scalar_overloads(program: Program, *,
                 known = names[id(item)]
                 # A run that the script doesn't reach has no name of its own.
                 name = known.get(inner.shape) or next(iter(known.values()))
-                _spell(call if copies is None else copies[id(call)], item, name)
+                written = call if copies is None else copies[id(call)]
+                if id(item) in chosen and is_source_form(item):
+                    _settle_bools(written, item)
+                _spell(written, item, name)
+                if id(call) in run.numbers:
+                    _note_number(written, item, run.numbers[id(call)])
+            elif id(call) in meanings.left:
+                written = call if copies is None else copies[id(call)]
+                written.callee.name = meanings.left[id(call)][1]
 
     spell(meanings.reached()[0])  # The script's own statements.
     body = []
@@ -1479,11 +1769,13 @@ def bind_scalar_overloads(program: Program, *,
             clone = copy.deepcopy(statement, copies)
             clone.name = names[id(statement)][run.shape]
             spell(run, copies)
+            note_lists(run, clone)
             run.kinds.settle(clone, {id(copies[key]): node for key, node in run.settled.items()})
             body.append(clone)
         if runs:
             statement.name = names[id(statement)][runs[0].shape]
             spell(runs[0])
+            note_lists(runs[0], statement)
             runs[0].kinds.settle(statement, runs[0].settled)
         body.append(statement)
     program.body = body

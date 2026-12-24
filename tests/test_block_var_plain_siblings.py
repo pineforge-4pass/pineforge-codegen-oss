@@ -14,6 +14,9 @@ from tests._checked_ta_cpp import (
 )
 from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import legacy_tickerid_cpp, without_loop_watchdog
+from tests._numeric_expected import (
+    require_numeric_hunk, without_missing_questions, without_missing_reads,
+)
 from tests.test_e2e_series_var_init import _SHAPES as _SERIES_INITIALIZERS
 from tests.test_runtime_var_initialization import _RUNTIME_PINE, _compile_and_run
 from tests.test_timestamp_zone_switch import STOP_BRANCH_HEADER
@@ -460,6 +463,25 @@ def _with_a_first_value_from_its_bar(cpp):
     return cpp
 
 
+def _with_earlier_whole_numbers(cpp):
+    """The earlier values of three whole numbers, compared as they lie in memory."""
+    # expectation corrected: whole numbers are compared -> doubles are, because an earlier
+    # value can be missing and is made a double wherever it is read
+    # (docs/reference/known-codegen-quirks.md, 9).
+    cpp = without_missing_reads(cpp, 3)
+    there = "return !is_na(_pna_l) && !is_na(_pna_r) && "
+    for name, op in (("z", ">"), ("t1", ">"), ("i1", "<")):
+        operands = f"([&]{{ auto _pna_l = ({name}[1]); auto _pna_r = (0); "
+        cpp = require_numeric_hunk(
+            cpp, f"{operands}{there}(_pna_l {op} _pna_r); }}())",
+            f"{operands}double _pfc_l = static_cast<double>(_pna_l); "
+            "double _pfc_r = static_cast<double>(_pna_r); "
+            "bool _pfc_eq = (_pfc_l == _pfc_r) || (std::isfinite(_pfc_l) && "
+            "std::isfinite(_pfc_r) && std::fabs(_pfc_l - _pfc_r) <= 1e-10); "
+            f"{there}((_pfc_l {op} _pfc_r) && !_pfc_eq); }}())")
+    return cpp
+
+
 @pytest.mark.parametrize("source", _UNCHANGED_PAIRS + _UNCHANGED_SCRIPTS)
 def test_unaffected_scripts_keep_complete_cpp(source, reference, tmp_path, request):
     pine = tmp_path / "strategy.pine"
@@ -479,7 +501,16 @@ def test_unaffected_scripts_keep_complete_cpp(source, reference, tmp_path, reque
     # such a call is returned as it is.
     expected = with_pine_source_ta(expected)
     actual = legacy_tickerid_cpp(actual)
-    assert without_nonfinite_float_forms(without_ordered_na_predicate(actual)) == expected
+    actual = without_nonfinite_float_forms(without_ordered_na_predicate(actual))
+    if source == _SERIES_INITIALIZERS:
+        actual = _with_earlier_whole_numbers(actual)
+        # expectation corrected: std::max -> the greater one, and of two equal zeros the one
+        # without a minus sign, as on TradingView (docs/reference/support-contracts.md,
+        # "Sign of a zero").
+        actual = require_numeric_hunk(
+            actual, "_out = std::max(_out, _v1);",
+            "if (_v1 > _out || (_v1 == _out && std::signbit(_out))) _out = _v1;")
+    assert actual == expected
 
 
 def _undo_timestamp_stop(cpp: str) -> str:
@@ -510,7 +541,11 @@ def test_timestamp_scripts_keep_compatible_cpp(source, reference, tmp_path):
     assert TIMEZONE_STOP_SHIM_CPP not in before["cpp"]
     assert STOP_BRANCH_HEADER not in before["cpp"]
     cpp = transpile(source)
-    assert legacy_tickerid_cpp(without_nonfinite_float_forms(_undo_timestamp_stop(cpp))) == before["cpp"]
+    # expectation corrected: each step of ``n`` and ``n % 10`` ask whether ``n`` is missing ->
+    # they don't, because ``n`` is always there: every value written to it is a number
+    # (docs/reference/known-codegen-quirks.md, 9).
+    expected = without_missing_questions(before["cpp"], "n")
+    assert legacy_tickerid_cpp(without_nonfinite_float_forms(_undo_timestamp_stop(cpp))) == expected
 
     # Exercise both missing-input refusals on the real complete output.
     # The successful inverse above establishes each replacement's count.

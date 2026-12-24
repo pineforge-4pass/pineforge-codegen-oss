@@ -3,7 +3,7 @@
 The TU-local TradingView number formatter (``pine_str_tostring_tv``,
 ``codegen/tv_number_format.py``) is emitted only when the script calls
 ``str.tostring`` / ``str.format`` / a formatting ``log.*``, and that scan used
-``_walk_ast``, which does not enter a tuple literal: ``[str.tostring(close),
+``_walk_ast``, which did not enter a tuple literal: ``[str.tostring(close),
 close > open]`` as a payload left the formatter undeclared and the TU did not
 compile. The scan reads every syntax child now (``iter_ast_nodes``).
 

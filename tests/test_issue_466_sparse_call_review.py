@@ -34,7 +34,10 @@ from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import (
     legacy_request_clears, legacy_tickerid_cpp, without_open_sample_flags,
 )
-from tests._numeric_expected import int64_store, integer_to_double, prior_integer_casts
+from tests._numeric_expected import (
+    int64_store, integer_store, integer_to_double, prior_integer_casts,
+)
+from tests._reference_hunks import with_hunk
 from tests.test_security_helper_local_var import _eval_body
 
 
@@ -423,21 +426,34 @@ def _with_integer_helper_state(cpp, _reference):
         subscript = f'["{key}{suffix}"]'
         cpp = cpp.replace(floats + subscript, integers + subscript)
 
-    # The nested false arm and the final assignment each enter an int64_t slot.
-    target = f'{integers}["{key}"].update'
-    rhs, = re.findall(rf"{re.escape(target)}\((\(.*\))\);", cpp)
-    outer, join, inner = rhs.partition(" ? (1) : (")
-    assert join and inner.endswith("))"), rhs
-    widened = prior_integer_casts(int64_store(outer + join + int64_store(inner[:-2]) + "))"))
-    cpp = cpp.replace(f"{target}({rhs});", f"{target}({widened});")
+    # expectation corrected: nz() reads the earlier direction as it lies in the series -> as a
+    # double, because an earlier value can be missing. So what it gives enters a place of
+    # whole numbers by a store: on the chart the whole choice, in the request each arm for
+    # itself (docs/reference/known-codegen-quirks.md, 9).
+    rhs, = re.findall(r"^        dir\.update\((\(.*\))\);$", cpp, re.M)
+    read = rhs.replace("(dir[1])", f"(({integer_to_double('dir[1]')}))")
+    today = prior_integer_casts(integer_store(read))
+    cpp = with_hunk(cpp, (f" dir.update({rhs});", f" dir.update({today});"), 1)
 
-    # The request holds both parts as numbers: a missing whole number is na there.
-    result, = re.findall(r"^        _req_sec_0 = (.+);$", cpp, re.M)
-    whole = integer_to_double("std::get<0>(_pf_raw)")
-    return cpp.replace(
-        f"        _req_sec_0 = {result};",
-        f"        _req_sec_0 = ([&]() {{ auto _pf_raw = ({result}); "
-        f"return std::make_tuple({whole}, std::get<1>(_pf_raw)); }}());")
+    held = f'{integers}["{key}"]'
+    rhs, = re.findall(rf"{re.escape(held)}\.update\((\(.*\))\);", cpp)
+    up, _, rest = rhs.partition(" ? (1) : (")
+    down, _, kept = rest.removesuffix("))").partition(" ? ((-1)) : (")
+    kept = kept.removesuffix("))").replace(
+        f"({held}[1])", f"({integer_to_double(f'{held}[1]')})")
+    down = f"{down} ? ((-1)) : ({int64_store(kept)}))"
+    today = prior_integer_casts(int64_store(f"{up} ? (1) : ({int64_store(down)}))"))
+    cpp = with_hunk(cpp, (f"{held}.update({rhs});", f"{held}.update({today});"), 1)
+
+    # expectation corrected: a whole number -> a double for the first part, because the chart
+    # has none before the first requested bar has closed (the same page). The request hands
+    # on both parts as doubles.
+    cpp = with_hunk(cpp, ("std::tuple<int, double> f_alma_sig_cs0(",
+                          "std::tuple<double, double> f_alma_sig_cs0("), 1)
+    first, second = f"{held}[0]", "_sec0_f_alma_sig_1_alma"
+    doubles = f"{integer_to_double(integer_to_double(first))}, {integer_to_double(second)}"
+    return with_hunk(cpp, (f" _req_sec_0 = std::make_tuple({first}, {second});",
+                           f" _req_sec_0 = std::make_tuple({doubles});"), 1)
 
 
 def test_dense_helper_state_keeps_base_cpp(tmp_path):

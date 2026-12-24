@@ -99,8 +99,12 @@ def test_request_resolves_bound_series_inside_expressions(expression):
 
 @pytest.mark.parametrize('name', ['close', 'open'])
 def test_request_before_series_declaration_is_resolved(name):
+    # expectation corrected: a request among the script's own lines -> one in a function,
+    # because TradingView refuses a variable named like a built-in that such a line above
+    # it has read (CE10190), and so does PF-E2116.
     receipt = emitted_receipt(
-        f'//@version=6\nstrategy("binding")\nh = request.security(syminfo.tickerid, "5", {name})\n'
+        '//@version=6\nstrategy("binding")\n'
+        f'asked() => request.security(syminfo.tickerid, "5", {name})\nh = asked()\n'
         f'{name} = hl2 * volume\nstrategy.entry("L", strategy.long)'
     )
     assert receipt['unresolved'] == []
@@ -371,8 +375,19 @@ def test_the_receipt_names_the_symbol_that_a_block_gives_its_own_name():
     assert [request['symbol'] for request in receipt['requests']] == ['PF:B']
 
 
+def test_a_request_of_another_symbol_inside_another_one_reads_a_feed():
+    receipt = emitted_receipt(
+        '//@version=6\nstrategy("inside")\ninner() => request.security("NASDAQ:MSFT", "W", close)\n'
+        'value = request.security(syminfo.tickerid, "D", inner())\n'
+        'if value > close\n    strategy.entry("entry", strategy.long)')
+    assert {(request['symbol'], request['timeframe'], request['feed']) for request in receipt['requests']} == {
+        ('NASDAQ:MSFT', 'W', 'auxiliary'), ('syminfo.tickerid', 'D', 'chart')}
+    assert receipt['requirements']['auxiliary_security_feeds']
+
+
 @pytest.mark.parametrize('body', [
-    'inner() => request.security("NASDAQ:MSFT", "W", close)\nvalue = request.security(syminfo.tickerid, "D", inner())',
+    # No feed serves a request whose expression asks for earnings.
+    'value = request.security("NASDAQ:MSFT", "W", close + request.earnings("NASDAQ:MSFT"))',
     'value = request.footprint(syminfo.tickerid, 100)',
 ])
 def test_runtime_unpinned_requests_survive_lowering(body):

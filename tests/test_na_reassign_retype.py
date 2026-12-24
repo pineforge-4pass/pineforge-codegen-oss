@@ -15,6 +15,10 @@ behaviour: on ARM64 ``FCVTZS(NaN) == 0`` (not the ``na<int64_t>()`` sentinel
 open-suppress timer, reset with ``sessionOpenTime := na`` each new day, was
 permanently disarmed because the reset stored ``na<double>()`` instead of
 ``na<int64_t>()``.
+
+A whole number that is given ``na`` is a ``double`` now
+(docs/reference/known-codegen-quirks.md, 9), so the member and each of its
+resets have to say ``na<double>()``.
 """
 
 from __future__ import annotations
@@ -40,7 +44,7 @@ def _assign_rhs(cpp: str, lhs: str) -> list[str]:
 
 
 # --------------------------------------------------------------------------
-# (a) class-scope var int, never holds time -> declared ``int`` -> na<int>()
+# (a) class-scope var int, never holds time
 # --------------------------------------------------------------------------
 def test_class_scope_int_var_na_reassign_retypes_to_int():
     src = """//@version=6
@@ -51,15 +55,14 @@ if close > open
 plot(na(slot) ? na : 1.0)
 """
     cpp = transpile(src)
-    assert "int slot;" in cpp
-    assert "slot = na<int>();" in cpp, cpp
-    # The reassignment must NOT store a double NaN into an int member.
-    assert "slot = na<double>();" not in cpp
+    assert "double slot;" in cpp
+    # The reassignment has the member's type.
+    assert set(_assign_rhs(cpp, "slot")) == {"na<double>()"}, cpp
 
 
 # --------------------------------------------------------------------------
-# (d)/(gonzo) int var ALSO reassigned to ``time`` -> promoted to int64_t;
-# BOTH the ``:= na`` reset AND the ``:= time`` set must use the int64 member.
+# (d)/(gonzo) int var ALSO reassigned to ``time``: never 32 bits, and the
+# ``:= na`` reset has the member's type.
 # --------------------------------------------------------------------------
 def test_int64_promoted_var_na_reassign_retypes_to_int64():
     src = """//@version=6
@@ -75,15 +78,14 @@ if close > open
 plot(close)
 """
     cpp = transpile(src)
-    assert "int64_t sessionOpenTime;" in cpp
-    # The na reset must match the promoted member type, not na<double>().
-    assert "sessionOpenTime = na<int64_t>();" in cpp, cpp
-    assert "sessionOpenTime = na<double>();" not in cpp
+    assert "double sessionOpenTime;" in cpp
+    # The na reset must match the member's type.
+    assert set(_assign_rhs(cpp, "sessionOpenTime")) == {"na<double>()"}, cpp
 
 
 # --------------------------------------------------------------------------
-# (b) function-local var int -> lifted to an int member; both the once-only
-# init block AND the ``:= na`` reassignment must be typed.
+# (b) function-local var int -> lifted to a member; both the once-only init
+# block AND the ``:= na`` reassignment must be typed.
 # --------------------------------------------------------------------------
 def test_function_local_int_var_na_reassign_retypes_to_int():
     src = """//@version=6
@@ -96,10 +98,9 @@ f() =>
 plot(f())
 """
     cpp = transpile(src)
-    assert "int et = na<int>();" in cpp
-    # No double-NaN slip into the int member (init block OR reassignment).
-    assert "et = na<double>();" not in cpp, cpp
-    assert "et = na<int>();" in cpp
+    assert "double et = na<double>();" in cpp
+    # Each na has the member's type (declaration, init block AND reassignment).
+    assert set(_assign_rhs(cpp, "et")) == {"na<double>()"}, cpp
 
 
 # --------------------------------------------------------------------------
@@ -163,11 +164,11 @@ if not na(secSinceOpen) and secSinceOpen > 3600
 plot(close)
 """
     cpp = transpile(src)
-    assert "int64_t sessionOpenTime;" in cpp
+    assert "double sessionOpenTime;" in cpp
     rhs = _assign_rhs(cpp, "sessionOpenTime")
-    # Every na reassignment of the timer must be int64-typed.
+    # Every na reassignment of the timer must have the member's type.
     assert rhs, cpp
-    assert all(r == "na<int64_t>()" for r in rhs), rhs
+    assert all(r == "na<double>()" for r in rhs), rhs
 
 
 # --------------------------------------------------------------------------

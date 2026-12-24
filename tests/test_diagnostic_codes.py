@@ -26,6 +26,7 @@ from pineforge_codegen.diagnostic_codes import (
     UNCATALOGUED, classify, escape_literal, parse_template, render, render_diagnostic,
 )
 from pineforge_codegen.errors import CompileError, Diagnostic, Level, Phase, SourceLocation
+from tests._own_lines import no_own_lines
 from tests._private_fixtures import private_fixture
 from tests.test_host_member_names import PRIVATE_STRATEGIES
 
@@ -123,55 +124,66 @@ def test_mincontract_warning_explains_symbol_metadata():
 
 
 # A function keeps the history of what it declares, of its parameters and of the
-# script variables it reads, but renders none of a parameter. A function of a
-# request in Heikin-Ashi bars that reads the value of another one, here ``h``,
-# keeps none: that value is the chart's there, so such a request has no lines of
-# its own (pineforge_codegen/codegen/requested_run.py).
-OTHER = 'h = request.security(syminfo.tickerid, "240", close)\n'
-CANDLES = "ticker.heikinashi(syminfo.tickerid)"
+# script variables it reads. A function of a request without lines of its own
+# keeps none (pineforge_codegen/codegen/requested_run.py).
 COLLECTION_HISTORY_CASES = {
     "PF-E6067": (
-        OTHER + "f(float v) =>\n    m = matrix.new<float>(1, 1, v)\n    (m[1]).rows()\n"
-        f'r = request.security({CANDLES}, "60", f(close) + h)\n',
+        "f(float v) =>\n    m = matrix.new<float>(1, 1, v)\n    (m[1]).rows()\n"
+        'r = request.security(syminfo.tickerid, "60", f(close))\n',
         {"label": "m[1]", "kind": "matrix"}),
     "PF-E6068": (
-        "f(matrix<float> x) => str.length(str.tostring(x[1]))\n"
-        "m = matrix.new<float>(1, 1, close)\nr = f(m)\n",
+        "f(matrix<float> x) => matrix.rows(x[1])\n"
+        "m = matrix.new<float>(1, 1, close)\n"
+        'r = request.security(syminfo.tickerid, "60", f(m))\n',
         {"label": "x[1]", "kind": "matrix"}),
     "PF-E6069": (
-        OTHER + "m = matrix.new<float>(1, 1, close)\nf() => (m[1]).rows()\n"
-        f'r = request.security({CANDLES}, "60", f() + h)\n',
+        "m = matrix.new<float>(1, 1, close)\nf() => (m[1]).rows()\n"
+        'r = request.security(syminfo.tickerid, "60", f())\n',
         {"label": "m[1]", "kind": "matrix"}),
     "PF-E6072": (
-        OTHER + "f(float v) =>\n    var a = array.from(v)\n    (a[1]).size()\n"
-        f'r = request.security({CANDLES}, "60", f(close) + h)\n',
+        "f(float v) =>\n    var a = array.from(v)\n    (a[1]).size()\n"
+        'r = request.security(syminfo.tickerid, "60", f(close))\n',
         {"label": "a[1]", "kind": "array"}),
     "PF-E6073": (
-        "f(array<float> x) => str.length(str.tostring(x[1]))\n"
-        "a = array.from(close)\nr = f(a)\n",
+        "f(array<float> x) => array.get(x[1], 0)\na = array.from(close)\n"
+        'r = request.security(syminfo.tickerid, "60", f(a))\n',
         {"label": "x[1]", "kind": "array"}),
     "PF-E6074": (
-        OTHER + "a = array.from(close)\nf() => (a[1]).size()\n"
-        f'r = request.security({CANDLES}, "60", f() + h)\n',
+        "a = array.from(close)\nf() => (a[1]).size()\n"
+        'r = request.security(syminfo.tickerid, "60", f())\n',
         {"label": "a[1]", "kind": "array"}),
-    "PF-W5010": (
-        OTHER + "method f(float v, array<float> x) => array.size(x[1]) + v\n"
-        f'a = array.from(close)\nr = request.security({CANDLES}, "60", close.f(a) + h)\n',
-        {"object_name": "x", "kind": "array"}),
+    # expectation corrected: PF-W5010, a warning that the size is the present array's ->
+    # refused, because the array of the bar before can have another size.
+    "PF-E6073 size": (
+        "method f(float v, array<float> x) => array.size(x[1]) + v\n"
+        'a = array.from(close)\nr = request.security(syminfo.tickerid, "60", close.f(a))\n',
+        {"label": "x[1]", "kind": "array"}),
+    # Each of these read an element of the present array, with a warning.
+    "PF-E6062 na": (
+        "a = array.from(close)\n"
+        'r = request.security(syminfo.tickerid, "60", na(a[1]) ? 0.0 : 1.0)\n',
+        {"label": "a[1]"}),
+    "PF-E6062 text": (
+        "a = array.from(close)\n"
+        'r = request.security(syminfo.tickerid, "60", str.length(str.tostring(a[1])))\n',
+        {"label": "a[1]"}),
+    "PF-E6062 choice": (
+        "a = array.from(close)\nb = array.from(open)\n"
+        'r = request.security(syminfo.tickerid, "60",'
+        " na((close > open ? a : b)[1]) ? 0.0 : 1.0)\n",
+        {"label": "(...)[1]"}),
 }
 
 
-@pytest.mark.parametrize("code", COLLECTION_HISTORY_CASES)
-def test_collection_history_catalog_messages_do_not_expose_fixture_paths(code):
-    body, args = COLLECTION_HISTORY_CASES[code]
+@pytest.mark.parametrize("case", COLLECTION_HISTORY_CASES)
+def test_collection_history_catalog_messages_do_not_expose_fixture_paths(case):
+    code = case.split()[0]
+    body, args = COLLECTION_HISTORY_CASES[case]
     source = ('//@version=6\nstrategy("Collection history")\n' + body
               + 'if r > 0\n    strategy.entry("L", strategy.long)\n')
-    if code.startswith("PF-E"):
-        with pytest.raises(CompileError) as refused:
-            transpile(source)
-        diagnostics = refused.value.diagnostics
-    else:
-        diagnostics = transpile_full(source)["diagnostics"]
+    with no_own_lines(), pytest.raises(CompileError) as refused:
+        transpile(source)
+    diagnostics = refused.value.diagnostics
 
     matches = [d for d in diagnostics if d.code == code]
     assert matches, [(d.code, d.message) for d in diagnostics]

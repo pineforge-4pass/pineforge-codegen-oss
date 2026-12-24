@@ -319,14 +319,17 @@ def test_empty_arrays_ties_and_missing_values(method, descending, element):
         f"empty_values = array.new<{element}>()\n"
         f"empty_order = {call.replace('vals', 'empty_values')}\n"
     )
+    # expectation corrected: a whole number of C++ -> a double beside ints that can be missing,
+    # because the whole numbers of all arrays of a script have one type
+    # (docs/reference/known-codegen-quirks.md, 9). The indices themselves are the old ones.
+    held = "std::is_same_v<double, %s>" if element == "int" else "std::is_integral_v<%s>"
     output = run_emitted_tu(transpile(source), r"""
 #include <cassert>
 #include <iostream>
 #include <type_traits>
 int main() {
     GeneratedStrategy strategy;
-    static_assert(std::is_integral_v<
-        typename decltype(strategy.ord)::value_type>);
+    static_assert(HELD);
     Bar bar{4.0, 4.0, 4.0, 4.0, 1.0, 1704067200000LL};
     strategy.run(&bar, 1);
     if (!strategy.last_error().empty()) {
@@ -341,7 +344,8 @@ int main() {
     for (auto index : strategy.ord) std::cout << index << ' ';
     std::cout << '\n';
 }
-""", opt="-O0", label=f"{element} missing/tied indices {method} {descending}")
+""".replace("HELD", held % "typename decltype(strategy.ord)::value_type"), opt="-O0",
+        label=f"{element} missing/tied indices {method} {descending}")
     indices = [int(value) for value in output.split()]
     # Recorded on TradingView: descending reverses ties, including the two na's.
     ascending = [3, 0, 2, 1, 4]

@@ -1,5 +1,7 @@
 """#466: a requested helper parameter has the clock of its written call."""
 
+import re
+
 import pytest
 
 from pineforge_codegen import transpile
@@ -178,6 +180,18 @@ def test_sparse_and_dense_requested_timestamps_with_provisional_evaluations(
         expected = (expected_sparse if float(close) > 10 else -2,
                     times[dense_index] if dense_index >= 0 else -1)
         assert (float(sparse), float(dense)) == expected, (i, complete, sparse, dense, expected)
+
+
+@pytest.mark.parametrize("field", ["time", "time_close"])
+def test_a_ring_is_filled_with_a_cast_that_keeps_a_missing_number_missing(field):
+    # The field's past is a double, na where it is missing. What C++ makes of
+    # it in a whole number without this cast depends on the machine, and can be
+    # right by chance: the line is held here, the values are held above.
+    cpp = transpile(_PINE.replace("lag(time)", f"lag({field}[1])"))
+    lines = re.findall(r"const \w+ _pf_arg_\d+ = .*;", cpp)
+    assert lines, cpp
+    for line in lines:
+        assert line.startswith("const double ") or "? na<int64_t>() : " in line, line
 
 
 def test_dense_helper_and_conditional_field_read_keep_base_cpp(tmp_path):

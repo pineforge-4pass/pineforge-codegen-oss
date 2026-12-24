@@ -1,4 +1,5 @@
-"""A closed trade's text is compared like any other text of a script."""
+"""A closed trade's text is compared like any other text of a script. The engine
+lends it (codegen/lent_texts.py), and a written text is compared where it stands."""
 
 from __future__ import annotations
 
@@ -41,6 +42,11 @@ _LOOP_SOURCE = (
 )
 
 
+def _entry_id(requested: bool) -> str:
+    """The getter that a script calls: a request's expression takes a string."""
+    return "closed_trade_entry_id" if requested else "closed_trade_entry_id_text"
+
+
 @pytest.mark.parametrize("requested", [False, True], ids=["chart", "request"])
 def test_na_trade_index_reuses_typed_na_coercion(requested):
     expression = 'strategy.closedtrades.entry_id(na) == "L"'
@@ -48,75 +54,80 @@ def test_na_trade_index_reuses_typed_na_coercion(requested):
              if requested else expression)
     cpp = transpile(_HEADER + f"result = {value}\n")
     # Bare na emits na<double>(), then the int slot directly selects na<int>().
-    expected = '(closed_trade_entry_id(na<int>()) == std::string("L"))'
+    expected = f'({_entry_id(requested)}(na<int>()) == std::string_view("L"))'
     target = "_req_sec_0" if requested else "result"
     assert f"{target} = {expected};" in cpp
     assert cpp.count(expected) == 1
     _assert_retains_rows(cpp)
 
 
+# The C++ of these rows moved, no value did: test_comparisons_execute_in_source_host holds them.
 _TEXT_EMISSION = [
-    # A written text is compared with the string the getter returns.
+    # A written text is compared with the text that the engine lends.
     ('strategy.closedtrades.entry_id(0) == "L"',
-     '(closed_trade_entry_id(0) == std::string("L"))'),
+     '(closed_trade_entry_id_text(0) == std::string_view("L"))'),
     # With the text on the left, both operands keep their places.
     ('"L" != strategy.closedtrades.exit_comment(0)',
-     '(std::string("L") != closed_trade_exit_comment(0))'),
-    # A literal with a NUL keeps its whole length: the owning constructor is
-    # given the emitted byte count (L, NUL and tail are six bytes), so the
-    # string is not cut at the NUL.
+     '(std::string_view("L") != closed_trade_exit_comment_text(0))'),
+    # A literal with a NUL keeps its whole length: the view is given the
+    # emitted byte count (L, NUL and tail are six bytes), so the text is not
+    # cut at the NUL.
     ('strategy.closedtrades.entry_id(0) == "L\0tail"',
-     r'(closed_trade_entry_id(0) == std::string("L\000tail", 6))'),
+     r'(closed_trade_entry_id_text(0) == std::string_view("L\000tail", 6))'),
     # The same holds when the literal is on the left.
     ('"L\0tail" != strategy.closedtrades.entry_id(0)',
-     r'(std::string("L\000tail", 6) != closed_trade_entry_id(0))'),
-    # Exit IDs with NUL literals still use their owning getter.
+     r'(std::string_view("L\000tail", 6) != closed_trade_entry_id_text(0))'),
+    # The other three texts of a trade are lent as well.
     ('strategy.closedtrades.exit_id(0) == "\0"',
-     r'(closed_trade_exit_id(0) == std::string("\000", 1))'),
-    # Entry comments with NUL literals still use their owning getter.
+     r'(closed_trade_exit_id_text(0) == std::string_view("\000", 1))'),
     ('strategy.closedtrades.entry_comment(0) != "\0"',
-     r'(closed_trade_entry_comment(0) != std::string("\000", 1))'),
-    # Exit comments with NUL literals still use their owning getter.
+     r'(closed_trade_entry_comment_text(0) != std::string_view("\000", 1))'),
     ('"\0" == strategy.closedtrades.exit_comment(0)',
-     r'(std::string("\000", 1) == closed_trade_exit_comment(0))'),
-    # Two getters must both retain their independently owned strings.
+     r'(std::string_view("\000", 1) == closed_trade_exit_comment_text(0))'),
+    # Two lent texts are compared where both lie.
     ('strategy.closedtrades.entry_id(0) == strategy.closedtrades.exit_id(1)',
-     '(closed_trade_entry_id(0) == closed_trade_exit_id(1))'),
+     '(closed_trade_entry_id_text(0) == closed_trade_exit_id_text(1))'),
     # Inequality between two getters also remains an ordinary comparison.
     ('strategy.closedtrades.exit_comment(1) != strategy.closedtrades.entry_comment(0)',
-     '(closed_trade_exit_comment(1) != closed_trade_entry_comment(0))'),
+     '(closed_trade_exit_comment_text(1) != closed_trade_entry_comment_text(0))'),
     # An input-backed variable remains a variable, even with a literal default.
     ('strategy.closedtrades.entry_id(0) == wanted',
-     '(closed_trade_entry_id(0) == wanted)'),
+     '(closed_trade_entry_id_text(0) == wanted)'),
     # Reversed variable inequality keeps both its order and its operator.
     ('wanted != strategy.closedtrades.exit_id(0)',
-     '(wanted != closed_trade_exit_id(0))'),
+     '(wanted != closed_trade_exit_id_text(0))'),
     # The text a function returns is compared the same way.
     ('strategy.closedtrades.entry_comment(0) == textValue()',
-     '(closed_trade_entry_comment(0) == textValue())'),
+     '(closed_trade_entry_comment_text(0) == textValue())'),
     # So is a trade's text that a function returns.
-    ('tradeText() == "L"', '(tradeText() == std::string("L"))'),
-    # A stored entry ID remains the owning getter call.
-    ('strategy.closedtrades.entry_id(0)', 'closed_trade_entry_id(0)'),
-    # A stored exit ID remains the owning getter call.
-    ('strategy.closedtrades.exit_id(0)', 'closed_trade_exit_id(0)'),
-    # A stored entry comment remains the owning getter call.
-    ('strategy.closedtrades.entry_comment(0)', 'closed_trade_entry_comment(0)'),
-    # A stored exit comment remains the owning getter call.
-    ('strategy.closedtrades.exit_comment(0)', 'closed_trade_exit_comment(0)'),
-    # Concatenation still constructs an owning string for its literal operand.
+    ('tradeText() == "L"', '(tradeText() == std::string_view("L"))'),
+    # A variable of the script is a std::string: it keeps the text it is given.
+    ('strategy.closedtrades.entry_id(0)', 'closed_trade_entry_id_text(0)'),
+    ('strategy.closedtrades.exit_id(0)', 'closed_trade_exit_id_text(0)'),
+    ('strategy.closedtrades.entry_comment(0)', 'closed_trade_entry_comment_text(0)'),
+    ('strategy.closedtrades.exit_comment(0)', 'closed_trade_exit_comment_text(0)'),
+    # A join takes strings: its ``+`` checks the length of the joined text.
     ('strategy.closedtrades.entry_id(0) + "!"',
-     '(closed_trade_entry_id(0) + std::string("!"))'),
+     '(std::string(closed_trade_entry_id_text(0)) + std::string("!"))'),
+    ('strategy.closedtrades.entry_id(0) + strategy.opentrades.entry_comment(0)',
+     '(std::string(closed_trade_entry_id_text(0)) + std::string(open_trade_entry_comment_text(0)))'),
     # Open-trade text is compared the same way.
     ('strategy.opentrades.entry_id(0) == "L"',
-     '(open_trade_entry_id(0) == std::string("L"))'),
-    # An ordinary string comparison keeps the same owning literal constructor.
-    ('wanted == "L"', '(wanted == std::string("L"))'),
+     '(open_trade_entry_id_text(0) == std::string_view("L"))'),
+    ('strategy.position_entry_name == "L"',
+     '(position_entry_name_text() == std::string_view("L"))'),
+    # An ordinary comparison makes no string of its literal either.
+    ('wanted == "L"', '(wanted == std::string_view("L"))'),
+    # A search only reads both texts.
+    ('str.contains(strategy.closedtrades.entry_id(0), "L")',
+     '(closed_trade_entry_id_text(0).find(std::string_view("L")) != std::string::npos)'),
+    ('str.startswith(strategy.closedtrades.entry_id(0), "L")',
+     '(closed_trade_entry_id_text(0).substr(0, std::string_view("L").length()) == std::string_view("L"))'),
 ]
 
 
 @pytest.mark.parametrize("expression, expected", _TEXT_EMISSION)
-def test_texts_are_read_and_compared_as_strings(expression, expected):
+def test_texts_are_lent_to_who_only_reads_them(expression, expected):
     source = (_HEADER
               + 'wanted = input.string("L", "Wanted")\n'
               + 'textValue() => "L"\n'
@@ -125,13 +136,23 @@ def test_texts_are_read_and_compared_as_strings(expression, expected):
     assert f"result = {expected};" in transpile(source)
 
 
-# The rows that name nothing of that script.
-@pytest.mark.parametrize("expression, expected", _TEXT_EMISSION[:9])
+# The rows that name nothing of that script. A request's C++ keeps what it works out in
+# names that take the type of their value, and joins them later: it takes strings.
+@pytest.mark.parametrize("expression, expected", [
+    *((expression, expected.replace("_text(", "(")) for expression, expected in _TEXT_EMISSION[:9]),
+    ('strategy.closedtrades.entry_id(0) + "!"', '(closed_trade_entry_id(0) + std::string("!"))'),
+])
 def test_requested_texts_are_compared_as_strings(expression, expected):
     cpp = transpile(_HEADER
                     + f'result = request.security(syminfo.tickerid, "60", {expression})\n')
     assert f"_req_sec_0 = {expected};" in cpp
     _assert_retains_rows(cpp)
+
+
+def test_a_request_takes_the_name_of_the_position_as_a_string():
+    cpp = transpile(_HEADER + 'result = request.security(syminfo.tickerid, "60", '
+                    'strategy.position_entry_name + "!")\n')
+    assert '_req_sec_0 = (position_entry_name() + std::string("!"));' in cpp
 
 
 @pytest.mark.parametrize("requested", [False, True], ids=["chart", "request"])
@@ -143,7 +164,7 @@ def test_fractional_trade_index_reuses_na_preserving_coercion(requested):
     cpp = transpile(_HEADER + f"result = {value}\n")
     # 0.75 narrows to index 0; the existing cast binds its source exactly once.
     quotient = "((double)(3) / (double)(4))"
-    expected = f'(closed_trade_entry_id({integer_store(quotient)}) == std::string("L"))'
+    expected = f'({_entry_id(requested)}({integer_store(quotient)}) == std::string_view("L"))'
     target = "_req_sec_0" if requested else "result"
     assert f"{target} = {expected};" in cpp
     assert cpp.count(f"auto _pf_v = ({quotient});") == 1

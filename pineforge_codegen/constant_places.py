@@ -540,6 +540,9 @@ class ConstantPlaces:
                 break
             constant, count = longer, count + 1
         if count == len(links):
+            if op == "%" and constant.value == 0:
+                # The C++ takes the remainder of doubles, and its zero can have a minus sign.
+                return self._end(node, _Constant(constant.value, -0.0))
             return constant
         front = _chain_at(node, links[:count])
         self._end(front, constant)
@@ -585,6 +588,9 @@ class ConstantPlaces:
             arguments, partial(_work_out, partial(_call, name or "", tuple(node.kwargs))))
         if constant is None:
             return None
+        if constant.value == 0 and name in constant_fold._ROUNDING_FUNCTIONS:
+            # The C++ rounds to a double, and its zero can have a minus sign.
+            return self._end(node, _Constant(constant.value, -0.0))
         return _Constant(
             constant.value, None if name in _OLDER_FUNCTIONS else _in_64_bits(constant.held))
 

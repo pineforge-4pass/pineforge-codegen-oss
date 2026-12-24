@@ -17,6 +17,7 @@ import pytest
 
 from pineforge_codegen import transpile, transpile_with_request_inventory
 from tests._compile import run_emitted_tu
+from tests._own_lines import no_own_lines
 from tests.test_declared_scalar_assignments import _refusal
 from tests.test_external_requests import PINNED
 from tests.test_strategy_capabilities import emitted_confirmed_receipt
@@ -387,13 +388,44 @@ paid = request.dividends(id)
         ({"seen": PLAIN, "paid": "0.25 na na"}, "")]
 
 
-def test_a_choice_inside_another_request_stops_the_run_where_it_takes_candles():
+def test_a_choice_inside_another_request_takes_either_candles():
     body = ('seen = request.security(syminfo.tickerid, "15", '
             f'request.security({CHOSEN}, "15", open))\n')
-    assert _runs(body, "seen", NO_CANDLES, "") == [
-        ({"seen": PLAIN}, ""),
-        ({}, "request.security: a Heikin-Ashi request inside another request's expression reads "
-             "that request's Heikin-Ashi bars, which PineForge does not build")]
+    # expectation corrected: the run stopped -> CANDLES, because a request inside another
+    # one has candles of its own there now.
+    assert _runs(body, "seen", NO_CANDLES, "") == [({"seen": PLAIN}, ""), ({"seen": CANDLES}, "")]
+
+
+@pytest.mark.parametrize("lines, told", [
+    pytest.param("", "syminfo.tickerid == ticker.heikinashi(syminfo.tickerid) ? 2 : 1",
+                 id="in the expression"),
+    pytest.param("told() => syminfo.tickerid == ticker.heikinashi(syminfo.tickerid) ? 2 : 1\n",
+                 "told()", id="in a function"),
+    pytest.param("var kept = array.new<int>()\n"
+                 "kept.push(syminfo.tickerid == ticker.heikinashi(syminfo.tickerid) ? 2 : 1)\n",
+                 "kept.last()", id="in a list that the script fills"),
+])
+def test_the_id_of_a_request_of_candles_names_them(lines, told):
+    # Recorded on TradingView: in a request of Heikin-Ashi bars syminfo.tickerid is as long
+    # as the text that ticker.heikinashi gives. In one of plain bars it is the plain name.
+    body = (f'{lines}candles = request.security(candleId, "15", {told})\n'
+            f'plain = request.security(plainId, "15", {told})\n'
+            f'here = {told}\n')
+    assert _read(body, "candles plain here") == {
+        "candles": "2 2 2", "plain": "1 1 1", "here": "1 1 1"}
+
+
+# Recorded on TradingView: in a request of Heikin-Ashi bars syminfo.tickerid and an empty id
+# ask for such bars, and ticker.standard asks for the plain ones.
+@pytest.mark.parametrize("own", ["syminfo.tickerid", "plainId", '""', "s"])
+def test_an_id_in_a_request_of_candles_chooses_between_them_and_plain_bars(own):
+    body = ('s = input.symbol("", "Symbol")\n'
+            'seen = request.security(candleId, "15", '
+            f'request.security(useHA ? {own} : ticker.standard(syminfo.tickerid), "15", open))\n'
+            'moved = request.security(candleId, "15", '
+            f'request.security(moves ? {own} : ticker.standard(syminfo.tickerid), "15", open))\n')
+    assert _runs(body, "seen moved", "", NO_CANDLES) == [
+        ({"seen": CANDLES, "moved": MOVES}, ""), ({"seen": PLAIN, "moved": MOVES}, "")]
 
 
 # One bar of PF:OTHER, in the chart's third quarter hour. It opens at 50.
@@ -459,12 +491,13 @@ TWICE = "twice() =>\n    price = open * 2\n    price + 1\n"
 
 
 def test_an_expression_that_stays_on_the_charts_bar_has_no_candles():
-    # On Heikin-Ashi candles the value of another request is still the chart's, and the
-    # call beside it stays there.
-    body = (f'{TWICE}other = request.security(plainId, "15", open)\n'
-            f'seen = request.security({CHOSEN}, "15", nz(twice() + other))\n'
-            'plainOnes = request.security(plainId, "15", nz(twice() + other))\n')
-    (values, stop), candles = _runs(body, "seen plainOnes", NO_CANDLES, "")
+    # Only the chart knows whether its bar is new. Where the request can't have lines of
+    # its own, the call beside that stays there.
+    payload = "nz(twice() + (barstate.isnew ? 0 : 1))"
+    body = (f'{TWICE}seen = request.security({CHOSEN}, "15", {payload})\n'
+            f'plainOnes = request.security(plainId, "15", {payload})\n')
+    with no_own_lines():
+        (values, stop), candles = _runs(body, "seen plainOnes", NO_CANDLES, "")
     assert stop == "" and values["seen"] == values["plainOnes"]
     assert candles == ({}, "request.security: PineForge can run this expression only on the "
                            "chart's plain candles, and the id asks for Heikin-Ashi candles")

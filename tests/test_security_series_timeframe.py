@@ -12,7 +12,7 @@ from pineforge_codegen.codegen import CodeGen
 from pineforge_codegen.codegen.timeframe_values import TimeframeValues
 from pineforge_codegen.errors import CompileError, Level, Phase
 from pineforge_codegen.security_contexts import TIMEFRAME_SOURCES_ANNOTATION
-from tests._numeric_expected import int64_store, integer_arithmetic, integer_store, integer_to_double
+from tests._numeric_expected import int64_store, integer_store, integer_to_double
 from tests._private_fixtures import fixture_path
 from tests._timeframe_value_cases import CASES as SCALAR_CASES
 from tests.test_security_helper_arg_history import _assert_completed, _run_requested
@@ -972,8 +972,7 @@ def test_persistent_requested_expression_has_independent_bar_counters(
         check(body)
         ref = f'_security_helper_series_int_["{key}"]'
         assert_body_mutation_rejected(
-            body, check, f"_req_sec_{sec_id} = {integer_to_double(ref + '[0]')};",
-            f"_req_sec_{sec_id} = 0;")
+            body, check, f"_req_sec_{sec_id} = {ref}[0];", f"_req_sec_{sec_id} = 0;")
         assert_body_mutation_rejected(
             body, check, counter_update(ref, "1"), counter_update(ref, "2"))
         assert ref not in chart_body(cpp)
@@ -1015,7 +1014,9 @@ def assert_persistent_helper_protocol(body, sec_id, key, initializer, update, st
 
 
 def counter_update(ref, step):
-    return f"{ref}.update({int64_store(integer_arithmetic(ref + '[0]', '+', step))});"
+    # A counter that starts at zero is never missing, so nothing asks for it
+    # (docs/reference/known-codegen-quirks.md, 9).
+    return f"{ref}.update({int64_store(f'{ref}[0] + {step}')});"
 
 
 def assert_counter_protocol(body, sec_id, key, persistent):
@@ -1027,7 +1028,7 @@ def assert_counter_protocol(body, sec_id, key, persistent):
 
 def assert_counter_result(body, sec_id, key, persistent):
     value = assert_counter_protocol(body, sec_id, key, persistent)
-    assert f"_req_sec_{sec_id} = {integer_to_double(value)};" in body
+    assert f"_req_sec_{sec_id} = {value};" in body
 
 
 def assert_counter_sum_result(body, sec_id, keys, persistent, global_counter=None):
@@ -1038,8 +1039,8 @@ def assert_counter_sum_result(body, sec_id, keys, persistent, global_counter=Non
     for key in keys:
         terms.append(assert_counter_protocol(body, sec_id, key, persistent))
     assert len(terms) == 2
-    result = integer_to_double(integer_arithmetic(terms[0], "+", terms[1]))
-    assignment = f"_req_sec_{sec_id} = {result};"
+    # 32 bits may not hold the sum of two counts.
+    assignment = f"_req_sec_{sec_id} = (static_cast<int64_t>({terms[0]}) + {terms[1]});"
     assert assignment in body
     return assignment
 
@@ -1200,7 +1201,7 @@ def test_reassigned_alias_uses_the_replayed_global_counter(persistent):
         assert_global_counter_protocol(body, sec_id, "saved_v", persistent)
         assert f"_sec{sec_id}_alias_v = 0;" in body
         assert f"_sec{sec_id}_alias_v = _sec{sec_id}_saved_v;" in body
-        assert f"_req_sec_{sec_id} = {integer_to_double(f'_sec{sec_id}_alias_v')};" in body
+        assert f"_req_sec_{sec_id} = _sec{sec_id}_alias_v;" in body
         assert body.index(f"_sec{sec_id}_saved_v += 1;") < body.index(
             f"_sec{sec_id}_alias_v = _sec{sec_id}_saved_v;")
         assert not re.search(r"\b(?:saved_v|alias_v)\b", body)
@@ -1218,7 +1219,7 @@ def assert_requested_greater_condition(body, sec_id):
     # Both operands and the authored operator belong to the requested bar.
     assert re.search(
         rf"if \([^\n]*bar\.close[^\n]*bar\.open[^\n]*"
-        rf"\(_pfc_l > _pfc_r\)[^\n]*\) \{{\n"
+        r"static_cast<double>\(_pna_l\) - static_cast<double>\(_pna_r\) > 1e-10[^\n]*\) \{\n"
         rf"            _sec{sec_id}_count_v \+= 1;\n"
         r"        \}", body)
 
@@ -1256,7 +1257,13 @@ def test_outside_counter_chain_is_independent_of_the_chart_and_other_arm(
             assert f"security_series_slot_is_new({sec_id})" in body
             assert f"{state}.update({initial});" in body
             assert body.count(f"{state}.update({state}[0] + 1);") == 1
-            assert f"_req_sec_{sec_id} = {integer_to_double(f'{state}[1]')};" in body
+            # expectation corrected: one conversion -> one or two, because the value of the bar
+            # before can be missing, so whoever reads it takes a double (quirk 9 in
+            # docs/reference/known-codegen-quirks.md), and the request's own place may ask for one
+            # again. That changes no value.
+            read = integer_to_double(f"{state}[1]")
+            assert (f"_req_sec_{sec_id} = {read};" in body
+                    or f"_req_sec_{sec_id} = {integer_to_double(f'({read})')};" in body)
         else:
             assert_global_counter_protocol(body, sec_id, counter, persistent)
     chart = chart_body(cpp)
@@ -1278,7 +1285,8 @@ def test_conditionally_written_counter_replays_the_requested_bar_condition(persi
         check = lambda candidate: assert_requested_greater_condition(candidate, sec_id)
         check(body)
         assert_body_mutation_rejected(
-            body, check, "(_pfc_l > _pfc_r)", "(_pfc_l < _pfc_r)")
+            body, check, "static_cast<double>(_pna_r) > 1e-10",
+            "static_cast<double>(_pna_r) < -1e-10")
         assert "current_bar_" not in body
         assert not re.search(r"\bcount_v\b", body)
 
@@ -1301,7 +1309,7 @@ def test_two_requests_get_four_global_counter_chains_and_keep_chart_storage(pers
     for sec_id in range(4):
         body = requested_body(cpp, sec_id)
         assert_global_counter_protocol(body, sec_id, "count_v", persistent)
-        assert f"_req_sec_{sec_id} = {integer_to_double(f'_sec{sec_id}_count_v')};" in body
+        assert f"_req_sec_{sec_id} = _sec{sec_id}_count_v;" in body
         assert set(re.findall(r"\b_sec\d+_count_v\b", body)) == {
             f"_sec{sec_id}_count_v"}
         assert not re.search(r"\bcount_v\b", body)
@@ -1355,7 +1363,7 @@ def test_outside_counter_value_probe_has_two_replayed_chains():
     for sec_id in (0, 1):
         body = requested_body(cpp, sec_id)
         assert_global_counter_protocol(body, sec_id, "runs_v", "var")
-        assert f"_req_sec_{sec_id} = {integer_to_double(f'_sec{sec_id}_runs_v')};" in body
+        assert f"_req_sec_{sec_id} = _sec{sec_id}_runs_v;" in body
         assert not re.search(r"\bruns_v\b", body)
     assert not re.search(r"\b_sec\d+_runs_v\b", chart_body(cpp))
 
@@ -1418,7 +1426,7 @@ def test_a_loop_and_a_switch_write_each_timeframes_own_counter(
         body = requested_body(cpp, sec_id)
         for update in updates:
             assert body.count(f"_sec{sec_id}_{update}") == 1
-        assert f"_req_sec_{sec_id} = {integer_to_double(f'_sec{sec_id}_count_v')};" in body
+        assert f"_req_sec_{sec_id} = _sec{sec_id}_count_v;" in body
         assert not re.search(r"\bcount_v\b", body)
     assert not re.search(r"\b_sec\d+_count_v\b", chart_body(cpp))
 
@@ -1452,9 +1460,10 @@ def test_the_state_of_the_function_around_a_request_counts_the_requested_bars(pe
     _assert_completed(_run_requested(cpp)["chart15"], (1, 2, 3, 4, 5))
 
 
-def assert_arm_counter_protocol(body, sec_id, key, persistent):
+def assert_arm_counter_protocol(body, sec_id, key, persistent, written=counter_update):
     # An evaluation can leave the arm out, so the slot opens ahead of it: with
     # the last bar's count. Only varip keeps a first reach on an open bar.
+    # ``written`` gives the line that counts.
     ref = f'_security_helper_series_int_["{key}"]'
     ran = f'_security_helper_series_["{key}@var_ran"]'
     opening = (f"        if (security_series_slot_is_new({sec_id})) "
@@ -1466,25 +1475,28 @@ def assert_arm_counter_protocol(body, sec_id, key, persistent):
         opening += f" else {{ {ref}.update({ref}[1]); {ran}.update({ran}[1]); }}\n"
         first_value = (f"if (is_na({ran}[1])) {{ {ref}.update(0); {ran}.update(1.0); }} "
                        f"else {ref}.update({ref}[1]);")
-    update = counter_update(ref, "1")
+    update = written(ref, "1")
     assert body.count(opening) == body.count(first_value) == body.count(update) == 1
     assert body.index(opening) < body.index(first_value) < body.index(update)
     return ref
 
 
+def counter_store(ref, step):
+    # ``n := n + 1`` written out. The count is never missing, so its sum is
+    # plain (docs/reference/known-codegen-quirks.md, 9).
+    return f"{ref}.update(({ref}[0] + {step}));"
+
+
 def assert_selection_counter_result(body, sec_id, key, persistent):
-    ref = assert_arm_counter_protocol(body, sec_id, key, persistent)
+    ref = assert_arm_counter_protocol(body, sec_id, key, persistent, counter_store)
     targets = re.findall(
-        rf"_req_sec_{sec_id} = \[&\]\(\)\{{ auto _pf_w = \(\(\[&\]\(\) -> int \{{\n"
+        rf"_req_sec_{sec_id} = \(\[&\]\(\) -> int \{{\n"
         r"    int (__selection_value_\d+) = na<int>\(\);", body)
     assert len(targets) == 1
     target = targets[0]
     assert f"{target} = {integer_store(ref + '[0]')};" in body
     assert f"{target} = 0;" in body
-    # The selection's int result is converted at the requested double boundary
-    # (a925fb3a): the lambda's closing call and the adapter's tail follow it.
-    adapter_tail = integer_to_double("\0").split("\0")[1]
-    assert f"    return {target};\n}}())" + adapter_tail + ";" in body
+    assert f"    return {target};\n}}());" in body
     return target
 
 
@@ -1504,7 +1516,7 @@ def test_requested_selection_owns_its_persistent_declaration(persistent):
         check = lambda candidate: assert_selection_counter_result(candidate, sec_id, key, persistent)
         target = check(body)
         assert_body_mutation_rejected(
-            body, check, counter_update(ref, "1"), counter_update(ref, "2"))
+            body, check, counter_store(ref, "1"), counter_store(ref, "2"))
         assert_body_mutation_rejected(
             body, check, f"{target} = {integer_store(ref + '[0]')};", f"{target} = 0;")
         assert_body_mutation_rejected(
@@ -1529,8 +1541,7 @@ def test_nested_helper_counter_shadows_unused_global_state(persistent):
         check(body)
         ref = f'_security_helper_series_int_["{key}"]'
         assert_body_mutation_rejected(
-            body, check, f"_req_sec_{sec_id} = {integer_to_double(ref + '[0]')};",
-            f"_req_sec_{sec_id} = 0;")
+            body, check, f"_req_sec_{sec_id} = {ref}[0];", f"_req_sec_{sec_id} = 0;")
         assert_body_mutation_rejected(
             body, check, counter_update(ref, "1"), counter_update(ref, "2"))
         assert "forward_count(" not in body and "payload(" not in body
@@ -1585,7 +1596,8 @@ def test_a_counter_under_a_builtin_has_a_copy_for_each_timeframe(persistent):
 
 
 def test_the_state_of_a_loop_around_a_request_is_refused_where_the_request_stands():
-    # Each pass of the loop hands the counter on to the next one.
+    # expectation corrected: PF-E3111 at the timeframe -> PF-E3130 at the variable, because
+    # TradingView refuses what a loop changes above a request (recorded on 2026-12-24, CE10052).
     with pytest.raises(CompileError) as caught:
         transpile(HEADER + (
             "read_value() =>\n"
@@ -1598,11 +1610,11 @@ def test_the_state_of_a_loop_around_a_request_is_refused_where_the_request_stand
             "    got_v\n"
             "plot(read_value())\n"))
     (diagnostic,) = caught.value.diagnostics
-    assert diagnostic.code == "PF-E3111"
+    assert diagnostic.code == "PF-E3130"
     assert diagnostic.level == Level.ERROR
-    assert diagnostic.phase == Phase.CODEGEN
-    assert diagnostic.args == {"reason": OUTSIDE_STATE_REASON}
-    assert (diagnostic.location.line, diagnostic.location.col) == (8, 16)
+    assert diagnostic.phase == Phase.ANALYZER
+    assert diagnostic.args == {"name": "saved_v"}
+    assert (diagnostic.location.line, diagnostic.location.col) == (9, 59)
 
 
 @pytest.mark.parametrize("persistent", ("var", "varip"))

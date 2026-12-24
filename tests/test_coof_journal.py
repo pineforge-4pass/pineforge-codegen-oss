@@ -898,17 +898,23 @@ int main() {
     # Shift on [] stops before any removal or journal entry.
     ("a.shift()", "array.new_int()", [], "Cannot use shift() if array is empty."),
     # Index 2 lies just past [2,5], so both elements remain unchanged.
-    ("a.set(2, 9)", "array.from(2, 5)", [2, 5], "Index 2 is out of bounds. Array size is 2"),
+    # The words of an index out of bounds: fixtures/krunerr_tv, TradingView's verdicts.
+    ("a.set(2, 9)", "array.from(2, 5)", [2, 5],
+     "In 'array.set()' function. Index 2 is out of bounds, array size is 2."),
     # Recorded on TradingView (2026-12-22): a write at a missing index does nothing, and the run goes on.
     ("a.set(int(na), 9)", "array.from(2, 5)", [2, 5], ""),
     # Insertion may append at 2, but index 3 exceeds the size-2 insertion boundary.
-    ("a.insert(3, 9)", "array.from(2, 5)", [2, 5], "Index 3 is out of bounds. Array size is 2"),
+    ("a.insert(3, 9)", "array.from(2, 5)", [2, 5],
+     "In 'array.insert()' function. Index 3 is out of bounds, array size is 2."),
     # End-relative -3 normalizes to -1 for size 2 and fails before an insertion record.
-    ("a.insert(-3, 9)", "array.from(2, 5)", [2, 5], "Index -3 is out of bounds. Array size is 2"),
+    ("a.insert(-3, 9)", "array.from(2, 5)", [2, 5],
+     "In 'array.insert()' function. Index -3 is out of bounds, array size is 2."),
     # Removal needs an existing slot, so index 2 is outside [2,5].
-    ("a.remove(2)", "array.from(2, 5)", [2, 5], "Index 2 is out of bounds. Array size is 2"),
+    ("a.remove(2)", "array.from(2, 5)", [2, 5],
+     "In 'array.remove()' function. Index 2 is out of bounds, array size is 2."),
     # End-relative -3 again normalizes below zero and preserves both elements.
-    ("a.remove(-3)", "array.from(2, 5)", [2, 5], "Index -3 is out of bounds. Array size is 2"),
+    ("a.remove(-3)", "array.from(2, 5)", [2, 5],
+     "In 'array.remove()' function. Index -3 is out of bounds, array size is 2."),
     # Recorded on TradingView (2026-12-23): remove at a missing index takes nothing, and the run goes on.
     ("a.remove(int(na))", "array.from(2, 5)", [2, 5], ""),
 ])
@@ -971,7 +977,8 @@ int main() {
     strategy.snapshot_script_state();
     try { strategy.mutate(2, false); assert(false); }
     catch (const std::exception& error) {
-        assert(std::string(error.what()) == "Index 2 is out of bounds. Array size is 2");
+        assert(std::string(error.what())
+               == "In 'array.set()' function. Index 2 is out of bounds, array size is 2.");
     }
     assert((strategy.a == std::vector<int>{2, 5}));
     assert((strategy.b == std::vector<int>{7, 11, 13}));
@@ -1000,7 +1007,8 @@ int main() {
 
 @pytest.mark.parametrize("operation, content, error", [
     # Pop removes 5 before set checks index 0; only 5 remains until rollback.
-    ("a.set(index, a.pop())", [5], "Index 1 is out of bounds. Array size is 1"),
+    ("a.set(index, a.pop())", [5],
+     "In 'array.set()' function. Index 1 is out of bounds, array size is 1."),
     # C++ assignment evaluates the pop RHS before checking the legacy lvalue.
     ("a[index] := a.pop()", [5], "Array history element index is out of bounds."),
     # Compound assignment also evaluates its RHS first, then adds 5 to the remaining 2.

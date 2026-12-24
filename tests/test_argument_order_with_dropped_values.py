@@ -49,6 +49,35 @@ board = Board.new(table.new(position.top_right, 1, next()), next())''', "board.r
     int rows
     table grid
 tally = Tally.new(next(), table.new(position.top_right, 1, next()))''', "tally.rows", "1", 2),
+    # A choice with a missing arm runs ahead of it too, whatever kind of value it gives.
+    ("table_behind_a_number", '''type Counted
+    int rows
+    table grid
+counted = Counted.new(bar_index < 0 ? na : next(), table.new(position.top_right, 1, next()))''',
+     "counted.rows", "1", 2),
+    ("table_behind_a_color", '''type Painted
+    color tint
+    table grid
+shade() => color.rgb(next(), 0, 0)
+painted = Painted.new(bar_index < 0 ? na : shade(), table.new(position.top_right, 1, next()))''',
+     "color.r(painted.tint)", "1", 2),
+    ("table_behind_a_drawing", '''type Marked
+    label mark
+    table grid
+marked = Marked.new(bar_index < 0 ? na : label.new(next(), close), table.new(position.top_right, 1, next()))''',
+     "label.get_x(marked.mark)", "1", 2),
+    # So does an array that the argument makes, itself or in a function.
+    ("table_behind_an_array", '''type Shelf
+    array<int> items
+    table grid
+shelf = Shelf.new(array.from(next(), 7), table.new(position.top_right, 1, next()))''',
+     "array.get(shelf.items, 0)", "1", 2),
+    ("table_behind_a_made_array", '''type Store
+    array<int> items
+    table grid
+made() => array.from(next(), 7)
+store = Store.new(made(), table.new(position.top_right, 1, next()))''',
+     "array.get(store.items, 0)", "1", 2),
     ("written", '''var seen = array.new_string()
 note(string s) =>
     seen.push(s)

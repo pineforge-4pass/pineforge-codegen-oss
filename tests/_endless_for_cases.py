@@ -128,6 +128,9 @@ CONTROLS = {
             acc += 1
     """),
 }
+# expectation corrected: 32 bits -> 64 for these, because an end that is the counter itself bounds
+# no loop. One by ones from near zero keeps its 32: no run makes that many passes.
+COUNTED_IN_64_BITS = {"variable_start", "variable_step", "nonpositive_step"}
 
 
 LATER_LOOP_TARGETS = {

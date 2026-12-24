@@ -13,10 +13,20 @@ from pineforge_codegen.source_dialect import LoopRules, SourceDialect
 # Set by the parser, refused by the support checker.
 HISTORY_MEMBER_ANNOTATION = "pf_history_member"
 
+# A Subscript written straight after another one, ``a[1][0]``: TradingView
+# refuses it (CE10156) and takes ``(a[1])[0]``, which parses to the same nodes.
+# Set by the parser, refused by the collection history checker.
+SECOND_BRACKET_ANNOTATION = "pf_second_bracket"
+
 # An IfStmt the script writes as ``else if``: it belongs to the ``if`` above
 # it, one statement with it, while an ``if`` alone in an ``else`` block is a
 # statement of its own. Both parse to an IfStmt in ``else_body``.
 ELSE_IF_ANNOTATION = "pf_else_if"
+
+# A loop behind ``=`` or ``:=``, whose value a variable takes. The parser sets it
+# to None, and the analyzer to the TypeSpec of what the loop leaves, unless that
+# is a number.
+LOOP_VALUE_ANNOTATION = "pf_loop_value"
 
 
 # ---------------------------------------------------------------------------

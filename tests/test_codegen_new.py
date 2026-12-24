@@ -1076,6 +1076,15 @@ def test_the_two_extremes_are_read_as_numbers():
     assert {before for before, _ in reads} == {"double("}, reads
 
 
+@pytest.mark.parametrize("extreme", ["max_drawdown", "max_runup"])
+def test_an_extreme_on_a_line_of_its_own_is_only_read(extreme):
+    """C++ takes ``double(max_drawdown_);`` as a new variable of that name."""
+    cpp = _generate_raw(f'strategy("test")\nstrategy.{extreme}\nx = strategy.{extreme}\n')
+    alone = [line.strip() for line in cpp.splitlines()
+             if f"double({extreme}_)" in line and " = " not in line]
+    assert alone == [f"static_cast<void>(double({extreme}_));"]
+
+
 def test_strategy_closedtrades_entry_price():
     src = 'strategy("test")\nx = strategy.closedtrades.entry_price(0)\n'
     cpp = _generate_raw(src)
@@ -1659,10 +1668,16 @@ def test_isInSession_default_resolves_to_script_tf(name):
 
 
 @pytest.mark.parametrize("name", ["isInSession", "inWindow"])
-def test_incomplete_call_emits_only_the_written_argument(name):
-    cpp = _generate(f'{name}(sess, res) => true\nx = {name}("0900-1700")\n')
-    # Without a declared default, neither spelling supplies a timeframe.
-    assert f'{name}(std::string("0900-1700"))' in cpp
+def test_incomplete_call_is_refused_and_gets_no_timeframe(name):
+    # expectation corrected: a call with the written argument alone, which no C++ compiler
+    # takes -> refused, because a call of a script's own function is held to its parameters
+    # now (tests/test_own_call_arguments.py). Without a declared default, neither spelling
+    # supplies a timeframe.
+    with pytest.raises(CompileError) as refused:
+        _generate(f'{name}(sess, res) => true\nx = {name}("0900-1700")\n')
+    diagnostic, = refused.value.diagnostics
+    assert (diagnostic.code, diagnostic.message) == (
+        "PF-E2025", f"{name}: missing required argument 'res'")
 
 
 def test_isInSession_uses_declared_numeric_parameters_and_conversions():

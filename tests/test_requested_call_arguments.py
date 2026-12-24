@@ -4,10 +4,11 @@ TradingView works the arguments of a call out in the order of the function's
 parameter list, before the body and once each, also when the call names them
 in another order. The argument of a parameter that the body never mentions is
 not worked out (``docs/reference/known-codegen-quirks.md``, quirk 19). A
-request that changes an array runs the lines above it for itself, on its own
-bars and with an array of its own. Where it can't, it writes the function's
-body out in place, and an argument that changes something is worked out ahead
-of the text that reads it.
+request that changes an array of the script runs the lines above it for itself,
+on its own bars and with an array of its own. Where a function of the request
+makes the array, the request's evaluator writes the functions' bodies out in
+place, and an argument that changes something is worked out ahead of the text
+that reads it.
 
 Every expected value below follows from that rule. The prices and the array
 values are made up.
@@ -89,9 +90,30 @@ _ROWS = (
     ("several-statements", _asked("steps(q.pop(), q.pop())"), 11, 2),
     # That value through a variable, read twice: 11 + 11.
     ("read-twice", "both = steps(q.pop(), q.pop())\n" + _asked("both + both"), 22, 2),
+    # The body reads x twice, and the variable behind it has popped once: 40 + 0 + 4.
+    ("popped-variable", "taken = q.pop()\n" + _asked("f(taken, 0)"), 44, 3),
+    # The operand on the left before the statements of the function: 4, then x = 3 and
+    # y = 2: 3 + 3 + 2.
+    ("operand-before-statements", _asked("q.pop() + steps(q.pop(), q.pop())"), 12, 1),
+    # An indicator waits for its turn: x = 4, then the average of 3: 40 + 3 + 4.
+    ("indicator-as-an-argument", _asked("f(q.pop(), ta.sma(q.pop(), 1))"), 47, 2),
+    # An array is made once, however often the body reads it: 40 + 1 + 4.
+    ("array-as-an-argument",
+     "total(array<int> held, int y) => 10 * held.first() + y + held.first()\n"
+     + _asked("total(array.from(q.pop()), 1)"), 45, 3),
+    # The past of a parameter beside an argument that pops: 1 + 4.
+    ("past-of-a-parameter", "moved(x, y) => x - x[1] + y\n" + _asked("moved(bar_index, q.pop())"), 5, 3),
+    # A built-in call around the function: 47 again.
+    ("under-a-built-in-call", _asked("nz(f(q.pop(), q.pop()), barstate.isfirst ? 1 : 0)"), 47, 2),
     # An arm that is not taken pops nothing.
     ("arm-not-taken", _asked("q.size() > 9 ? f(q.pop(), q.pop()) : 0"), 0, 4),
     ("statements-not-taken", _asked("q.size() > 9 ? steps(q.pop(), q.pop()) : 0"), 0, 4),
+    # The function that asks is given the 4 itself, and names it in its request alone: 4 + 4.
+    ("given-to-the-function-that-asks",
+     f"asks(int x) => {_ask('[x + x, q.size()]')}\n[v, left] = asks(q.pop())\n", 8, 3),
+    # It is worked out ahead of the function, also where no arm takes it.
+    ("given-and-not-taken",
+     f"asks(int x) => {_ask('[q.size() > 9 ? x : 0, q.size()]')}\n[v, left] = asks(q.pop())\n", 0, 3),
     # The other two ways to ask: 47 again.
     ("lookahead", _asked("f(q.pop(), q.pop())", ", lookahead = barmerge.lookahead_on"), 47, 2),
     ("lower-timeframe", '[values, sizes] = request.security_lower_tf(syminfo.tickerid, "1", '
@@ -136,18 +158,19 @@ def _locals(evaluator: str) -> list[str]:
     return re.findall(r"const auto (_pf_sec\d+_argument_\d+_value) = ", evaluator)
 
 
-# A request in a loop has no lines of its own, for a pass of the loop changes the array ahead of the
-# next one. Its evaluator writes the function's body out in place.
-_LOOP = "total = 0.0\nfor i = 0 to 1\n    total += {}\nplot(total)\n"
+# A request whose function makes the array itself changes nothing outside of its expression. Its
+# evaluator writes the bodies of the functions out in place.
+_OWN = "asked() =>\n    own = array.from(1, 2, 3, 4)\n    {}\n"
 
 
 @pytest.mark.parametrize("requests, count", (
-    ("ask(tf) => request.security(syminfo.tickerid, tf, f(q.pop(), q.pop()))\n"
-     + _LOOP.format('ask("60") + ask("240")'), 2),
-    (_LOOP.format(_ask("f(q.pop(), q.pop())")), 1),
-), ids=("function-called-from-two-places", "request-in-a-loop"))
+    ("ask(tf) => request.security(syminfo.tickerid, tf, asked())\n"
+     'plot(ask("60") + ask("240"))\n', 2),
+    (f"plot({_ask('asked()')})\n", 1),
+), ids=("function-called-from-two-places", "one-request"))
 def test_each_evaluator_holds_its_own_arguments(requests, count):
-    evaluators = _evaluators(transpile(_FUNCTIONS + _ARRAYS + requests))
+    evaluators = _evaluators(transpile(
+        _FUNCTIONS + _OWN.format("f(own.pop(), own.pop())") + requests))
     assert len(evaluators) == count
     for index, evaluator in enumerate(evaluators):
         held = _locals(evaluator)
@@ -157,17 +180,16 @@ def test_each_evaluator_holds_its_own_arguments(requests, count):
 
 
 def test_an_indicator_in_the_body_reads_the_held_argument():
-    """A ``ta.*`` call of the body is computed where the evaluator opens, ahead
-    of the text of the body. Both read the one value of the argument."""
+    """A ``ta.*`` call of the body takes the one value of its argument, as the
+    rest of the body takes that of the other one."""
     evaluator, = _evaluators(transpile(
-        _FUNCTIONS + _ARRAYS + "later(x, y) => 100 * ta.sma(y, 1) + x\n"
-        + _LOOP.format(_ask("later(q.pop(), q.pop())"))))
+        _FUNCTIONS + "later(x, y) => 100 * ta.sma(y, 1) + x\n"
+        + _OWN.format("later(own.pop(), own.pop())") + f"plot({_ask('asked()')})\n"))
     x, y = _locals(evaluator)
     assert evaluator.count("pop_back()") == 2
-    computed, = (line for line in evaluator.splitlines() if ".compute(" in line)
-    result, = (line for line in evaluator.splitlines() if "_req_sec_0 = " in line)
-    assert y in computed and x not in computed
-    assert x in result and y not in result
+    assert set(re.findall(r"compute\((\w+)\)", evaluator)) == {y}
+    # Where it is worked out, and where the sum reads it.
+    assert evaluator.count(x) == 2
 
 
 def test_an_indicator_gets_the_value_of_the_right_argument():

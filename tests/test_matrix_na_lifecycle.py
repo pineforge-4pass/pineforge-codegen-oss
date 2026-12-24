@@ -263,16 +263,24 @@ bool startedNull = na(defaulted.state) and na(provided.state)
         compile_cpp(cpp, label=f"matrix-na-{label}")
 
 
+# expectation corrected: "element type mismatch on reassignment: expected
+# PineGenericMatrix<int64_t>, got PineMatrix" -> the sentence for every variable and field with
+# a declared type (tests/test_element_types.py), because the analyzer holds a matrix against
+# its declaration as well now. It names the types as the script does.
+_ANOTHER_MATRIX = re.escape(
+    'Cannot assign a value of the "matrix<float>" type to the "state" variable. '
+    'The variable is declared with the "matrix<int>" type. '
+    "Use a value such as matrix.new<int>()."
+)
+
+
 def test_explicit_typed_na_matrix_rejects_element_type_change() -> None:
     source = r'''//@version=6
 strategy("typed na matrix mismatch")
 matrix<int> state = na
 state := matrix.new<float>(1, 1, 0.0)
 '''
-    with pytest.raises(
-        CompileError,
-        match=r"element type mismatch.*expected PineGenericMatrix<int64_t>.*got PineMatrix",
-    ):
+    with pytest.raises(CompileError, match=_ANOTHER_MATRIX):
         transpile(source)
 
 
@@ -295,7 +303,6 @@ else
     => na""",
         ),
         ("method-return", "state := other.copy()"),
-        ("mixed-arms", "state := bar_index == 0 ? same : other"),
     ],
 )
 def test_matrix_reassignment_rejects_complete_incompatible_rhs(
@@ -305,9 +312,22 @@ def test_matrix_reassignment_rejects_complete_incompatible_rhs(
     source = f'''//@version=6
 strategy("matrix reassignment {label}")
 matrix<int> state = na
-matrix<int> same = matrix.new<int>(1, 1, 0)
 matrix<float> other = matrix.new<float>(1, 1, 0.0)
 {assignment}
+'''
+    with pytest.raises(CompileError, match=_ANOTHER_MATRIX):
+        transpile(source)
+
+
+def test_matrix_reassignment_rejects_one_incompatible_arm() -> None:
+    # A choice of two different matrices has no type, so nothing holds it against the
+    # declaration as a whole. The writer of the C++ looks at each arm.
+    source = '''//@version=6
+strategy("matrix reassignment mixed arms")
+matrix<int> state = na
+matrix<int> same = matrix.new<int>(1, 1, 0)
+matrix<float> other = matrix.new<float>(1, 1, 0.0)
+state := bar_index == 0 ? same : other
 '''
     with pytest.raises(
         CompileError,
@@ -326,10 +346,7 @@ probe() =>
     0
 value = probe()
 '''
-    with pytest.raises(
-        CompileError,
-        match=r"element type mismatch.*expected PineGenericMatrix<int64_t>.*got PineMatrix",
-    ):
+    with pytest.raises(CompileError, match=_ANOTHER_MATRIX):
         transpile(source)
 
 
@@ -354,10 +371,7 @@ var Holder holder = Holder.new()
 matrix<float> other = matrix.new<float>(1, 1, 0.0)
 {assignment}
 '''
-    with pytest.raises(
-        CompileError,
-        match=r"element type mismatch.*expected PineGenericMatrix<int64_t>.*got PineMatrix",
-    ):
+    with pytest.raises(CompileError, match=_ANOTHER_MATRIX):
         transpile(source)
 
 

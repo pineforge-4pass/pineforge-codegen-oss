@@ -79,26 +79,35 @@ Translation also preserves these value contracts:
 - `line(na)`, `box(na)` and `table(na)` produce the same missing handles as typed declarations initialized with `na`.
 - Literal `na` in emitted strategy string slots uses the host's empty-string sentinel, including `from_entry`, `id`, `comment` and `oca_name`.
 - Array bindings from helper tuple destructuring retain their element type for built-in method lowering.
-- `request.security` whose expression is the constructor of one of the script's own types gives an object whose fields are worked out on the requested bars; until the first value the object is `na` and its fields read `na`. See [Support contracts](reference/support-contracts.md#support-contracts).
+- `request.security` whose expression gives an object of one of the script's own types, by the type's constructor, a variable, a function or a choice, gives the chart an object whose fields are worked out on the requested bars, also as a part of a tuple; until the first value the object is `na` and its fields read `na`. `request.security_lower_tf` of such an expression gives a list of objects, one for each finer bar. See [Support contracts](reference/support-contracts.md#support-contracts).
 - `array.new<T>(size, ...)` and its supported typed aliases create an empty
   array for an `na` size, and execution continues. Invalid sizes other than
   `na` stop the run.
   See [Array constructor sizes](reference/support-contracts.md#array-constructor-sizes).
+- `array.slice` gives a window on the array that it is taken from, whatever that
+  is: a variable, a part of a tuple, a row in a loop over a matrix, a field, a
+  choice or a function's result. An element that is set through one of the two
+  shows in the other, and what the window adds or removes comes into the array
+  or goes from it there. `PF-W5003`, which warned of a copy, is retired: the
+  code stays in the catalog and is no longer emitted.
 - `strategy.default_entry_qty(fill_price)` lowers to the engine strategy host's query `default_entry_qty(price)`, the order size the default quantity settings give at that price; it needs a paired engine whose strategy host provides the query. The calls TradingView refuses are refused: no price, a second price, a price given both by position and by name, an unknown argument name (`PF-E1088`), and a string, bool, color or collection price (`PF-E2095`, only for a type that is known). `PF-E5084`, which refused every call until the host had the query, is retired, and so are `PF-E2083` to `PF-E2086`, which named the four kinds one by one: the codes stay in the catalog and are no longer emitted. An entry with omitted `qty` keeps engine default sizing.
 - An `if` or `switch` value reassigned to a Series updates the current slot in each selected branch.
 - Every declaration of a scalar, an object or a drawing whose history is read keeps a buffer of its own, whatever its name and wherever it stands: in the script's body, a function, a method, an `if`, a loop's body or a `switch` arm, from a tuple, set by an `input` call or as a parameter, and also where its initializer reads the script's variable of its name. Each written call of a function or a method has its own buffers. A buffer's type follows its declaration, not another one of its name. The history of a declaration goes by the chart's bars wherever it stands: a bar that skips its block or its function shows the value given last, and in a loop's body it keeps one value for each bar, the last one. A call or an expression with a history mark, `f(x)[1]` or `(a + b)[1]`, is such a variable of the block its statement stands in, and is worked out whenever that block runs, also behind `and`, `or` and `?:`. Where declarations share a name, the generated C++ gives a history a private name; messages and input keys show the name the script wrote. That holds for a `var` too, in a block or a method beside a variable of the script and where a map has its name, and for a parameter beside a `var` map of its name in another function. `PF-E2007`, `PF-E2008`, `PF-E2009` and `PF-E2031`, which refused such scripts, are retired: the codes stay in the catalog and are no longer emitted.
 - A variable that holds one constant for the whole run, a `var` that is never written again too, is that constant wherever it is read. So `c[1]` in a block is such an expression: `na` for the bars before the first that ran the block, and the constant from then on, also for bars that the block skipped. At the script's top level it is the constant for every bar from the first on.
-- An array, a matrix and a map have a history by the same rule. `m[1]` is a copy that can only be read: what the variable held when the bar before ended, a map's keys included. A call that changes it stops the run. An object's history is the object itself, so an array or a map in it is read as it is now. A drawing that a function gives in a tuple has a history like any other. In a request that can't run the script's lines on its own bars, such as one that makes another request, the history of a matrix or a map is refused (`PF-E6062`); `docs/reference/support-contracts.md` names such requests. A function whose parameter has no type takes maps of different types in different calls, as it takes numbers and texts. `PF-E2028` and `PF-E2029`, which refused the history of a map and of an object that holds one, and `PF-E1015` and `PF-W1015`, which refused that of a drawing out of a tuple, are retired: the codes stay in the catalog and are no longer emitted.
+- An array, a matrix and a map have a history by the same rule. `m[1]` is a copy that can only be read: what the variable held when the bar before ended, a map's keys included. A call that changes it stops the run. `(a[1])[1]` is what `a[1]` was on the bar before; a second bracket straight after the first one, `a[1][0]`, is refused with `PF-E6083`, as on TradingView (CE10156). `str.tostring(a[1])` writes the whole array or matrix as that bar left it, and so does `str.format()` with an array; where there was none yet, the text is `NaN`. It makes no difference what reads the copy: a built-in function, `na()`, a name, a parameter with or without a type, or an arm of `?:`. An object's history is the object itself, so an array or a map in it is read as it is now. A drawing that a function gives in a tuple has a history like any other. In a request that can't run the script's lines on its own bars such a history is refused (`PF-E6062`, in a function `PF-E6067` to `PF-E6069` and `PF-E6072` to `PF-E6074`), except for what a built-in function reads of an array whose lines PineForge can repeat; `docs/reference/support-contracts.md` names such requests. A function whose parameter has no type takes maps of different types in different calls, as it takes numbers and texts. `PF-E2028` and `PF-E2029`, which refused the history of a map and of an object that holds one, `PF-E1015` and `PF-W1015`, which refused that of a drawing out of a tuple, `PF-E6011` and `PF-E6012`, which refused `(a[1])[1]`, `PF-E6030`, which refused an earlier array as the argument of a method that several types have, `PF-E6059` and `PF-E6060`, which refused a name that holds an earlier array or matrix and is read both as one and with `na()` or as a text, `PF-E6061` and `PF-E6063`, which listed the few places that took one, `PF-E6076` to `PF-E6078`, which refused that of an expression, and `PF-W2003`, which warned that `(c ? a : b)[1]` reads the present array, are retired: the codes stay in the catalog and are no longer emitted.
 - Every other declaration keeps a value of its own as well, of its own type: a `var` in a block, a function or a method beside another one of its name, a block's variable beside the script's, and a variable below a parameter, a local or a loop's variable of its name. The value given to such a variable reads the one further out (`float s = s * 2`), which is unchanged after the block. A function reads the script's variable, not a block's. Where one member could not hold two of them, the generated C++ gives a private name to each but the script's own. `PF-E2010` to `PF-E2013`, which refused a block's text beside an indicator's length and drawings of one name, are retired: the codes stay in the catalog and are no longer emitted.
 - One scope declares a name once. A second declaration there, plain, `var` or as an element of a tuple, is refused with `PF-E2140` on its line, as TradingView refuses it (CE10095). A function's parameters belong to the scope of its body; the body of a loop may declare the name of the loop's own variable. `PF-E2006` and `PF-E2096`, which refused some of these, are retired: the codes stay in the catalog and are no longer emitted.
-- What a script gives to a place that it declares with a type has to be of a type that this place takes. PineForge refuses what TradingView is recorded to refuse, and takes every other pair as 1.16.0 did. An `int` variable takes no float, neither as its first value nor later (`int x = close`, `n *= 0.5`), a `float` one no text, a `bool` one no number as its first value and no float later (`PF-E2107`; TradingView's CE10173 and CE10083). A name without a type word has the type of its first value: after `n = 5`, the write `n := close` is refused. In `Type.new()` a `bool` field takes no number and a `float` field no bool (`PF-E2095`, CE10123); written later, a `bool` field takes no float and a `float` field no bool (`PF-E2107`). For the script's own function or method a `bool` parameter takes no number (`PF-E2095`) and an `int` one no float (`PF-E2073`). A number beside a bool in `c ? true : close` is refused (`PF-E2066`), and so is a float in one block of an `if` with a bool in another where a declaration takes its first value from the `if` (`PF-E2063`, CE10235). Write the conversion: `x != 0`, `int(x)`, `c ? 1 : 0`, `str.tostring(x)`. The types decide, not the numbers: an int divided by an int is an int, so `n /= 2` and `f(5 / 2)` are accepted and give 2.5. A decimal as the script writes it keeps its own code in an `int` declaration (`int n = 2.5`, `PF-E2045`). Taken, because no recording answers them, are a bool or a color for a number, a number for a color, an int for a `bool` field written later, a float for an `int` field, and a default of another type. Taken is a value whose type is not certain where it stands, too, and the elements of an array, a matrix or a map are not checked. Refused without a recording is only what no C++ can hold: a text or a list for a number, and a number for a text as an argument, a default or the first value of a variable inside a function or a block (`PF-E2107`, `PF-E2095`, `PF-E2093`).
-- `na` has no type of its own. A name without a type cannot start with it: `x = na`, `var x = na`, an `if` or a `switch` that gives nothing else, and a function's tuple with `na` at the place of that name are refused with `PF-E2061`, as TradingView refuses them (CE10097). A function whose last value is `na` is refused with `PF-E2111` (CE10096), and `na` for a function's parameter without a type with `PF-E2112` (CE10189). Write a type in front of the name, or `float(na)`. `c ? na : na` is an int and is accepted for a name without a type. A bool takes neither `na` nor `c ? na : na`: not in a declaration, a later value, a parameter, a field of `Type.new()` or a choice beside a bool (`PF-E2042` to `PF-E2044`, `PF-E2066`, `PF-E2069`).
-- The counter of a counting loop has no history values: `i[1]` in `for i = 0 to 5` is refused with `PF-E5111`, as TradingView refuses it (CE10070); `i[0]` is the counter itself. The variable of a `for ... in` loop has no history in PineForge either: `x[1]` reads the current value, and the converter reports it as `PF-W5011`. What TradingView does there is not recorded yet.
+- What a script gives to a place that it declares with a type has to be of a type that this place takes. PineForge refuses what TradingView is recorded to refuse, and takes every other pair as 1.16.0 did. An `int` variable takes no float, neither as its first value nor later (`int x = close`, `n *= 0.5`), a `float` one no text, a `bool` one no number as its first value and no float later (`PF-E2107`; TradingView's CE10173 and CE10083). A name without a type word has the type of its first value: after `n = 5`, the write `n := close` is refused. In `Type.new()` a `bool` field takes no number and a `float` field no bool (`PF-E2095`, CE10123); written later, a `bool` field takes no float and a `float` field no bool (`PF-E2107`). For the script's own function or method a `bool` parameter takes no number (`PF-E2095`) and an `int` one no float (`PF-E2073`). A number beside a bool in `c ? true : close` is refused (`PF-E2066`), and so is a float in one block of an `if` with a bool in another where a declaration takes its first value from the `if` (`PF-E2063`, CE10235). Write the conversion: `x != 0`, `int(x)`, `c ? 1 : 0`, `str.tostring(x)`. The types decide, not the numbers: an int divided by an int is an int, so `n /= 2` and `f(5 / 2)` are accepted and give 2.5. A decimal as the script writes it keeps its own code in an `int` declaration (`int n = 2.5`, `PF-E2045`). Taken, because no recording answers them, are a bool or a color for a number, a number for a color, an int for a `bool` field written later, a float for an `int` field, and a default of another type. Taken is a value whose type is not certain where it stands, too. Refused without a recording is what no C++ can hold: a text or a list for a number, and a number for a text as an argument, a default or the first value of a variable inside a function or a block (`PF-E2107`, `PF-E2095`, `PF-E2093`). An array, a matrix and a map take more strictly: TradingView asks there for the type of the elements (CE10123), and only whole numbers go among decimals, also as a whole matrix, a row, a column or an array. That holds for a value in `array.push`, `matrix.set`, `map.put` and the like, for the first value in `array.new<bool>(n, true)`, for what `array.includes` looks for and for a map's key (`PF-E2095`), for a list that joins another one (`PF-E2115`), and for a list that goes to a place declared with other elements (`PF-E2107`, `PF-E2095`).
+- `na` has no type of its own. A name without a type cannot start with it: `x = na`, `var x = na`, an `if` or a `switch` that gives nothing else, and a function's tuple with `na` at the place of that name are refused with `PF-E2061`, as TradingView refuses them (CE10097). A function whose last value is `na` is refused with `PF-E2111` (CE10096), and `na` for a function's parameter without a type with `PF-E2112` (CE10189). Write a type in front of the name, or `float(na)`. `c ? na : na` is an int and is accepted for a name without a type. A bool takes neither `na` nor `c ? na : na`: not in a declaration, a later value, the parameter of a definition that is alone in its name, a field of `Type.new()` or a choice beside a bool (`PF-E2042` to `PF-E2044`, `PF-E2066`, `PF-E2069`).
+- A literal value and a built-in constant have no history: `6[1]` and `strategy.long[1]` are refused, as TradingView refuses them (CE10167 and CE10123). A variable that holds the constant has one, and a library of version 5 may read that of the constant itself.
+- A loop's own variable has no history values: `i[1]` in `for i = 0 to 5` and `x[1]` in `for x in list` are refused with `PF-E5111`, as TradingView refuses them (CE10070). The same goes for both names of `for [i, x] in list`, and for a loop over a map or a matrix. An operation on such a variable is refused as well, as `(i * 2)[1]` or `(i > 2 ? close : open)[1]`. What a call gives for it has a past: `math.abs(i)[1]` is the value of the loop's last pass on the bar before, in every pass. `i[0]` and `x[0]` are the variable itself. A variable that the loop's body declares has a history: give it the value, and read its past.
+- The position, the money and the orders of the strategy belong to the chart. `strategy.position_size`, `strategy.equity` or `strategy.initial_capital` in an argument of a `request.*` function is refused with `PF-E2120`, and so is an argument that calls a function which places an order with `strategy.entry` or `strategy.order`, as TradingView refuses them (CE10059). Another value of the strategy, and one that reaches the request through a variable or a function, is taken: the request has the chart's value, and the converter reports it as `PF-W3014`. What TradingView does there is not recorded yet.
 - `line.all`, `box.all`, `label.all`, `linefill.all`, `polyline.all` and `table.all` are arrays like every other one. Each reading gives a new array of the drawings that stand, oldest first. A name, a field, an argument or a result holds the list as it was when it was read: a later drawing is not in it, a `var` keeps the list of its first bar, and a drawing deleted since is `na`. Setters and deletion through an element reach the drawing. A change of the list, `line.all.clear()` too, changes that one array and no drawing. Direct `size`, `first`, `last` and `get` read the living drawings without making an array, with the normal array bounds checks. A search in a list, or in a script's own array of these drawings, compares the drawing itself, never its points. A `polyline` counts and is removed as a line is, by `max_polylines_count`, and a `linefill` by `max_lines_count`. Two lines have one linefill: a second `linefill.new` for them, whichever is named first, gives the one that stands. `line.delete` takes the linefills of its line along; a line that is removed by the count leaves them standing. A request gives no drawings: a drawing or a list of them as the value of `request.security` or `request.security_lower_tf` is refused with `PF-E2095`, and so are `sort`, `join`, `every` and `some` on an array of drawings or objects, and an array of drawings or objects handed to a parameter written as an array of another type. `PF-E5086`, which refused most uses of a list, and `PF-E5085`, which refused `polyline.all`, are retired: the codes stay in the catalog and are no longer emitted.
 - `table.all` holds at most one table at each of the nine chart positions. Creating or moving a table to an occupied position displaces the previous table. Moving keeps the table's identity and creation order. `table.clear` leaves the table standing. After deletion or displacement, `na(t)` is true even for a handle saved in an earlier array.
 - Authored identifiers that collide with macros defined by the audited math, limits, C++ wrapper and paired engine headers use the existing C++ name allocator; authored input keys remain unchanged.
 - A call names a function and a bare name a variable, also where both have one name: `array.from(item(), item)` in a function with a parameter `item` calls the function and reads the parameter. `PF-E2003`, which refused such a call, is retired: the code stays in the catalog and is no longer emitted.
-- Several functions or methods may have one name, in a script and in a library it imports. A call means the definition above it that is closest for every argument, by type and by qualifier, or the first in the script if each is closer for another argument. `na` goes to a number first. A call that no definition takes is refused with `PF-E2095`, and one that passes a value of unknown type to definitions of unlike types, or `na` where none takes a number, with `PF-E5112`. `PF-E4011`, which refused a library's function with several definitions, and `PF-E4026`, which refused a library's method for a receiver type that another method of its name has, are retired: the codes stay in the catalog and are no longer emitted.
+- A variable, a parameter or a loop's variable may be named `na`; outside its scope `na` is the missing value. An order that leaves out its quantity or a price takes it from the `na` that it sees, as on TradingView. Texts, flags and the share to close keep their defaults, and a name that holds no number leaves every default. A function's own variable of that name reaches an order outside the function on TradingView: `PF-E2105` refuses such a script. A script may draw a constant of that name; one that it calculates with, or that an order would read, is refused with `PF-E2106`.
+- Several functions or methods may have one name, in a script and in a library it imports. A call means a definition above it that its arguments fit. Of several, one is out where another is at least as narrow for every argument, by type and by qualifier, and narrower for one: an int is narrower than a float, any type than none, a simple value than a series. Of those that are left the first in the script is meant. The word `na` goes to a number, a text, a color or a bool, where it is `false`, before any other type, and to an int before a float. A call that no definition takes is refused with `PF-E2095`, and one that passes a value of unknown type to definitions of unlike types with `PF-E5112`. `PF-E4011`, which refused a library's function with several definitions, and `PF-E4026`, which refused a library's method for a receiver type that another method of its name has, are retired: the codes stay in the catalog and are no longer emitted.
 
 ## Optional compiled execution capabilities
 
@@ -394,10 +403,6 @@ report fix in the paired engine. The report fix
 itself changes neither the generated C++ nor the transpiler's Python and JSON
 contract: the wrappers still run the strategy and then ask the engine for its
 report.
-<!-- Release lane: when the engine release that carries the report gate is
-tagged, replace "not yet released" and the sentence naming `v1.4.0` with "since
-X.Y.Z, with engine `vX.Y.Z`" and add the release to the README's Engine pairing
-table. -->
 
 A generated `run_backtest` and `run_backtest_full` run the strategy and then
 ask the paired engine for its report. The engine hands out the rows of the
@@ -485,7 +490,9 @@ inline inputs), its storage type, default, options, declared numeric limits and
 UI step. Unknown/ambiguous keys, invalid booleans/enums/options, numeric suffixes,
 integer overflow, non-finite numeric strings and limit violations are refused
 before mutation, by the older `strategy_set_override` too; `strategy_set_input`
-stays permissive. Receipts read the actual getters and effective overrides, in
+stays permissive. It checks neither `minval` and `maxval` nor `options`, on which
+the generated program relies: a number outside them can overflow in a calculation
+with whole numbers. Receipts read the actual getters and effective overrides, in
 source order, with canonical string values. Query the required JSON buffer size
 with NULL/0 before reading it. Configure checked settings before execution starts.
 The exact C signatures, statuses and buffer contract are documented in the paired
@@ -496,7 +503,9 @@ refuses, permanently invalidates that generated strategy handle. Its first failu
 message is retained independently of the engine's last-error buffer: auxiliary-feed
 configuration and other diagnostic-clearing calls cannot clear the failure. Both
 batch and stream begins refuse execution, and `strategy_get_last_error` reports the
-original setter failure. Legacy batch reports remain empty; checked batch returns
+original setter failure. `strategy_last_run_status` is 1 at once, but an open stream
+keeps its own status: read `strategy_get_last_error` after every setter.
+Legacy batch reports remain empty; checked batch returns
 `PF_SETTINGS_RUN_FAILED`. Free and recreate the handle to recover. What
 `strategy_set_override` takes during a run counts for the next run.
 
@@ -546,7 +555,7 @@ entry states them as the generated code computes them before the first bar:
 | --- | --- |
 | `line` | The 1-based line of the `request.security` call. A helper's request is listed once per symbol and timeframe its call paths pass, each at the request's line. |
 | `fn` | The Pine function, `"request.security"` or `"request.security_lower_tf"`. |
-| `symbol` | `{"kind": "literal", "value"}`: the exact key, exchange prefix and suffix kept (`"BINANCE:ETHUSDT.P"`). `{"kind": "input", "title", "default"}`: an `input.symbol`, `input.string` or string `input()` (`ticker.standard` / `ticker.inherit` of one too); the key is the run's value of the input, overridden under `title` (the manifest's override key), else `default`. `{"kind": "computed", "expr"[, "value"][, "inputs"]}`: `expr` spells the expression as written, `value` is its key at the inputs' defaults when literals and inputs compute it (string `+`, `==`, `!=`, `and`, `or`, `not`, `?:`; never the chart's own `syminfo.*` strings), and `inputs` names the override keys of the inputs it reads. `{"kind": "unresolvable", "expr"}`: a request that no feed serves, such as one inside another request's expression; the run stops where its value is read. An empty `default` or `value` is the chart's own symbol. |
+| `symbol` | `{"kind": "literal", "value"}`: the exact key, exchange prefix and suffix kept (`"BINANCE:ETHUSDT.P"`). `{"kind": "input", "title", "default"}`: an `input.symbol`, `input.string` or string `input()` (`ticker.standard` / `ticker.inherit` of one too); the key is the run's value of the input, overridden under `title` (the manifest's override key), else `default`. `{"kind": "computed", "expr"[, "value"][, "inputs"]}`: `expr` spells the expression as written, `value` is its key at the inputs' defaults when literals and inputs compute it (string `+`, `==`, `!=`, `and`, `or`, `not`, `?:`; never the chart's own `syminfo.*` strings), and `inputs` names the override keys of the inputs it reads. `{"kind": "unresolvable", "expr"}`: a request that no feed serves, such as one whose expression asks for earnings; the run stops where its value is read. An empty `default` or `value` is the chart's own symbol. |
 | `timeframe` | `{"kind": "literal", "value"}` in the engine's spelling: whole minutes (`"240"`), `<n>D`, `<n>W`, `<n>M` or `<n>S` (`"1D"`), Pine's bare `"D"` / `"W"` / `"M"` / `"S"` as `"1D"` / `"1W"` / `"1M"` / `"1S"`; other text is kept as written and no feed matches it. `{"kind": "chart"}`: `timeframe.period`, `timeframe.main_period` or `""`, the chart's timeframe (a run that reads another symbol's feed takes the chart's bars unaggregated). `{"kind": "input", "title", "default"}`: an input's raw value, spelled by the same rule, `""` the chart's. `{"kind": "computed", "expr"[, "value"][, "inputs"]}` as for the symbol, a `switch` of one-expression arms included (no matching arm and no default is the chart's); an empty `value` is the chart's timeframe. |
 | `lookahead`, `gaps` | Booleans: `barmerge.lookahead_on`, `barmerge.gaps_on`. |
 | `ignore_invalid_symbol` | `false` when omitted, else its value (at the inputs' defaults), `null` when not computable. |
@@ -561,6 +570,12 @@ feed. A symbol that the script puts together on each bar is `computed` without
 a `value`: only the run knows its key. Releases up to 1.16.0 list a request
 whose symbol or timeframe changes in this way once, as `unresolvable`.
 
+A request inside another one has the symbol and the timeframe of that one where
+it names none itself. So it is listed once for each request that makes it, with
+the symbol and the timeframe that it has there. Releases up to 1.16.0 list such
+a request of another symbol as `unresolvable`, and one of the chart's own symbol
+not at all.
+
 A request whose value reaches only plots, alerts, tables or logs is lowered to
 `na` and reads no feed; a request in a function or a method that no line of the
 script reaches never runs. Neither is listed. Releases up to 1.16.0 list the
@@ -568,9 +583,13 @@ request of such a method.
 Nor are requests listed that read no other symbol's bars: the chart's own
 symbol (`syminfo.tickerid`, `syminfo.ticker`, the empty string `""` and
 `ticker.*` of them), and `request.earnings` / `dividends` / `splits` /
-`financial` (recorded series, not bars). A request of the chart's own symbol is
-listed only where it names a `currency`: it needs no feed, but a rate to that
-currency. A `request.security_lower_tf` follows
+`financial` (recorded series, not bars). `syminfo.ticker` names no exchange: a
+request of it reads the chart's own market, also where that isn't the one that
+TradingView takes, and the warning `PF-W2020` says so. If the host has told the
+one that TradingView takes (`pro_name` in the symbol data) and the chart is
+another one, the run stops before its first bar. A request of the chart's
+own symbol is listed only where it names a `currency`: it needs no feed, but a
+rate to that currency. A `request.security_lower_tf` follows
 its symbol as `request.security` does: it reads another symbol's feed, and only
 without a feed does the run stop, where the value is read. A symbol string equal
 to the chart's at run time reads the chart, and so does an empty one where the
@@ -611,17 +630,19 @@ transpile(pine_source: str, *, check_support: bool = True,
           libraries: Mapping[str, str] | None = None,
           history_capacity: int | None = None,
           drawing_capacity: int | None = None,
-          loop_timeout_ms: int | None = None) -> str
+          loop_timeout_ms: int | None = None,
+          expansion_limit: int | None = None) -> str
 
 transpile_full(pine_source: str, *, check_support: bool = True,
                filename: str = "<input>",
                libraries: Mapping[str, str] | None = None,
                history_capacity: int | None = None,
                drawing_capacity: int | None = None,
-               loop_timeout_ms: int | None = None) -> dict
+               loop_timeout_ms: int | None = None,
+               expansion_limit: int | None = None) -> dict
 ```
 
-The same keyword-only capacity and loop timeout options are accepted by
+The same keyword-only capacity, loop timeout and expansion options are accepted by
 `transpile_with_request_inventory()` and root `gate/glue.py`.
 The JavaScript worker template in `scripts/worker-template.mjs` passes only
 the source and uses the defaults.
@@ -672,6 +693,23 @@ tight outer loop: every inner entry costs one clock read.
 
 [Scripts that run fast](faster-scripts.md) shows loops that a script can do
 without, and what to write instead.
+
+`expansion_limit` is how far a script may grow while it is converted. Some
+parts of a script are written more than once: a function that keeps values from
+bar to bar once for each way a call reaches it, and the length of an indicator
+in a function or an argument of a request once for each read of the names it is
+made of. Where every step uses the one before it twice, the copies double with
+every line, and a short script fills the memory. They are counted before they
+are made, in parts of the script's syntax tree: `ta.sma(close, 2)` has five.
+`None` selects `DEFAULT_EXPANSION_LIMIT` in `pineforge_codegen/limits.py`, at
+least ten times what the largest script PineForge is measured with needs; an
+override is an exact integer of at least 1, and anything else raises
+`PF-E5094`. The option changes no C++: a script converts to the same text or is
+refused, at the same number on every machine and in the browser package.
+`PF-E0048` names the function whose calls multiply and its line, `PF-E0049` the
+place of a value whose reads do; both carry the number and the limit. Call the
+function once and keep the result in a variable, let each step read the one
+before it once, or raise `expansion_limit`, which takes more memory and time.
 
 History retention depends on the source and these parameters, never the
 number of bars or trades. With `history_capacity=None`, a script keeps as many
@@ -931,7 +969,7 @@ An explicit title that is not a compile-time string constant raises
 ## Pyodide and gate/glue JSON
 
 `gate/glue.py` defines
-`transpile_json(source: str, *, history_capacity: int | None = None, drawing_capacity: int | None = None, loop_timeout_ms: int | None = None) -> str`.
+`transpile_json(source: str, *, history_capacity: int | None = None, drawing_capacity: int | None = None, loop_timeout_ms: int | None = None, expansion_limit: int | None = None) -> str`.
 It returns a
 serialized JSON **string**. The shipped Pyodide worker runs that glue. Its
 success and compile-error envelopes are:
@@ -1001,16 +1039,18 @@ are retired: the codes stay in the catalog and are no longer emitted.
 A Pine v6 `for` loop whose counter start has positive int evidence reports
 `PF-E2079` for a float-typed step. This fatal analyzer diagnostic points at the
 step expression, with the hint "Use an int step or a float counter."
-Unknown starts are not refused by this diagnostic.
+In a function without types a call gives the evidence, as on TradingView: `f(0)`
+is refused where `f(0.0)` runs. Unknown starts are not refused by this diagnostic.
 
 A timeframe is a whole number of minutes, 1 or more, or one of `S`, `D`, `W`
 and `M` with or without such a number before it. Where every run makes the
-call, `PF-E1098` refuses any other fixed text as a request's `timeframe`, and
-`PF-E1099` such a text in `time()`, `time_close()`, `timeframe.change()` or
-`timeframe.in_seconds()`. Their messages are the ones TradingView stops the
-run with; for `"4H"` they are
-`Invalid value of the 'timeframe' argument ('4H') in the 'security' function.`
-and `Cannot parse resolution '4H'. - Invalid format`.
+call, `PF-E1098` refuses any other fixed text as a request's `timeframe`,
+`PF-E1099` such a text in `time()`, `time_close()` or `timeframe.change()`, and
+`PF-E1100` in `timeframe.in_seconds()`. Their messages are the ones TradingView
+stops the run with; for `"4H"` they are
+`Invalid value of the 'timeframe' argument ('4H') in the 'security' function.`,
+`Cannot parse resolution '4H'. - Invalid format` and
+`Invalid value of the 'period' argument ('4H') in the 'timeframe.in_seconds()' function.`
 A run can take another arm of a `?:`, an `if` or a `switch` than the one that
 holds the text or the call, and it can set an input to another text. Such a
 script is not refused: the run that uses the text stops in the same words.
@@ -1029,8 +1069,9 @@ field, another function. `PF-E5023` stays in the catalog and is no longer
 reported. A `chart.point` is an object as every other, and its history holds the
 point itself. `PF-E5050` stays in the catalog and is no longer reported.
 
-`PF-E5002`, `PF-E5031` and `PF-W1505` stay in the catalog so readers can
-interpret older diagnostics. PineForge no longer reports these codes.
+`PF-E3004`, `PF-E3006` to `PF-E3009`, `PF-E5002`, `PF-E5031` and `PF-W1505`
+stay in the catalog so readers can interpret older diagnostics. PineForge no
+longer reports these codes.
 
 Translator changes must follow the
 [emission invariant](../AGENTS.md#emission-invariant). Missing lowerings require
@@ -1175,9 +1216,11 @@ follows. The templates of the eleven migrated codes are fixed string for string
 by `tests/fixtures/diagnostic_notes/delta.json`. Every template is checked for
 form: a short, parseable sentence over the entry's own argument names. Each of
 the 99 warning twins of an error (`PF-W1nnn` for `PF-E1nnn`) has a sentence of
-its own, not its error's, that says PineForge warns; the 93 whose explanation
-speaks of a `switch` arm also say what becomes of the arm's lowering, and
-PF-W1067 to PF-W1072 name no arm. No warning or note
+its own, not its error's. Eleven say that PineForge warns: PF-W1028 to PF-W1030,
+PF-W1032 and PF-W1033 of an id of another type of chart, and PF-W1067 to
+PF-W1072 of variables such as `bar_index`. The other 88 say that PineForge no
+longer reports them: what it refuses, it refuses in an arm of a `switch` as
+well, where 1.16.0 only warned. No warning or note
 template says that PineForge refuses or rejects something, though one may say
 what TradingView refuses or rejects. Beyond these checks a template's exact
 wording is not pinned. A text no template renders carries `PF-E0000` /
@@ -1213,7 +1256,7 @@ the support gate; the 1.0 compatibility promise applies with the default
 `check_support=True`. Existing bypass paths can produce C++ that fails to
 compile or does not match Pine behavior. Those are defects under the emission
 invariant, which applies with either value of `check_support`; see the
-[open defects](codegen-coverage-gaps.md).
+[cases that are still open](codegen-coverage-gaps.md).
 
 The package installs one command, `pf-cpp-allowlist [FILE ...]`, which checks
 generated C++ against the allowlist. It reads UTF-8 files or standard input

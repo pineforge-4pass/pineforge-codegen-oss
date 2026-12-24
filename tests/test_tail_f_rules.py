@@ -279,7 +279,6 @@ def test_an_int_product_is_64_bit():
                     's := (s * 48271) % 2147483647\n'
                     'v = (array.get(st, 0) * 48271) % 2147483647\n'
                     'x = s + v\n' + TAIL)
-    from tests._numeric_expected import integer_arithmetic
     # The remainder bounds the next product by 2147483646 * 48271, below
     # 2**53. The seed is already wide and the divisor is never zero.
     assert "int64_t s;" in cpp
@@ -290,25 +289,26 @@ def test_an_int_product_is_64_bit():
     output = run_emitted_tu(cpp, per_bar_driver(("s", "v"), closes=(1, 2, 3)), opt="-O0")
     assert per_bar_rows(output, 2, 3) == [
         (2027382, 2027382), (1226992407, 2027382), (551494037, 2027382)]
-    # An int array can hold na. Check its element before widening the operands.
-    before, after = integer_arithmetic("element", "*", "48271").split("element")
+    # No line writes na to an element, so the product doesn't look for one. An
+    # element has 32 bits, and the product needs more (quirk 9 in
+    # docs/reference/known-codegen-quirks.md).
+    before, after = "(static_cast<int64_t>(element) * 48271)".split("element")
     array_product, = (line for line in cpp.splitlines()
                       if before + "[&](auto&& __pf_array)" in line)
     assert after in array_product
-    compile_cpp(cpp, label="int product")
 
 
 def test_a_product_has_64_bits_whoever_reads_it():
     """A variable takes ``n * 3600000`` and a ``/`` reads ``n * 3``: one rule
-    works out both in 64 bits, na-aware (TradingView's tape
+    works out both in 64 bits (TradingView's tape
     ``silent2_tv/cgs2_int64_products``; see also
-    ``tests/test_e2e_cgint7_compositions.py``)."""
+    ``tests/test_e2e_cgint7_compositions.py``). ``n`` is never na, so neither
+    product looks for one (quirk 9 in docs/reference/known-codegen-quirks.md)."""
     cpp = transpile(HEAD + 'var int n = 400\nn += 1\nm = n * 3600000\nq = (n * 3) / 2\n'
                     'x = m + q\n' + TAIL)
     assert "(n * 3600000)" not in cpp
-    from tests._numeric_expected import integer_arithmetic
-    assert integer_arithmetic("n", "*", "3600000") in cpp
-    assert integer_arithmetic("n", "*", "3") in cpp
+    assert "(static_cast<int64_t>(n) * 3600000)" in cpp
+    assert "(static_cast<int64_t>(n) * 3)" in cpp
 
 
 def test_a_float_for_in_element_keeps_its_product():
@@ -317,8 +317,9 @@ def test_a_float_for_in_element_keeps_its_product():
     assert "total += ((double)((v * 2)) / (double)(3));" in cpp
     cpp = transpile(HEAD + 'counts = array.from(1, 2)\nfloat total = 0.0\n'
                     'for c in counts\n    total += c * 3 / 2\nx = total\n' + TAIL)
-    from tests._numeric_expected import integer_arithmetic
-    assert integer_arithmetic("c", "*", "3") in cpp
+    # No element is na, and three times one of 32 bits needs more (quirk 9 in
+    # docs/reference/known-codegen-quirks.md).
+    assert "(static_cast<int64_t>(c) * 3)" in cpp
 
 
 def test_a_float_or_rounded_operand_keeps_its_product():

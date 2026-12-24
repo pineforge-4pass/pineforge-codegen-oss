@@ -1,8 +1,8 @@
 """Native value tests for slice element sharing.
 
 The recorded TradingView tape establishes bidirectional element sharing and detached
-copy. Resize rows below explicitly pin PineForge compatibility, not TV behavior.
-All behavioral rows compile the complete emitted TU against the paired engine.
+copy. What a change of a size does to a window and its parent stands in
+``test_array_window_sizes.py``.
 """
 
 from __future__ import annotations

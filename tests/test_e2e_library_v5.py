@@ -167,4 +167,6 @@ def test_the_library_relabeled_v6_refuses_bool_na(runs):
 def test_a_negative_index_stops_a_v5_librarys_run(runs):
     _engine, _base, _feed15, _feed1d, outcomes = runs
     error = outcomes["negindex"].error
-    assert error is not None and "Index -1 is out of bounds. Array size is 3" in error, error
+    # TradingView's words, fixtures/krunerr_tv/array_negative_index_verdicts.json.
+    words = "In 'array.get()' function. Index -1 is out of bounds, array size is 3."
+    assert error is not None and words in error, error

@@ -14,7 +14,7 @@ import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
 from tests import _series_sma_oracle as oracle
-from tests._compile import run_emitted_tu
+from tests._compile import compile_cpp, run_emitted_tu
 
 
 HEADER = '//@version=6\nstrategy("Dates as text")\n'
@@ -114,6 +114,30 @@ def test_a_known_text_that_is_no_date_is_refused_whatever_way_it_comes(lines):
     written = (HEADER + lines).splitlines()[refusal.location.line - 1]
     # The place of a call is its opening bracket.
     assert written[:refusal.location.col].endswith("timestamp(")
+
+
+# TradingView runs a script as if a definition that no line calls were absent
+# (``test_uncalled_requests.py``): nothing gives its parameter a type.
+@pytest.mark.parametrize("definitions", [
+    "unused(x) => timestamp(x)\n",
+    "unused(x) => timestamp(dateString = x)\n",
+    # The second one calls the first, and no line calls the second.
+    "unused(x) => timestamp(x)\nrelay(y) => unused(y)\n",
+])
+def test_a_function_that_no_line_calls_hands_its_parameter_to_timestamp(definitions):
+    cpp = transpile(HEADER + definitions + "plot(close)\n")
+    compile_cpp(cpp, label="date-text-in-an-uncalled-function")
+
+
+@pytest.mark.parametrize("definitions, call", [
+    ("read(x) => timestamp(x)\n", "read(close)"),
+    ("read(x) => timestamp(x)\nrelay(y) => read(y)\n", "relay(close)"),
+])
+def test_a_function_that_a_line_calls_hands_no_number_to_timestamp(definitions, call):
+    # The date was missing on every bar, and nothing said so.
+    with pytest.raises(CompileError) as caught:
+        transpile(HEADER + definitions + f"moment = {call}\nplot(moment)\n")
+    assert [found.code for found in caught.value.diagnostics] == ["PF-E5030"]
 
 
 # Derived, not recorded: Pine has no way from a number to a dateString.

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from enum import Enum, auto
 
 from .ast_nodes import (
-    Assignment, BinOp, ExprStmt, ForStmt, FuncCall, FuncDef, Identifier,
+    Assignment, BinOp, BoolLiteral, ExprStmt, ForStmt, FuncCall, FuncDef, Identifier,
     IfStmt, MemberAccess, MethodDef, NaLiteral, NumberLiteral, Subscript,
     SwitchStmt, Ternary, TupleAssign, TupleLiteral, UnaryOp, VarDecl,
 )
@@ -14,6 +14,7 @@ from .limits import iter_ast_nodes
 from .errors import CompileError, Diagnostic, Level, Phase
 from .intrinsic_binding import deciding_arguments
 from .matrix_overloads import MATRIX_ARITHMETIC, matrix_number_spec, matrix_result_spec
+from .pine_spelling import member_path
 from .source_dialect import BoundEvaluation, Continuation, LoopRules, StepRule
 from .symbols import PineType, TypeSpec, method_receiver_type_name
 from . import signatures as sigs
@@ -21,6 +22,7 @@ from . import signatures as sigs
 
 _INT = TypeSpec.primitive("int")
 _FLOAT = TypeSpec.primitive("float")
+_BOOL = TypeSpec.primitive("bool")
 _NA = TypeSpec.primitive("na")
 FLOAT_REASSIGNMENT = "pf_float_reassignment"
 _COUNTED_LOOP = "pf_counted_loop"
@@ -118,6 +120,27 @@ def _terminal(body):
     return node.expr if isinstance(node, ExprStmt) else node
 
 
+def _given(definition, call):
+    """What a call gives each parameter, by name: its default where the call
+    leaves it out. None for a call with a dot, which never means a function."""
+    from .analyzer.callable_history_names import authored_callable_parameters
+
+    args = call.args
+    if isinstance(call.callee, MemberAccess):
+        if not isinstance(definition, MethodDef):
+            return None
+        args = [call.callee.object, *args]
+    defaults = (definition.annotations or {}).get("param_defaults", ())
+    given = {}
+    for index, keyword in enumerate(authored_callable_parameters(definition)):
+        name = definition.params[index]
+        given[name] = (
+            args[index] if index < len(args) else
+            call.kwargs.get(name, call.kwargs.get(
+                keyword, defaults[index] if index < len(defaults) else None)))
+    return given
+
+
 def _join(specs):
     specs = [spec for spec in specs if spec != _NA]
     if any(spec == _FLOAT for spec in specs):
@@ -134,6 +157,12 @@ def _written_value(node):
     if node.op == ":=":
         return node.value
     return BinOp(left=node.target, op=node.op[:-1], right=node.value, loc=node.loc)
+
+
+def _is_whole_syminfo_number(node):
+    """Whether a value is an int of the symbol that we keep as a float."""
+    return (isinstance(node, MemberAccess) and isinstance(node.object, Identifier)
+            and f"{node.object.name}.{node.member}" in sigs.SYMINFO_WHOLE_NUMBERS)
 
 
 def _is_number(node):
@@ -164,6 +193,9 @@ class LoopTypeSources:
         self.means = set()
         self.loop_headers: dict[int, ForStmt] = {}
         self.bound_loops: dict[int, LoopRules | CountedLoop] = {}
+        # The function around a call, by the call, and around a loop, by its start.
+        self.around = {}
+        self._queries = None  # those of ``queries_of``, for one set of bindings
         for node, _depth in iter_ast_nodes(ast):
             if isinstance(node, Assignment) and isinstance(node.target, Identifier):
                 self.writes.append((node.target, _written_value(node)))
@@ -196,12 +228,52 @@ class LoopTypeSources:
                     hint = hints[index] if index < len(hints) else None
                     self.written_parameters[id(node), name] = hint
                     self.parameter_hints.setdefault((scope, name), []).append(_hint_spec(hint))
+                for part, _depth in iter_ast_nodes(node):
+                    if isinstance(part, (ForStmt, FuncCall)):
+                        part = part.start if isinstance(part, ForStmt) else part
+                        self.around[id(part)] = node
 
     def start_type(self, start, bindings):
         """The checked type of a start, shared by all copies of the loop."""
         if self._starts is None or self._starts.bindings is not bindings:
             self._starts = _LoopStartQuery(self, bindings)
         return self._starts.infer(start)
+
+    def queries_of(self, function, bindings):
+        """A type query for each way that the script reaches a function, with
+        what the calls give its parameters without a type: TradingView types
+        the body once for every one of them. The script's own lines, for which
+        ``function`` is None, have one, and a body that nobody calls has none."""
+        if self._queries is None or self._queries[0] is not bindings:
+            self._queries = bindings, {id(None): {(): _PineTypeQuery(self, bindings)}}
+        known = self._queries[1]
+        if id(function) not in known:
+            # Noted before its calls are read, for one that calls itself.
+            found = known[id(function)] = {}
+            names = [name for name in function.params
+                     if not self.written_parameters[id(function), name]]
+            for call in self.calls.get(function.name, ()):
+                given = _given(function, call)
+                if given is None:
+                    continue
+                for caller in self.queries_of(self.around.get(id(call)), bindings):
+                    if (isinstance(function, MethodDef) and function.type_name
+                            != caller.receiver_type(given[function.params[0]])):
+                        continue
+                    types = tuple(caller.infer(given[name]) for name in names)
+                    if types not in found:
+                        query = found[types] = _PineTypeQuery(self, bindings)
+                        query.passed = {
+                            (id(function), name): kind for name, kind in zip(names, types)}
+        return list(known[id(function)].values())
+
+    def float_step_by_a_call(self, start, step, bindings):
+        """Whether a call gives the loop of its function an int start and a
+        float step. One call can forbid what another one allows."""
+        function = self.around.get(id(start))
+        return function is not None and step is not None and any(
+            query.infer(start) == _INT and query.infer(step) == _FLOAT
+            for query in self.queries_of(function, bindings))
 
     def widen_reassignments(self, bindings, *, budget=None):
         """Join fractional writes before any read or storage snapshot.
@@ -264,12 +336,14 @@ class LoopTypeSources:
 class _CounterQuery:
     # Fractional reassignment changes values, not the declared check type.
     _use_reassignment_values = False
+    # The types it tells of what a built-in function gives and of a past value.
+    _told = (_INT, _FLOAT)
 
     def __init__(self, sources, bindings, scopes):
         self.sources = sources
         self.bindings = bindings
         self.scopes = scopes
-        self.passed = {}  # what one written call passes to untyped parameters
+        self.passed = {}  # what one call gives the parameters, by their bindings
         # All declaration routes, including Identifier -> VarDecl, share this
         # query-local memo. A provisional unknown also breaks source cycles.
         self.declaration_specs = {}
@@ -315,8 +389,12 @@ class _CounterQuery:
         # TradingView checks int/int division as int even though its value
         # can be fractional. Keep that check separate from counter storage.
         # An int that we keep as a float, syminfo.minmove, is no float step.
-        if (check_spec == _INT and step_spec == _FLOAT and counter_name is not None
-                and has_float_type(step, self.sources, self.bindings)):
+        # What stays open here can get its type from a call.
+        if counter_name is not None and (
+                check_spec == _INT and step_spec == _FLOAT
+                and has_float_type(step, self.sources, self.bindings)
+                or None in (check_spec, step_spec)
+                and self.sources.float_step_by_a_call(start, step, self.bindings)):
             step_type, counter_type = "float", "int"
             raise CompileError([Diagnostic(
                 level=Level.ERROR,
@@ -350,7 +428,7 @@ class _CounterQuery:
             if binding is not None:
                 if binding in self.sources.written_parameters:
                     hint = self.sources.written_parameters[binding]
-                    return _hint_spec(hint) if hint else self.passed.get(binding[1])
+                    return _hint_spec(hint) if hint else self.passed.get(binding)
                 declaration = self.sources.declarations.get(binding[0])
                 spec = self.declaration(declaration)
                 if isinstance(declaration, TupleAssign):
@@ -378,7 +456,7 @@ class _CounterQuery:
             return _join([self.infer(node.left), self.infer(node.right)])
         if isinstance(node, Subscript):
             spec = self.infer(node.object)
-            return spec if spec in (_INT, _FLOAT) else None
+            return spec if spec in self._told else None
         if isinstance(node, Ternary):
             return _join([self.infer(node.true_val), self.infer(node.false_val)])
         if isinstance(node, IfStmt):
@@ -458,7 +536,7 @@ class _CounterQuery:
             spec = _join([self.infer(value) for _, value
                           in deciding_arguments(function, form, node)])
             return self.mean(spec) if form.result == sigs.MEAN else spec
-        if form.returns_tuple or form.value_type not in (_INT, _FLOAT):
+        if form.returns_tuple or form.value_type not in self._told:
             return None
         return form.value_type
 
@@ -528,8 +606,7 @@ class _PineTypeQuery(_CounterQuery):
             given = (self._names or {}).get(node.name)
             if isinstance(given, TypeSpec):
                 return _checked_spec(given)
-        if (isinstance(node, MemberAccess) and isinstance(node.object, Identifier)
-                and f"{node.object.name}.{node.member}" in sigs.SYMINFO_WHOLE_NUMBERS):
+        if _is_whole_syminfo_number(node):
             return _INT
         spec = super().infer(node)
         if spec is not None:
@@ -539,6 +616,14 @@ class _PineTypeQuery(_CounterQuery):
                 or isinstance(node, FuncCall) and self._reads_a_map(node)):
             return _checked_spec(self._declared(node, self._names))
         return None
+
+    def receiver_type(self, receiver):
+        """The type whose method a call on a value means, None when not known."""
+        from .analyzer.value_bindings import ValueBindings
+
+        spec = self.infer(receiver)
+        return (method_receiver_type_name(spec) if isinstance(spec, TypeSpec)
+                else ValueBindings.receiver_type(receiver))
 
     def _reads_a_map(self, node):
         """Whether a call takes a value out of a map. What is known of another
@@ -599,31 +684,19 @@ class _LoopStartQuery(_PineTypeQuery):
         return self.declaration_specs[binding]
 
     def _arguments(self, definition, name):
-        from .analyzer.callable_history_names import authored_callable_parameters
-        from .analyzer.value_bindings import ValueBindings
-
         index = definition.params.index(name)
-        notes = definition.annotations or {}
-        hints = notes.get("param_type_hints", ())
+        hints = (definition.annotations or {}).get("param_type_hints", ())
         if index < len(hints) and hints[index]:
             return  # A written type outside the numeric query stays unknown.
-        keywords = authored_callable_parameters(definition)
-        defaults = notes.get("param_defaults", ())
-        default = defaults[index] if index < len(defaults) else None
         for call in self.sources.calls.get(definition.name, ()):
-            member = isinstance(call.callee, MemberAccess)
-            args = [call.callee.object, *call.args] if member else call.args
+            given = _given(definition, call)
+            if given is None:
+                continue
             if isinstance(definition, MethodDef):
-                receiver = args[0] if args else call.kwargs.get(keywords[0])
-                spec = self.infer(receiver)
-                owner = (method_receiver_type_name(spec) if isinstance(spec, TypeSpec)
-                         else ValueBindings.receiver_type(receiver))
+                owner = self.receiver_type(given[definition.params[0]])
                 if owner is not None and owner != definition.type_name:
                     continue
-            elif member:
-                continue
-            yield (args[index] if index < len(args)
-                   else call.kwargs.get(name, call.kwargs.get(keywords[index], default)))
+            yield given[name]
 
 
 class _NumericValueQuery(_CounterQuery):
@@ -675,6 +748,9 @@ class _NumericValueQuery(_CounterQuery):
                     elif node.op == "%":
                         remainder = abs(left) % abs(right)
                         value = -remainder if left < 0 else remainder
+        if value is not None and value.bit_length() > 1024:
+            # Far outside a Pine number, and squares double its length each time.
+            value = None
         self.integer_constants[key] = value
         return value
 
@@ -747,6 +823,76 @@ def argument_value_spec(node, sources, bindings):
 def has_float_argument_value(node, sources, bindings):
     """Whether source evidence proves a float value; unknown is not float."""
     return argument_value_spec(node, sources, bindings) == _FLOAT
+
+
+class _ListedValueQuery(_ArgumentValueQuery):
+    """The value that an array holds: a number, or a bool as well."""
+
+    _told = (_INT, _FLOAT, _BOOL)
+
+    def infer(self, node):
+        if (isinstance(node, BoolLiteral)
+                or isinstance(node, UnaryOp) and node.op == "not"
+                or isinstance(node, BinOp) and node.op not in {"+", "-", "*", "/", "%"}):
+            return _BOOL
+        return _INT if _is_whole_syminfo_number(node) else super().infer(node)
+
+    def call(self, node):
+        spec = super().call(node)
+        if spec is None and isinstance(node.callee, MemberAccess):
+            # A value of a trade is read by a name of three parts.
+            getter = sigs.TRADE_ACCESSOR_FUNCTIONS.get(member_path(node.callee))
+            if getter is not None and getter.primary.value_type in self._told:
+                return getter.primary.value_type
+        return spec
+
+
+def listed_value_spec(node, sources, bindings):
+    """The type of a value that goes into an array: int, float or bool, one for
+    each part of a tuple. ``None`` if unproven."""
+    return _ListedValueQuery(_CounterQuery(sources, bindings, {})).infer(node)
+
+
+def listed_element_spec(node, found, sources, bindings):
+    """The type of a value in a written list, where ``found`` is what is known of
+    it so far. That is a float, or nothing, also for a whole number and a bool
+    that only a built-in function tells, and for a name that holds one."""
+    if found not in (None, _FLOAT):
+        return found
+    written = listed_value_spec(node, sources, bindings)
+    return written if written in (_INT, _BOOL) else found
+
+
+class _ShownListQuery(_PineTypeQuery, _ListedValueQuery):
+    """The numbers of a list by their type on TradingView, which the text of the
+    list goes by. The quotient of two whole numbers is one there, and so is what
+    ``array.abs()`` or ``matrix.inv()`` makes of them, where our C++ has floats."""
+
+    _use_reassignment_values = False
+
+    def __init__(self, sources, bindings, declared, names, scopes):
+        _ListedValueQuery.__init__(self, _CounterQuery(sources, bindings, scopes))
+        self._declared, self._names = declared, names
+
+    def infer(self, node):
+        if isinstance(node, BinOp) and node.op == "/":
+            return _join([self.infer(node.left), self.infer(node.right)])
+        return super().infer(node)
+
+    def collection_result(self, kind, name, call, spec, *, namespace=False):
+        if kind == "matrix" and name in MATRIX_ARITHMETIC:
+            # A decimal on the other side makes decimals of whole numbers.
+            return self.matrix_result(name, call, spec, namespace=namespace)
+        return super().collection_result(kind, name, call, spec, namespace=namespace)
+
+
+def shows_whole_numbers(node, sources, bindings, declared, names, scopes):
+    """Whether a list that we keep as floats is written as whole numbers.
+    ``declared`` and ``names`` are those of ``_PineTypeQuery``. ``scopes`` tells
+    the function whose parameter a name is, and so the type written there."""
+    spec = _ShownListQuery(sources, bindings, declared, names, scopes).infer(node)
+    return (isinstance(spec, TypeSpec) and spec.kind == "array"
+            and _checked_spec(spec.element) == _INT)
 
 
 class _CheckedValueQuery(_NumericValueQuery):

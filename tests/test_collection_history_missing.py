@@ -116,14 +116,30 @@ b = a[1]
 far = a[100]
 valid = na(far) and (bar_index == 0 ? na(b) : not na(b) and b.get_x1() == bar_index - 1)
 """), 1),
-    "legacy_render": (witness("""var a = array.new<float>()
+    # From bar 20 on it is an empty array, whose text is the recorded "[]"
+    # (tests/test_tv_collection_text.py).
+    "text_of_an_array": (witness("""var a = array.new<float>()
 s = str.tostring(a[20])
-valid = s == "NaN"
+valid = s == (bar_index < 20 ? "NaN" : "[]")
 """), 1),
-    "legacy_selection": (witness("""a = array.new<float>()
+    "text_of_a_choice": (witness("""a = array.new<float>()
 b = array.new<float>()
 s = str.tostring((close > 0 ? a : b)[bar_index + 10])
 valid = s == "NaN"
+"""), 1),
+    # Recorded on TradingView: the first bar has no earlier array, and ``missing`` keeps
+    # that answer, although the script writes ``b`` as a text, too.
+    "asked_beside_its_text": (witness("""a = array.from(1, 2)
+b = a[1]
+var bool missing = na(b)
+shown = na(b) ? "na" : str.tostring(b)
+valid = missing and shown == (bar_index == 0 ? "na" : "[1, 2]")
+"""), 1),
+    # A name that gets the past or na has one text for both.
+    "text_of_a_past_or_na": (witness("""a = array.from(1, 2)
+b = bar_index < 2 ? na : a[1]
+s = str.tostring(b)
+valid = s == (bar_index < 2 ? "NaN" : "[1, 2]")
 """), 1),
     "array_udt": (witness("""type Cell
     int value
@@ -206,6 +222,18 @@ ERRORS = {
     "array_bound_na_branch": (HEADER + "var a = array.new<float>()\nb = a[1]\nr = na(b) ? b.size() : 0\n", NA_ARRAY_MESSAGE),
     "matrix_direct": (HEADER + "a = matrix.new<float>(1, 1, close)\nr = (a[1]).get(0, 0)\n", NA_MATRIX_MESSAGE),
     "matrix_bound": (HEADER + "a = matrix.new<int>(1, 1, bar_index)\nb = a[20]\nr = b.get(0, 0)\n", NA_MATRIX_MESSAGE),
+    # Not recorded on TradingView: the text of an array or a matrix that is na by itself, and of
+    # one in a field. Only the past has a text where it isn't there yet (SUCCESS).
+    "text_of_na": (HEADER + "array<float> a = na\ns = str.tostring(a)\n", NA_ARRAY_MESSAGE),
+    "text_of_na_in_a_format": (
+        HEADER + "array<float> a = na\ns = str.format(\"{0}\", a)\n", NA_ARRAY_MESSAGE),
+    "text_of_na_for_strings": (
+        HEADER + "array<string> a = na\ns = str.tostring(a)\n", NA_ARRAY_MESSAGE),
+    "text_of_na_in_a_field": (
+        HEADER + "type Holder\n    array<float> items\na = array.from(close)\n"
+        "h = Holder.new(a[1])\ns = str.tostring(h.items)\n", NA_ARRAY_MESSAGE),
+    "text_of_na_for_a_matrix": (
+        HEADER + "matrix<float> a = na\ns = str.tostring(a)\n", "matrix operation on na ID"),
     # Not recorded on TradingView: the text is the one of any map that is na here, and
     # a change to a map's past stops the run as one to an array's does.
     "map_direct": (HEADER + "a = map.new<string, int>()\nr = (a[1]).size()\n", "map operation on na ID"),
@@ -237,6 +265,11 @@ FAILURE_CODES = {
     "array_direct_helper": "pine_na_reference",
     "matrix_direct": "pine_na_reference",
     "matrix_bound": "pine_na_reference",
+    "text_of_na": "pine_na_reference",
+    "text_of_na_in_a_format": "pine_na_reference",
+    "text_of_na_for_strings": "pine_na_reference",
+    "text_of_na_in_a_field": "pine_na_reference",
+    "text_of_na_for_a_matrix": "pine_na_reference",
     "map_direct": "pine_na_reference",
     "map_bound": "pine_na_reference",
     "map_change": "pine_array_error",

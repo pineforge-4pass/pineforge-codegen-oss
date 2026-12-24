@@ -3,6 +3,9 @@
 ``LEN`` is 3 in the script, and ``g`` takes it when a call leaves ``n`` out.
 The place of the call has a ``LEN`` of its own, 10, or gives ``f`` a 10 for it.
 That one must not answer for the default, on the chart or in a request.
+
+``LEN`` is declared with ``const``, because TradingView refuses any other
+variable of the script as a default, and a quotient such as ``5 / 2``.
 """
 
 from __future__ import annotations
@@ -10,13 +13,16 @@ from __future__ import annotations
 import pytest
 
 from pineforge_codegen import transpile
+from pineforge_codegen.errors import CompileError
 from tests import _series_sma_oracle as oracle
 from tests._compile import run_emitted_tu
 
+# expectation corrected: LEN = 3 -> const int LEN = 3, and the rows with an input and with half the
+# close as a default are out: TradingView refuses them (CE10132).
 HEAD = """//@version=6
 strategy("Names in defaults")
 import example/Lengths/1 as lengths
-LEN = 3
+const int LEN = 3
 g(float x, int n = LEN) => x * n
 method times(float x, int n = LEN) => x * n
 """
@@ -56,12 +62,6 @@ THREE_TIMES = (9, 18, 27, 45)
                  id="through-a-second-function"),
     pytest.param('f(float LEN) => request.security(syminfo.tickerid, "", g(close)) + LEN * 0\n',
                  "f(10)", THREE_TIMES, id="payload"),
-    pytest.param("SPAN = input.int(3)\ns(float x, int n = SPAN) => x * n\n"
-                 "f(float SPAN) => s(close) + SPAN * 0\n", "f(10)", THREE_TIMES, id="input"),
-    # Half the close more than the close.
-    pytest.param("HALF = close / 2\ns(float x, float more = HALF) => x + more\n"
-                 "f(float HALF) => s(close) + HALF * 0\n", "f(10)", (4.5, 9, 13.5, 22.5),
-                 id="value-that-moves"),
     # The average of the last three closes, once there are three.
     pytest.param("mean(float x, simple int n = LEN) => nz(ta.sma(x, n))\n"
                  "f(simple int LEN) => mean(close) + LEN * 0\n", "f(10)", (0, 0, 6, 10),
@@ -82,3 +82,41 @@ def test_a_default_reads_the_names_around_its_function(lines, call, shown):
         2, len(CLOSES))
     # On the chart, and in a request for the chart's own timeframe.
     assert rows == [(value, value) for value in shown]
+
+
+SCRIPT = '//@version=6\nstrategy("No defaults")\n'
+
+
+# Recorded on TradingView for a variable of a function and for both quotients. The mark ``^`` stands
+# in front of the default.
+@pytest.mark.parametrize("lines", (
+    pytest.param("size = 3\ng(float x, int n = ^size) => x * n\nv = g(close)", id="variable"),
+    pytest.param("size = input.int(3)\ng(float x, int n = ^size) => x * n\nv = g(close)",
+                 id="input"),
+    pytest.param("size = 3\nmethod g(float x, int n = ^size) => x * n\nv = close.g()",
+                 id="variable-of-a-method"),
+    pytest.param("g(float x, int n = ^5 / 2) => x * n\nv = g(close)", id="quotient"),
+    pytest.param("type Part\n    int size = ^5 / 2\npart = Part.new()", id="quotient-of-a-field"),
+))
+def test_a_default_that_nobody_wrote_out_is_refused(lines):
+    before, after = f"{SCRIPT}{lines}\n".split("^")
+    with pytest.raises(CompileError) as refused:
+        transpile(before + after)
+    diagnostic, = refused.value.diagnostics
+    above = before.split("\n")
+    assert (diagnostic.code, diagnostic.message) == (
+        "PF-E2087", "The default value cannot be a function, variable or calculation.")
+    assert (diagnostic.location.line, diagnostic.location.col) == (len(above), len(above[-1]) + 1)
+
+
+# Nothing is recorded for these.
+@pytest.mark.parametrize("lines", (
+    pytest.param("size = 3\nleftAlone(float x, int n = size) => x * n\nplot(size)",
+                 id="a-function-that-nothing-calls"),
+    pytest.param("g(float x, int n = 1 + 2) => x * n\nplot(g(close))", id="sum"),
+    pytest.param("g(float x, int n = 60 * 1000) => x * n\nplot(g(close))", id="product"),
+    pytest.param("type Part\n    int size = 60 * 1000\npart = Part.new()\nplot(part.size)",
+                 id="product-of-a-field"),
+))
+def test_any_other_default_is_taken_as_before(lines):
+    assert transpile(f"{SCRIPT}{lines}\n")

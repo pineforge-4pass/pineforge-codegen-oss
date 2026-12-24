@@ -217,9 +217,11 @@ plot(v)
     ("method g", "close.g()"), ("g", "g(close)"),
 ], ids=["method", "function"])
 def test_method_default_binds_in_the_declaration_scope(definition, call):
+    # expectation corrected: LEN = 3 -> const int LEN = 3 here and below, because TradingView
+    # refuses any other variable as a default (CE10132).
     src = f"""//@version=6
 strategy("method default")
-LEN = 3
+const int LEN = 3
 {definition}(float x, int n = LEN) => x * n
 f(float LEN) => {call} + LEN * 0
 v = request.security(syminfo.tickerid, "60", f(10))
@@ -232,7 +234,7 @@ plot(v)
 def test_method_integer_default_keeps_its_type_under_a_local_shadow():
     src = """//@version=6
 strategy("method default local shadow")
-LEN = 3
+const int LEN = 3
 method g(float x, int n = LEN) => x * n
 f() =>
     float LEN = 10.0
@@ -347,6 +349,17 @@ method m1(float x) =>
                  [840, 360, 1080, 480, 1200], id="a call beside a timeframe"),
     pytest.param("f(x) => x * 2\n", "nz(f(close) * (barstate.isfirst ? 1 : 0))",
                  [14, 0, 0, 0, 0], id="a call beside the first bar"),
+    # ``strategy.equity`` keeps ``nz`` on the chart. The parameter beside it is
+    # still the requested value, and ``g`` still the script's variable, not the
+    # local of that name in the calling function.
+    pytest.param("f(float x) => nz(x, strategy.equity)\n", "f(close)", [7, 3, 9, 4, 10],
+                 id="a parameter beside a chart read"),
+    pytest.param("""g = input.float(5.0)
+inner() => nz(g, strategy.equity)
+outer() =>
+    g = close
+    inner() + g
+""", "outer()", [12, 8, 14, 9, 15], id="a global below a caller's local of its name"),
 ])
 def test_calls_the_evaluator_refuses_run_on_the_requested_bar(lines, payload, values):
     # The hours end at 7, 3, 9, 4 and 10. A bare payload refuses these calls, or

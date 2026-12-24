@@ -90,14 +90,17 @@ def test_array_from_missing_position_keeps_the_integer_type(items):
     ctx = Analyzer(program).analyze()
     assert str(ctx.collection_types["readings"]) == "array<int>"
     cpp = CodeGen(ctx).generate()
-    assert "std::vector<int> readings;" in cpp
-    assert "readings = std::vector<int>{" in cpp
-    assert "na<int>()" in cpp
+    # expectation corrected: a vector of int -> one of double, because an element can be
+    # missing (docs/reference/known-codegen-quirks.md, 9).
+    assert "std::vector<double> readings;" in cpp
+    assert "readings = std::vector<double>{" in cpp
+    assert "na<double>()" in cpp
 
 
 def test_returned_array_keeps_cast_element_types():
     # int(na) is a missing int and int(6) is 6. Returning the array does
     # not promote either element: joining it with "|" gives NaN|6.
+    # expectation corrected: vectors of int -> vectors of double, for the same reason.
     cpp = transpile("""//@version=6
 strategy("Returned gaps")
 gap = int(na)
@@ -106,9 +109,9 @@ makeReadings() => array.from(gap, six)
 readings = makeReadings()
 plot(readings.size())
 """)
-    assert "std::vector<int> makeReadings" in cpp
-    assert "std::vector<int>{" in cpp
-    assert "std::vector<int> readings;" in cpp
+    assert "std::vector<double> makeReadings" in cpp
+    assert "std::vector<double>{" in cpp
+    assert "std::vector<double> readings;" in cpp
 
 
 def test_float_array_destination_promotes_integer_elements():

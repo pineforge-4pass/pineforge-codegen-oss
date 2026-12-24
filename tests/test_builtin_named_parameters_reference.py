@@ -9,15 +9,15 @@ from pineforge_codegen.library_modules import parse_library_module
 from tests._checked_ta_cpp import without_nonfinite_float_forms, without_ordered_na_predicate
 from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import (
-    legacy_request_clears, legacy_tickerid_cpp, without_bar_count_question, without_loop_watchdog,
-    without_udt_namespace,
+    legacy_request_clears, legacy_tickerid_cpp, without_loop_watchdog, without_udt_namespace,
 )
 from tests._numeric_expected import (
-    integer_arithmetic, integer_store, prior_array_index_checks, require_numeric_hunk,
+    integer_store, prior_array_index_checks, require_numeric_hunk, without_missing_questions,
 )
 from tests._pine_libraries import Layout, library_text
 from tests.test_builtin_named_locals_scope import (
-    _builtin_history_source, _chart_local_source, _outer_binding_source,
+    _builtin_history_source, _chart_local_source, _earlier_numbers_as_they_lie,
+    _outer_binding_source,
 )
 from tests.test_function_overload_resolution import NAMED_DEFAULTS, PROBE
 from tests.test_method_function_syntax_calls import SCALAR_SOURCE, TUPLE_SOURCE
@@ -45,22 +45,16 @@ requestedLower = request.security_lower_tf(
 )
 '''
 _PASSED = "identity((current_bar_.close - current_bar_.open))"
-_SUM = integer_store(integer_arithmetic("value", "+", "1"))
 # What today's converter writes in another way: the older text, and today's, which stands once.
 _MOVED = {
     # expectation corrected: ``passedResult`` takes the int definition and is 3 -> the float
     # one and is 2.5, because a parameter without a type keeps the type of each call's
-    # argument (TradingView's tape: fixtures/silent2_tv, cgs2_untyped_params). The int
-    # definition gets ``2`` alone now, so nothing in its sum can be missing.
+    # argument (TradingView's tape: fixtures/silent2_tv, cgs2_untyped_params).
     PROBE: (
         ("    int passedResult = 0;\n", "    double passedResult = 0.0;\n"),
         ("        this->passedResult = 0;\n", "        this->passedResult = 0.0;\n"),
         (f"passedResult = probe({integer_store(_PASSED)});",
          f"passedResult = pf_overload_probe_1({_PASSED});"),
-        ("    int probe(int value) {\n"
-         f"        return {_SUM};\n",
-         "    int probe(int value) {\n"
-         "        return (value + 1);\n"),
     ),
     # expectation corrected: an array's request keeps a bar for its past where ``is_complete``
     # holds -> where the bar is finished, because the feed can begin before the chart does.
@@ -76,9 +70,6 @@ _MOVED = {
 
 _SOURCES = [
     pytest.param(PROBE, (), id="scalar-overloads"),
-    # expectation corrected: the definition that nobody calls, ``value + 100``, gives 64 bits
-    # -> 32, as in the older text, because a parameter has the numbers that its calls give it,
-    # and no call gives this one any.
     pytest.param(NAMED_DEFAULTS, (), id="named-default-overloads"),
     pytest.param(_ARGUMENT_HISTORY, (), id="ordinary-history-parameters"),
     pytest.param(
@@ -125,12 +116,13 @@ def _cpp_pair(source, paths, reference, tmp_path):
     after = transpile_json(pine, extra_env=environment)
     assert before["ok"], before
     assert after["ok"], after
-    cpp = after["cpp"]
+    cpp = _earlier_numbers_as_they_lie(after["cpp"], source)
     for older, today in _MOVED.get(source, ()):
         cpp = require_numeric_hunk(cpp, older, today)
-    # expectation corrected: the count in a requested ``bar_index[1]`` is asked whether it is
-    # missing -> added as it is, because it is a double, as the prices beside it are.
-    older_cpp = without_bar_count_question(before["cpp"])
+    # expectation corrected: a sum that asks whether its numbers are missing -> the plain sum,
+    # because one that can be missing is a double now, and every other one is always there
+    # (docs/reference/known-codegen-quirks.md, 9).
+    older_cpp = without_missing_questions(before["cpp"])
     return older_cpp, legacy_request_clears(legacy_tickerid_cpp(cpp), older_cpp)
 
 

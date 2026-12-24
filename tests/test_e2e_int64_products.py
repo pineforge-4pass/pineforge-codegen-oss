@@ -26,9 +26,7 @@ import pytest
 
 from pineforge_codegen import transpile, transpile_full
 from tests._compile import compile_cpp
-from tests._numeric_expected import (
-    ROUND_WHOLE, int64_store, integer_arithmetic, wide_arithmetic,
-)
+from tests._numeric_expected import ROUND_WHOLE, integer_to_double, wide_arithmetic
 from tests._e2e import (
     Build, chart_feed_head, execute_all, ok, skip_unless_e2e_env,
 )
@@ -99,9 +97,8 @@ def test_a_product_that_can_leave_int32_is_computed_in_64_bits():
     assert "(static_cast<int64_t>(days) * 86400000)" in cpp
     assert "(static_cast<int64_t>(pine_bar_index()) * 7200000)" in cpp
     # The int slot holding such a value is 64-bit, and so is the result.
-    # A parameter can be na, and so is the product then, in 64 bits.
-    assert ("int64_t span = "
-            + int64_store(integer_arithmetic("n", "*", "86400000")) + ";") in cpp
+    # An input is never na, and neither is the parameter that takes it.
+    assert "int64_t span = (static_cast<int64_t>(n) * 86400000);" in cpp
     assert "int64_t g(int n)" in cpp
     compile_cpp(cpp)
 
@@ -209,17 +206,19 @@ def test_an_untyped_int_parameter_widens_its_result():
     compile_cpp(cpp)
 
 
-def test_a_double_product_in_an_epoch_array_initializer_narrows():
-    # time + n * 900000 over an int that can be na is a double: a braced
-    # std::vector<int64_t> initializer does not narrow it implicitly (it did
-    # not compile with AppleClang), so it narrows na-preserving.
+def test_an_epoch_and_a_double_product_share_an_array_initializer():
+    # time + n * 900000 over an int that can be na is a double, and so is every
+    # element of the array. Braces take no int64_t for a double: time is
+    # converted.
     cpp = transpile(_script(
         "var int n = na\n"
         "if bar_index >= 3\n"
         "    n := bar_index\n"
         "exits = array.from(time, time + n * 900000)\n"
         "plot(exits.size())\n"))
-    assert "std::vector<int64_t>{current_bar_.timestamp, [&](){ auto _pf_v" in cpp
+    product = "(current_bar_.timestamp + (n * 900000))"
+    assert (f"std::vector<double>{{{integer_to_double('current_bar_.timestamp')}, "
+            f"{integer_to_double(product)}}}") in cpp
     compile_cpp(cpp)
 
 
@@ -249,8 +248,10 @@ def test_a_payload_over_a_double_global_keeps_its_double():
         "int n = math.round(ta.sma(close, 20))\n"
         'x = request.security(syminfo.tickerid, "60", n * 1000000)\n'
         "plot(x)\n"))
-    assert f"({ROUND_WHOLE}(_secval_0) * 1000000)" in cpp
-    assert f"static_cast<int64_t>({ROUND_WHOLE}" not in cpp
+    products = [line for line in cpp.splitlines() if " * 1000000)" in line]
+    assert products, cpp
+    for line in products:
+        assert f"{ROUND_WHOLE}(_secval_0)" in line and "int64_t" not in line, line
     compile_cpp(cpp)
 
 

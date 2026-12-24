@@ -19,9 +19,7 @@ from tests._legacy_cpp import (
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError, Level, Phase
 from tests.test_map_param_methods import _compile_and_run
-from tests._numeric_expected import (
-    integer_arithmetic, integer_to_double, prior_held_widths, require_numeric_hunk,
-)
+from tests._numeric_expected import prior_held_widths, prior_missing_numbers
 
 
 def test_duplicate_keyword_argument_is_a_parser_compile_error():
@@ -75,17 +73,10 @@ observed = typed_keywords(global_values, global_source)
 
 
 def test_valid_existing_positional_and_typed_keyword_forms_do_not_drift():
-    cpp = prior_held_widths(
-        transpile(_VALID_EXISTING_FORMS),
-        "global_read", "local_read", "first", "removed", arrays=("global_vals",))
-    # The integer sum now preserves missingness before its float return.
-    total = integer_arithmetic(
-        integer_arithmetic("first", "+", "removed"), "+", "((present) ? (1) : (0))",
-    )
-    cpp = require_numeric_hunk(
-        cpp, "return ((first + removed) + ((present) ? (1) : (0)));",
-        f"return {integer_to_double(total)};",
-    )
+    # A map gives na for a key it doesn't have.
+    cpp = prior_missing_numbers(
+        prior_held_widths(transpile(_VALID_EXISTING_FORMS), arrays=("global_vals",)),
+        "global_read", "local_read", "first", "removed")
     projected = with_country_derivation(without_source_rename(legacy_cpp(cpp)))
     assert sha256(projected.encode()).hexdigest() == (
         "c4fb682ba73c036243b7c5143bc92465473e9087054d5974fda1b569937b560a"
@@ -93,7 +84,7 @@ def test_valid_existing_positional_and_typed_keyword_forms_do_not_drift():
 
 
 @pytest.mark.parametrize(
-    ("source", "expected_hash", "hunks", "wide"),
+    ("source", "expected_hash", "names", "returned"),
     [
         (
             '''//@version=6
@@ -103,18 +94,7 @@ probe(map<string, int> map) =>
 observed = probe(map.new<string, int>())
 ''',
             "980b72d3c8345a3e40a7362b87fec14329241dce3bed7be616f599f267e5517f",
-            # a579dae1 types the helper's result from the map its parameter
-            # binds (int), and with it the variable that reads it: main emits
-            # them as double behind no adapter. The three declarations are
-            # the whole difference from main's C++ (measured: a diff of the two
-            # emissions, 3 hunks), so the digest stays main's.
-            (
-                ("    double observed = 0.0;\n", "    int observed = 0;\n"),
-                ("        this->observed = 0.0;\n", "        this->observed = 0;\n"),
-                ("    double probe(PineMap<std::string, int> map) {",
-                 "    int probe(PineMap<std::string, int> map) {"),
-            ),
-            ("observed", "probe"),
+            (), 1,
         ),
         (
             '''//@version=6
@@ -126,15 +106,7 @@ probe() =>
 observed = probe()
 ''',
             "457ea8d34bd8f3d44876b8852340f2387ee43ff1715f7199f5cdb18dd0a08438",
-            # expectation corrected: double -> a whole number of 64 bits for what the
-            # helper gives, because it has the type that a map holds now, a map of its
-            # own too. Recorded on TradingView: 5000000000 in a map is exact.
-            (
-                ("    double observed = 0.0;\n", "    int observed = 0;\n"),
-                ("        this->observed = 0.0;\n", "        this->observed = 0;\n"),
-                ("    double probe() {", "    int probe() {"),
-            ),
-            ("observed", "probe"),
+            (), 1,
         ),
         (
             '''//@version=6
@@ -144,22 +116,20 @@ map.put("key", 1)
 observed = map.get("key")
 ''',
             "7a84e8d8bae17bfb4b79404b3066967abaf052604f8be6cceed039d8ff84974c",
-            (),
-            ("observed",),
+            ("observed",), 0,
         ),
     ],
 )
 def test_lexical_identifier_named_map_remains_a_receiver(
     source: str,
     expected_hash: str,
-    hunks: tuple,
-    wide: tuple,
+    names: tuple,
+    returned: int,
 ):
-    cpp = prior_held_widths(transpile(source), *wide)
-    # A helper gives the whole number that it reads from the map, and the variable
-    # that takes it is one: the hunks above require both.
-    for previous, expected in hunks:
-        cpp = require_numeric_hunk(cpp, previous, expected)
+    # A map gives na for a key it doesn't have: the helper that returns the
+    # value converts it, and so does the variable that takes it.
+    cpp = prior_missing_numbers(
+        prior_held_widths(transpile(source)), *names, returned=returned)
     assert sha256(with_country_derivation(legacy_cpp(cpp)).encode()).hexdigest() == expected_hash
 
 
@@ -368,23 +338,18 @@ for i = 0 to 0
 
 
 @pytest.mark.parametrize(
-    ("source", "expected_hash", "expected_value", "hunks", "wide"),
+    ("source", "expected_hash", "expected_value", "names"),
     [
         (
             _LATER_GLOBAL_MAP_SOURCE,
             "f41415c49f64ccd1f75f7da8188c19d1691bfaa9b8cf3312067c7db462601cce",
             34.0,  # The namespace read returns 3 and the later receiver read returns 4: 3*10+4.
-            (("observed = ((before * 10) + after);",
-              "observed = " + integer_to_double(integer_arithmetic(
-                  integer_arithmetic("before", "*", "10"), "+", "after",
-              )) + ";"),),
             ("before", "after"),
         ),
         (
             _FOR_BLOCK_LOCAL_MAP_SOURCE,
             "0c298804748ceb8395a7fe9aa628bab66ff09ffefe3a3061ba0f6c92f72964d1",
             8.0,  # The sole iteration puts 8 at "key" and reads it before leaving the block.
-            (),
             ("observed",),
         ),
     ],
@@ -393,14 +358,11 @@ def test_map_namespace_resolution_respects_source_order_and_lexical_roots(
     source: str,
     expected_hash: str,
     expected_value: float,
-    hunks: tuple,
-    wide: tuple,
+    names: tuple,
 ):
     cpp = transpile(source)
     pinned = without_loop_watchdog(cpp) if source == _FOR_BLOCK_LOCAL_MAP_SOURCE else cpp
-    pinned = prior_held_widths(pinned, *wide)
-    for previous, expected in hunks:
-        pinned = require_numeric_hunk(pinned, previous, expected)
+    pinned = prior_missing_numbers(prior_held_widths(pinned), *names)
     assert sha256(with_country_derivation(legacy_cpp(pinned)).encode()).hexdigest() == expected_hash
     assert _run_observed(cpp) == expected_value
 

@@ -15,7 +15,7 @@ import tempfile
 import pytest
 
 from tests._legacy_cpp import legacy_cpp, with_country_derivation
-from pineforge_codegen import transpile, transpile_full
+from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
 from tests import _compile as compile_env
 from tests.test_callable_compound_type_flow import signatures
@@ -508,19 +508,20 @@ int main() {
 ''', opt="-O0", label="scalar history over a map") == "14"
 
 
-def test_loop_binders_shadowing_a_map_follow_the_rules_of_loops() -> None:
-    loop = "probe() =>\n    for slot {}\n        previous = slot[1]\n    0.0\n"
-    # TradingView refuses the counter's history with this sentence (CE10070).
+@pytest.mark.parametrize("loop", [
+    "= 0 to 1",
+    # expectation corrected: the current value with a warning -> refused, because
+    # TradingView refuses this loop's variable, too.
+    "in array.from(0, 1)",
+])
+def test_loop_binders_shadowing_a_map_follow_the_rules_of_loops(loop: str) -> None:
+    # TradingView refuses it with this sentence (CE10070).
     with pytest.raises(CompileError) as caught:
-        transpile(_over_a_map(loop.format("= 0 to 1")))
+        transpile(_over_a_map(
+            f"probe() =>\n    for slot {loop}\n        previous = slot[1]\n    0.0\n"))
     diagnostic, = caught.value.diagnostics
     assert diagnostic.code == "PF-E5111"
     assert diagnostic.message == "Variable slot doesn't have history values"
-    # The element is read as its current value and noted as such
-    # (docs/PUBLIC_CONTRACT.md).
-    result = transpile_full(_over_a_map(loop.format("in array.from(0, 1)")))
-    assert "PF-W5011" in {d.code for d in result["diagnostics"]}
-    compile_env.compile_cpp(result["cpp"], label="pinemap-loop-binder-shadow")
 
 
 def test_handle_alias_copy_rebind_and_order_runtime() -> None:
@@ -681,12 +682,10 @@ pairs.put("b", 2)
         assert "auto __pf_map_iter_0 = pairs;" not in cpp
     else:
         assert "for (auto __pf_map_key_0 :" not in cpp
-    # The last line reads the parameter, not a name of the loop. Nothing bounds
-    # the total, so the function gives a double. Recorded on TradingView: a whole
-    # number has 53 bits, and a sum has no end.
-    # expectation corrected: a sum that asks for missing numbers -> the plain sum,
-    # because the total is a double now and stays missing by itself, and the only
-    # call hands in 10.
+    # The scalar return retains the parameter's identity.
+    # Nothing bounds the total, so it is a double, and so is what the function
+    # gives. Recorded on TradingView: a whole number has 53 bits, and a sum has
+    # no end.
     assert f"return (total + {parameter});" in cpp
     compile_env.compile_cpp(
         cpp,
@@ -1039,8 +1038,37 @@ second = through(map.new<string, string>())
 ''',
 ])
 def test_a_map_is_not_mixed_with_another_type(body: str) -> None:
-    with pytest.raises(CompileError, match="cannot emit multiple map specializations"):
+    with pytest.raises(CompileError, match=(
+            "Cannot call 'counted' with an argument of type map<string,string> "
+            "for map<string,int> parameter 'value'")):
         transpile('//@version=6\nstrategy("PineMap beside another type")\n' + body)
+
+
+def test_a_map_of_the_declared_type_goes_through_another_function() -> None:
+    source = '''//@version=6
+strategy("PineMap of the declared type")
+counted(map<string, int> value) => value.size()
+through(value) => counted(value)
+var names = map.new<string, int>()
+names.put(str.tostring(bar_index), 1)
+first = through(names)
+'''
+    driver = r'''
+#include <iostream>
+int main() {
+    const Bar bars[] = {
+        Bar{1.0, 1.0, 1.0, 1.0, 1.0, 0},
+        Bar{2.0, 2.0, 2.0, 2.0, 1.0, 900000},
+    };
+    GeneratedStrategy strategy;
+    strategy.run(bars, 2);
+    if (!strategy.last_error().empty()) return 2;
+    std::cout << strategy.first << '\n';
+}
+'''
+    assert _compile_and_run(
+        transpile(source) + driver, label="pinemap-of-the-declared-type",
+    ) == "2\n"
 
 
 def test_one_function_reads_the_past_of_a_map_and_of_a_number() -> None:

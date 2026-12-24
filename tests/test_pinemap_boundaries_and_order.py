@@ -15,7 +15,6 @@ from tests._legacy_cpp import legacy_cpp, with_country_derivation
 from pineforge_codegen import transpile, transpile_full
 from tests import _compile as compile_env
 from tests.test_pinemap_semantics import _compile_and_run
-from tests._numeric_expected import integer_arithmetic, integer_store, require_numeric_hunk
 
 
 @pytest.mark.parametrize(
@@ -202,9 +201,9 @@ observed = combine(left, right)
 '''
     cpp = transpile(source)
     assert "__pf_call_arg_" not in cpp
-    # Integer arithmetic changes only this return; the whole remaining file is frozen.
-    value = integer_store(integer_arithmetic(integer_arithmetic("a", "*", "10"), "+", "b"))
-    cpp = require_numeric_hunk(cpp, "return ((a * 10) + b);", f"return {value};")
+    # Neither argument is ever missing, so the sum has its plain text
+    # (docs/reference/known-codegen-quirks.md, 9) and the whole file is frozen.
+    assert "return ((a * 10) + b);" in cpp
     assert sha256(with_country_derivation(legacy_cpp(cpp)).encode()).hexdigest() == (
         "0c5d5f28a5a1d21ae295c3141f1b7edb396c6ef3111dcbd14b1852857a3de5b1"
     )

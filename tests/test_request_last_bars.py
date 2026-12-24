@@ -57,6 +57,15 @@ def test_the_registration_tells_the_count(body, counts):
     assert _counts(body + "\n") == counts
 
 
+def test_a_name_of_a_block_counts_inside_an_expression_too():
+    lines = ("n = 2\n", "a = " + HOURS.format("n * 2") + "\n")
+    counts = _counts("".join(lines))
+    assert len(counts) == 1
+    # The same two lines in a block: the name has its value there, not on the script's level. A count
+    # that is worked out, as here, isn't recorded.
+    assert _counts("if close > open\n" + "".join(f"    {line}" for line in lines)) == counts
+
+
 def test_a_timeframe_of_each_bar_tells_the_count_to_its_reader():
     # str.tostring(1 + bar_index) has no closed list of values: the request is made on the bar.
     cpp = transpile(HEAD + "a = request.security(syminfo.tickerid, str.tostring(1 + bar_index), close,"
@@ -90,7 +99,8 @@ observed = shown(few) + " " + shown(more) + " " + shown(parts.size()) + " " + sh
 """
 
 # Build the 96 chart bars from five-minute bars so the last seven intrabars
-# are present in the feed. The last chart bar opens at 23:45.
+# are present in the feed. The day is made up, Tuesday, 22 October 2030, and
+# its last chart bar opens at 23:45.
 DRIVER = r"""
 #include <iostream>
 struct Observer : GeneratedStrategy {
@@ -101,7 +111,7 @@ struct Observer : GeneratedStrategy {
 };
 int main() {
     Bar bars[288];
-    for (int i = 0; i < 288; ++i) bars[i] = Bar{100.0, 101.0, 99.0, 100.0, 1.0, 1743465600000LL + i * 300000LL};
+    for (int i = 0; i < 288; ++i) bars[i] = Bar{100.0, 101.0, 99.0, 100.0, 1.0, 1918857600000LL + i * 300000LL};
     Observer strategy;
     strategy.run(bars, 288, "5", "15");
     if (!strategy.last_error().empty()) {
@@ -111,9 +121,11 @@ int main() {
 }
 """
 
-# Recorded on TradingView on such a chart: both requests of an hour, the size
-# and the first element of the array. The larger count holds for both hours.
-RECORDED = {
+# What the rule above gives, by the opening of the chart bar: both requests of an
+# hour, the size and the first element of the array. The larger count holds for
+# both hours, so 18:00 is bar 0 of six, and an hour shows with its last chart bar.
+# The last seven bars of five minutes begin at 23:25.
+SHOWN = {
     1830: "- - 0 -", 1845: "0 0 0 -", 1945: "1 1 0 -", 2045: "2 2 0 -", 2145: "3 3 0 -",
     2245: "4 4 0 -", 2300: "4 4 0 -", 2315: "4 4 1 0", 2330: "4 4 3 1", 2345: "5 5 3 4",
 }
@@ -122,4 +134,4 @@ RECORDED = {
 def test_a_run_reads_the_last_bars():
     rows = run_emitted_tu(transpile(SCRIPT), DRIVER, opt="-O0", label="last bars of a request").splitlines()
     assert len(rows) == 96
-    assert {at: rows[(at // 100 * 60 + at % 100) // 15] for at in RECORDED} == RECORDED
+    assert {at: rows[(at // 100 * 60 + at % 100) // 15] for at in SHOWN} == SHOWN

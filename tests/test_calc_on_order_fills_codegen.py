@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from pineforge_codegen import transpile
+from tests._saved_state import without_saved_state
 
 
 def _strategy(header: str, body: str = "") -> str:
@@ -135,7 +136,9 @@ def test_script_state_checkpoint_covers_every_mutable_state_family():
 
 
 def test_commit_replaces_checkpoint_with_current_live_state():
-    cpp = transpile(_strategy(""))
+    # Behind the commit stand the two calls of a saved run
+    # (pineforge/save/strategy.hpp). Loading one drops an old checkpoint.
+    cpp = without_saved_state(transpile(_strategy("")))
     commit = cpp.split("void commit_script_state() override", 1)[1].split(
         "explicit GeneratedStrategy()", 1
     )[0]

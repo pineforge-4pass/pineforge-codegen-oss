@@ -14,15 +14,15 @@ Nothing here helps? [Write to us](https://github.com/pineforge-4pass/pineforge-c
 with the smallest script that shows it. Messages that don't stop a script have their own
 page, [Warnings and notes](warnings.md).
 
-- [Reading the script](#reading-the-script): 47
-- [What PineForge does not support](#what-pineforge-does-not-support): 58
-- [Names and types](#names-and-types): 86
-- [Other symbols and timeframes](#other-symbols-and-timeframes): 116
+- [Reading the script](#reading-the-script): 50
+- [What PineForge does not support](#what-pineforge-does-not-support): 59
+- [Names and types](#names-and-types): 95
+- [Other symbols and timeframes](#other-symbols-and-timeframes): 123
 - [Imported libraries](#imported-libraries): 36
-- [Earlier values of arrays and maps](#earlier-values-of-arrays-and-maps): 72
+- [Earlier values of arrays and maps](#earlier-values-of-arrays-and-maps): 63
 - [Indicators](#indicators): 4
-- [The conversion itself](#the-conversion-itself): 97
-- [Codes of earlier versions](#codes-of-earlier-versions): 107
+- [The conversion itself](#the-conversion-itself): 100
+- [Codes of earlier versions](#codes-of-earlier-versions): 117
 
 ## Reading the script
 
@@ -412,15 +412,43 @@ Too many copies of functions: this call of '<name>' needs number <copies>, and t
 
 A function that keeps values between its calls needs one copy for each path of calls that leads to it, and helpers that call the next one twice double them at each step; call the helper once and reuse its result.
 
+### PF-E0048
+
+```text
+Function '<name>' makes the script grow to <expanded> copied parts; the limit is <expansion_limit>.
+```
+
+A function that keeps values from bar to bar is written once for each way a call reaches it, so calls of calls multiply. Call it once and keep the result in a variable, or raise the expansion\_limit option.
+
+**What to do:** Call it once and keep the result in a variable, or raise expansion\_limit.
+
+### PF-E0049
+
+```text
+The value read here makes the script grow to <expanded> copied parts; the limit is <expansion_limit>.
+```
+
+A length or an argument of a request holds the value of a name once for each read of it, so values built from each other multiply. Read each step once, or raise the expansion\_limit option.
+
+**What to do:** Let each step of the value read the step before it only once, or raise expansion\_limit.
+
+### PF-E0050
+
+```text
+"<name>" is not a valid type keyword.
+```
+
+The word between the brackets of array\<...\> must be a type of Pine, such as float or string, or a type or an enum that the script declares. TradingView refuses any other word (CE10149). Check the spelling, or declare the type.
+
 ## What PineForge does not support
 
 ### PF-E1002
 
 ```text
-<context>: map values must be primitive in PineForge's supported map subset.
+<context>: the value type of a map must be a type of Pine or of the script, and not another collection.
 ```
 
-PineForge supports maps whose values are float, int, bool or string only; use one of those as the value type.
+The values of a map have one type: float, int, bool, string, color, a drawing type, chart.point, an enum or an object type of the script. An array, a matrix or another map is no such type; put the collection into a field of an object.
 
 ### PF-E1004
 
@@ -789,10 +817,10 @@ PineForge has no implementation of this map.\* function, so the call is refused 
 ### PF-E1059
 
 ```text
-map values must be primitive in PineForge's supported map subset.
+The value type of a map must be a type of Pine or of the script, and not another collection.
 ```
 
-PineForge maps can hold only float, int, bool or string values; other value types such as collections or objects are refused.
+The value type of map.new can be float, int, bool, string, color, a drawing type, chart.point, an enum or an object type of the script. An array, a matrix or another map is no such type; put the collection into a field of an object.
 
 ### PF-E1060
 
@@ -805,10 +833,12 @@ A matrix cannot hold another collection as its element type in PineForge; use fl
 ### PF-E1062
 
 ```text
-matrix<<t>> element type not supported. Allowed: float, int, bool, string, color, or a declared UDT.
+matrix<<t>>: the element type must be a type of Pine or of the script.
 ```
 
-A matrix element must be float, int, bool, string, color or a declared user-defined type; any other element type is refused.
+The elements of a matrix have one type: float, int, bool, string, color, a drawing type, chart.point, an enum or an object type of the script. The name between the angle brackets is none of these.
+
+**What to do:** Check how the type is spelled, or declare it with \`type\`.
 
 ### PF-E1063
 
@@ -910,9 +940,9 @@ request.security accepts barmerge.lookahead\_on or barmerge.lookahead\_off direc
 <name> <message> (TradingView: <spelled>).
 ```
 
-A nz or fixnan call whose arguments match none of TradingView's signatures (unknown name, too many or missing arguments) is refused, as TradingView refuses it.
+The call has an argument that TradingView's function does not have, lacks one that it needs, or gives one a value that TradingView does not take, such as a number outside its range.
 
-**What to do:** Use the parameters of TradingView's signature.
+**What to do:** Go by the brackets at the end of the message: they show TradingView's list of arguments, or its own words.
 
 ### PF-E1089
 
@@ -940,7 +970,17 @@ TradingView stops the run with this message when a request's timeframe is no tim
 Cannot parse resolution '<timeframe>'. - Invalid format
 ```
 
-TradingView stops the run with this message at time() and timeframe.change(), and PineForge also at time\_close() and timeframe.in\_seconds(). A text written where every run makes the call is refused.
+TradingView stops the run with this message at time() and timeframe.change(), and PineForge also at time\_close(). A text written where every run makes the call is refused.
+
+**What to do:** Write a whole number of minutes, 1 or more ("240" for four hours), or S, D, W or M, alone or after such a number.
+
+### PF-E1100
+
+```text
+Invalid value of the 'period' argument ('<timeframe>') in the 'timeframe.in_seconds()' function.
+```
+
+TradingView stops the run with this message at timeframe.in\_seconds(). A text written where every run makes the call is refused. "4H" is no timeframe: four hours are "240".
 
 **What to do:** Write a whole number of minutes, 1 or more ("240" for four hours), or S, D, W or M, alone or after such a number.
 
@@ -1018,7 +1058,7 @@ obj.copy() on a user-defined type takes no arguments; call it with empty parenth
 <key>: argument '<name>' passed both positionally and by keyword
 ```
 
-A call to a typed method gives the same parameter both by position and by keyword; pass it only once.
+A call gives the same parameter both by position and by keyword; pass it only once.
 
 ### PF-E2025
 
@@ -1026,7 +1066,7 @@ A call to a typed method gives the same parameter both by position and by keywor
 <key>: missing required argument '<name>'
 ```
 
-A call to a typed method omits a parameter that has no default value; pass an argument for it.
+A call omits a parameter that has no default value; pass an argument for it.
 
 ### PF-E2026
 
@@ -1034,7 +1074,7 @@ A call to a typed method omits a parameter that has no default value; pass an ar
 <key>: too many positional arguments (expected <names_count>, got <args_count>)
 ```
 
-A call to a typed method passes more positional arguments than the method declares; remove the extra arguments.
+A call passes more positional arguments than the function or method has parameters; remove the extra arguments.
 
 ### PF-E2027
 
@@ -1042,7 +1082,7 @@ A call to a typed method passes more positional arguments than the method declar
 <key>: unknown keyword argument '<name>'
 ```
 
-A call to a typed method uses a keyword argument name that the method does not declare; check the parameter spelling.
+A call uses a keyword argument name that the function or method does not declare; check the parameter spelling.
 
 ### PF-E2030
 
@@ -1050,7 +1090,7 @@ A call to a typed method uses a keyword argument name that the method does not d
 User function '<owner>' is called with incompatible map parameter types; PineForge cannot emit multiple map specializations for one untyped function.
 ```
 
-A function with untyped parameters is called with different map types, and PineForge can generate only one map specialization per function; declare the type.
+The function reads an earlier value of a parameter without a type, such as x\[1\]. One call gives it a map and another a value of another kind, and PineForge can't keep both in one function. Write a function for each kind.
 
 ### PF-E2032
 
@@ -1065,10 +1105,12 @@ TradingView refuses the \[\] history operator on a field of a user-defined type;
 ### PF-E2033
 
 ```text
-request.security tuple-return helpers support two or more int, float, bool or string elements; inferred <tuple_size> element(s) [<inferred_types>]
+request.security tuple-return helpers support two or more int, float, bool, string or color elements; inferred <tuple_size> element(s) [<inferred_types>]
 ```
 
-A tuple-returning helper called inside request.security must yield two or more int, float, bool or string elements; its inferred shape did not qualify.
+A function called inside request.security that gives a tuple has to give two or more int, float, bool, string or color values. PineForge read another shape here: a single value, or one of another type, such as an object or a drawing.
+
+**What to do:** For a single value leave the square brackets out. For an object ask for its fields.
 
 ### PF-E2034
 
@@ -1434,7 +1476,7 @@ Pine v6 refuses a float step for a loop counter whose start has int type; use an
 Cannot call '<function_name>' with a <argument_qualifier> argument for <parameter_qualifier> parameter '<name>'.
 ```
 
-A user function or method argument has a stronger qualifier than its declared parameter accepts. Qualifiers increase from const through input and simple to series.
+An argument has a stronger qualifier than the parameter accepts. Qualifiers increase from const through input and simple to series. Give it a value that does not change from bar to bar: a constant or, unless the parameter is const, an input.
 
 ### PF-E2081
 
@@ -1460,7 +1502,7 @@ array.from accepts a variable number of positional elements. Its elements cannot
 The default value cannot be a function, variable or calculation.
 ```
 
-A user-defined type field default contains a call or a reference to an authored variable. The diagnostic points to the default expression's first token; builtin members and calculations over literals retain their existing handling.
+The default of a parameter or of a type's field is a written value, such as 5, or a built-in variable, such as close. TradingView refuses a variable of the script, a call and a quotient such as 5 / 2 there (CE10132, CE10134). Write the value itself, or give it at the call.
 
 ### PF-E2090
 
@@ -1584,7 +1626,7 @@ TradingView reads a script without a version directive as v1. A v6 script only n
 TradingView accepts the name na for a variable, but then reads that variable wherever <function_name> leaves out an argument, such as the <argument>.
 ```
 
-When a variable or parameter named na is in scope, TradingView can use its value for an omitted order argument. For example, na = close can set the order quantity to the closing price.
+When a function has its own variable named na, TradingView can use its value for an argument that an order outside the function leaves out. For example, na = close in a function can set the quantity of an order below it to the closing price.
 
 **What to do:** Give the variable another name, for example na\_value.
 
@@ -1650,6 +1692,64 @@ Cannot call "<name>" with "na" as a value for a non-typified argument. The argum
 
 A parameter without a type takes the type of the value it is given, and na has none. Write a type in front of the parameter, as in f(float v), or give it a value with a type, as in float(na).
 
+### PF-E2113
+
+```text
+'<name>' in '<callee>' is a text in one call and a value of another type in another call, which PineForge cannot keep
+```
+
+TradingView makes a function without parameter types anew for each type of argument. PineForge does so, too, but a variable that the function keeps from bar to bar, or whose past it reads, has one type for all its calls, and a number has no room for a text.
+
+**What to do:** Write one function for the calls with a text and another one for the others.
+
+### PF-E2114
+
+```text
+The history-referencing operator can not be used on literals or built-in constants.
+```
+
+A literal, such as 6 or true, and a built-in constant, such as strategy.long or color.red, have one value for the whole run and no history. TradingView refuses the brackets behind them (CE10167, and CE10123 for strategy.long). A variable that holds the value has a history.
+
+**What to do:** The value is the same on every bar. Leave the brackets out.
+
+### PF-E2115
+
+```text
+<function_name>() cannot join <second_type> to <first_type>.
+```
+
+The elements of the second matrix, array or map go into the first one, so both need the same types. Only whole numbers go among decimals, though not from map to map. Create both with the same types, as in matrix.new\<float\>(), or copy the elements one by one.
+
+**What to do:** Give both the same element type.
+
+### PF-E2116
+
+```text
+Cannot shadow the built-in variable "<name>" because it has already been used as a built-in.
+```
+
+A line above reads the built-in variable of this name, so the script can't give the name to a variable of its own below that line. TradingView refuses the declaration (CE10190). A variable that stands above the first such line may have the name.
+
+**What to do:** Give the variable another name.
+
+### PF-E2117
+
+```text
+PineForge cannot store <given_type> in a place for <written_type>.
+```
+
+An array, a matrix and a map go into a variable or a field only with the type declared there. TradingView refuses a matrix\<int\> where matrix\<float\> is declared (CE10173). To get decimals from an array of whole numbers, make a new array\<float\> and push each number into it in a loop.
+
+**What to do:** Declare the place as \<given\_type\>, or put the elements into a new \<written\_type\> in a loop.
+
+### PF-E2120
+
+```text
+"<name>" cannot be used with any parameter of the "request.*()" functions.
+```
+
+TradingView refuses this name in every argument of a request (CE10059), an order also where a function that the argument calls places it. The position, the money and the orders are the chart's alone: read the value, or place the order, outside of the request.
+
 ### PF-E2140
 
 ```text
@@ -1657,6 +1757,36 @@ A parameter without a type takes the type of the value it is given, and na has n
 ```
 
 A scope can define a name only once. The script's body, a block and a function are scopes of their own, and a function's parameters belong to its scope. An inner block can define the name again.
+
+### PF-E2150
+
+```text
+<name>() returns no value, so it cannot be used as one.
+```
+
+A built-in that places or cancels an order, writes to the log, stops the script, or changes an array, a map, a matrix or a drawing returns nothing. A variable, an operator, a condition or an argument needs a value, so the call has to stand on a line of its own.
+
+**What to do:** Call it on a line of its own.
+
+### PF-E2151
+
+```text
+Names in brackets take the values of a call that gives several, one each. Names here: <names>, values: <values>.
+```
+
+A function that ends in \[a, b\], an indicator such as ta.macd() and a request of \[a, b\] give several values at once. Their names stand in brackets, as many as there are values. Everything else gives one value and takes one name.
+
+**What to do:** Write one name for each value, with \_ for one that is not needed. A single value takes one name without brackets.
+
+### PF-E2152
+
+```text
+"<name>" has no value: it is the name of a group of built-ins, a type, an enum or a function.
+```
+
+The name of a group such as strategy, of a type, an enum or a function stands for what it holds or does. A variable, an operator, a condition or an argument needs a value: a member of the group or the enum, an object that the type's new() makes, or the result of a call.
+
+**What to do:** Write a member of it, as in math.pi, or call the function.
 
 ### PF-E5087
 
@@ -1706,7 +1836,7 @@ A switch that picks a request.security timeframe must have exactly one expressio
 request.security timeframe switch arm could not be resolved at setup
 ```
 
-A switch arm used as a request.security timeframe could not be evaluated, because PineForge registers every request before the first bar.
+PineForge no longer reports this error. An arm of a switch may give a timeframe that only the run knows: the request reads it when it runs.
 
 ### PF-E3008
 
@@ -1714,7 +1844,7 @@ A switch arm used as a request.security timeframe could not be evaluated, becaus
 request.security timeframe switch selector could not be resolved at setup
 ```
 
-The selector of a switch that picks a request.security timeframe could not be evaluated before the first bar; use literals, inputs or timeframe values.
+PineForge no longer reports this error. The selector of a switch that picks a timeframe may be a value that only the run knows: the request reads its timeframe when it runs.
 
 ### PF-E3009
 
@@ -1722,7 +1852,7 @@ The selector of a switch that picks a request.security timeframe could not be ev
 request.security timeframe switch case could not be resolved at setup
 ```
 
-A case value in a switch that picks a request.security timeframe could not be evaluated before the first bar; use literals, inputs or timeframe values.
+PineForge no longer reports this error. A case of a switch that picks a timeframe may be a value that only the run knows: the request reads its timeframe when it runs.
 
 ### PF-E3011
 
@@ -1753,10 +1883,12 @@ Internal error: PineForge tried to emit a request.security helper as straight-li
 ### PF-E3016
 
 ```text
-request.security multi-statement helpers may only assign to local identifier temporaries
+A request runs a function that writes to a field, and PineForge cannot do that on the requested bars from here
 ```
 
-A multi-statement request.security helper can only assign to plain local variables, not to fields, array elements or other targets.
+TradingView works out the expression of a request on the chart as well, so an object of the script that it changes is changed there, too. PineForge does the same for a request that every bar makes, on a line of its own. Elsewhere the chart would keep the old value, so the script is refused.
+
+**What to do:** If the object belongs to the script, make it inside the function, or let the function give the new value back as its value. Or write the request on a line of its own, with the call of the function as its expression.
 
 ### PF-E3017
 
@@ -1779,10 +1911,12 @@ A string element of a tuple declared in a request.security helper is read with h
 ### PF-E3019
 
 ```text
-request.security multi-statement helpers may only use local declarations, assignments, and if-branches before the final expression
+A request runs a function with a statement that PineForge cannot run on the requested bars from here
 ```
 
-A multi-statement request.security helper may contain only local declarations, assignments, if-branches and loops before its final expression.
+TradingView works out a request's expression on the chart as well, so an array, a map or a matrix of the script that it changes is changed there, too. PineForge does so for a request that every bar makes, on a line of its own. Elsewhere the chart would keep the old content, so the script is refused.
+
+**What to do:** If the statement changes an array, a map or a matrix of the script, make it inside the function, or let the function give its content back as its value. Or write the request on a line of its own, with the call of the function as its expression.
 
 ### PF-E3020
 
@@ -1838,9 +1972,9 @@ A multi-statement request.security helper must end with an expression, declarati
 request.security does not support multi-statement helpers with control flow
 ```
 
-request.security cannot inline a multi-statement helper that contains for-in, switch, break or continue; inline a straight-line body or move it out.
+Most requests run such a function with the lines of the script on their own bars. This one can't, because of an object that copy() makes. Make that object from its fields. If there is none, write the function without for ... in, break, continue and a switch on a line of its own.
 
-**What to do:** Inline a straight-line helper body or hoist the control-flow helper outside request.security().
+**What to do:** Make a copied object from its fields, two = T.new(one.a) instead of two = one.copy(). If there is none, write the function without for ... in, break, continue and a switch on a line of its own.
 
 ### PF-E3027
 
@@ -1876,7 +2010,7 @@ A typed method called inside request.security builds a TA indicator whose argume
 request.security helper loops cannot hold a TA call
 ```
 
-A for or while loop in a request.security helper cannot contain a ta.\* call; compute it before the loop, on the requested bar.
+Most requests can run such a loop on the requested bars. This one cannot. Compute the value before the loop, or ask for it in a request of its own.
 
 **What to do:** Compute it before the loop, on the requested bar.
 
@@ -1886,7 +2020,7 @@ A for or while loop in a request.security helper cannot contain a ta.\* call; co
 request.security helper loops cannot hold a TA call (through <via>)
 ```
 
-A loop in a request.security helper reaches a ta.\* call through a parameter or global it reads; compute that value before the loop.
+Most requests can run such a loop on the requested bars. This one cannot. Compute the value before the loop, or ask for it in a request of its own.
 
 **What to do:** Compute it before the loop, on the requested bar.
 
@@ -1896,7 +2030,7 @@ A loop in a request.security helper reaches a ta.\* call through a parameter or 
 request.security helper loops cannot hold a user function call
 ```
 
-A for or while loop in a request.security helper cannot call a user-defined function; compute the value before the loop.
+Most requests can run such a loop on the requested bars. This one cannot. Compute the value before the loop, or ask for it in a request of its own.
 
 **What to do:** Compute it before the loop, on the requested bar.
 
@@ -1906,7 +2040,7 @@ A for or while loop in a request.security helper cannot call a user-defined func
 request.security helper loops cannot hold a user function call (through <via>)
 ```
 
-A loop in a request.security helper reaches a user function call through a parameter or global it reads; compute that value before the loop.
+Most requests can run such a loop on the requested bars. This one cannot. Compute the value before the loop, or ask for it in a request of its own.
 
 **What to do:** Compute it before the loop, on the requested bar.
 
@@ -1916,7 +2050,7 @@ A loop in a request.security helper reaches a user function call through a param
 request.security helper loops cannot hold a var declaration
 ```
 
-A for or while loop in a request.security helper cannot declare a var; compute the value before the loop.
+Most requests can run such a loop on the requested bars. This one cannot. Compute the value before the loop, or ask for it in a request of its own.
 
 **What to do:** Compute it before the loop, on the requested bar.
 
@@ -1926,7 +2060,7 @@ A for or while loop in a request.security helper cannot declare a var; compute t
 request.security helper loops cannot hold a var declaration (through <via>)
 ```
 
-A loop in a request.security helper reaches a var declaration through a parameter or global it reads; compute that value before the loop.
+Most requests can run such a loop on the requested bars. This one cannot. Compute the value before the loop, or ask for it in a request of its own.
 
 **What to do:** Compute it before the loop, on the requested bar.
 
@@ -1936,7 +2070,7 @@ A loop in a request.security helper reaches a var declaration through a paramete
 request.security helper loops cannot hold a <namespace>.* call
 ```
 
-A for or while loop in a request.security helper cannot call request.\* or strategy.\* functions; compute the value before the loop.
+Most requests can run such a loop on the requested bars. This one cannot. Compute the value before the loop, or ask for it in a request of its own.
 
 **What to do:** Compute it before the loop, on the requested bar.
 
@@ -1946,7 +2080,7 @@ A for or while loop in a request.security helper cannot call request.\* or strat
 request.security helper loops cannot hold a <namespace>.* call (through <via>)
 ```
 
-A loop in a request.security helper reaches a request.\* or strategy.\* call through a parameter or global it reads; compute it before the loop.
+Most requests can run such a loop on the requested bars. This one cannot. Compute the value before the loop, or ask for it in a request of its own.
 
 **What to do:** Compute it before the loop, on the requested bar.
 
@@ -1956,7 +2090,7 @@ A loop in a request.security helper reaches a request.\* or strategy.\* call thr
 request.security helper loops cannot hold the local '<name>', which is read with history
 ```
 
-A loop in a request.security helper cannot read a local that is also read with history; compute that local before the loop.
+Most requests can run such a loop on the requested bars. This one cannot. Compute the value before the loop, or ask for it in a request of its own.
 
 **What to do:** Compute it before the loop, on the requested bar.
 
@@ -1966,7 +2100,7 @@ A loop in a request.security helper cannot read a local that is also read with h
 request.security helper loops cannot hold the local '<name>', which is read with history (through <via>)
 ```
 
-A loop in a request.security helper reaches a local read with history through a parameter or global; compute that local before the loop.
+Most requests can run such a loop on the requested bars. This one cannot. Compute the value before the loop, or ask for it in a request of its own.
 
 **What to do:** Compute it before the loop, on the requested bar.
 
@@ -2090,7 +2224,7 @@ A multi-statement helper is used inside a request.security expression at a spot 
 the payload reads '<func_name>' on the chart's bar
 ```
 
-The request.security expression mixes a value evaluated on the requested bar with one PineForge can only read on the chart's bar.
+The request.security expression reads something that PineForge knows on the chart's bar alone. An object that copy() makes is one: make it from its fields, two = T.new(one.a) instead of two = one.copy(). In a block, a loop or a function, write the request on a line of its own ahead of it.
 
 ### PF-E3055
 
@@ -2712,19 +2846,89 @@ A request inside a function reads a value that the script changes on the way to 
 an earlier value of request.<request_name>() can be read in request.security() only without lookahead and without gaps, and not in a request inside another one
 ```
 
-This request has one value for each bar of the chart, and a requested bar takes that of its last chart bar. With lookahead, in request.security\_lower\_tf and in a request inside another one a bar is worked out at another time; with gaps the value can stand on an earlier bar.
+This request has one value for each bar of the chart. Which one is the earlier one with lookahead, with gaps, in request.security\_lower\_tf and in a request inside another one is known for request.dividends() alone. For the others it is refused, also in a calculation and in what a function gives.
 
-**What to do:** Leave lookahead and gaps out, or use barmerge.lookahead\_off and barmerge.gaps\_off.
+**What to do:** Ask for the earlier value in a request.security() of its own, without lookahead and without gaps in either request. Use its result on the chart, not in another request.
 
 ### PF-E3126
 
 ```text
-request.<request_name>() changes '<name>' in its expression, but PineForge can't make that change on the chart from here
+request.<request_name>() and the chart would not see the same changes of '<name>' here
 ```
 
-TradingView works out the expression of a request on the chart as well, so a list or an object that it changes is changed there, too. PineForge does the same for a request that every bar makes, on a line of its own. Elsewhere the chart would keep the old content, so the script is refused.
+TradingView works out a request's expression on the chart, too, and a request runs what the lines above it change. Here PineForge can't tell when the chart does so, or can't run those lines for the request. A change of the list or the object would be missed, so the script is refused.
 
-**What to do:** Write the request on a line of its own and use its value here. Every bar has to run that line once: it can't stand in an if, a switch or a loop, or in a function that is called there. And its expression can't hold another request.
+**What to do:** Write the request, or the call of the function that makes it, on a line of its own outside of blocks, loops and functions, and use its value here. Its expression can't hold another request.
+
+### PF-E3127
+
+```text
+the requested expression reads 'request.<callee_member>' on the chart's bar
+```
+
+A request of recorded data or of a currency's rate stands inside another request, and its symbol or its currency is a value that PineForge can only read on the chart's bar.
+
+**What to do:** Make it a request of its own, outside the other one, or give it a symbol and a currency that the script writes out.
+
+### PF-E3129
+
+```text
+PineForge does not support a request that reads both the value of this <kind> and a variable that one of its arms writes.
+```
+
+TradingView runs a script whose request reads both the value of an if, declared with a type, and a variable that both arms store. PineForge converts that form. We haven't compared these forms with TradingView: without the type, with := in its place, with a switch, or with a store in only one arm.
+
+**What to do:** Write the variable in an if or a switch of its own, above this one. Or declare this one with its type, as in float x = if close \> open, and write the variable in both arms.
+
+### PF-E3130
+
+```text
+the expression of a request reads '<name>', which the loop around it gives or changes; TradingView refuses this as well (CE10052)
+```
+
+The expression of a request is worked out on the requested bars, and the loop around the request does not run there. TradingView refuses what that loop gives, such as its counter, what it changes above the request and what it works out from one of these, with CE10052.
+
+**What to do:** Work the value out in a function that has the loop inside it, and ask the request for that function. Or write one request for each value ahead of the loop, keep the results in an array and read that in the loop.
+
+### PF-E3131
+
+```text
+request.<request_name>() gives an object of the type '<type_name>', which PineForge can't hand to the chart: <reason>
+```
+
+A request hands over numbers, bools, texts and colors, arrays, matrices and maps of these, and objects with such fields. It can't hand over an object with a field of another type, such as an enum, a drawing, a point or a list of objects, nor one that can't be worked out on the requested bars.
+
+**What to do:** Ask for the values that it is made of as a tuple, as in \[a, b\] = request.security(symbol, timeframe, \[high, low\]), and make the object from them on the chart.
+
+### PF-E3133
+
+```text
+the expression of a request calls a function that reads '<name>', which a loop around the request changes; PineForge does not support this
+```
+
+TradingView runs this and gives the function the value that the variable has on the chart in that pass of the loop. PineForge works the expression of a request out on the requested bars, and a loop around the request does not run there.
+
+**What to do:** Call the function in the loop itself, without a request: the variable has the value of the chart on TradingView, too. Ask a request only for what has to come from the requested bars.
+
+### PF-E3134
+
+```text
+the expression of a request reads '<name>', which has its value from another request; PineForge can't work that out on the requested bars here
+```
+
+On TradingView the lines that a requested variable has its value from run on the requested bars. PineForge can't run them there if a loop around the request, or around the call of its function, changes the variable. The request would get the chart's value, so the script is refused.
+
+**What to do:** Put the lines that give '\<name\>' its value into a function of their own, with the loop if there is one around them, and write a call of that function as the expression of the request.
+
+### PF-E3135
+
+```text
+This request can't stand in a @pf-trace comment.
+```
+
+PineForge sets a request up with the script's own lines. This one stands outside of them, so its value would be missing. A variable that holds what the request gives can be traced like any other one.
+
+**What to do:** Give the request a variable in the script and trace that variable.
 
 ### PF-E5088
 
@@ -3078,22 +3282,6 @@ An array or matrix history read is the condition of an if statement, which Tradi
 
 An array or matrix history read is the condition of a while loop, which TradingView refuses; test an element or the size instead.
 
-### PF-E6011
-
-```text
-(<label>)[...]: the history of a <kind>'s history is not supported in PineForge.
-```
-
-The history of a collection's history is not kept by PineForge.
-
-### PF-E6012
-
-```text
-(<label>)[...]: the history of an <kind>'s history is not supported in PineForge.
-```
-
-The history of a collection's history is not kept by PineForge.
-
 ### PF-E6013
 
 ```text
@@ -3221,14 +3409,6 @@ An array or matrix history read is used as the message of a log call, which Trad
 ```
 
 An array or matrix history read is used as the message of a log call, which TradingView refuses; log an element or a string built from it instead.
-
-### PF-E6030
-
-```text
-<label> as an argument of the overloaded method <member> is not supported in PineForge.
-```
-
-PineForge would hand over a changeable copy of the collection's history here, where TradingView passes the read-only history, so the use is refused.
 
 ### PF-E6031
 
@@ -3454,45 +3634,13 @@ A history read bound to a variable or passed to a function is used there in a wa
 
 A slice of an array's history is used in a way PineForge cannot lower; simplify the expression or copy the array first.
 
-### PF-E6059
-
-```text
-<label> is bound where the script reads it both as a <kind> and through na() or str.tostring(): that is not supported in PineForge, which holds no na <kind> and does not render one.
-```
-
-A variable bound to an array or matrix history is read both as a collection and through na() or str.tostring(); PineForge has no na collection, so it refuses this.
-
-### PF-E6060
-
-```text
-<label> is bound where the script reads it both as an <kind> and through na() or str.tostring(): that is not supported in PineForge, which holds no na <kind> and does not render one.
-```
-
-A variable bound to an array or matrix history is read both as a collection and through na() or str.tostring(); PineForge has no na collection, so it refuses this.
-
-### PF-E6061
-
-```text
-<label> is not supported in PineForge here: the history of a matrix is supported as the receiver or an argument of a matrix function, na(), and the value of a variable or a function's argument that reads it.
-```
-
-A matrix history is supported only as a matrix function's receiver or argument, in na(), or via a variable or function argument that reads it; this use is not.
-
 ### PF-E6062
 
 ```text
-<label> inside a request.security expression is not supported in PineForge: TradingView reads the copies the requested timeframe's bars left, which PineForge does not keep.
+<label> inside a request.security expression is not supported in PineForge here: TradingView reads the copies the requested timeframe's bars left, and this request cannot run the script's lines on its own bars to keep them. Ask for that value in a request.security of its own at the top level of the script.
 ```
 
-request.security cannot read the history of a user-defined type or drawing reference, because PineForge keeps no references from the requested bars.
-
-### PF-E6063
-
-```text
-<label> is not supported in PineForge here: the history of an array is supported as the receiver or an argument of an array function, a for...in iterable, na(), and the value of a variable or a function's argument that reads it.
-```
-
-An array history is supported only as an array function's receiver or argument, a for...in iterable, in na(), or via a variable or function argument that reads it.
+A request keeps an earlier array, matrix or map where the script's lines can run on the requested bars. Here they cannot. Ask for the value in a request of its own at the top level of the script.
 
 ### PF-E6067
 
@@ -3550,36 +3698,6 @@ PineForge keeps the history of an array or matrix only for the script's top leve
 
 PineForge keeps the history of an array or matrix only for a variable the script's top level or one of its blocks declares.
 
-### PF-E6076
-
-```text
-The history of a call's <kind> is not supported in PineForge here: TradingView reads the copy that expression produced that many bars back, which PineForge does not keep.
-```
-
-The history of a function call's array or matrix result is refused as PineForge keeps no per-bar copy of it; bind the call to a variable and read its history.
-
-**What to do:** Bind the expression to a variable and read the variable's history.
-
-### PF-E6077
-
-```text
-The history of a selection's <kind> is not supported in PineForge here: TradingView reads the copy that expression produced that many bars back, which PineForge does not keep.
-```
-
-The history of a ?: selection's array or matrix is refused as PineForge keeps no per-bar copy of it; bind the selection to a variable and read its history.
-
-**What to do:** Bind the expression to a variable and read the variable's history.
-
-### PF-E6078
-
-```text
-The history of an expression's <kind> is not supported in PineForge here: TradingView reads the copy that expression produced that many bars back, which PineForge does not keep.
-```
-
-The history of an expression's array or matrix is refused as PineForge keeps no per-bar copy of it; bind the expression to a variable and read its history.
-
-**What to do:** Bind the expression to a variable and read the variable's history.
-
 ### PF-E6079
 
 ```text
@@ -3619,6 +3737,16 @@ A slice of an array or matrix history is changed, which stops the run on Trading
 A slice of an array or matrix history is changed on the given line, which stops the run on TradingView; PineForge would change a copy, so copy it first.
 
 **What to do:** Copy it first (array.copy(\<label\>) or matrix.copy()) to change it.
+
+### PF-E6083
+
+```text
+<label>[...]: TradingView refuses a history bracket straight after another one (CE10156: "Syntax error at input '['").
+```
+
+One history bracket can follow a name or a call. With the first in parentheses, (a\[1\])\[2\] is what a\[1\] was two bars before. To read an element of the past array, use array.get(a\[1\], 2).
+
+**What to do:** Put the first one in parentheses: (\<label\>)\[...\].
 
 ## Indicators
 
@@ -4484,7 +4612,7 @@ TradingView refuses reassignment from an if whose present arms all return nothin
 This <kind> returns no assignable value when request.security reads a variable written in one of its arms (TradingView <tv_code>).
 ```
 
-TradingView treats an assigned if or switch as void when a request reads a variable stored in an arm (for a reassignment: a value of any type in its first arm, or a string in any arm) and the script reads the assigned variable. It reports CE10098 for a declaration and CE10173 for a reassignment.
+TradingView takes an assigned if or switch for void when the script reads its value and a request reads only a variable stored in an arm (for a reassignment: a value of any type in its first arm, or a string in any arm). It reports CE10098 for a declaration and CE10173 for a reassignment.
 
 **What to do:** Move the store to a separate statement outside the assigned selection.
 
@@ -4510,7 +4638,7 @@ TradingView refuses a negative constant for margin\_long or margin\_short in the
 Undeclared identifier "<name>"
 ```
 
-The namespace does not declare a value with this name.
+Neither Pine nor the script declares this name, or the namespace in front of its dot has no such member. Check the spelling.
 
 ### PF-E5106
 
@@ -4558,7 +4686,7 @@ TradingView refuses a constant text that is none of the setting's values (CE1003
 Variable <name> doesn't have history values
 ```
 
-TradingView holds no history values for the counter of a counting loop (CE10070). Keep the value in a variable of the script before the loop, or read the series the counter points into, such as close\[i + 1\].
+TradingView holds no history values for a loop's own variable (CE10070): the counter of a counting loop, or what a for...in loop takes out of a list, a map or a matrix. Keep the value in another variable and read the past of that one, or read the series a counter points into, such as close\[i + 1\].
 
 ### PF-E5112
 
@@ -4569,6 +4697,34 @@ The call of '<name>' can mean <listed>: the types of its arguments do not tell w
 Several definitions share this name and the types of their parameters tell them apart, but the type of an argument of this call is not known here.
 
 **What to do:** Write the type of the variable or parameter the call passes.
+
+### PF-E5114
+
+```text
+PineForge can't use this call of '<name>': it needs the value a second time, where the values of earlier bars are missing.
+```
+
+Indicators and math.sum keep the values of earlier bars, a set for each call that the script writes. PineForge needs this call at a second place too and has no such values there. This is a limit of PineForge, not an error in the script.
+
+**What to do:** Report this script to PineForge.
+
+### PF-E5115
+
+```text
+Could not find method or method reference '<name>'
+```
+
+The value before the dot has no method with this name: neither its type in Pine nor the script gives it one. Check the name of the method and what the value is.
+
+### PF-E5117
+
+```text
+The default of an input can change from bar to bar, but an input has one value for the whole run.
+```
+
+The settings of a script are read once, before its first bar. TradingView refuses a default that follows the bars (CE10123): every bar would keep the value of the first one without a word. What holds for the whole run, such as syminfo.mintick, is taken.
+
+**What to do:** Write a constant as the default and work the changing value out on a line below the input.
 
 ## Codes of earlier versions
 
@@ -4585,4 +4741,5 @@ PF-E2036, PF-E2083, PF-E2084, PF-E2085, PF-E2086, PF-E2088, PF-E2089, PF-E2096, 
 PF-E3005, PF-E3007, PF-E3010, PF-E3013, PF-E3015, PF-E3042, PF-E3057, PF-E3104, PF-E3105, PF-E3118,
 PF-E4011, PF-E4024, PF-E4026, PF-E4027, PF-E5002, PF-E5014, PF-E5021, PF-E5022, PF-E5023, PF-E5028,
 PF-E5031, PF-E5037, PF-E5047, PF-E5050, PF-E5084, PF-E5085, PF-E5086, PF-E6003, PF-E6004, PF-E6005,
-PF-E6006, PF-E6017, PF-E6064, PF-E6065, PF-E6066, PF-E6070, PF-E6071.
+PF-E6006, PF-E6011, PF-E6012, PF-E6017, PF-E6030, PF-E6059, PF-E6060, PF-E6061, PF-E6063, PF-E6064,
+PF-E6065, PF-E6066, PF-E6070, PF-E6071, PF-E6076, PF-E6077, PF-E6078.

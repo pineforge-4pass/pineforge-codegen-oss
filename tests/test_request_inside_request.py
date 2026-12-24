@@ -7,13 +7,20 @@ recorded on TradingView. The bars here are made up: twelve of 15 minutes from
 midnight, and the k-th one closes at k.
 """
 
+import copy
+from types import SimpleNamespace
+
 import pytest
 
 from pineforge_codegen import transpile_full
+from pineforge_codegen.codegen.security import SecurityEmitter
 from pineforge_codegen.errors import CompileError
+from pineforge_codegen.external_requests import RequestRef
 from tests._compile import compile_cpp, run_emitted_tu
+from tests._own_lines import no_own_lines
 
 HEADER = '//@version=6\nstrategy("requests inside requests")\n'
+CANDLES = "ticker.heikinashi(syminfo.tickerid)"
 BEFORE = 'before() => request.security(syminfo.tickerid, "", close[1])\n'
 STEPS = """steps() =>
     float s = 0.0
@@ -23,6 +30,9 @@ STEPS = """steps() =>
 """
 
 COUNT = "count(array<float> v) => na(v) ? -1 : array.size(v)\n"
+# The close of the bar before out of a matrix: only the script's own lines keep it.
+GRID = "grid = matrix.new<float>(1, 1, close)\n"
+OF_GRID = "(bar_index > 0 ? (grid[1]).get(0, 0) : 0.0)"
 
 # What each chart bar reads.
 TAPE = """
@@ -55,6 +65,25 @@ int main() {
     pytest.param('v = request.security(syminfo.tickerid, "60",'
                  ' request.security(syminfo.tickerid, "", close[1]))\n',
                  "na na na na na na na 4 4 4 4 8", id="written in place"),
+    # The inner request alone reads a part of an indicator's tuple, a variable that a line with an
+    # indicator writes, and a copy from ahead of such a line. Each is the close of its bar.
+    pytest.param('[middle, upper, lower] = ta.bb(close, 1, 1)\n'
+                 'v = request.security(syminfo.tickerid, "60",'
+                 ' request.security(syminfo.tickerid, "", middle[1]))\n',
+                 "na na na na na na na 4 4 4 4 8", id="a part of an indicator's tuple"),
+    pytest.param('var float kept = na\n'
+                 'top = ta.highest(close, 1)\n'
+                 'if top > 4\n'
+                 '    kept := top\n'
+                 'v = request.security(syminfo.tickerid, "60",'
+                 ' request.security(syminfo.tickerid, "", kept))\n',
+                 "na na na na na na na 8 8 8 8 12", id="a variable with an indicator's value"),
+    pytest.param('var float level = 0.0\n'
+                 'kept = level\n'
+                 'level := ta.highest(close, 1)\n'
+                 'v = request.security(syminfo.tickerid, "60",'
+                 ' request.security(syminfo.tickerid, "", kept[1]))\n',
+                 "na na na na na na na 0 0 0 0 4", id="a copy of such a variable"),
     pytest.param(BEFORE + 'v = request.security(syminfo.tickerid, "60", before(),'
                  ' lookahead = barmerge.lookahead_on)\n',
                  "na na na na 4 4 4 4 8 8 8 8", id="with lookahead"),
@@ -62,10 +91,23 @@ int main() {
     pytest.param('b = request.security(syminfo.tickerid, timeframe.period, close[1])\n'
                  'v = request.security(syminfo.tickerid, "60", b) * 100 + b\n',
                  "na na na na na na na 407 408 409 410 811", id="in a variable"),
-    # Only the chart has a position. None is open, and the first hour has no b.
+    # Only the chart knows whether its bar is new: in a backtest each one is. The
+    # first hour has no b.
     pytest.param('b = request.security(syminfo.tickerid, "", close[1])\n'
-                 'v = request.security(syminfo.tickerid, "60", nz(b, strategy.position_size))\n',
-                 "na na na 0 0 0 0 4 4 4 4 8", id="in a variable beside the position"),
+                 'v = request.security(syminfo.tickerid, "60", nz(b, barstate.isnew ? 0 : 1))\n',
+                 "na na na 0 0 0 0 4 4 4 4 8", id="in a variable beside a fact of the chart"),
+    # As on a chart of half hours: a bool is false until the first hour closes at 4, and its past
+    # one half hour longer.
+    pytest.param('bool up = request.security(syminfo.tickerid, "60", close > 3)\n'
+                 'v = request.security(syminfo.tickerid, "30", up ? 1 : 0)\n',
+                 "na 0 0 1 1 1 1 1 1 1 1 1", id="in a bool"),
+    pytest.param('bool up = request.security(syminfo.tickerid, "60", close > 3)\n'
+                 'v = request.security(syminfo.tickerid, "30", up[1] ? 1 : 0)\n',
+                 "na 0 0 0 0 1 1 1 1 1 1 1", id="in the past of a bool"),
+    pytest.param('bool up = false\nif close > 1\n'
+                 '    up := request.security(syminfo.tickerid, "60", close > 3)\n'
+                 'v = request.security(syminfo.tickerid, "30", up ? 1 : 0)\n',
+                 "na 0 0 1 1 1 1 1 1 1 1 1", id="in a bool that a line writes"),
     pytest.param('type Pair\n    float first\n'
                  'p = request.security(syminfo.tickerid, "", Pair.new(close[1]))\n'
                  'v = request.security(syminfo.tickerid, "60", p.first)\n',
@@ -83,15 +125,269 @@ int main() {
     pytest.param('closes = request.security_lower_tf(syminfo.tickerid, "15", close)\n'
                  'v = request.security(syminfo.tickerid, "60", closes.get(0) * 10 + closes.size())\n',
                  "na na na 14 14 14 14 54 54 54 54 94", id="an array in a variable"),
+    # A second name, by itself and out of a choice, holds the same array.
+    pytest.param(COUNT + 'parts() =>\n'
+                 '    closes = request.security_lower_tf(syminfo.tickerid, "15", close)\n'
+                 '    again = closes\n'
+                 '    third = close > 0 ? again : closes\n'
+                 '    third.get(0) * 10 + count(again)\n'
+                 'v = request.security(syminfo.tickerid, "60", parts())\n',
+                 "na na na 14 14 14 14 54 54 54 54 94", id="an array with other names"),
+    # The hours open 0, 60 and 120 minutes behind midnight, their last quarters 45 later.
+    pytest.param('parts() =>\n'
+                 '    openings = request.security_lower_tf(syminfo.tickerid, "15", time)\n'
+                 '    latest = openings.size() > 0 ? openings.last() : int(na)\n'
+                 '    [close, latest]\n'
+                 '[price, quarter] = request.security(syminfo.tickerid, "60", parts())\n'
+                 'v = (quarter - timestamp("UTC", 2024, 1, 1)) / 60000\n',
+                 "na na na 45 45 45 45 105 105 105 105 165",
+                 id="a value out of an array beside others"),
+    # The last half hour closes with its hour, so the text is the close of the hour before.
+    pytest.param('asks() =>\n'
+                 '    [word, _] = request.security(syminfo.tickerid, "30", [str.tostring(close), 1])\n'
+                 '    request.security(syminfo.tickerid, "60", str.tonumber(word[1]))\n'
+                 'v = asks()\n',
+                 "na na na na na na na 4 4 4 4 8", id="the past of a text out of a tuple"),
+    pytest.param('float v = na\nif close > 0\n'
+                 '    [word, _] = request.security(syminfo.tickerid, "30", [str.tostring(close), 1])\n'
+                 '    v := request.security(syminfo.tickerid, "60", str.tonumber(word[1]))\n',
+                 "na na na na na na na 4 4 4 4 8", id="the past of such a text in a block"),
+    pytest.param('half() => request.security(syminfo.tickerid, "30", [str.tostring(close), 1])\n'
+                 'asks() =>\n'
+                 '    [word, _] = half()\n'
+                 '    request.security(syminfo.tickerid, "60", str.tonumber(word[1]))\n'
+                 'v = asks()\n',
+                 "na na na na na na na 4 4 4 4 8", id="the past of such a text from a function"),
     # Each pass starts from the sum that the hour before left: the last adds 3.
     pytest.param(STEPS + 'inner() => request.security(syminfo.tickerid, "", steps())\n'
                  'v = request.security(syminfo.tickerid, "60", inner())\n',
                  "na na na 3 3 3 3 6 6 6 6 9", id="a loop that keeps state"),
+    # Each hour closes above its open, so the close of its last half takes the open's place.
+    pytest.param('reads() =>\n'
+                 '    w = open\n'
+                 '    for turn = 1 to 2\n'
+                 '        if close > open\n'
+                 '            w := request.security(syminfo.tickerid, "30", close)\n'
+                 '    w\n'
+                 'v = request.security(syminfo.tickerid, "60", reads())\n',
+                 "na na na 4 4 4 4 8 8 8 8 12", id="in a loop of the function"),
+    # The rest reads a variable of the function that asks for both. The hours add
+    # 0, 4 and 8, the close of the hour before: a hundred times the sum and twice it.
+    pytest.param('kept(float share) =>\n'
+                 '    before = request.security(syminfo.tickerid, "", close[1])\n'
+                 '    var float total = 0.0\n'
+                 '    total += nz(before) * share\n'
+                 '    request.security(syminfo.tickerid, "60", total)\n'
+                 'v = kept(1.0) * 100 + kept(2.0)\n',
+                 "na na na 0 0 0 0 408 408 408 408 1224", id="in what a function keeps"),
+    # The second hour closes 4 above the first one. The third one reads that.
+    pytest.param('apart() =>\n'
+                 '    before = request.security(syminfo.tickerid, "", close[1])\n'
+                 '    float gap = close - before\n'
+                 '    request.security(syminfo.tickerid, "60", gap[1])\n'
+                 'v = apart()\n',
+                 "na na na na na na na na na na na 4", id="in the past of a variable"),
+    pytest.param('again() =>\n'
+                 '    before = request.security(syminfo.tickerid, "", close[1])\n'
+                 '    before := nz(before, 1.0)\n'
+                 '    request.security(syminfo.tickerid, "60", before)\n'
+                 'v = again()\n',
+                 "na na na 1 1 1 1 4 4 4 4 8", id="in a variable written again"),
+    pytest.param('b = request.security(syminfo.tickerid, timeframe.period, close[1])\n'
+                 'frame = str.tostring(60 * math.ceil(close / 100))\n'
+                 'v = request.security(syminfo.tickerid, frame, b) * 100 + b\n',
+                 "na na na na na na na 407 408 409 410 811",
+                 id="in a variable, inside a timeframe that only the run knows"),
+    # The hours of Heikin-Ashi bars close at 2.5, 6.5 and 10.5. Inside a request of such bars
+    # syminfo.tickerid is that request's own id.
+    pytest.param(BEFORE + f'v = request.security({CANDLES}, "60", before())\n',
+                 "na na na na na na na 2.5 2.5 2.5 2.5 6.5", id="in Heikin-Ashi bars"),
+    pytest.param(f'v = request.security({CANDLES}, "60",'
+                 ' request.security(ticker.standard(syminfo.tickerid), "", close[1]))\n',
+                 "na na na na na na na 4 4 4 4 8", id="of plain bars in Heikin-Ashi bars"),
+    pytest.param('v = request.security(syminfo.tickerid, "60",'
+                 f' request.security({CANDLES}, "", close[1]))\n',
+                 "na na na na na na na 2.5 2.5 2.5 2.5 6.5", id="of Heikin-Ashi bars"),
+    # Each opens in the middle of the one before.
+    pytest.param(f'v = request.security({CANDLES}, "",'
+                 ' request.security(syminfo.tickerid, "", open))\n',
+                 "1 1 1.5 2.25 3.125 4.0625 5.03125 6.015625 7.0078125 8.00390625 9.001953125"
+                 " 10.0009765625", id="in Heikin-Ashi bars of the chart's timeframe"),
+    pytest.param(f'v = request.security(syminfo.tickerid, "", request.security({CANDLES}, "", open))\n',
+                 "1 1 1.5 2.25 3.125 4.0625 5.03125 6.015625 7.0078125 8.00390625 9.001953125"
+                 " 10.0009765625", id="of Heikin-Ashi bars in the chart's own"),
+    pytest.param('first() =>\n'
+                 '    opens = request.security_lower_tf(syminfo.tickerid, "15", open)\n'
+                 '    opens.get(0)\n'
+                 f'v = request.security({CANDLES}, "60", first())\n',
+                 "na na na 1 1 1 1 3.125 3.125 3.125 3.125 7.0078125",
+                 id="an array in Heikin-Ashi bars"),
+    pytest.param(STEPS + 'inner() => request.security(syminfo.tickerid, "", steps())\n'
+                 f'v = request.security({CANDLES}, "60", inner())\n',
+                 "na na na 3 3 3 3 6 6 6 6 9", id="a loop that keeps state in Heikin-Ashi bars"),
+    pytest.param('type Pair\n    float first\n'
+                 'p = request.security(syminfo.tickerid, "", Pair.new(close[1]))\n'
+                 f'v = request.security({CANDLES}, "60", p.first)\n',
+                 "na na na na na na na 2.5 2.5 2.5 2.5 6.5",
+                 id="in a field of an object in Heikin-Ashi bars"),
 ])
 def test_an_inner_request_reads_the_bars_of_the_outer_one(body, reads):
     cpp = transpile_full(HEADER + body + TAPE)["cpp"]
     assert run_emitted_tu(cpp, DRIVER, opt="-O0", label="request inside a request").split() \
         == reads.split()
+
+
+# Beside the chart, which is PF:CHART, stand PF:A and PF:B. The k-th quarter of PF:A closes at
+# 100 + k, its k-th hour at 200 + k and its k-th two hours at 300 + k. PF:B has quarters alone,
+# which close at 500 + k.
+OTHERS_DRIVER = r'''
+#include <iostream>
+#include <vector>
+struct Chart : GeneratedStrategy {
+    Chart() { syminfo_.tickerid = "PF:CHART"; }
+    void hand_in(const char* symbol, const char* timeframe, int minutes, double before) {
+        const auto width = minutes * 60000LL;
+        std::vector<pineforge::Bar> bars;
+        std::vector<std::int64_t> closes;
+        for (int k = 1; k * minutes <= 180; ++k) {
+            const double close = before + k;
+            const auto opens = 1704067200000LL + (k - 1) * width;
+            bars.push_back({close, close, close, close, 1.0, opens});
+            closes.push_back(opens + width);
+        }
+        set_symbol_feed(symbol, timeframe, bars.data(), closes.data(), static_cast<int>(bars.size()));
+    }
+};
+int main() {
+    Chart strategy;
+    strategy.hand_in("PF:A", "15", 15, 100);
+    strategy.hand_in("PF:A", "60", 60, 200);
+    strategy.hand_in("PF:A", "120", 120, 300);
+    strategy.hand_in("PF:B", "15", 15, 500);
+    std::vector<pineforge::Bar> bars;
+    for (int k = 1; k <= 12; ++k) {
+        const double close = k;
+        bars.push_back({close, close, close, close, 1.0, 1704067200000LL + (k - 1) * 900000LL});
+    }
+    strategy.run(bars.data(), 12, "15", "15");
+    std::cout << strategy.last_error() << strategy.tape;
+}
+'''
+
+
+@pytest.mark.parametrize("body, reads", [
+    pytest.param('v = request.security(syminfo.tickerid, "60", request.security("PF:A", "15", close))\n',
+                 "na na na 104 104 104 104 108 108 108 108 112", id="another symbol"),
+    pytest.param('v = request.security(syminfo.tickerid, "60", request.security("PF:A", "15", close,'
+                 ' lookahead = barmerge.lookahead_on), lookahead = barmerge.lookahead_on)\n',
+                 "101 101 101 101 105 105 105 105 109 109 109 109",
+                 id="another symbol, both with lookahead"),
+    pytest.param('b = request.security("PF:A", timeframe.period, close[1])\n'
+                 'v = request.security(syminfo.tickerid, "60", b)\n',
+                 "na na na na na na na 201 201 201 201 202",
+                 id="another symbol in the outer timeframe, in a variable"),
+    pytest.param('b = request.security("PF:A", "15", close)\n'
+                 'hourly(float asked) => request.security(syminfo.tickerid, "60", asked)\n'
+                 'v = hourly(b + 1)\n',
+                 "na na na 105 105 105 105 109 109 109 109 113", id="another symbol in an argument"),
+    # The first of the hour's bars times ten, and how many there are.
+    pytest.param('closes = request.security_lower_tf("PF:A", "15", close)\n'
+                 'v = request.security(syminfo.tickerid, "60", closes.get(0) * 10 + closes.size())\n',
+                 "na na na 1014 1014 1014 1014 1054 1054 1054 1054 1094", id="an array of another symbol"),
+    # Inside a request of PF:A syminfo.tickerid is PF:A.
+    pytest.param(BEFORE + 'v = request.security("PF:A", "60", before())\n',
+                 "na na na na na na na 201 201 201 201 202", id="in another symbol"),
+    pytest.param('b = request.security(syminfo.tickerid, "", close[1])\n'
+                 'v = request.security("PF:A", "60", b) * 100 + b\n',
+                 "na na na na na na na 20107 20108 20109 20110 20211", id="in another symbol, in a variable"),
+    pytest.param('v = request.security("PF:A", "60", request.security("", "15", close))\n',
+                 "na na na 104 104 104 104 108 108 108 108 112", id="without a symbol in another one"),
+    pytest.param('v = request.security("PF:A", "60", request.security(syminfo.main_tickerid, "15", close))\n',
+                 "na na na 4 4 4 4 8 8 8 8 12", id="the chart in another symbol"),
+    pytest.param('v = request.security("PF:A", "60", request.security("PF:CHART", "15", close))\n',
+                 "na na na 4 4 4 4 8 8 8 8 12", id="the chart by its name in another symbol"),
+    pytest.param('v = request.security("PF:A", "60", request.security("PF:B", "15", close))\n',
+                 "na na na 504 504 504 504 508 508 508 508 512", id="a third symbol in another one"),
+    pytest.param(STEPS + 'inner() => request.security(syminfo.tickerid, "", steps())\n'
+                 'v = request.security("PF:A", "60", inner())\n',
+                 "na na na 3 3 3 3 6 6 6 6 9", id="a loop that keeps state in another symbol"),
+    pytest.param('[a, i] = request.security(syminfo.tickerid, "15", [close[1], bar_index])\n'
+                 'v = request.security("PF:A", "60", a * 10 + i)\n',
+                 "na na na 1033 1033 1033 1033 1077 1077 1077 1077 1121", id="a tuple in another symbol"),
+    # Only the chart knows whether its bar is new: in a backtest each one is. The
+    # first hour has no b.
+    pytest.param('b = request.security(syminfo.tickerid, "", close[1])\n'
+                 'v = request.security("PF:A", "60", nz(b, barstate.isnew ? 0 : 1))\n',
+                 "na na na 0 0 0 0 201 201 201 201 202",
+                 id="in another symbol, beside a fact of the chart"),
+    pytest.param('b = request.security("PF:A", "", close[1])\n'
+                 'v = request.security(syminfo.tickerid, "60", nz(b, barstate.isnew ? 0 : 1))\n',
+                 "na na na 0 0 0 0 201 201 201 201 202",
+                 id="another symbol beside a fact of the chart"),
+    pytest.param(BEFORE + 'frame = str.tostring(60 * math.ceil(close / 100))\n'
+                 'v = request.security("PF:A", frame, before())\n',
+                 "na na na na na na na 201 201 201 201 202",
+                 id="in another symbol and a timeframe that only the run knows"),
+    pytest.param('b = request.security("PF:A", "", close[1])\n'
+                 'frame = str.tostring(60 * math.ceil(close / 100))\n'
+                 'v = request.security(syminfo.tickerid, frame, b)\n',
+                 "na na na na na na na 201 201 201 201 202",
+                 id="another symbol in a timeframe that only the run knows"),
+    # The last hour of the first two, and the hour before it.
+    pytest.param(BEFORE + 'last() => request.security(syminfo.tickerid, "60", before())\n'
+                 'v = request.security("PF:A", "120", last())\n',
+                 "na na na na na na na 201 201 201 201 201", id="three requests in another symbol"),
+    pytest.param(BEFORE + 'last() => request.security(syminfo.main_tickerid, "60", before())\n'
+                 'v = request.security("PF:A", "120", last())\n',
+                 "na na na na na na na 4 4 4 4 4", id="two of the chart in another symbol"),
+    pytest.param(BEFORE + 'last() => request.security("PF:A", "60", before())\n'
+                 'v = request.security(syminfo.tickerid, "120", last())\n',
+                 "na na na na na na na 201 201 201 201 201", id="two of another symbol in the chart's"),
+    # The first hour has none before it. A thousand times what the request inside gives.
+    pytest.param(GRID + 'v = request.security("PF:A", "60", ' + OF_GRID
+                 + ' + 1000 * nz(request.security(syminfo.tickerid, "", close[1])))\n',
+                 "na na na 0 0 0 0 201201 201201 201201 201201 202202",
+                 id="beside the past of a matrix, in another symbol"),
+    pytest.param(GRID + 'v = request.security(syminfo.tickerid, "60", ' + OF_GRID
+                 + ' + 1000 * nz(request.security("PF:A", "", close[1])))\n',
+                 "na na na 0 0 0 0 201004 201004 201004 201004 202008",
+                 id="another symbol beside the past of a matrix"),
+])
+def test_an_inner_request_reads_the_bars_of_each_symbol(body, reads):
+    result = transpile_full(HEADER + body + TAPE)
+    assert "PF-W3016" not in [d.code for d in result["diagnostics"]]
+    assert run_emitted_tu(result["cpp"], OTHERS_DRIVER, opt="-O0",
+                          label="request of another symbol inside a request").split() == reads.split()
+
+
+def test_a_copied_read_belongs_to_the_nearest_request():
+    # A read that is copied alone belongs to the request that it was written for. One that is
+    # copied with its function belongs to the request in that copy.
+    def request_of(ref, *carried):
+        requests = SimpleNamespace(_pf_request_refs={id(one): one for one in carried})
+        return SecurityEmitter._request_of_ref(requests, ref)
+
+    written = RequestRef()
+    read = copy.deepcopy(written)
+    in_copy, read_there = copy.deepcopy((written, read))
+    assert request_of(read, written, in_copy) is written
+    assert request_of(copy.deepcopy(read), written, in_copy) is written
+    assert request_of(read_there, written, in_copy) is in_copy
+    assert request_of(copy.deepcopy(read_there), written, in_copy) is in_copy
+    assert request_of(copy.deepcopy(in_copy), written, in_copy) is in_copy
+
+
+@pytest.mark.parametrize("condition, stops", [("close < 0", False), ("close > 0", True)])
+def test_an_inner_request_without_bars_of_the_outer_symbol_stops_where_it_is_read(condition, stops):
+    # Nobody handed in half hours of PF:A.
+    cpp = transpile_full(HEADER + 'v = request.security("PF:A", "60", ' + condition
+                         + ' ? request.security(syminfo.tickerid, "30", close) : close)\n' + TAPE)["cpp"]
+    shown = run_emitted_tu(cpp, OTHERS_DRIVER, opt="-O0", label="inner request without bars")
+    if stops:
+        assert ('request.security(syminfo.tickerid, "30", ...) at line 3: no data is pinned for this'
+                ' request, and its value was read') in shown
+    else:
+        assert shown.split() == "na na na 201 201 201 201 202 202 202 202 203".split()
 
 
 def _array(timeframe, ignore="true", symbol="syminfo.tickerid"):
@@ -130,11 +426,10 @@ def _array(timeframe, ignore="true", symbol="syminfo.tickerid"):
     pytest.param(f"a = {_array(15)}\nm = matrix.new<float>(0, 1)\nm.add_row(0, a)\n"
                  f"b = a\nb.push(0.0)\nv = m.rows() * 100 + a.size() * 10 + count({_array(30)})\n",
                  ["119"] * 12, id="beside an array with two names"),
-    # One cell of 1 with the k-th close: 1 + k, 1 - k and 1 * k.
+    # One cell of 1 times the k-th close. By TradingView's reference only matrix.mult takes an array.
     pytest.param(f"a = {_array(15)}\nm = matrix.new<float>(1, 1, 1.0)\n"
-                 "v = matrix.sum(m, a).get(0, 0) - matrix.diff(m, a).get(0, 0)"
-                 " + array.get(matrix.mult(m, a), 0) * 100\n",
-                 [str(102 * k) for k in range(1, 13)], id="as the one column beside a matrix"),
+                 "v = array.get(matrix.mult(m, a), 0)\n",
+                 [str(k) for k in range(1, 13)], id="as the one column beside a matrix"),
 ])
 def test_an_array_of_a_larger_timeframe_is_na_where_the_script_asks_for_that(body, reads):
     cpp = transpile_full(HEADER + COUNT + body + TAPE)["cpp"]
@@ -167,37 +462,47 @@ v = array.size(a) + array.size(b)
         result["cpp"], DRIVER, opt="-O0", label="tuple of arrays of a larger timeframe")
 
 
-@pytest.mark.parametrize("body", [
-    pytest.param(BEFORE + 'v = request.security(ticker.heikinashi(syminfo.tickerid), "60",'
-                 ' before())\n', id="in Heikin-Ashi bars"),
-    pytest.param('b = request.security(syminfo.tickerid, "", close[1])\n'
-                 'v = request.security("PF:A", "60", b)\n', id="in another symbol"),
-    pytest.param('b = request.security("PF:A", timeframe.period, close[1])\n'
-                 'v = request.security(syminfo.tickerid, "60", b)\n', id="of another symbol"),
-])
-def test_an_inner_request_of_other_bars_stays_on_the_chart_with_a_warning(body):
-    result = transpile_full(HEADER + body + 'if v > 5\n    strategy.entry("L", strategy.long)\n')
+def test_an_inner_request_beside_values_of_the_chart_stays_there_with_a_warning():
+    # Only the chart knows whether its bar is new. Where the outer request can't have lines
+    # of its own, the call beside that stays there.
+    with no_own_lines():
+        result = transpile_full(HEADER + """b = request.security(syminfo.tickerid, "", close[1])
+v = request.security(syminfo.tickerid, "60", nz(b, barstate.isnew ? 0 : 1))
+if v > 5
+    strategy.entry("L", strategy.long)
+""")
     assert [d.location.line for d in result["diagnostics"] if d.code == "PF-W3016"] == [3]
-    assert "_runtime_request_" not in result["cpp"]
     compile_cpp(result["cpp"], label="an inner request on the chart's bars")
 
 
-def test_a_loop_that_keeps_state_is_refused_inside_heikin_ashi_bars():
-    source = HEADER + STEPS + """inner() => request.security(syminfo.tickerid, "", steps())
-v = request.security(ticker.heikinashi(syminfo.tickerid), "60", inner())
-""" + TAPE
+@pytest.mark.parametrize("read", ["w", "w[1]"])
+def test_a_variable_that_a_loop_takes_out_of_another_request_is_refused(read):
+    # TradingView gives a request in a loop one value in every pass, which the requested bar works
+    # out from the variable (recorded). The evaluator has the chart's of the hour before.
+    asks = 'asks() => request.security(syminfo.tickerid, "60", '
     with pytest.raises(CompileError) as refused:
-        transpile_full(source)
-    assert [(d.code, d.location.line) for d in refused.value.diagnostics] == [("PF-E3030", 6)]
+        transpile_full(HEADER + f"""w = open
+reads() => {read}
+{asks}reads())
+v = 0.0
+for turn = 1 to 2
+    if close > open
+        w := request.security(syminfo.tickerid, "30", close)
+    v := asks()
+""" + TAPE)
+    assert [(found.code, found.args, found.location.line, found.location.col)
+            for found in refused.value.diagnostics] == [
+        ("PF-E3134", {"name": "w"}, 5, len(asks) + 1)]
 
 
-def test_an_object_of_the_chart_is_refused_inside_heikin_ashi_bars():
-    source = HEADER + """type Pair
-    float first
-p = request.security(syminfo.tickerid, "", Pair.new(close[1]))
-v = request.security(ticker.heikinashi(syminfo.tickerid), "60", p.first)
-""" + TAPE
-    with pytest.raises(CompileError) as refused:
-        transpile_full(source)
-    assert [(d.message, d.location.line) for d in refused.value.diagnostics] == [
-        ("the payload reads 'p' on the chart's bar", 6)]
+def test_a_variable_out_of_a_request_that_a_parameter_decides_is_the_charts_with_a_warning():
+    result = transpile_full(HEADER + """asked(string frame) =>
+    before = request.security(syminfo.tickerid, frame, close)
+    var float total = 0.0
+    total += nz(before)
+    request.security(syminfo.tickerid, "60", total)
+v = asked("30")
+""" + TAPE)
+    assert [(d.location.line, d.args) for d in result["diagnostics"] if d.code == "PF-W3017"] == [
+        (7, {"name": "total"})]
+    compile_cpp(result["cpp"], label="a variable out of another request of its function")

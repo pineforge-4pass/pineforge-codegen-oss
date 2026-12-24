@@ -49,6 +49,16 @@ MAIN_EVENT = ("github.ref == 'refs/heads/main' && "
 BOTS = {"dependabot[bot]", "pineforge-app[bot]"}
 CHECKER = "python3 -I tests/test_gke_pr_admission.py"
 PYTEST_COMMAND = "python -m pytest -q -n auto -rs --junitxml=pytest-results.xml"
+# With the engine, a part compiles for an hour and fills the runner's disk with its builds.
+# Main may cut Python 3.12 finer than the other versions. The finer cut also drops what a
+# passed test built, and prints the disk behind the tests.
+ENGINE_SHARDS = 40
+ENGINE_PYTEST_COMMAND = PYTEST_COMMAND.replace(
+    " --junitxml", " -o tmp_path_retention_policy=failed -o tmp_path_retention_count=1 --junitxml")
+DISK_STEP = """      - name: Print the disk that is left
+        if: always()
+        run: df -h /
+"""
 TRIGGER = """on:
   pull_request_target:
     branches: [main]
@@ -744,6 +754,13 @@ REFRESH_INPUTS = """      - uses: actions/download-artifact@d3f86a106a0bac45b974
 """
 
 
+def engine_shard_values(parts):
+    """The extra Python 3.12 parts beside the common ones, and the divisor of each version."""
+    extra = ", ".join(f'{{python-version: "3.12", shard: {part}}}' for part in range(parts + 1, ENGINE_SHARDS + 1))
+    divisor = "${{ matrix.python-version == '3.12' && " + f"{ENGINE_SHARDS} || {parts}" + " }}"
+    return f"[{extra}]", '"${{ matrix.shard }}/' + divisor + '"'
+
+
 def pytest_shard_values(parts):
     """Exact matrix axis and quoted environment value for the same split."""
     return str(list(range(1, parts + 1))), '"${{ matrix.shard }}/' + str(parts) + '"'
@@ -1141,13 +1158,26 @@ def check_workflows(sources):
         versions = json.loads(pr_matrix["python-version"])
         versions.remove("3.12")
         expected_matrix["python-version"] = json.dumps(versions)
+    expected_env, push_commands = pr_env, expected_commands["pytest"]
+    # The finer engine turn comes whole or not at all: parts, command and disk step together.
+    finer = matrix_engine and "include" in mapping_at(push_body, "matrix", 6)
+    if finer:
+        extra, variable = engine_shard_values(len(json.loads(pr_matrix["shard"])))
+        expected_matrix["include"] = extra
+        expected_env = {**pr_env, "PF_TEST_SHARD": variable}
+        push_commands = [ENGINE_PYTEST_COMMAND if command == PYTEST_COMMAND else command
+                         for command in push_commands]
     require(bool(pr_matrix) and mapping_at(push_body, "matrix", 6) == expected_matrix,
             "test.yml pytest: the matrix differs from that of the pytest job of gke-pr.yml")
-    require(bool(pr_env) and mapping_at(push_body, "env", 4) == pr_env,
+    require(bool(pr_env) and mapping_at(push_body, "env", 4) == expected_env,
             "test.yml pytest: the env differs from that of the pytest job of gke-pr.yml")
     # The shape comes first: checkout, setup, install, pytest, then the one exact upload.
     # The actions and the commands themselves are judged after it.
     push_steps = common_pytest_steps(push_body)
+    if finer:
+        require(len(push_steps) == 6 and push_steps[4] == DISK_STEP,
+                "test.yml pytest: the finer engine turn must print the disk behind the tests")
+        push_steps = push_steps[:4] + push_steps[5:]
     step_actions = [[value for _, key, value in yaml_records(step) if key == "uses"]
                     for step in push_steps]
     step_commands = [runs(step) for step in push_steps]
@@ -1170,7 +1200,7 @@ def check_workflows(sources):
             "test.yml pytest: the checkout must take exactly ref, fetch-depth: 0 and persist-credentials: false")
     require(step_mapping(push_steps[1], "with") == {"python-version": "${{ matrix.python-version }}"},
             "test.yml pytest: the Python setup must take exactly python-version: ${{ matrix.python-version }}")
-    require([cmd for commands in step_commands for cmd in commands] == expected_commands["pytest"],
+    require([cmd for commands in step_commands for cmd in commands] == push_commands,
             "test.yml pytest: the run lines differ from the pinned commands of the pytest job")
     # The first key of a step sits next to its dash, one level above the others, so the
     # keys of a step are read from depth 6 on.
@@ -2152,8 +2182,97 @@ def engine_layout_fixture():
     return sources
 
 
+def shared_engine_fixture(finer=False):
+    """The installed files with both builds in the Python 3.12 rows of main's matrix.
+
+    Main judges a request by the rules it already has, so they admit this form before
+    a request brings it.
+    """
+    sources = balanced_fixture()
+    push = ".github/workflows/test.yml"
+    text = sources[push]
+    if value_at(jobs(text)["pytest"], 4, "needs") != MATRIX_ENGINE_NEEDS:
+        for name in ("pytest", "pytest-collect"):
+            body = jobs(text)[name]
+            changed = replace_once(body, "    needs: [authz, changes]\n", f"    needs: {MATRIX_ENGINE_NEEDS}\n")
+            setup = step_blocks(changed)[1]
+            text = replace_once(text, body, replace_once(changed, setup, setup + MATRIX_ENGINE_STEPS))
+        counts = count_steps(pr=False)
+        text = replace_once(text, counts, counts + ENGINE_SKIP_STEPS)
+        sources[SHARED_CHECKS] = replace_once(
+            sources[SHARED_CHECKS], "        type: string\n", "        type: string\n" + SHARED_OUTPUTS)
+    if finer and "        include: " not in text:
+        parts = len(json.loads(mapping_at(jobs(text)["pytest"], "matrix", 6)["shard"]))
+        axis, variable = balanced_shard_lines(parts)
+        extra, divisor = engine_shard_values(parts)
+        text = replace_once(text, axis, axis + f"        include: {extra}\n")
+        text = replace_once(text, variable, f"      PF_TEST_SHARD: {divisor}\n")
+        command = f"        run: {PYTEST_COMMAND}\n"
+        text = replace_once(text, command, f"        run: {ENGINE_PYTEST_COMMAND}\n" + DISK_STEP)
+    return {**sources, push: text}
+
+
+SHARED_OUTPUTS = """    outputs:
+      engine_sha:
+        value: ${{ jobs.build-engine-main.outputs.commit }}
+      reference_sha:
+        value: ${{ jobs.build-reference-engine.outputs.commit }}
+"""
+
+
+def test_finer_engine_turn_is_admitted_whole_or_not_at_all():
+    import pytest
+
+    push, pr = ".github/workflows/test.yml", ".github/workflows/gke-pr.yml"
+    check_workflows(shared_engine_fixture())
+    sources = shared_engine_fixture(finer=True)
+    check_workflows(sources)
+    text = sources[push]
+    last = f', {{python-version: "3.12", shard: {ENGINE_SHARDS}}}]'
+    for before, after, reason in (
+        (last, "]", "matrix differs"),
+        (f"&& {ENGINE_SHARDS} ||", f"&& {ENGINE_SHARDS - 1} ||", "env differs"),
+        (ENGINE_PYTEST_COMMAND, PYTEST_COMMAND, "run lines differ"),
+        (DISK_STEP, "", "must print the disk"),
+    ):
+        with pytest.raises(ValueError, match=reason):
+            check_workflows({**sources, push: replace_once(text, before, after)})
+    # Neither lever alone, and none of them on the pull request side.
+    common = shared_engine_fixture()
+    if "        include: " not in common[push]:
+        for before, after in ((PYTEST_COMMAND, ENGINE_PYTEST_COMMAND),
+                              (f"        run: {PYTEST_COMMAND}\n", f"        run: {PYTEST_COMMAND}\n" + DISK_STEP)):
+            with pytest.raises(ValueError, match="test.yml pytest: the (run lines|steps)"):
+                check_workflows({**common, push: replace_once(common[push], before, after)})
+    with pytest.raises(ValueError, match="pytest: proof commands differ"):
+        check_workflows({**sources, pr: replace_once(sources[pr], PYTEST_COMMAND, ENGINE_PYTEST_COMMAND)})
+
+
 def test_admit_engine_pytest_layout():
     check_workflows(engine_layout_fixture())
+
+
+def test_shared_builds_require_matching_collection_and_execution():
+    import pytest
+
+    sources = shared_engine_fixture()
+    push = ".github/workflows/test.yml"
+    text = sources[push]
+    collection = jobs(text)["pytest-collect"]
+    # An older branch can still use the shared workflow for native checks
+    # alone, but its collection cannot be paired with engine-enabled shards.
+    plain = replace_once(collection, MATRIX_ENGINE_STEPS, "")
+    plain = replace_once(plain, MATRIX_ENGINE_NEEDS, "[authz, changes]")
+    mixed = replace_once(text, collection, plain)
+    with pytest.raises(ValueError, match="test.yml pytest-collect differs"):
+        check_workflows({**sources, push: mixed})
+
+    previous = replace_once(mixed, MATRIX_ENGINE_STEPS, "")
+    previous = replace_once(previous, MATRIX_ENGINE_NEEDS, "[authz, changes]")
+    previous = replace_once(previous, ENGINE_SKIP_STEPS, "")
+    shared = sources[SHARED_CHECKS]
+    outputs = shared[shared.index("    outputs:\n"):shared.index("\npermissions:\n")]
+    check_workflows({**sources, push: previous, SHARED_CHECKS: replace_once(shared, outputs, "")})
 
 
 def test_guard_python_312_cannot_disappear_from_both_jobs():

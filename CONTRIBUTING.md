@@ -18,6 +18,8 @@ checkout. Clone codegen and engine as siblings, then install the development
 dependencies from this repository:
 
 ```bash
+python3 -m venv .venv      # Debian and Ubuntu: needs the package python3-venv
+. .venv/bin/activate
 python -m pip install -e '.[dev]'
 npm ci
 ```

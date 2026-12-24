@@ -161,6 +161,10 @@ class BoolTextTypes:
                     return None
                 if declaration.type_hint:
                     return self.hint_spec(declaration.type_hint)
+                if spec(declaration.value, env) == _BOOL:
+                    # It takes nothing but bools then. A new value that is made
+                    # of the variable itself can't say so.
+                    return _BOOL
                 return join(
                     spec(rhs, env) for rhs in
                     [declaration.value, *self.writes.get(binding, ())]
@@ -227,16 +231,9 @@ class BoolTextTypes:
                 receiver = receiver if receiver is not None else (
                     value.args[0] if value.args else value.kwargs.get("id")
                 )
-                receiver_spec = spec(receiver, env)
-                if receiver_spec is not None:
-                    if namespace == "array" and member in ("get", "first", "last", "pop", "shift", "remove"):
-                        return receiver_spec.element
-                    if namespace == "matrix" and member == "get":
-                        return receiver_spec.element
-                    if namespace == "map" and member in ("put", "get", "remove"):
-                        return receiver_spec.value
-                    if member in ("copy", "slice"):
-                        return receiver_spec
+                result = signatures.collection_result(spec(receiver, env), member)
+                if result is not None:
+                    return result
             function = signatures.get_value_function(full_name)
             if function is not None:
                 bool_overloads = [s for s in function.signatures if s.return_type == PineType.BOOL]
@@ -257,7 +254,7 @@ class BoolTextTypes:
                            if p.pine_type == PineType.BOOL
                            and (p.name, p.pine_type) not in in_other_forms):
                         return _BOOL
-                return _PRIMITIVES.get(function.primary.return_type)
+                return function.primary.result or _PRIMITIVES.get(function.primary.return_type)
             if namespace in self.ctx.udt_defs and member == "new":
                 return TypeSpec.udt(namespace)
             return None

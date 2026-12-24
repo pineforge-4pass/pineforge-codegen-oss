@@ -11,6 +11,9 @@ import pytest
 from pineforge_codegen import transpile, transpile_full
 from tests._compile import compile_cpp, run_emitted_tu
 from tests._e2e import reference_codegen, transpile_json
+from tests._legacy_cpp import SETTER_STATUS, without_host_class_read
+from tests._number_format_cpp import with_number_formatter
+from tests._saved_state import without_saved_state
 from tests._series_sma_oracle import per_bar_driver, per_bar_rows
 
 
@@ -204,6 +207,23 @@ if bar_index == 4
     {LEFT}
 gone = (na(t) ? 10 : 0) + (na(u) ? 1 : 0)
 """, {"gone": (0, 10, 11, 1, 11)}, id="missing without a list"),
+    # The price is there on every bar, whatever tables stand.
+    pytest.param(f"""missing(v) => na(v) ? 1 : 0
+var table t = {LEFT}
+if bar_index == 1
+    t.delete()
+gone = missing(t) * 10 + missing(close)
+""", {"gone": (0, 10, 10, 10, 10)}, id="one function for a table and a price"),
+    # The second bar deletes the table, the third one draws the line.
+    pytest.param(f"""missing(v) => na(v) ? 1 : 0
+var table t = {LEFT}
+var line ln = na
+if bar_index == 1
+    t.delete()
+if bar_index == 2
+    ln := line.new(bar_index, low, bar_index, high)
+gone = missing(t) * 10 + missing(ln)
+""", {"gone": (1, 11, 10, 10, 10)}, id="one function for a table and a line"),
     # Clearing the cells leaves the table at its position.
     pytest.param(f"""var table t = {LEFT}
 table.clear(t, 0, 0)
@@ -296,11 +316,12 @@ observed = close
     assert before["ok"], before["diagnostics"]
     after = transpile_json(path, order_forms=True)
     assert after["ok"], after["diagnostics"]
-    # expectation corrected: format_index_overflow -> format_pattern_invalid and
-    # format_argument_type, because 8715e862 gave a wrong pattern and a wrong argument of
-    # str.format their own reasons. The words that a script's user reads are the same.
-    expected = before["cpp"]
-    stop = '_PF_STRING_STOP("{}", words.c_str());'
-    for reason in ("format_pattern_invalid", "format_argument_type"):
-        expected = expected.replace(stop.format("format_index_overflow"), stop.format(reason), 1)
-    assert after["cpp"] == expected
+    # The text that writes numbers is the converter's own of today in both: its rows stand in
+    # test_tv_number_format_rounding.py and test_str_format_patterns.py.
+    expected = with_number_formatter(before["cpp"], reference)
+    # expectation corrected: the whole text -> the text without what a live run saves of the
+    # script, because that changes nothing it computes (tests/_saved_state.py).
+    # expectation corrected: the receipt's whole list -> the list without the host class,
+    # because it is written from the headers now and names the class itself.
+    after_cpp = without_host_class_read(without_saved_state(after["cpp"]))
+    assert after_cpp.replace(SETTER_STATUS, "", 1) == expected

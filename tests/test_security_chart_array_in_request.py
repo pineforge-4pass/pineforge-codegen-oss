@@ -198,10 +198,10 @@ ROWS = {
         "var array<float> samples = array.new<float>()\n"
         "switch\n    close > 5.0 => samples.push(close)\n    => samples.push(open)\n",
         "samples.last()", (7, 8, 9, 11, 10)),
-    # The sums of the array that grows. There is no trade, so the position is 0.
+    # The sums of the array that grows. Each bar of a backtest is new, so 0 is added.
     "a_var_array_beside_a_fact_of_the_chart": (
         "var array<float> samples = array.new<float>()\nsamples.push(close)\n",
-        "samples.sum() + strategy.position_size", (7, 10, 19, 23, 33)),
+        "samples.sum() + (barstate.isnew ? 0 : 1)", (7, 10, 19, 23, 33)),
     # The high of each hour.
     "an_array_that_a_function_hands_back": (
         ARRAY + "samples.set(0, high)\npick() => samples\n",
@@ -387,7 +387,7 @@ def test_checked_access_and_element_na_are_preserved(payload):
     # Element na remains a typed na and the other element is the requested close.
     assert "std::vector<double>{na<double>(), bar.close}" in body
     # The normal checked getter still handles negative, invalid and na indices.
-    assert ("int64_t __pf_array_index="
+    assert ("__pf_array_index="
             "__pf_raw_index<0?__pf_raw_index+__pf_array_size:__pf_raw_index;") in body
     # Derived, not measured: requested reads use the same missing value as chart reads.
     assert ("return na<__pf_array_value_type>();" in body) == ("int(na)" in payload)
@@ -525,13 +525,13 @@ def test_array_history_needs_a_replayable_requested_source():
 
 
 @pytest.mark.parametrize("payload", [
-    "samples.get(0) + strategy.position_size",
+    "samples.get(0) + (barstate.isnew ? 0 : 1)",
     # The same under a built-in.
-    "nz(samples.get(0)) + strategy.position_size",
+    "nz(samples.get(0)) + (barstate.isnew ? 0 : 1)",
 ])
 def test_an_array_beside_a_fact_of_the_chart_stays_on_the_requested_bar(payload):
     body = _evaluator(transpile(_script(ARRAY, payload)))
-    # Only the chart knows the position. The array does not follow it there.
+    # Only the chart knows whether its bar is new. The array does not follow it there.
     assert ("const auto _pf_shared_0_0 = "
             "std::vector<double>{(bar.close - bar.open), (bar.open - bar.close)};") in body
     assert "}((0)); }((_pf_shared_0_0))" in body

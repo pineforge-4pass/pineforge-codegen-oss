@@ -235,15 +235,17 @@ def test_a_choice_keeps_its_fraction_in_other_places(script):
 # expectation corrected: a whole number of C++ -> a double for the rounded price,
 # because 1 more can leave the whole numbers that 53 bits hold. Recorded on
 # TradingView: such a sum is rounded as that of two floats.
+# expectation corrected: the same for int(na), because a whole number that can be missing is
+# held in a double (docs/reference/known-codegen-quirks.md, 9).
 _WHOLE = r"int(?:64_t)? x = "
 WHOLE_ARMS = {
-    "2": _WHOLE, "lots": _WHOLE, "int(na)": _WHOLE, "math.round(close)": r"double x = ",
+    "2": _WHOLE, "lots": _WHOLE, "int(na)": r"double x = ", "math.round(close)": r"double x = ",
     "nz(lots, 3)": _WHOLE, "prices.size()": _WHOLE,
 }
 
 
 @pytest.mark.parametrize("arm", WHOLE_ARMS)
-def test_whole_numbers_alone_stay_a_whole_number(arm):
+def test_a_choice_of_whole_numbers_is_held_as_what_it_can_be(arm):
     cpp = transpile(HEADER + f"x = if close > open\n    1\nelse\n    {arm}\nx := x + 1\nplot(x)\n")
     assert re.search(rf"^\s*{WHOLE_ARMS[arm]}", cpp, re.MULTILINE)
 
@@ -259,6 +261,17 @@ else
     int(na)
 seen = (na(unmet) ? "missing" : "number") + " " + (na(whole) ? "missing" : "number")
 """) == ["missing", "missing"]
+
+
+# A period of 45 minutes opens with the first of the four bars and with the last one.
+@pytest.mark.parametrize("missing", ["int(na)", "na", "unset"])
+def test_a_missing_number_beside_a_declared_time_is_missing(missing):
+    assert _run(f"""var int unset = na
+int opened = time("45")
+first = opened == time ? {missing} : opened
+second = opened != time ? opened : {missing}
+seen = str.tostring(first) + " " + str.tostring(second) + " " + str.tostring((time - first[1]) / 60000)
+""") == ["NaN", "NaN", "45"]
 
 
 OBJECTS = """type Cell

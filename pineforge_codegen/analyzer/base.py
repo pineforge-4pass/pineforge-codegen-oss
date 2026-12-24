@@ -12,7 +12,7 @@ from dataclasses import replace
 from typing import Any
 
 from ..ast_nodes import (
-    ArgOrder, ASTNode,
+    LOOP_VALUE_ANNOTATION, ArgOrder, ASTNode,
     Program, StrategyDecl, ImportStmt,
     VarDecl, Assignment, TupleAssign,
     IfStmt, ForStmt, ForInStmt, WhileStmt, SwitchStmt, BreakStmt, ContinueStmt,
@@ -25,6 +25,7 @@ from ..ast_nodes import (
 )
 from ..symbols import (
     SCALAR_TYPE_NAMES,
+    TYPE_WORDS,
     PineType,
     Symbol,
     SymbolTable,
@@ -48,18 +49,19 @@ from ..loop_types import (
     for_counter_type, for_in_element_spec, has_int_type, has_mean_of_ints, pine_type_query,
 )
 from ..security_contexts import (
-    ARRAY_WRITE_ANNOTATION, GLOBAL_ANNOTATION, HEIKINASHI_CANDLES, PLAIN_CANDLES,
+    ARRAY_WRITE_ANNOTATION, GLOBAL_ANNOTATION, HEIKINASHI_CANDLES,
     REQUESTED_LINE_ANNOTATION, ScriptIndex, builds_heikinashi_id, names_written_below,
-    plan_security_rebind_stmt, resolve_ticker, _request_args, _request_name,
+    plan_security_rebind_stmt, resolve_ticker, step_of, _request_args, _request_name,
     _request_payload,
 )
 from ..session_reads import (
-    builtin_variable, emitted_nodes, emitted_session_reads, is_builtin_history,
+    builtin_constant, builtin_variable, emitted_nodes, emitted_session_reads, is_builtin_history,
     is_session_history, is_timeframe_change,
 )
+from ..array_binding import PresentReads, read_key
 from ..collection_history import (
-    ARRAY_CHANGING_METHODS, COLLECTION_HISTORY_ANNOTATION, EXPRESSION_NAME, LEGACY, REFUSED,
-    SUPPORTED, CollectionHistoryChecker, HistoryRead, history_annotation, literal_offset,
+    ARRAY_CHANGING_METHODS, COLLECTION_HISTORY_ANNOTATION, EXPRESSION_NAME, REFUSED, SUPPORTED,
+    CollectionHistoryChecker, Decision, HistoryRead, NameUses, history_annotation, literal_offset,
 )
 from ..method_binding import (
     BoundMethodArgs,
@@ -123,7 +125,7 @@ from .tables import (
 # TypeHelper mixin owns the Pine type-hint / expression -> TypeSpec / PineType
 # inference helpers previously inlined in this module; see
 # ``compiler/transpiler/analyzer/types.py``.
-from .types import CallTypes, OperatorTypeQuery, TypeHelper
+from .types import CallTypeQuery, CallTypes, OperatorTypeQuery, TypeHelper
 
 # DiagnosticsHelper mixin owns _error / _warn / _input_diag_loc /
 # _expr_to_str / _warn_if_unknown_source_id; see
@@ -136,11 +138,14 @@ from .diagnostics import DiagnosticsHelper
 # mixin (~500 lines).
 from .call_handlers import CallHandlers
 from .operators import (
-    builtin_result, is_refused_value, join_value_types, reference_value_type, resolve_operator,
+    builtin_result, is_refused_value, join_value_types, reference_value_type, refuses_elements,
+    resolve_operator,
 )
 from .callable_history_names import AUTHORED_LOCAL_NAMES
+from .growth import ask_request_growth
+from .silent_values import silent_values
 from .value_bindings import ValueBindings
-from ..pine_spelling import AUTHORED_SCRIPT_NAMES, expr_start
+from ..pine_spelling import AUTHORED_SCRIPT_NAMES, expr_start, name_span
 from ..unread_results import mark_unread_results
 from ..written_types import _results
 
@@ -155,6 +160,16 @@ _BUILTIN_NAMESPACE_NAMES = frozenset({
     "barmerge", "font", "adjustment", "backadjustment", "settlement_as_close",
     "dayofweek", "footprint", "volume_row", "timenow", "time",
 })
+
+# The calls that put a value or the elements of another collection into an array,
+# a matrix or a map, and those that look for an element or a key. The first value
+# of a new collection goes into it, too. A binary search takes any number.
+_ELEMENT_CALLS = {
+    "array": frozenset({"push", "unshift", "insert", "set", "fill", "concat",
+                        "includes", "indexof", "lastindexof"}),
+    "matrix": frozenset({"set", "fill", "concat", "add_row", "add_col"}),
+    "map": frozenset({"put", "put_all", "get", "contains", "remove"}),
+}
 
 # A bare read of one of these spellings is a namespace prefix unless a
 # value declaration owns the read. A script declaration under one of them
@@ -206,11 +221,16 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                  budget: TimeBudget | None = None,
                  session_clones: frozenset[str] | None = None,
                  excluded_array_history_owners: frozenset[str] = frozenset(),
-                 excluded_string_replays: frozenset[int] = frozenset()) -> None:
+                 excluded_string_replays: frozenset[int] = frozenset(),
+                 present_reads: frozenset | None = None) -> None:
         from ..function_overloads import separate_builtin_functions
 
         separate_builtin_functions(ast, budget)
         self._ast = ast
+        # The words of Pine for a type, and each type and enum that the script or a
+        # library of it declares, wherever that stands.
+        self._known_types = TYPE_WORDS.union(
+            stmt.name for stmt in ast.body if isinstance(stmt, (TypeDecl, EnumDecl)))
         self._filename = filename
         self._budget = budget
         # Build name-dependent inventories after lexical locals are separated.
@@ -374,12 +394,27 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                     self._written_func_names[stmt.name] = written[0][0]
         # Track user-defined function return types
         self._func_return_types: dict[str, PineType] = {}
+        # The functions that are known to give a text from a call of them, or
+        # of a function in their lines, and not from the lines alone. And what
+        # a function gives by its lines for arguments of given types.
+        self._texts_of_calls: set[str] = set()
+        self._own_answers: dict = {}
+        # The types of a call's arguments, also of those worked out in the call.
+        self._argument_types_by_node: dict[int, tuple] = {}
+        # The functions that make a list of what they are given, in their own
+        # lines or in those of a function that they call.
+        self._list_makers: set[str] = set()
+        # The parameters, by function and place, that a call gives no number.
+        self._other_than_numbers: set[tuple[str, int]] = set()
         self._ternary_int_fallbacks: set[int] = set()
         # The kind of what the last line of a loop's body leaves, by its node.
         self._loop_value_types: dict[int, PineType] = {}
         # What gives several values: a function or a method by its name; a
         # written tuple, a request and a ``ta.*`` call by the id of its node.
         self._tuple_shapes: dict[str | int, TupleShape] = {}
+        # The kinds in a written tuple, by its id, with those of the values that the
+        # script takes out of a list. Only a request can't do without them.
+        self._taken_kinds: dict[int, tuple[PineType, ...]] = {}
         self._tuple_element_types_by_node: dict[int, tuple[PineType, ...]] = {}
         # Track user-defined functions whose body returns a UDT instance —
         # maps func_name -> UDT type name. Detected from the body's final
@@ -394,6 +429,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         self._callable_member_specs_by_profile: dict = {}
         self._func_callsite_param_specs: dict = {}
         self._func_callsite_return_specs: dict = {}
+        self._func_callsite_array_specs: dict = {}
+        self._func_callsite_texts: dict = {}
         self._func_param_type_specs: dict[str, list] = {}
         # History receivers can mention an untyped UDF parameter before its
         # concrete TypeSpec is learned from a call site.  Keep the exact AST
@@ -432,9 +469,11 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         self._func_var_storage_names: dict[str, dict[str, str]] = {}
         self._func_series_vars: dict[str, set] = {}   # func_name -> set[str]
         self._session_history_unsafe: dict[str, str] = {}
-        # Methods that a call can mean among several, and the functions and
-        # methods whose calls keep no array history of their own
+        # The methods each written method call can mean, those that a call can
+        # mean among several, and the functions and methods whose calls keep
+        # no array history of their own
         # (``_method_call_targets``, ``_session_history_unsafe_functions``).
+        self._method_targets: dict[int, set[str]] = {}
         self._ambiguous_methods: frozenset[str] = frozenset()
         self._callables_off_the_chart: frozenset[str] = frozenset()
         # Function or method -> script variables and built-in ones its body
@@ -528,6 +567,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         self._ta_member_names: set[str] = set()
         # UDT field definitions: type_name -> {field_name: PineType}
         self._udt_fields: dict[str, dict[str, PineType]] = {}
+        # type_name -> its fields of type table, which the specs below leave out.
+        self._udt_table_fields: dict[str, frozenset[str]] = {}
         # var_name -> UDT type for variables holding UDT instances
         self._udt_var_types: dict[str, str] = {}
         self._collection_types: dict[str, TypeSpec] = {}
@@ -583,6 +624,11 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         # declaration closes another one's history).
         self._collection_history_reads: list[HistoryRead] = []
         self._collection_history_checker: CollectionHistoryChecker | None = None
+        # The reads ``a[0]`` in whose place the translation writes ``a`` already,
+        # None where nothing would start over, and those found here in addition
+        # (array_binding.name_present_reads).
+        self._present_reads = present_reads
+        self._present_found: set[tuple] = set()
         self._member_writer_decls: dict[str, set[int]] = {}
         # Exact TA targets borrowed through nested callable edges while visiting
         # the current callable body. Constructor templates are tracked
@@ -624,6 +670,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         try:
             context = self._analyze(trace_pragmas)
         except CompileError as error:
+            if self._present_found and not getattr(error, "limit", False):
+                raise PresentReads(frozenset(self._present_found)) from error
             if restore_callable_diagnostics(self._ast, error.diagnostics):
                 error.args = CompileError(error.diagnostics).args
             raise
@@ -682,6 +730,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         )
         self._visit(self._ast)
         self._warn_mixed_exit_ids()
+        self._check_silent_values()
         # Bind the outer calls in trace order. The ordinary visitor owns
         # their whole argument subtrees, including nested calls and history.
         trace_calls: list[ExprStmt] = []
@@ -749,12 +798,16 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             # A guarded call cannot be evaluated by batch precalculation.
             for site in self._ta_call_sites[first_site:]:
                 site.is_static = False
+        for pragma in trace_pragmas or ():
+            self._refuse_lost_requests(pragma.expr_node)
         if self._operator_condition_errors:
             condition_type, location = self._operator_condition_errors[0]
             self._error(
                 f"The ?: operator requires a bool condition; found {condition_type}.",
                 location,
             )
+        if self._present_found:
+            raise PresentReads(frozenset(self._present_found))
         collection_history = self._check_collection_history()
         self._check_forward_tuple_helper_wrappers()
         from .callable_history_names import (
@@ -779,6 +832,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 session_clones=self._session_clones,
                 excluded_array_history_owners=self._excluded_array_history_owners,
                 excluded_string_replays=self._excluded_string_replays,
+                present_reads=self._present_reads,
             ).analyze(trace_pragmas=trace_pragmas)
         self._record_nonpersistent_histories()
 
@@ -798,6 +852,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 self._ast, filename=self._filename, budget=self._budget,
                 session_clones=self._session_clones, excluded_array_history_owners=excluded,
                 excluded_string_replays=self._excluded_string_replays,
+                present_reads=self._present_reads,
             ).analyze(trace_pragmas=trace_pragmas)
 
         # Even globals declared after a helper now have their bindings.
@@ -906,6 +961,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             func_ta_indices=self._func_ta_indices,
             func_call_cs_map=self._func_call_cs_map,
             method_call_bindings=dict(self._method_call_bindings),
+            method_call_targets=self._method_targets,
             func_inherited_call_names=dict(
                 self._func_inherited_call_names
             ),
@@ -935,6 +991,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 },
                 **self._func_callsite_return_specs,
             },
+            func_callsite_array_specs=dict(self._func_callsite_array_specs),
+            func_callsite_texts=dict(self._func_callsite_texts),
             func_value_call_edges=dict(self._callable_edge_specs),
             func_value_return_specs=dict(self._callable_return_specs_by_profile),
             func_declared_param_type_specs={
@@ -1545,12 +1603,11 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
 
         Same-typed primitive non-history declarations retain their lexical
         locals, and float-outer/int-inner retains its existing widening route.
-        Ordinary scalar tuple elements already have lexical C++ storage and
-        declaration-exact consumer types, so their distinct bindings need
-        not share the direct binding's primitive type. Among other primitive
-        declaration shadows, one keeps its name with distinct types: a
-        script-level float shadowed by a plain block-local string, with
-        declared or literal types on both sides. Aggregate/UDT registries,
+        Scalar tuple elements are C++ locals, but numeric conversions and
+        boolean formatting can still look up storage by name. If the types
+        differ and either is a string or bool, the tuple element needs its
+        own name. A plain block-local string can keep a script-level float's
+        name when both types are declared or literal. Aggregate/UDT registries,
         persistent members and a name's primitive type remain raw-name keyed,
         so every other shadow needs another name. A plain local whose history
         is read has a private name by now.
@@ -1743,8 +1800,9 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                     id(node), (PineType.FLOAT, None)
                 )
             direct_node, direct_type, direct_spec = direct[name]
-            is_lexical_tuple = (
+            tuple_types_can_share_name = (
                 isinstance(node, TupleAssign) and node is not direct_node
+                and not {nested_type, direct_type} & {PineType.STRING, PineType.BOOL}
             )
             is_exact_series = (
                 (id(node), name) in exact_series
@@ -1758,7 +1816,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 for spec in (direct_spec, nested_spec)
             )
             has_incompatible_primitive = (
-                mismatch_unsafe and not is_lexical_tuple
+                mismatch_unsafe and not tuple_types_can_share_name
                 and nested_type != direct_type
                 # Keep the established C++ widening route for an inferred
                 # int under a direct float binding, and below the one for a
@@ -1842,7 +1900,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 and isinstance(top_stmt.value, (IfStmt, SwitchStmt))):
             # Reading the selection twice must not execute its store twice.
             self._selection_store_results.add(top_stmt.name)
-        if top_stmt is not None and (not info.source_stmts or info.source_stmts[-1] is not top_stmt):
+        # A line that one request alone runs is no write of the script's variable.
+        if top_stmt is not None and (not info.source_stmts or info.source_stmts[-1] is not top_stmt
+                                     and (step_of(top_stmt) is None
+                                          or step_of(info.source_stmts[0]) is not None)):
             info.source_stmts.append(top_stmt)
 
     def _record_array_write(self, node: FuncCall, receiver: ASTNode | None, method: str) -> None:
@@ -1885,6 +1946,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             return (), {}, {}
         if self._budget is not None:
             self._budget.check(getattr(expr_node, "loc", None), Phase.ANALYZER)
+        if not own_lines:
+            ask_request_growth(self, expr_node)
         self._security_string_history_reads = reads = {}
         names = () if own_lines else self._collect_security_mutable_globals(expr_node)
         # The first registration of a payload keeps its counts.
@@ -1955,6 +2018,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 out.add(name)
                 if name in resolving:
                     return out
+                if self._budget is not None:
+                    self._budget.check(node.loc, Phase.ANALYZER)
                 resolving.add(name)
                 for stmt in info.source_stmts:
                     if isinstance(stmt, (ForStmt, WhileStmt, SwitchStmt)):
@@ -2065,10 +2130,13 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         # on it. In particular tuple element types contain enum objects whose
         # dictionaries lead back to their enum class. Keep those annotations
         # for value/type consumers without following them as authored reads.
+        # What a request in here asks for is read by that request alone.
+        payload = _request_payload(node) if _request_name(node) else None
         for child in syntax_children(node):
-            out |= self._collect_security_mutable_globals(
-                child, resolving, local_ident_ids=local_ident_ids
-            )
+            if child is not payload:
+                out |= self._collect_security_mutable_globals(
+                    child, resolving, local_ident_ids=local_ident_ids
+                )
 
         return out
 
@@ -2164,7 +2232,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 if string_names:
                     discarded[id(stmt)] = string_names
         holders = [
-            (stmt, stored) for stmt, binding, stored in holders
+            (stmt, binding, stored) for stmt, binding, stored in holders
             if readers.get(binding, set()) - {id(stmt)}
         ]
         if not holders:
@@ -2228,7 +2296,18 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 pending.extend(child for child in read_children(node) if child is not payload)
             return reads, expanded
 
-        first = len(holders)
+        def both_arms_store(holder, bindings):
+            value = holder.value
+            return isinstance(value, IfStmt) and all(
+                bindings <= {ValueBindings.write_declaration(line.target) for line in arm or ()
+                             if isinstance(line, Assignment) and as_written(line).op == ":="
+                             and isinstance(line.target, Identifier)}
+                for arm in (value.body, value.else_body)
+            )
+
+        # The first holder that TradingView refuses, and ``both``, the first one whose value the
+        # request reads as well, in a form for which TradingView's answer isn't recorded.
+        first = both = len(holders)
         for call in self._security_calls:
             before = self._security_call_knowledge.get(id(call.own_lines or call.expression))
             if (call.dead or call.containing_func or call.is_lower_tf_array
@@ -2236,7 +2315,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                     or before is None or call.loc is None):
                 continue
             reads, expanded = requested_reads(call, before)
-            for index, (holder, stored) in enumerate(holders[:first]):
+            for index, (holder, binding, stored) in enumerate(holders[:first]):
                 if self._budget is not None:
                     self._budget.check(holder.loc, Phase.ANALYZER)
                 if stored.isdisjoint(reads):
@@ -2246,20 +2325,31 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                         later_reads, _ = requested_reads(call, before, exclude_holder=holder)
                         if stored.isdisjoint(later_reads):
                             continue
+                    if binding in reads:
+                        # TradingView runs an ``if`` that declares its variable with a type and
+                        # stores in both arms what the request reads.
+                        if not (isinstance(holder, VarDecl) and holder.type_hint
+                                and both_arms_store(holder, stored & reads)):
+                            both = min(both, index)
+                        continue
                     first = index
                     break
             if first == 0:
                 break
 
-        if first < len(holders):
+        if min(first, both) < len(holders):
             from ..diagnostic_codes import render_diagnostic
 
-            holder, _ = holders[first]
+            refused_there = first < len(holders)
+            holder, *_ = holders[first if refused_there else both]
             kind = "if" if isinstance(holder.value, IfStmt) else "switch"
             declaration = isinstance(holder, VarDecl)
-            message, hint = render_diagnostic("PF-E5102", {
-                "kind": kind, "tv_code": "CE10098" if declaration else "CE10173",
-            })
+            if refused_there:
+                message, hint = render_diagnostic("PF-E5102", {
+                    "kind": kind, "tv_code": "CE10098" if declaration else "CE10173",
+                })
+            else:
+                message, hint = render_diagnostic("PF-E3129", {"kind": kind})
             raise CompileError([Diagnostic(
                 level=Level.ERROR, phase=Phase.ANALYZER,
                 location=holder.loc if declaration else holder.target.loc,
@@ -3269,7 +3359,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                         function = self._func_defs.get(node.callee.name)
                         if function is not None:
                             pending.extend(function.body)
-                pending.extend(syntax_children(node))
+                payload = _request_payload(node) if _request_name(node) else None
+                pending.extend(child for child in syntax_children(node) if child is not payload)
             return names, history
 
         required, histories = set(), set()
@@ -3501,8 +3592,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 })
                 self._warn(message, writer.loc)
 
-    def _method_call_targets(self, func_defs: dict, find_calls) -> dict[int, set[str]]:
-        """The methods each written method call can mean, by the call's id.
+    def _method_call_targets(
+            self, func_defs: dict, find_calls) -> tuple[dict[int, set[str]], set[int]]:
+        """The methods each written method call can mean, by the call's id,
+        and the calls whose receiver has a known type.
 
         Where the visitor could type the receiver, that is one. Elsewhere it
         is every method of the name; a receiver that is a parameter has only
@@ -3511,10 +3604,11 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         targets: dict[int, set[str]] = {}
         for call_id, key in self._method_call_bindings:
             targets.setdefault(call_id, set()).add(key)
+        typed = set(targets)
         untyped = {call_id: names for call_id, names
                    in self._session_unresolved_method_calls.items() if call_id not in targets}
         if not untyped:
-            return targets
+            return targets, typed
         known_func_names = set(func_defs)
         written: dict[str, set[int]] = {}
         for stmt in (*self._ast.body, *self._trace_statements):
@@ -3540,7 +3634,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                         # the float one.
                         types = types - {"int"} | {"float"}
                     untyped[id(call)] = names & {f"{kind}.{member}" for kind in types}
-        return targets | untyped
+                    typed.add(id(call))
+        return targets | untyped, typed
 
     def _session_history_unsafe_functions(
             self, func_defs: dict, find_calls, known_func_names: set[str],
@@ -3674,6 +3769,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         make codegen reference undeclared or shared state.
         """
         from pineforge_codegen.ast_nodes import FuncCall, FuncDef, Identifier
+        from ..function_overloads import _BUILT_IN_METHODS
 
         func_defs: dict[str, FuncDef] = {}
         for stmt in self._ast.body:
@@ -3801,7 +3897,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             name for name, definition in func_defs.items()
             if any(map(is_timeframe_change, emitted_nodes(definition, requested_reads)))
         }
-        method_targets = self._method_call_targets(func_defs, _find_calls)
+        method_targets, typed_receivers = self._method_call_targets(func_defs, _find_calls)
+        self._method_targets = method_targets
         method_bindings = {
             call_id: next(iter(keys))
             for call_id, keys in method_targets.items()
@@ -3818,8 +3915,22 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             if read.owner in func_defs and literal_offset(read.node) != 0
         )
         history_reach.update(self._func_global_history_reads.keys() & func_defs.keys())
+        # An indicator, a variable's past, a ``var`` and ``fixnan`` are kept per
+        # written call too: without its edge a call shares the state, or names
+        # a copy that isn't written.
+        state_reach = func_defs.keys() & (
+            self._func_ta_ranges.keys() | self._func_series_vars.keys()
+            | self._func_var_members.keys() | self._func_fixnan_indices.keys())
+        # Calls that hand a method what its one body can't take are copied
+        # like the calls of a method with a state, each with its own types.
+        typed_by_call = set()
+        for call_id, keys in method_targets.items():
+            info = func_info_by_name.get(next(iter(keys))) if len(keys) == 1 else None
+            if info is not None and self._hands_over_own_type(info, call_id):
+                typed_by_call.add(info.name)
+        state_reach |= typed_by_call
         exact_reach = session_reach | history_reach | period_reach
-        if exact_reach and method_bindings:
+        if (exact_reach or state_reach) and method_bindings:
             # A wrapper can acquire a history parameter later, when the
             # fixed point below sees the callee it forwards its receiver to.
             # Keep the wrapper's incoming edges as well as the reader's.
@@ -3827,19 +3938,35 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 name: _find_calls(definition, known_func_names, name)
                 for name, definition in func_defs.items()
             }
-            changed = True
-            while changed:
-                if self._budget is not None:
-                    self._budget.check(phase=Phase.ANALYZER)
-                changed = False
-                for name, calls in typed_calls.items():
-                    if (name not in exact_reach
-                            and any(sub in exact_reach for sub, _ in calls)):
-                        exact_reach.add(name)
-                        changed = True
+            for reach in (exact_reach, state_reach):
+                changed = True
+                while changed:
+                    if self._budget is not None:
+                        self._budget.check(phase=Phase.ANALYZER)
+                    changed = False
+                    for name, calls in typed_calls.items():
+                        if name not in reach and any(sub in reach for sub, _ in calls):
+                            reach.add(name)
+                            changed = True
+        # Without the receiver's type a call counts only where the receiver is a
+        # name of the script and no built-in has the method's name: ``held.max()``
+        # of an array and ``strategy.closedtrades.profit(0)`` are no such calls.
+        member_calls = [
+            node for stmt in (*self._ast.body, *self._trace_statements)
+            for node, _ in iter_ast_nodes(stmt)
+            if isinstance(node, FuncCall) and isinstance(node.callee, MemberAccess)
+        ] if state_reach and method_bindings else []
+        named_receivers = {
+            id(node) for node in member_calls
+            if self._value_bindings.declaration_bindings.get(id(node.callee.object)) is not None
+        }
         method_bindings = {
             call_id: key for call_id, key in method_bindings.items()
             if key in exact_reach
+            or key in state_reach and (
+                call_id in typed_receivers
+                or call_id in named_receivers
+                and key.rsplit(".", 1)[-1] not in _BUILT_IN_METHODS)
         }
 
         calls_by_parent = {
@@ -4260,6 +4387,14 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 closed -= self._ambiguous_methods - close_over_callers(seed)
             return closed
 
+        # Only where every call of the name is in the graph: one that is not
+        # would ask for the one body, which copies leave out.
+        bound_calls = {id(call) for _owner, _callee, call in call_edges}
+        direct_state |= {
+            key for key in typed_by_call
+            if all(id(node) in bound_calls for node in member_calls
+                   if node.callee.member == key.rsplit(".", 1)[-1])
+        }
         stateful = copied_by_call(direct_state)
         # An untyped parameter has the type of its argument, call by call. A
         # function without a state has one copy for each mixture of types; one
@@ -4457,6 +4592,107 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             func_info_by_name,
             _bound_user_call_args,
         )
+        self._type_callable_vars(func_info_by_name)
+        self._type_callable_histories()
+        self._type_callable_var_arrays()
+
+    def _type_callable_histories(self) -> None:
+        """A variable of a function whose past the script reads is a text where
+        every one of the function's copies gives it one, too."""
+        given: dict[str, set] = {}
+        for (owner, _index), texts in self._func_callsite_texts.items():
+            given[owner] = given.get(owner, texts.keys()) & texts.keys()
+        everywhere = set().union(*given.values())
+        for scope in self._symbols.all_scopes:
+            for name, symbol in scope.symbols.items():
+                if (symbol.is_series
+                        and (getattr(symbol, "_pf_decl_node_id", None), name) in everywhere):
+                    # The definition had no type for it, or a decimal's.
+                    symbol.pine_type = PineType.STRING
+                    symbol.type_spec = TypeSpec.primitive("string")
+
+    def _type_callable_var_arrays(self) -> None:
+        """A function's ``var`` array holds what every one of its copies makes
+        it of. Where they differ, each copy has a member of its own type
+        (``_kept_arrays_by_copy``)."""
+        noted: dict[str, list[dict[int, TypeSpec]]] = {}
+        for (owner, _index), arrays in self._func_callsite_array_specs.items():
+            noted.setdefault(owner, []).append(arrays)
+        for node_id in self._var_member_metadata_by_node:
+            owner = self._var_member_owners_by_node.get(node_id)
+            held = {arrays.get(node_id) for arrays in noted.get(owner, ())}
+            if len(held) == 1 and None not in held:
+                [spec] = held
+                self._callable_collection_bindings[node_id] = spec
+                self._var_member_type_specs_by_node[node_id] = spec
+
+    def _type_callable_vars(self, infos) -> None:
+        """A function's ``var`` is a text where the arguments of every one of
+        its copies make it one. The definition alone, whose parameters have no
+        type, does not know that, and a text has no room in a number."""
+        for node_id, meta in list(self._var_member_metadata_by_node.items()):
+            node, member, ptype, init_str, callable_scoped = meta
+            owner = self._var_member_owners_by_node.get(node_id)
+            info = infos.get(owner)
+            copies = self._func_call_site_count.get(owner, 0)
+            # The definition can have the text from another call of a function.
+            borrowed = ptype == PineType.STRING and self._reads_a_text_of_calls(node.value)
+            if (not callable_scoped or node.type_hint or info is None or not copies
+                    or not borrowed
+                    and ptype not in (PineType.UNKNOWN, PineType.VOID, PineType.NA)):
+                continue
+            found = self._kinds_in_copies(owner, info, node.value)
+            text = found == {TypeSpec.primitive("string")}
+            if text == borrowed or borrowed and None in found:
+                continue
+            kind = PineType.STRING if text else PineType.UNKNOWN
+            if borrowed:
+                symbol = self._scalar_declarations[node_id]
+                symbol.pine_type, symbol.type_spec = kind, None
+                self._var_member_type_specs_by_node[node_id] = None
+            self._var_member_metadata_by_node[node_id] = (
+                node, member, kind, init_str, callable_scoped)
+            for members in (self._var_members, self._func_var_members.get(owner, [])):
+                members[:] = [(name, kind if name == member else old, init)
+                              for name, old, init in members]
+        for owner, info in infos.items() if self._texts_of_calls else ():
+            # What keeps a past has one type in all the copies as well.
+            for node, _depth in iter_ast_nodes(info.node) if info.node is not None else ():
+                symbol = self._scalar_declarations.get(id(node))
+                if (symbol is None or not symbol.is_series or symbol.is_var or node.type_hint
+                        or symbol.pine_type != PineType.STRING
+                        or not self._reads_a_text_of_calls(node.value)):
+                    continue
+                found = self._kinds_in_copies(owner, info, node.value)
+                if found and found.isdisjoint({None, TypeSpec.primitive("string")}):
+                    symbol.pine_type, symbol.type_spec = PineType.UNKNOWN, None
+
+    def _kinds_in_copies(self, owner: str, info, value) -> set:
+        """The types that ``value`` has in the copies of the function ``owner``."""
+        definition = self._func_defs.get(owner) or info.node
+        declared = self._func_param_type_specs.get(owner) or ()
+        scope = self._symbols.current_scope
+        self._symbols.current_scope = self._operator_definition_scopes.get(
+            id(definition), self._symbols.global_scope)
+        found = set()
+        try:
+            for index in range(self._func_call_site_count.get(owner, 0)):
+                specs = self._func_callsite_param_specs.get((owner, index), ())
+                kinds = self._func_callsite_param_types.get((owner, index), ())
+                given = [
+                    declared[i] if i < len(declared) and declared[i] is not None
+                    else specs[i] if i < len(specs) and specs[i] is not None
+                    else self._pine_type_to_spec(kinds[i]) if i < len(kinds)
+                    and kinds[i] not in (PineType.UNKNOWN, PineType.VOID, PineType.NA)
+                    else None
+                    for i in range(len(info.node.params))
+                ]
+                query = CallTypeQuery(self, dict(zip(info.node.params, given)))
+                query.follow(info.node.body)
+                found.add(query._value_spec(value))
+        finally:
+            self._symbols.current_scope = scope
+        return found
 
     def _resolve_callable_callsite_value_specs(self, call_edges, infos):
         """Bind exact value profiles to the variants the emitter actually uses."""
@@ -4467,7 +4703,12 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 profile = self._callable_bound_param_specs_by_node.get(id(call))
                 if profile is not None:
                     profiles[target] = profile
-        for _ in range(len(call_edges) + 1):
+        handed_on = {call_id for _owner, _given, call_id in self._callable_edge_specs}
+        open_types = set()
+        # A copy waits for the call that gives it its types. What its function
+        # has learned can be those of another copy, so that comes last.
+        waits = True
+        for _ in range(3 * len(call_edges) + 2):
             changed = False
             for owner, callee, call in call_edges:
                 if owner is None or owner not in infos:
@@ -4477,12 +4718,22 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                     continue
                 count = self._func_call_site_count.get(owner, 0)
                 for owner_cs in range(count) if count else (None,):
-                    profile = profiles.get(
-                        (owner, owner_cs), tuple(info.param_type_specs),
-                    )
+                    profile = profiles.get((owner, owner_cs))
+                    if profile is None:
+                        if waits:
+                            continue
+                        profile = tuple(info.param_type_specs)
                     incoming = self._callable_edge_specs.get(
                         (owner, profile, id(call))
                     )
+                    is_open = (incoming is None and (owner, owner_cs) in profiles
+                               and id(call) in handed_on and callee in infos
+                               and infos[callee].node is not None)
+                    if is_open:
+                        # This copy hands on numbers, and another one a text, an
+                        # object or a collection. What the function has learned
+                        # is the type of that one.
+                        incoming = (None,) * len(infos[callee].node.params)
                     if incoming is None:
                         continue
                     target = self._func_call_cs_map.get(id(call))
@@ -4491,11 +4742,14 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                         if owner_cs is None or owner_cs >= callee_count:
                             continue
                         target = (callee, owner_cs)
-                    if target not in profiles:
+                    if target not in profiles or target in open_types and not is_open:
                         profiles[target] = incoming
+                        (open_types.add if is_open else open_types.discard)(target)
                         changed = True
             if not changed:
-                break
+                if not waits:
+                    break
+                waits = False
             if self._budget is not None:
                 self._budget.check(phase=Phase.ANALYZER)
         for (name, cs), profile in profiles.items():
@@ -4598,6 +4852,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         The definition's is that of the first call, if it has one; without one
         a number is kept with the copy's argument types.
         """
+        self._note_copy_arrays(name, index, mixture)
         result = self._call_types.follow(name, mixture)
         info = self._call_types.infos[name]
         defined = (TypeSpec.udt(info.udt_return_type) if info.udt_return_type
@@ -4608,6 +4863,14 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 # It may be a time, which 32 bits do not hold.
                 result = TypeSpec.primitive("int64")
             self._func_callsite_return_specs.setdefault((name, index), result)
+
+    def _note_copy_arrays(self, name: str, index: int | None, mixture: tuple) -> None:
+        """Keep the types of a copy's arrays where the definition's mislead,
+        and the names it gives a text. ``index`` is ``None`` for the one body
+        of a function without copies."""
+        self._call_types.follow(name, mixture)
+        self._func_callsite_array_specs[name, index] = self._call_types.arrays[name, mixture]
+        self._func_callsite_texts[name, index] = self._call_types.texts[name, mixture]
 
     @staticmethod
     def _primitive_pine_type_from_spec(spec) -> PineType:
@@ -4679,6 +4942,9 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             info = func_info_by_name.get(callee)
             if info is None or info.node is None:
                 return False
+            if PineType.NA in incoming:
+                incoming = self._numbers_beside_another_kind(
+                    info, bound_user_call_args(callee, call), incoming)
             size = len(info.node.params)
             declared = declared_types(callee, size)
             key = (callee, cs_idx)
@@ -5236,6 +5502,9 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         for name, cs_idx in list(self._func_callsite_param_types):
             if name in types.infos and name not in self._copies_by_type:
                 self._note_copy_result(name, cs_idx, full_types(name, cs_idx))
+        for name in types.infos:
+            if not self._func_call_site_count.get(name):
+                self._note_copy_arrays(name, None, types.written(name))
 
         # A live untyped history parameter without a variant type cannot be
         # emitted faithfully. Reject it rather than falling back to the first
@@ -5270,9 +5539,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
 
         for sec in self._security_calls:
             written = written_ids.get(id(sec.expression), sec.symbol)
-            candles = PLAIN_CANDLES if index is None else index.candles(written)
-            sec.heikinashi = candles == HEIKINASHI_CANDLES
-            sec.candles_chosen = len(candles) > 1
+            if index is not None:
+                sec.candles = (index.candles(written), index.candles(written, HEIKINASHI_CANDLES))
+            sec.heikinashi = sec.candles[0] == HEIKINASHI_CANDLES
+            sec.candles_chosen = len(sec.candles[0]) > 1
             if not (sec.is_lower_tf_array or sec.opened):
                 sec.symbol = resolve_ticker(sec.symbol, binding).symbol
 
@@ -5355,6 +5625,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             if isinstance(node, FuncCall):
                 self._check_nonnegative_literal_argument(node)
                 self._check_bool_elements(node)
+                self._check_element_types(node)
                 self._check_builtin_enum_arguments(node)
                 self._check_argument_kinds(node)
             return result
@@ -5461,10 +5732,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         param_hints = (func_node.annotations or {}).get("param_type_hints", [])
         for i, p in enumerate(func_node.params):
             hint = param_hints[i] if i < len(param_hints) else None
-            bindings[p] = hint if hint in _DRAWING_TYPE_NAMES else None
+            bindings[p] = hint if self._names_drawing(hint) else None
 
         def _decl_drawing_type(stmt: VarDecl) -> str | None:
-            if stmt.type_hint in _DRAWING_TYPE_NAMES:
+            if self._names_drawing(stmt.type_hint):
                 return stmt.type_hint
             direct = self._udt_name_from_ctor(stmt.value)
             if direct in _DRAWING_TYPE_NAMES:
@@ -5812,6 +6083,111 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             value.loc,
         )
 
+    def _element_call(
+        self, node: FuncCall, parameter_types=None,
+    ) -> tuple[TypeSpec, dict[str, ASTNode]] | None:
+        """The type of the array, the matrix or the map that a built-in call
+        makes or, as one of ``_ELEMENT_CALLS``, works on, and the call's
+        arguments by the names of their parameters. None for any other call,
+        and where the type is not proven."""
+        from ..codegen.tables import _COLLECTION_PARAMETERS
+
+        owner, member = node.callee.object, node.callee.member
+        namespace = ValueBindings.namespace_name(owner)
+        if namespace not in (None, *_ELEMENT_CALLS):
+            return None
+        arguments = [owner, *node.args] if namespace is None else node.args
+        if namespace is not None and member.startswith("new"):
+            # The script writes the type of a new collection in the call itself.
+            spec = self._type_spec_from_expr(node)
+        elif any(member in calls for calls in _ELEMENT_CALLS.values()):
+            receiver = arguments[0] if arguments else node.kwargs.get("id", node.kwargs.get("id1"))
+            spec = (None if receiver is None
+                    else self._operator_operand_type(receiver, parameter_types))
+            if spec is None or member not in _ELEMENT_CALLS.get(spec.kind, ()):
+                return None  # An array's get() is no map's.
+            # The proof can walk through every line that the value comes from.
+            spec = self._proven_operand_type(receiver, parameter_types)
+        else:
+            return None
+        # A list whose numbers are ints or floats can have the method of either.
+        type_name = method_receiver_type_name(spec) or ""
+        if (spec is None or spec.kind not in _ELEMENT_CALLS
+                or namespace is None and any(
+                    f"{type_name.replace('<number>', kind)}.{member}" in self._method_signatures
+                    for kind in ("<int>", "<float>"))):
+            return None  # Not a collection, or a method defined by the script.
+        names = _COLLECTION_PARAMETERS[spec.kind].get(member, ())
+        return spec, {**dict(zip(names, arguments)), **node.kwargs}
+
+    def _check_element_types(self, node: FuncCall, parameter_types=None) -> None:
+        """Hold what a call stores in an array, a matrix or a map, or looks for
+        there, against the type of its elements and of a map's keys.
+        ``parameter_types`` holds the types that a call of the function around
+        ``node`` gives to its parameters and locals."""
+        from ..diagnostic_codes import render_diagnostic
+
+        callee = node.callee
+        if not isinstance(callee, MemberAccess) or not self._is_source_form(node):
+            return
+        found = self._element_call(node, parameter_types)
+        if found is None:
+            return
+        spec, given = found
+        element = spec.value if spec.kind == "map" else spec.element
+        elements = {"value": element, "initial_value": element, "key": spec.key}
+        function_name = f"{spec.kind}.{callee.member}"
+        for name, value in given.items():
+            if name in elements:
+                if not self._is_missing(value):
+                    self._check_nominal_slot(
+                        value, elements[name], f"argument '{name}' of '{function_name}'",
+                        parameter_types, place="element", argument_of=(function_name, name),
+                    )
+                continue
+            # An array can also stand where the number of its row could stand.
+            other = (self._proven_operand_type(value, parameter_types)
+                     if name in ("id2", "array_id", "row", "column") else None)
+            known = self._without_unknown_types(other)
+            if known is not None and refuses_elements(self._without_unknown_types(spec), known):
+                message, hint = render_diagnostic("PF-E2115", {
+                    "function_name": function_name,
+                    "second_type": public_type_name(other),
+                    "first_type": public_type_name(spec),
+                })
+                self._error(message, expr_start(value).loc or value.loc, hint)
+
+    def _check_silent_values(self) -> None:
+        """Refuse or name what the C++ leaves out or holds as zero (``silent_values``)."""
+        from ..diagnostic_codes import render_diagnostic
+
+        for code, args, loc in silent_values(
+                self._ast, self._value_bindings.declaration_bindings, self._func_defs,
+                self._udt_fields, self._parameter_qualifiers.builtin_name):
+            tell = self._error if code.startswith("PF-E") else self._warn
+            tell(render_diagnostic(code, args)[0], loc)
+
+    def _refuse_lost_requests(self, trace: ASTNode) -> None:
+        """Refuse a request in a ``@pf-trace`` comment that has no value there.
+
+        Only a call that the visit above has seen sets up a request in it
+        (``_request_kinds``), and recorded data goes to the script's own lines
+        alone. ``request.currency_rate`` needs neither."""
+        from ..diagnostic_codes import render_diagnostic
+        from ..external_requests import ABSENT_REQUEST_FUNCS, NO_DATA_REQUEST_FUNCS
+
+        for node, _depth in iter_ast_nodes(trace):
+            callee = node.callee if isinstance(node, FuncCall) else None
+            if not (isinstance(callee, MemberAccess) and isinstance(callee.object, Identifier)
+                    and ValueBindings.namespace_name(
+                        callee.object, symbol=self._identifier_symbol(callee.object)) == "request"):
+                continue
+            if (callee.member in NO_DATA_REQUEST_FUNCS | ABSENT_REQUEST_FUNCS
+                    or callee.member in ("security", "security_lower_tf")
+                    and id(node) not in self._request_kinds):
+                message, hint = render_diagnostic("PF-E3135", {})
+                self._error(message, name_span(node).loc, hint)
+
     def _check_udt_constructor_bool_na(self, node: FuncCall) -> None:
         """A user-defined bool field cannot be initialized with na."""
         if not self._is_source_form(node):
@@ -5917,6 +6293,16 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             return TypeSpec("enum", name=hint)
         return self._type_spec_from_hint(hint) or reference_value_type(hint)
 
+    def _without_unknown_types(self, spec: TypeSpec | None) -> TypeSpec | None:
+        """``spec`` without each type, its own or that of its elements or keys,
+        that neither Pine nor the script has. Such a word is left out with a
+        warning (PF-W2018), and no value is checked by it."""
+        if spec is None or spec.kind == "udt" and spec.name not in self._known_types:
+            return None
+        return replace(spec, **{
+            part: self._without_unknown_types(getattr(spec, part))
+            for part in ("element", "key", "value")})
+
     def _udt_slots(self, type_name: str) -> list[tuple[str, TypeSpec | None]]:
         """The fields of a type in the order ``new`` takes them."""
         specs = self._udt_field_type_specs.get(type_name, {})
@@ -5958,9 +6344,13 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             if actual is None or actual.kind in {"array", "matrix", "map"} and isinstance(
                     value, Subscript):
                 return
+            known, wanted = map(self._without_unknown_types, (actual, expected))
+            if known is None or wanted is None:
+                return
+            other_elements = refuses_elements(wanted, known)
             actual, expected = public_type_name(actual), public_type_name(expected)
-            if not is_refused_value(
-                    actual, expected, place, assigned=self._is_assigned(statement)):
+            if not (other_elements or is_refused_value(
+                    actual, expected, place, assigned=self._is_assigned(statement))):
                 return
             location = expr_start(value).loc or value.loc
         if statement is not None:
@@ -5988,7 +6378,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         example = {
             "float": "1.5", "int": "1", "string": '"text"', "bool": "true", "color": "color.red",
         }.get(declared, "na")
-        if actual in SCALAR_TYPE_NAMES or actual == "number":
+        if "<" in declared:
+            kind, types = declared.split("<", 1)
+            example = f"{kind}.new<{types}()"
+        elif actual in SCALAR_TYPE_NAMES or actual == "number":
             number = {
                 "string": 'str.tonumber("1")', "bool": "x ? 1 : 0", "color": "color.r(x)",
             }.get(actual, "x")
@@ -6033,10 +6426,19 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             # Only a float is proof by itself. An int has to be a number to the
             # operators, too, and what they alone know is an int or a float.
             spec = spec and TypeSpec.primitive("number")
-        elif spec.kind in {"array", "matrix"} and spec.element == TypeSpec.primitive("float"):
+        elif spec.kind in {"array", "matrix"} and public_type_name(spec.element) in {
+                "int", "float"}:
             # So with a list of such quotients, and with abs() of a list of ints.
             known = self._pine_type(node, parameter_types)
-            spec = known if isinstance(known, TypeSpec) and known.kind == spec.kind else None
+            if isinstance(known, TypeSpec) and known.kind == spec.kind:
+                spec = known
+            elif public_type_name(spec.element) == "float":
+                spec = None
+            elif not (isinstance(node, Identifier)
+                      and getattr(self._identifier_symbol(node), "_pf_parameter_owner", None)):
+                # The calls tell a parameter's list. Any other one of ints that
+                # only the operators know can hold floats.
+                spec = TypeSpec(spec.kind, element=TypeSpec.primitive("number"))
         return spec if spec is not None and self._keeps_its_type(node, parameter_types) else None
 
     def _number_type(self, node, parameter_types=None) -> TypeSpec | None:
@@ -6722,7 +7124,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             name = call.callee.name
             shape = self._tuple_shapes.get(name)
             if profile is None:
-                profile = name, self._callable_bound_param_specs_by_node.get(id(call))
+                profile = name, self._argument_types_by_node.get(
+                    id(call), self._callable_bound_param_specs_by_node.get(id(call)))
             if shape is None or profile[1] is None:
                 return shape
             given = self._callable_member_specs_by_profile.get(profile)
@@ -6731,22 +7134,36 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 self._callable_member_specs_by_profile[profile] = ()
                 definition = self._func_defs[name]
                 given = self._callable_member_specs_by_profile[profile] = tuple(
-                    spec if spec is not None and (
-                        spec.kind in ("array", "map", "matrix") or spec.name == "string"
-                    ) else None
-                    for spec in self._callable_value_return_spec(
-                        definition, dict(zip(definition.params, profile[1])), members=True))
+                    spec if self._is_own_member(name, kind, spec) else None
+                    for kind, spec in zip(
+                        shape.types or (None,) * shape.size,
+                        self._callable_value_return_spec(
+                            definition, dict(zip(definition.params, profile[1])), members=True)))
             if len(given) != shape.size:
                 return shape
             return shape._replace(
                 types=tuple(
-                    PineType.STRING if spec is not None and spec.name == "string" else kind
+                    kind if spec is None or spec.kind != "primitive"
+                    else self._primitive_pine_type_from_spec(spec)
                     for kind, spec in zip(shape.types, given)),
                 specs=tuple(
                     spec or own for own, spec in zip(shape.specs or given, given)))
         for method_key, _definition in self._bound_method_defs.get(id(call), ()):
             return self._tuple_shapes.get(method_key)
         return self._tuple_shapes.get(id(call))
+
+    def _is_own_member(self, name: str, kind: PineType | None, spec: TypeSpec | None) -> bool:
+        """Whether a call of the function ``name`` gives a member of its tuple
+        a type, ``spec``, that the function, which has ``kind`` there, does not
+        know: a collection, a text, a number beside the text of another call,
+        and a bool or a color out of a list that the function makes."""
+        if spec is None or spec.kind == "array" and spec.element is None:
+            return False
+        own = self._primitive_pine_type_from_spec(spec)
+        return (spec.kind in ("array", "map", "matrix")
+                or PineType.STRING in (own, kind)
+                or name in self._list_makers and own not in (PineType.UNKNOWN, kind)
+                and bool({own, kind} & {PineType.BOOL, PineType.COLOR}))
 
     def _chosen_tuple_shape(self, node) -> TupleShape | None:
         """The tuple an if/switch gives when each of its arms gives one.
@@ -6949,18 +7366,35 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
 
         It is asked while the names of the body are in scope. A loop that
         never reaches that line gives ``na``, and a number shares a double
-        with it, so only a text is a kind of its own here. A choice between a
-        loop and other values finds the kind of the number by the loop's node.
+        with it, so a number is no kind of its own here. A text is one, and
+        so is a true/false, which is never ``na``: such a loop gives false.
+        A choice between a loop and other values finds the kind of the number
+        by the loop's node.
+        A loop that a variable takes has any other type, too. It carries that
+        along: the names of its body are gone when the variable asks for it.
         """
         if not node.body:
             return PineType.VOID
         last = node.body[-1]
         kind = self._statement_value_type(
             last, self._loop_value_types.get(id(last), visited))
-        if isinstance(last, ExprStmt) and kind in (PineType.UNKNOWN, PineType.VOID):
-            kind = self._value_kind(kind, self._type_spec_from_expr(last.expr))
+        taken = LOOP_VALUE_ANNOTATION in (node.annotations or {})
+        spec = None
+        if taken or (isinstance(last, ExprStmt)
+                     and kind in (PineType.UNKNOWN, PineType.VOID)):
+            spec = self._type_spec_from_expr(
+                last.expr if isinstance(last, ExprStmt) else last)
+            kind = self._value_kind(kind, spec)
         self._loop_value_types[id(node)] = kind
-        return kind if kind == PineType.STRING else PineType.VOID
+        if taken:
+            if kind in (PineType.STRING, PineType.BOOL, PineType.COLOR):
+                spec = TypeSpec.primitive(kind.value)
+            elif spec is not None and spec.kind == "primitive":
+                spec = None  # A number.
+            node.annotations[LOOP_VALUE_ANNOTATION] = spec
+            return PineType.VOID if spec is None else kind
+        return (kind if kind in (PineType.STRING, PineType.BOOL)
+                else PineType.VOID)
 
     def _callable_result(self, node, visited: PineType) -> CallableResult:
         """What a function or a method gives: the value of its last line.
@@ -7027,6 +7461,15 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                         info.tuple_element_count = given.size
                 changed = True
 
+    def _known_list_specs(self, definition: FuncDef | MethodDef) -> list[TypeSpec | None]:
+        """The array, the matrix or the map that its calls hand to each
+        parameter without a type, so that it is known while the body is read.
+        It isn't declared: the calls go on telling the parameter's type."""
+        from ..function_overloads import KNOWN_LISTS
+
+        known = (definition.annotations or {}).get(KNOWN_LISTS) or [None] * len(definition.params)
+        return [None if kind is None else self._type_spec_from_hint(kind) for kind in known]
+
     def _visit_FuncDef(self, node: FuncDef) -> PineType:
         from ..function_overloads import required_signature
 
@@ -7070,6 +7513,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         loc = node.loc or SourceLocation(file=self._filename, line=1, col=1, end_col=1)
         param_hints = (node.annotations or {}).get("param_type_hints", [])
         param_specs = self._param_type_specs_from_def(node)
+        known_specs = self._known_list_specs(node)
         for i, param in enumerate(node.params):
             hint = param_hints[i] if i < len(param_hints) else None
             pspec = param_specs[i]
@@ -7085,7 +7529,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 const_value=None,
                 scope=f"func_{node.name}",
                 loc=loc,
-                type_spec=pspec,
+                type_spec=pspec or known_specs[i],
             )
             if pspec is not None and pspec.kind == "primitive":
                 sym._pf_numeric_condition_type = ptype
@@ -7134,7 +7578,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
 
         inferred_param_specs = self._param_type_specs_from_def(node)
         for i, param in enumerate(node.params):
-            if i < len(inferred_param_specs) and inferred_param_specs[i] is not None:
+            if (known_specs[i] is not None
+                    or i < len(inferred_param_specs) and inferred_param_specs[i] is not None):
                 continue
             sym = self._symbols.resolve(param)
             spec = getattr(sym, "type_spec", None) if sym is not None else None
@@ -7164,6 +7609,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         # Store return type
         body_type = result.pine_type
         self._func_return_types[node.name] = body_type
+        if body_type == PineType.STRING and self._reads_a_text_of_calls(node):
+            self._texts_of_calls.add(node.name)
 
         # Define the function name in the enclosing scope
         sym = Symbol(
@@ -7192,6 +7639,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             f.name: self._type_spec_from_hint(f.type_name) for f in node.fields
             if self._type_spec_from_hint(f.type_name) is not None
         }
+        self._udt_table_fields[node.name] = frozenset(
+            f.name for f in node.fields if f.type_name == "table")
 
     def _visit_TypeDecl(self, node) -> PineType:
         """Register UDT name and field types in symbol table."""
@@ -7259,6 +7708,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         self._record_parameter_default_scalar_types(node)
         method_key = f"{node.type_name}.{node.name}"
         declared_param_specs = self._param_type_specs_from_def(node)
+        known_specs = self._known_list_specs(node)
         self._symbols.enter_scope(f"method_{node.type_name}_{node.name}")
         loc = node.loc or SourceLocation(file=self._filename, line=1, col=1, end_col=1)
         param_hints = (node.annotations or {}).get("param_type_hints", [])
@@ -7291,7 +7741,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 is_var=False, is_const=False, const_value=None,
                 scope=self._symbols.current_scope.name, loc=loc,
                 udt_type_name=udt_self,
-                type_spec=pspec,
+                type_spec=pspec or known_specs[i],
             )
             if pspec is not None and pspec.kind == "primitive":
                 sym._pf_numeric_condition_type = ptype
@@ -7371,6 +7821,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 body=node.body,
                 is_single_expr=node.is_single_expr,
                 annotations=dict(node.annotations or {}),
+                loc=node.loc,
             ),
             is_udt_method=True,
             udt_type_name=node.type_name,
@@ -8190,6 +8641,12 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         if isinstance(node, MemberAccess) and isinstance(node.object, Identifier):
             if node.object.name in self._enum_defs:
                 return TypeSpec("enum", name=node.object.name)
+        if (isinstance(node, MemberAccess)
+                and any(node.member in names for names in self._udt_table_fields.values())):
+            owner = query._operand_type(node.object)
+            if (owner is not None and owner.kind == "udt"
+                    and node.member in self._udt_table_fields.get(owner.name, ())):
+                return reference_value_type("table")
         if isinstance(node, FuncCall):
             callee = node.callee
             if isinstance(callee, MemberAccess) and isinstance(callee.object, Identifier):
@@ -8677,6 +9134,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         text = TypeSpec.primitive("string")
 
         def other_kind(parameter, value):
+            if ValueBindings.is_omitted_argument(value):
+                return None  # No number leaves an order its default.
             if parameter.kind_known:
                 return self._other_kind(parameter, value, parameter_types)
             # An indicator takes no text for a number or a flag. Its record
@@ -9234,17 +9693,12 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             for val in node.kwargs.values():
                 self._visit(val)
 
-            # Casts and timestamp have no variable symbol. Keep the signature's
-            # result through aliases and returns, even when the operand is na.
-            if func_name in SCALAR_TYPE_NAMES or func_name == "timestamp":
-                return sigs.get_return_type(None, func_name, len(node.args) + len(node.kwargs))
-
-            # Check if it's a known symbol
-            sym = self._symbols.resolve(func_name)
-            if sym is not None:
-                return sym.pine_type
-
-            return PineType.FLOAT  # default for unknown functions
+            # The signature tells the result, also of a cast of na. A variable can
+            # have the function's name and another type: ``hour(time)`` beside
+            # ``hour = "60"``.
+            result = sigs.get_return_type(None, func_name, len(node.args) + len(node.kwargs))
+            # default for unknown functions
+            return PineType.FLOAT if result == PineType.UNKNOWN else result
 
         # Fallback
         self._visit(callee)
@@ -9352,6 +9806,12 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                         return TypeSpec.array(
                             recv_spec.value or TypeSpec.primitive("float")
                         )
+        if isinstance(node, Subscript):
+            # The past of a collection is a collection of its type.
+            past_spec = self._history_receiver_type_spec(node.object, overrides)
+            if (past_spec is not None and past_spec.kind in ("array", "matrix", "map")
+                    and self._collection_history_is_supported(node)):
+                return past_spec
         return self._type_spec_from_expr(node)
 
     def _parameter_identifiers_in_expr(
@@ -9441,7 +9901,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         Resolves the receiver the way the member call does, without visiting
         it: a user type, a collection, or a primitive family.
         """
-        spec = self._type_spec_from_expr(receiver)
+        spec = ((receiver.annotations or {}).get("scalar_method_receiver")
+                or self._type_spec_from_expr(receiver))
         if spec is None:
             primitive = self._lexical_receiver_type(receiver)
             if primitive.value in SCALAR_TYPE_NAMES:
@@ -9671,6 +10132,34 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             validated.add(key)
         return complete
 
+    def _hands_over_own_type(self, info, call_id: int) -> bool:
+        """Whether a method's call hands a parameter without a type what the
+        method's one body can't take. That body has a number there, or the
+        collection or object of the first call."""
+        from .types import _DRAWING_TYPE_NAMES
+        if not info.is_udt_method or info.node is None:
+            return False
+        declared = self._func_param_type_specs.get(info.name, ())
+        learned = info.param_type_specs
+        specs = self._callable_bound_param_specs_by_node.get(call_id, ())
+        kinds = self._callable_bound_param_types_by_node.get(call_id, ())
+        for index in range(1, len(info.node.params)):
+            if index < len(declared) and declared[index] is not None:
+                continue
+            spec = specs[index] if index < len(specs) else None
+            kind = kinds[index] if index < len(kinds) else PineType.UNKNOWN
+            held = learned[index] if index < len(learned) else None
+            if spec is not None and (
+                    spec.kind in ("array", "matrix", "map")
+                    or spec.kind == "udt" and (spec.name in _DRAWING_TYPE_NAMES
+                                               or spec.name in self._udt_fields)):
+                if spec != held:
+                    return True
+            elif (kind in (PineType.STRING, PineType.BOOL, PineType.COLOR)
+                    or held is not None and kind in (PineType.INT, PineType.FLOAT)):
+                return True
+        return False
+
     @staticmethod
     def _hands_over_another_kind(func_info, specs) -> bool:
         """Whether a call hands over a collection or an object of another type
@@ -9696,13 +10185,24 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
     def _is_exact_result(self, spec, own_result: bool) -> bool:
         """Whether a call's result keeps the type ``spec``. For a number, a
         bool or a color a function's own type says it, except where the call
-        has a result of its own."""
-        if spec is None:
+        has a result of its own. A list of values without a type says nothing."""
+        if spec is None or spec.kind == "array" and spec.element is None:
             return False
         if spec.kind != "primitive" or spec.name == "string":
             return True
         return (own_result
                 and self._primitive_pine_type_from_spec(spec) != PineType.UNKNOWN)
+
+    @staticmethod
+    def _names_the_elements(defined, exact, first_specs, specs) -> bool:
+        """Whether ``exact``, the list that a call of the first call's types
+        gives, holds texts, bools or colors where the definition, whose
+        parameters had no type yet, showed a list of decimals."""
+        return (defined == TypeSpec.array(TypeSpec.primitive("float"))
+                and exact is not None and exact.kind == "array"
+                and exact.element is not None
+                and exact.element.name in ("string", "bool", "color")
+                and list(first_specs) == list(specs))
 
     def _refuse_map_kinds(self, owner: str, loc) -> None:
         self._error(
@@ -9776,13 +10276,20 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         given = tuple(parameter_specs.get(name) for name in func_def.params)
         if is_method and not self._takes_own_type(owner, given):
             return False
-        for declared, incoming in zip(declared_specs, given):
+        for name, declared, incoming in zip(func_def.params, declared_specs, given):
             if (
                 declared is not None and incoming is not None
                 and declared != incoming
                 and (declared.kind == "map" or incoming.kind == "map")
             ):
-                self._refuse_map_kinds(owner, func_def.loc)
+                from ..diagnostic_codes import render_diagnostic
+
+                message, _ = render_diagnostic("PF-E2095", {
+                    "function_name": func_def.name,
+                    "argument_type": public_type_name(incoming),
+                    "parameter_type": public_type_name(declared), "name": name,
+                })
+                self._error(message, func_def.loc)
         another_kind = self._hands_over_another_kind(func_info, given)
         for index, param_name in enumerate(func_def.params):
             incoming = parameter_specs.get(param_name)
@@ -9917,9 +10424,14 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 return_spec = candidate
         if return_spec is not None:
             established_return = self._func_return_type_specs.get(owner)
+            # The definition can have a number for the name that it ends in,
+            # where this call gets a text or an object.
             if (established_return is None
                     or (established_return.kind == "primitive"
-                        and return_spec.kind != "primitive")):
+                        and (return_spec.kind != "primitive" or return_spec.name == "string"))
+                    or self._names_the_elements(
+                        established_return, return_spec,
+                        func_info.param_type_specs, given)):
                 self._func_return_type_specs[owner] = return_spec
                 func_info.return_type_spec = return_spec
                 changed = True
@@ -9931,7 +10443,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 result_type = self._primitive_pine_type_from_spec(return_spec)
                 if result_type != PineType.UNKNOWN:
                     func_info.return_type = result_type
-                    self._func_return_types[owner] = result_type
+                    self._keep_answer(owner, result_type)
             elif return_spec.kind == "udt":
                 func_info.udt_return_type = return_spec.name
                 self._func_udt_return_types[owner] = return_spec.name
@@ -9970,7 +10482,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             and func_info.return_type != scalar_return_type
         ):
             func_info.return_type = scalar_return_type
-            self._func_return_types[owner] = scalar_return_type
+            self._keep_answer(owner, scalar_return_type)
             changed = True
 
         return changed
@@ -9978,6 +10490,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
     def _visit_Subscript(self, node: Subscript) -> PineType:
         obj_type = self._visit(node.object)
         self._visit(node.index)
+        self._refuse_constant_history(node)
         self._refuse_collection_field_history(node)
 
         object_spec = self._history_receiver_type_spec(node.object)
@@ -10115,6 +10628,25 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             if builtin is not None:
                 self._note_function_global_history_read(node, builtin)
 
+    def _refuse_constant_history(self, node: Subscript) -> None:
+        """The history of a value that is written there or is a built-in
+        constant: TradingView refuses ``6[1]`` with this sentence (CE10167)
+        and ``strategy.long[1]`` for its type (CE10123). A library of version 5 may read
+        it, so its code is left alone."""
+        value = node.object
+        if not self._is_source_form(node) or not isinstance(
+                value, (NumberLiteral, StringLiteral, BoolLiteral, ColorLiteral)
+        ) and builtin_constant(value) is None:
+            return
+        raise CompileError([Diagnostic(
+            level=Level.ERROR,
+            phase=Phase.ANALYZER,
+            location=node.loc or SourceLocation(self._filename, 1, 1, 1),
+            message=("The history-referencing operator can not be used on literals "
+                     "or built-in constants."),
+            hint="The value is the same on every bar. Leave the brackets out.",
+        )])
+
     def _refuse_collection_field_history(self, node: Subscript) -> None:
         """The history of an object's array, matrix or map field: TradingView
         refuses ``h.xs[1]`` and ``(h.xs)[1]`` alike ("Cannot use the
@@ -10196,27 +10728,17 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         if (isinstance(node.object, Identifier) or spec is None
                 or spec.kind not in ("array", "matrix", "map")):
             return
-        checker = self._history_checker()
-        decided = checker.decision_for(node) is not None
         self._register_collection_read(HistoryRead(
             node=node, name=EXPRESSION_NAME, kind=spec.kind, spec=spec,
             in_callable=owner is not None, is_parameter=False,
             is_global=owner is None, is_var=False, decl_node_id=id(node),
             owner=owner if owner not in self._excluded_array_history_owners else None,
         ))
-        decision = checker.decision_for(node)
-        if decision.outcome == LEGACY and decision.use == "element" and not decided:
-            self._warn(
-                "(...)[...] reads an element of the selected current array in "
-                "PineForge: no history of a selection is kept, where TradingView "
-                "reads the array it selected that many bars back.",
-                node.loc,
-            )
 
     def _note_collection_history_read(self, node: Subscript, name: str, sym) -> None:
         """Decide ``a[k]`` of an array, a matrix or a map variable
-        (collection_history.py): annotate a supported read, refuse a refused
-        one, and keep a legacy one's earlier lowering."""
+        (collection_history.py): annotate a supported read and refuse a
+        refused one."""
         decl_node_id = getattr(sym, "_pf_decl_node_id", None)
         owner = self._enclosing_func_names[-1] if self._enclosing_func_names else None
         read = HistoryRead(
@@ -10234,12 +10756,32 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         )
         self._register_collection_read(read)
 
+    def _is_present_read(self, read: HistoryRead, decision: Decision) -> bool:
+        """Whether ``a[0]`` has to be written as ``a``: TradingView takes the
+        collection itself there, and the rules for its past refuse the read.
+        What TradingView refuses stays refused, and an assignment to ``a[0]``
+        stays as it is."""
+        node, checker = read.node, self._history_checker()
+        key = read_key(node)
+        if (self._present_reads is None or key is None or key in self._present_reads
+                or literal_offset(node) != 0 or decision.outcome != REFUSED
+                or checker.is_assignment_target(node)):
+            return False
+        uses = NameUses()
+        uses.add(checker.use(node, read.kind, f"{read.name}[0]"))
+        return uses.reject is None
+
     def _register_collection_read(self, read: HistoryRead) -> None:
         node = read.node
         decision = self._history_checker().decide(read)
         if node.annotations and COLLECTION_HISTORY_ANNOTATION in node.annotations:
             node.annotations = dict(node.annotations)
             del node.annotations[COLLECTION_HISTORY_ANNOTATION]
+        if self._is_present_read(read, decision):
+            # The translation starts over with the name in this place. Until then
+            # the read is a collection like any other, so that the rest is found too.
+            self._present_found.add(read_key(node))
+            decision = Decision(SUPPORTED, "copy")
         if decision.outcome == REFUSED:
             self._collection_history_raise(decision, node)
         if decision.outcome == SUPPORTED:
@@ -10256,7 +10798,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         where the visit met it; a read not met yet keeps its old typing)."""
         checker = self._collection_history_checker
         decision = checker.decision_for(node) if checker is not None else None
-        return decision is not None and decision.outcome == SUPPORTED
+        return decision is not None and (
+            decision.outcome == SUPPORTED or read_key(node) in self._present_found)
 
     def _check_collection_history(self) -> dict:
         """The declarations whose history the supported reads need, keyed
@@ -10526,6 +11069,12 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             if ns in ("label", "line", "box", "table"):
                 return PineType.VOID
 
+            # ``session.ismarket`` stands beside constants, ``chart.is_standard``
+            # beside colors. Kept as a number, a missing one counts as true.
+            if (sigs.BUILTIN_VARIABLES.get(f"{ns}.{node.member}") == PineType.BOOL
+                    and not self._declares_type(ns)):
+                return PineType.BOOL
+
             # A constant that is a whole number, or a member refused later.
             if ns in CONSTANT_GROUPS and not self._declares_type(ns):
                 return PineType.INT
@@ -10609,6 +11158,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         if specs is None:
             specs = tuple(map(self._type_spec_from_expr, node.elements))
             kinds = self._tuple_value_types(node, specs)
+            if PineType.UNKNOWN in kinds:
+                self._taken_kinds[id(node)] = tuple(
+                    self._written_value_type(item, taken=True) if kind == PineType.UNKNOWN else kind
+                    for item, kind in zip(node.elements, kinds))
         missing = tuple(None if self._only_na(item) is None else node.loc
                         for item in node.elements)
         self._tuple_shapes[id(node)] = TupleShape(len(kinds), kinds, tuple(specs), missing)

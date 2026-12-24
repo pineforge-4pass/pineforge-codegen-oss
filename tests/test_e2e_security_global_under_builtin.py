@@ -22,9 +22,11 @@ from __future__ import annotations
 
 import pytest
 
-from pineforge_codegen import transpile_full
+from pineforge_codegen import transpile, transpile_full
+from tests._compile import run_emitted_tu
 from tests._e2e import Build, skip_unless_e2e_env
 from tests._security_tapes import mismatches, replay
+from tests._series_sma_oracle import per_bar_driver, per_bar_rows
 from tests._tv_tapes import FIXTURES, exits_by_time
 
 
@@ -71,3 +73,89 @@ def test_a_globals_history_under_a_builtin_reads_the_previous_requested_bar(name
     body, warnings = _payload(f"nz({name}[1])")
     assert previous in body and f"{name}[1]" not in body, body
     assert warnings == []
+
+
+# Variables that hold one value for the whole run. The first requested bar comes before the script's
+# own lines have run once, and each of the requests gives 10 on it.
+ONE_VALUE = """\
+//@version=6
+strategy("One value for the whole run under a builtin")
+start = input.int(5)
+lim = start * 2
+again = lim
+share = lim / 4
+above = start > 3
+steps = syminfo.mintick > 0 ? 10 : 20
+own() => nz(close[1], lim)
+"""
+OF_ONE_VALUE = {
+    "bare": "lim",
+    "filling": "nz(close[1], lim)",
+    "greatest": "math.max(lim, 0)",
+    "of_another": "nz(again)",
+    "with_a_fraction": "nz(share) * 4",
+    "choosing": "nz(above ? 10 : close)",
+    "as_a_text": 'str.tostring(lim) == "10" ? 10 : 0',
+    "of_the_symbol": "nz(steps)",
+    "in_a_function": "own()",
+    "in_an_indicator": "ta.sma(math.max(lim, 0), 1)",
+    "beside_the_chart": "math.max(barstate.islast ? 1 : 0, lim)",
+    "an_input_there": "math.max(barstate.islast ? 1 : 0, start) * 2",
+}
+
+
+def test_a_variable_with_one_value_has_it_on_the_first_requested_bar():
+    requests = "".join(
+        f"{name} = request.security(syminfo.tickerid, timeframe.period, {read}, "
+        "lookahead = barmerge.lookahead_on)\n" for name, read in OF_ONE_VALUE.items())
+    closes = (20, 21, 22)
+    out = run_emitted_tu(
+        transpile(ONE_VALUE + requests),
+        per_bar_driver(OF_ONE_VALUE, closes=closes, minutes=15),
+        opt="-O0", label="one value for the whole run under a builtin")
+    first = per_bar_rows(out, len(OF_ONE_VALUE), bars=len(closes))[0]
+    assert dict(zip(OF_ONE_VALUE, first)) == dict.fromkeys(OF_ONE_VALUE, 10)
+
+
+# Variables made of a word of the timeframe. The chart has bars of 15 minutes and the requests ask
+# for 60: each of the requests gives 60, and none the chart's 15.
+TIMEFRAME = """\
+//@version=6
+strategy("The timeframe under a builtin")
+whole = timeframe.multiplier
+minutes = timeframe.multiplier * 1.0
+later = minutes + 1
+hourly = timeframe.multiplier == 60
+seconds = timeframe.in_seconds()
+own(x) => nz(x)
+"""
+OF_THE_TIMEFRAME = {
+    "bare": "minutes",
+    "filled": "nz(minutes)",
+    "filled_whole": "nz(whole)",
+    "filling": "nz(close < 0 ? close : na, minutes)",
+    "of_another": "nz(later) - 1",
+    "in_an_arm": "nz(close > 0 ? minutes : na)",
+    "cut": "int(minutes)",
+    "made_a_float": "float(whole)",
+    "as_a_text": 'str.tostring(whole) == "60" ? 60 : 0',
+    "a_yes_as_a_text": 'str.tostring(hourly) == "true" ? 60 : 0',
+    "of_the_hour_before": "nz(minutes[1])",
+    "handed_on": "own(minutes)",
+    "in_seconds": "nz(seconds) / 60",
+    "beside_the_chart": "math.max(barstate.islast ? 1 : 0, minutes)",
+}
+
+
+def test_a_variable_of_the_timeframe_under_a_builtin_is_the_requests():
+    requests = "".join(
+        f'{name} = request.security(syminfo.tickerid, "60", {read})\n'
+        for name, read in OF_THE_TIMEFRAME.items())
+    # Two hours end with the eighth bar.
+    closes = tuple(range(10, 19))
+    out = run_emitted_tu(
+        transpile(TIMEFRAME + requests),
+        per_bar_driver(OF_THE_TIMEFRAME, closes=closes, minutes=15),
+        opt="-O0", label="the timeframe under a builtin")
+    values = per_bar_rows(out, len(OF_THE_TIMEFRAME), bars=len(closes))[-1]
+    assert dict(zip(OF_THE_TIMEFRAME, values)) == dict.fromkeys(OF_THE_TIMEFRAME, 60)

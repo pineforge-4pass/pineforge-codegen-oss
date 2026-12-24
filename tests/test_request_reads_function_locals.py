@@ -124,6 +124,9 @@ int main() {
     assert actual == expected
 
 
+# TradingView refuses a loop's own variable in the expression of a request (recorded on
+# 2026-12-24, CE10052): "Cannot use loop variables or mutable variables from a loop's local scope
+# as "expression" arguments in "request.*()" calls."
 # A variable of the script with the counter's name does not stand for it.
 @pytest.mark.parametrize("above", ["", "i = 2\n", "i = input.int(2)\n"])
 @pytest.mark.parametrize("expression", ["close * i", "close[i]"])
@@ -132,14 +135,172 @@ def test_the_counter_of_a_loop_is_refused_at_its_place(above, expression):
         transpile(HEADER + above + "observed = 0.0\nfor i = 1 to 3\n    observed += "
                   + _ask(expression))
     [found] = refused.value.diagnostics
-    assert (found.message, found.location.line) == (
-        "the payload reads 'i' on the chart's bar", 5 + above.count("\n"))
+    # expectation corrected: "the payload reads 'i' on the chart's bar" -> PF-E3130, because the
+    # refusal says now that TradingView refuses it as well, and what to write instead.
+    assert (found.code, found.args, found.location.line) == (
+        "PF-E3130", {"name": "i"}, 5 + above.count("\n"))
+
+
+@pytest.mark.parametrize("loop, name", [
+    pytest.param("for part in array.from(1.0, 2.0)\n    observed += " + _ask("close * part"),
+                 "part", id="an element"),
+    pytest.param("for [at, part] in array.from(1.0, 2.0)\n    observed += " + _ask("close * at"),
+                 "at", id="an index"),
+    pytest.param("for i = 1 to 3\n    observed += " + _ask(_ask("close * i").strip()),
+                 "i", id="in a request inside another one"),
+    # Only the run knows which timeframe comes, so the request opens where its line is reached.
+    pytest.param('for [at, frame] in array.from("15", "30")\n    observed += '
+                 "request.security(syminfo.tickerid, frame, close * at)\n",
+                 "at", id="beside a timeframe of the same loop"),
+])
+def test_every_variable_of_a_loop_is_refused_in_a_request(loop, name):
+    with pytest.raises(CompileError) as refused:
+        transpile(HEADER + "observed = 0.0\n" + loop)
+    [found] = refused.value.diagnostics
+    assert (found.code, found.args, found.location.line) == ("PF-E3130", {"name": name}, 5)
+
+
+@pytest.mark.parametrize("above, below", [
+    pytest.param("", "", id="of the script"),
+    pytest.param("f() =>\n", "    observed\nseen = f()\n", id="in a function"),
+])
+def test_a_local_worked_out_from_the_counter_is_refused_as_the_counter_is(above, below):
+    # Each pass declares it once. TradingView refuses it, too (recorded on 2026-12-24, CE10052).
+    loop = ("observed = 0.0\nfor i = 1 to 3\n    scaled = close * i\n    twice = scaled * 2\n"
+            "    observed += " + _ask("twice"))
+    if above:
+        loop = "".join(f"    {line}\n" for line in loop.splitlines())
+    with pytest.raises(CompileError) as refused:
+        transpile(HEADER + above + loop + below)
+    [found] = refused.value.diagnostics
+    assert (found.code, found.args, found.location.line) == (
+        "PF-E3130", {"name": "twice"}, 7 + above.count("\n"))
+
+
+# The lines of a loop above a request that reads ``name``. TradingView refuses what they change as
+# it refuses the counter (recorded on 2026-12-24, CE10052, but for the while loop).
+@pytest.mark.parametrize("above, name", [
+    pytest.param("    v := close * turn\n", "v", id="a value from the counter"),
+    pytest.param("    v += close\n", "v", id="a sum"),
+    pytest.param("    if close > 0\n        v += close\n", "v", id="in an if"),
+    pytest.param("    for step = 1 to 2\n        v += close\n", "v", id="in an inner loop"),
+    pytest.param("    v += close\n    mine = v * 1.0\n", "mine", id="through a name of the pass"),
+    pytest.param("    mine = close\n    mine += close\n", "mine", id="a name of the pass itself"),
+    pytest.param("    while v < 9\n        v += 1\n", "v", id="in a while loop"),
+])
+@pytest.mark.parametrize("head, tail", [
+    pytest.param("", "", id="of the script"),
+    pytest.param("f() =>\n", "    observed\nseen = f()\n", id="of a function"),
+])
+def test_what_a_loop_changes_above_a_request_is_refused_in_it(above, name, head, tail):
+    # expectation corrected: "the payload reads 'total' on the chart's bar" -> PF-E3130 for a sum
+    # of a function, because TradingView's answer is recorded by now.
+    lines = f"v = 0.0\nobserved = 0.0\nfor turn = 1 to 2\n{above}    observed += {_ask(name)}"
+    if head:
+        lines = "".join(f"    {line}\n" for line in lines.splitlines())
+    lines = head + lines + tail
+    with pytest.raises(CompileError) as refused:
+        transpile(HEADER + lines)
+    [found] = refused.value.diagnostics
+    assert (found.code, found.args) == ("PF-E3130", {"name": name})
+    assert "request.security" in (HEADER + lines).splitlines()[found.location.line - 1]
+
+
+# A call in the loop is refused as its function's request would be there, on TradingView too
+# (recorded on 2026-12-24 for the first three rows, CE10052): at the variable that the call hands
+# to the request, or at the call where the request reads the variable itself.
+@pytest.mark.parametrize("asks, call, name, place", [
+    pytest.param("asks(float x) => " + _ask("x"), "asks(v)", "v", "v)", id="a sum"),
+    pytest.param("asks() => " + _ask("v"), "asks()", "v", "asks", id="read by the function"),
+    pytest.param("asks(float x) => " + _ask("x"), "asks(close * turn)", "turn", "turn)",
+                 id="the counter"),
+    pytest.param("asks(float x) =>\n    more = x + 1\n    " + _ask("more")
+                 + "hands(float y) => asks(y)\n", "hands(v)", "v", "v)",
+                 id="through two functions"),
+    pytest.param("asks() => " + _ask("v") + "hands() => asks()\n", "hands()", "v", "hands",
+                 id="read by a function behind another one"),
+    pytest.param("method asks(float x) => " + _ask("x"), "v.asks()", "v", "v.", id="a method"),
+])
+def test_what_a_loop_changes_is_refused_where_a_call_takes_it_to_a_request(
+        asks, call, name, place):
+    lines = (f"v = 0.0\n{asks}observed = 0.0\nfor turn = 1 to 2\n    v += close\n"
+             f"    observed += {call}\n")
+    with pytest.raises(CompileError) as refused:
+        transpile(HEADER + lines)
+    [found] = refused.value.diagnostics
+    assert (found.code, found.args, found.location.line, found.location.col) == (
+        "PF-E3130", {"name": name}, (HEADER + lines).count("\n"),
+        lines.splitlines()[-1].rindex(place) + 1)
+
+
+def test_what_a_loop_changes_is_refused_in_other_words_where_only_a_called_function_reads_it():
+    # TradingView runs this and gives the chart's value in each pass (recorded on 2026-12-24, 192 of
+    # 192 bars).
+    lines = ("v = 0.0\nheld() => v * 1.0\nobserved = 0.0\nfor turn = 1 to 2\n    v += close\n"
+             "    observed += " + _ask("held()"))
+    with pytest.raises(CompileError) as refused:
+        transpile(HEADER + lines)
+    [found] = refused.value.diagnostics
+    assert (found.code, found.args, found.location.line, found.location.col) == (
+        "PF-E3133", {"name": "v"}, (HEADER + lines).count("\n"), len("    observed += ") + 1)
+
+
+# What no recording has yet keeps the answer that it had, here a refusal at ``place`` in words that
+# say nothing of TradingView.
+@pytest.mark.parametrize("lines, message, place", [
+    # No recording yet.
+    pytest.param(
+        "v = 0.0\nobserved = 0.0\nfor turn = 1 to 2\n    mine = v + close\n    v += close\n"
+        "    observed += " + _ask("mine"), "the payload reads 'mine' on the chart's bar", "mine)",
+        id="a name with its value from ahead of the change"),
+    # No recording yet.
+    pytest.param(
+        "v = close\nobserved = 0.0\nfor turn = 1 to 2\n    if turn == 1\n        v += close\n"
+        "    else\n        observed := " + _ask("v"),
+        "request.security mutable global rebinding does not support top-level loops", "for turn",
+        id="a write in another arm"),
+])
+def test_what_a_loop_changes_stays_refused_as_before_where_no_recording_has_it(
+        lines, message, place):
+    source = HEADER + lines
+    with pytest.raises(CompileError) as refused:
+        transpile(source)
+    [found] = refused.value.diagnostics
+    ahead = source[:source.rindex(place)]
+    assert (found.message, found.location.line, found.location.col) == (
+        message, ahead.count("\n") + 1, len(ahead) - ahead.rfind("\n"))
+
+
+def test_a_function_whose_request_calls_a_reader_of_what_a_loop_changes_runs_as_before():
+    # No recording yet. Each of the two passes gets what the loop has left on the bar before: twice
+    # its close of 102.
+    out = run_emitted_tu(transpile(
+        HEADER + "v = 0.0\nheld() => v * 1.0\nasks() => " + _ask("held()")
+        + "observed = 0.0\nfor turn = 1 to 2\n    v += close\n    observed += asks()\n"),
+        DRIVER.replace("SETUP", ""), opt="-O0", label="a reader of what a loop changes")
+    assert out.strip() == "408"
+
+
+def test_a_field_that_a_function_writes_in_the_loop_above_a_request_is_refused_in_it():
+    # Recorded on TradingView on 2026-12-24, for an object that the script keeps: CE10052 at its
+    # name.
+    lines = ("type Box\n    int count = 0\nvar Box own = Box.new()\nadd(Box box) =>\n"
+             "    box.count += 1\n    box.count\nobserved = 0\nfor turn = 0 to 1\n    add(own)\n"
+             "    observed := " + _ask("own.count"))
+    with pytest.raises(CompileError) as refused:
+        transpile(HEADER + lines)
+    [found] = refused.value.diagnostics
+    assert (found.code, found.args, found.location.line, found.location.col) == (
+        "PF-E3130", {"name": "own.count"}, (HEADER + lines).count("\n"),
+        lines.splitlines()[-1].index("own.count") + 1)
 
 
 def test_a_parameter_without_a_value_is_refused_beside_a_variable_of_its_name():
+    # The argument makes a request, and a parameter decides what that one asks for.
     with pytest.raises(CompileError) as refused:
         transpile(HEADER + "k = 2\nasked(int k) => " + _ask("close[k]")
-                  + "observed = 0.0\nfor n = 0 to 2\n    observed += asked(n)\n")
+                  + "hands(string frame) => asked(request.security(syminfo.tickerid, frame, close)"
+                  + ' > 0 ? 1 : 2)\nobserved = hands("30")\n')
     [found] = refused.value.diagnostics
     assert found.location.line == 4
     assert found.message.startswith(

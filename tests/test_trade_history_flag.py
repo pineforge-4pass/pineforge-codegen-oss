@@ -225,7 +225,10 @@ def test_first_closed_trade_index_is_a_constant_and_keeps_streaming() -> None:
 def test_every_closed_trade_accessor_keeps_rows(accessor: str) -> None:
     cpp = transpile(_PRELUDE + f"row_value = strategy.closedtrades.{accessor}(0)\n")
 
-    assert f"closed_trade_{accessor}(0)" in cpp
+    # expectation corrected: closed_trade_entry_id(0) and its like -> closed_trade_entry_id_text(0),
+    # because the engine lends the four texts of a trade (codegen/lent_texts.py).
+    lent = "_text" if accessor.endswith(("_id", "_comment")) else ""
+    assert f"closed_trade_{accessor}{lent}(0)" in cpp
     # Each accessor reads a row by index.
     _assert_export(cpp, 1)
 

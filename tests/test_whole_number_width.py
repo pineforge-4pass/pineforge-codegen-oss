@@ -38,12 +38,36 @@ ROWS = {
     "product_of_two_results_in_a_request": (
         CHAIN + 'o0 = request.security(syminfo.tickerid, "15", square(100000) * 1.0)\n',
         23040000000000),
+    # The function gives another call a float: 50001 * 50001, and 2 beside it on the chart. Where
+    # the function around it takes both as well, 50001 * 50001 + 2 * 2.
+    "product_of_two_results_beside_a_float": (
+        "same(v) => v\n"
+        "o0 = same(bar_index + 50000) * same(bar_index + 50000) + same(2.0)\n", 2500100003),
+    "product_of_two_results_beside_a_float_in_a_function": (
+        "same(v) => v\nsquare(w) => same(w) * same(w)\n"
+        "o0 = square(bar_index + 50000) + square(2.0)\n", 2500100005),
+    "product_of_two_results_beside_a_float_in_a_request": (
+        "same(v) => v\ntwo = same(2.0)\n"
+        'o0 = request.security(syminfo.tickerid, "15", '
+        "same(bar_index + 50000) * same(bar_index + 50000))\n", 2500100001),
     # 2000000000 + 2000000000
     "sum_of_two_results": (
         "large() => 2000000000\no0 = large() + large()\n", 4000000000),
     # The same sum of a parameter.
     "sum_of_a_parameter": (
         "twice(int x) => x + x\nint o0 = twice(2000000000)\n", 4000000000),
+    # The call of a function tells which method its ``v.name()`` is, and that gets what it brings.
+    "time_through_a_method_in_a_function": (
+        "method keep(int t) => t\nkept(v) => v.keep()\no0 = kept(time)\n", 1700000100000),
+    # 50000 * 100000, and 5 * 100000 beside it.
+    "product_of_a_method_in_a_function": (
+        "method scaled(int n) => n * 100000\nlarge(v) => v.scaled()\nfive = 5\n"
+        "small = five.scaled()\no0 = large(bar_index + 49999)\n", 5000000000),
+    # The array of the script is the array of the method.
+    "time_in_an_array_that_a_method_fills": (
+        "method append(array<int> into, int t) => into.push(t)\n"
+        "note(held) =>\n    held.append(time)\n    0\n"
+        "times = array.new<int>()\nnote(times)\no0 = times.last()\n", 1700000100000),
     # 48271 * 48271
     "product_of_two_elements": (
         "seeds = array.from(48271, 48271)\n"
@@ -84,7 +108,17 @@ ROWS = {
     "square_of_a_parameter_in_a_request": (
         "square(x) => x * x\nprice = square(close)\n"
         'o0 = request.security(syminfo.tickerid, "15", square(bar_index + 50000))\n', 2500100001),
+    # Under a built-in call too, without and with that price.
+    "square_under_nz_in_a_request": (
+        "square(x) => nz(x * x)\n"
+        'o0 = request.security(syminfo.tickerid, "15", square(bar_index + 50000))\n', 2500100001),
+    "square_under_nz_of_a_parameter_that_takes_a_price_in_a_request": (
+        "square(x) => nz(x * x)\nprice = square(close)\n"
+        'o0 = request.security(syminfo.tickerid, "15", square(bar_index + 50000))\n', 2500100001),
     # 50002 * 50002
+    "square_under_nz_of_a_local_in_a_request": (
+        "square(x) =>\n    int y = x + 1\n    nz(y * y)\n"
+        'o0 = request.security(syminfo.tickerid, "15", square(bar_index + 50000))\n', 2500200004),
     "square_of_a_float_that_takes_a_count_in_a_request": (
         "var int count = 50000\ncount += 1\nfloat x = count\n"
         'o0 = request.security(syminfo.tickerid, "15", x * x)\n', 2500200004),
@@ -92,6 +126,34 @@ ROWS = {
     "half_of_a_float_in_a_request": (
         "float x = bar_index + 4\n"
         'o0 = request.security(syminfo.tickerid, "15", math.abs(x) / 2 * 2)\n', 5),
+    "half_of_a_whole_number_in_a_request": (
+        'o0 = request.security(syminfo.tickerid, "15", math.abs(bar_index + 4) / 2 * 2)\n', 5),
+    "half_of_nz_of_a_parameter_in_a_request": (
+        "half(x) => nz(x, 1) / 2 * 2\n"
+        'o0 = request.security(syminfo.tickerid, "15", half(bar_index + 4))\n', 5),
+    # 50001 * 50001
+    "square_of_nz_of_a_parameter_in_a_request": (
+        "square(x) => nz(x, 1) * nz(x, 1)\n"
+        'o0 = request.security(syminfo.tickerid, "15", square(bar_index + 50000))\n', 2500100001),
+    # 30 * 86400000. The absolute value of a whole number is one, too. Nothing bounds the first
+    # setting, so its product could pass 53 bits as well.
+    "product_of_an_absolute_value": (
+        "days = input.int(30)\no0 = math.abs(days) * 86400000\n", 2592000000),
+    "product_of_a_bounded_absolute_value": (
+        "days = input.int(30, minval = 1, maxval = 365)\n"
+        "o0 = math.abs(days) * 86400000\n", 2592000000),
+    "product_of_an_absolute_value_of_a_parameter": (
+        "far(int n) => math.abs(n) * 86400000\ndays = input.int(30)\no0 = far(days)\n", 2592000000),
+    # (30 + 1) * 86400000
+    "product_of_a_sum_with_an_absolute_value": (
+        "days = input.int(30, minval = 1, maxval = 365)\n"
+        "o0 = (math.abs(days) + 1) * 86400000\n", 2678400000),
+    # (2000000000 + 2000000000) / 2
+    "mean_of_two_large_numbers": (
+        "n = input.int(2000000000)\no0 = math.avg(n, n)\n", 2000000000),
+    "mean_of_two_large_numbers_in_a_request": (
+        "n = input.int(2000000000)\n"
+        'o0 = request.security(syminfo.tickerid, "15", math.avg(n, n))\n', 2000000000),
 }
 
 DRIVER = r"""
@@ -119,9 +181,9 @@ def test_a_whole_number_past_32_bits_is_exact(row: str, opt: str):
 # A variable, a parameter, a field and a function's result have 64 bits wherever 32 may not hold
 # what they are given, whoever makes it: an indicator, the sum of an array, the distance of its
 # ends, the trace of a matrix, a quotient, a tuple that is chosen, the past of a parameter. And
-# wherever it is given to them: also in a part of a tuple, in the header of a loop and in the list
-# that a loop goes through. The bars open at 1704067200000 and at 1704068100000, and each closes
-# higher than it opens.
+# wherever it is given to them: also in a part of a tuple, in the header of a loop, in the list
+# that a loop goes through and by a function that has a second name for the object. The bars open at
+# 1704067200000 and at 1704068100000, and each closes higher than it opens.
 GIVEN = """\
 n = input.int(50000)
 var int from_indicator = 0
@@ -168,6 +230,16 @@ method in_a_list(int this) => this
 int from_a_list = 0
 for v in array.from(now.in_a_list())
     from_a_list := v
+type Stamped
+    int it
+stamp(given) =>
+    named = given
+    named.it := time
+    int read_back = named.it
+    int(read_back / 10)
+stamped = Stamped.new(0)
+int from_a_second_name = stamp(stamped)
+int from_a_field_written_there = int(stamped.it / 10)
 """
 GIVEN_VALUES = {
     "from_indicator": 5000000000,  # 50000 * 100000
@@ -183,6 +255,8 @@ GIVEN_VALUES = {
     "from_an_element": 1704068100000,
     "from_a_header": 1704068100000,
     "from_a_list": 1704068100000,
+    "from_a_second_name": 170406810000,  # 1704068100000 / 10
+    "from_a_field_written_there": 170406810000,
 }
 
 
@@ -541,6 +615,11 @@ int first_place = places.get(0)
 if bar_index > 0
     places := grid.row(0)
 int from_places = places.get(0)
+sevens = matrix.new<int>(1, 1, 7)
+later = matrix.row(sevens, 0)
+later.push(5000000000)
+int small_in_later = later.get(0)
+int wide_in_later = later.get(1)
 opened = map.new<int, int>()
 opened.put(5000000000, 1)
 array<int> keys = opened.keys()
@@ -563,6 +642,8 @@ BESIDE_ARRAYS_VALUES = {
     "from_loop_header": 10000000000,  # 5000000000 + 5000000000
     "first_place": 1,  # 1 is smaller than 3
     "from_places": 5000000000,
+    "small_in_later": 7,
+    "wide_in_later": 5000000000,  # what the script pushed behind the 7
     "from_keys": 5000000000,
     "missing_in_array": None,
     "small_in_row": 7,
@@ -693,12 +774,15 @@ def test_an_element_of_a_lower_timeframe_is_exact(opt: str):
     # A count goes up by one, or by one at most.
     ("var int o0 = 0\no0 += 1\n", "int o0;"),
     ("var int o0 = 0\no0 += close > open ? 1 : 0\n", "int o0;"),
-    ("type Box\n    int n\nvar b = Box.new(0)\nb.n += 1\nvar int o0 = 0\no0 := b.n\n", "int o0;"),
+    ("type Box\n    int n\nvar b = Box.new(0)\nb.n += 1\nvar int o0 = 0\no0 := nz(b.n)\n",
+     "int o0;"),
     ("int n = 0\nfor i = 0 to 10\n    n := n + 1\nvar int o0 = 0\no0 := n\n", "int o0;"),
     # A loop's variable goes from its start to its end.
     ("int o0 = 0\nfor i = 0 to 10\n    o0 := i * 200000000\n", "int o0 = 0;"),
-    # An indicator that picks one of the numbers it is given gives no larger one.
-    ("var int o0 = 0\no0 := ta.valuewhen(close > open, bar_index, 0)\n", "int o0;"),
+    # An indicator that picks one of the numbers it is given gives no larger one. nz() stands in
+    # until there is one: a number that can be missing is a double
+    # (docs/reference/known-codegen-quirks.md, 9).
+    ("var int o0 = 0\no0 := nz(ta.valuewhen(close > open, bar_index, 0))\n", "int o0;"),
 ])
 def test_a_whole_number_known_to_fit_has_32_bits(body: str, declaration: str):
     lines = [line.strip() for line in transpile(HEAD + body).splitlines()]
@@ -708,8 +792,9 @@ def test_a_whole_number_known_to_fit_has_32_bits(body: str, declaration: str):
 # Below 2 to the 53rd a whole number of C++ and a double are equal, and the first is faster.
 @pytest.mark.parametrize("body, cpp_type", [
     # A time and an hour, the distance of two times, and a time that goes a minute further each bar.
+    # Where a time is missing, nz() gives a number (docs/reference/known-codegen-quirks.md, 9).
     ("var int o0 = 0\no0 := time + 3600000\n", "int64_t"),
-    ("var int o0 = 0\no0 := time - time[1]\n", "int64_t"),
+    ("var int o0 = 0\no0 := time - nz(time[1])\n", "int64_t"),
     ("var int o0 = 0\nif barstate.isfirst\n    o0 := time\no0 += 60000\n", "int64_t"),
     # 2147483646 * 2 at most, by way of 4294967292 * 48271.
     ("var int o0 = 42\no0 := o0 * 48271 % 2147483647 * 2\n", "int64_t"),
@@ -731,3 +816,52 @@ def test_a_whole_number_that_may_pass_53_bits_is_a_double(body: str, cpp_type: s
 def test_an_element_that_counts_stays_a_whole_number(body: str, declaration: str):
     lines = [line.strip() for line in transpile(HEAD + body).splitlines()]
     assert declaration in lines
+
+
+# A request writes a ``switch`` as a chain of ``?:``, and that has the common type of its arms,
+# whatever the first one is made of. On the second bar the arm that is taken gives 5: 5 / 2 * 2 is
+# 5, and 4 in whole numbers. name -> (the lines above, the value, what it is)
+CHOSEN = {
+    "absolute_value": (
+        "chosen(k) =>\n    switch k\n        0 => math.abs(bar_index + 4)\n        => 4\n",
+        "chosen(0) / 2 * 2", 5),
+    "nz": (
+        "chosen(k, x) =>\n    switch k\n        0 => nz(x, 1)\n        => 4\n",
+        "chosen(0, bar_index + 4) / 2 * 2", 5),
+    "parameter": (
+        "chosen(k, x) =>\n    switch k\n        0 => x\n        => 4\n",
+        "chosen(0, bar_index + 4) / 2 * 2", 5),
+    "arm_of_two_lines": (
+        "chosen(k) =>\n    switch k\n        0 =>\n            n = bar_index + 4\n"
+        "            math.abs(n)\n        => 4\n",
+        "chosen(0) / 2 * 2", 5),
+    "variable_of_the_script": (
+        "chosen = switch\n    bar_index > 0 => math.abs(bar_index + 4)\n    => 4\n",
+        "chosen / 2 * 2", 5),
+    # It can be missing, which makes it a float.
+    "without_a_default": (
+        "chosen(k) =>\n    switch k\n        0 => math.abs(bar_index + 4)\n",
+        "chosen(0) / 2 * 2", 5),
+    # Here the arms write to a variable instead: 3 + 1 + 1, and 5 written out.
+    "arm_that_counts": (
+        "chosen(k) =>\n    switch k\n        0 =>\n            var int n = 3\n            n += 1\n"
+        "            n\n        => 4\n",
+        "chosen(0) / 2 * 2", 5),
+    "in_an_if": (
+        "chosen(k) =>\n    if k == 0\n        5\n    else\n        4\n",
+        "chosen(0) / 2 * 2", 5),
+    # 50001 * 50001
+    "product": (
+        "chosen(k, x) =>\n    switch k\n        0 => x\n        => 4\n",
+        "chosen(0, bar_index + 50000) * chosen(0, bar_index + 50000)", 2500100001),
+}
+
+
+@pytest.mark.parametrize("place", ["{}", 'request.security(syminfo.tickerid, "15", {})'],
+                         ids=["chart", "request"])
+@pytest.mark.parametrize("row", sorted(CHOSEN))
+def test_a_choice_between_whole_numbers_is_one(row: str, place: str):
+    lines, value, expected = CHOSEN[row]
+    out = run_emitted_tu(transpile(f"{HEAD}{lines}o0 = {place.format(value)}\n"), DRIVER,
+                         opt="-O0", label=f"chosen whole number {row}")
+    assert out == f"{expected}\n"

@@ -152,16 +152,35 @@ def test_bare_barssince_call_raises():
 # --- F2.5: array / map unknown method ----------------------------------------
 
 
+def _method_call(receiver: str) -> FuncCall:
+    """``<receiver>.bogus()`` at the start of the line."""
+    return FuncCall(
+        callee=MemberAccess(
+            object=Identifier(name=receiver, loc=_at(1)), member="bogus",
+            loc=_at(len(receiver) + 2),
+        ),
+        args=[],
+        loc=_at(len(receiver) + 7),
+    )
+
+
+# expectation corrected: a ValueError -> a refusal at its place, in both rows, because
+# "an emitter fallback must raise an internal error that the translator turns into a
+# located PF-E refusal" (CLAUDE.md, "Emission invariant").
 def test_unknown_array_method_raises():
     cg = _codegen()
-    with pytest.raises(ValueError, match=r"unhandled array method 'bogus'"):
-        cg._array_method_expr("arr", "bogus", [])
+    _assert_located_refusal(
+        lambda: cg._array_method_expr("arr", "bogus", [], node=_method_call("arr")),
+        "PF-E1056", {"name": "bogus"}, _at(1),
+    )
 
 
 def test_unknown_map_method_raises():
     cg = _codegen()
-    with pytest.raises(ValueError, match=r"unhandled map method 'bogus'"):
-        cg._map_method_expr("m", "bogus", [])
+    _assert_located_refusal(
+        lambda: cg._map_param_method_expr("m", "bogus", [], None, _method_call("m")),
+        "PF-E1057", {"name": "bogus"}, _at(1),
+    )
 
 
 # --- F2.6: malformed TA member name ------------------------------------------

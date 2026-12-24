@@ -187,6 +187,8 @@ CONSTANT_STOP = (
     (NEGATIVE_READS["field_reference"].replace("a - b", "10001"), 10001),
     ("values = array.from(close)\nobserved = na(values[10001])\n", 10001),
     ("read() => close[10001]\nobserved = read()\n", 10001),
+    # A switch takes the arm: the two numbers are equal as in ==.
+    ("observed = switch 0.3\n    0.30000000001 => close[10001]\n    => close\n", 10001),
 ])
 def test_constant_offset_above_the_limit_stops_in_preparation(body, reported):
     cpp = transpile(HEADER + body + 'log.info("value {0}", observed)\n')

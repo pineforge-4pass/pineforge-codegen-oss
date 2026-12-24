@@ -508,7 +508,11 @@ def test_unresolved_enum_default_does_not_read_script_member_in_receipt():
     assert ', false,' in metadata
     receipt = cpp.split('std::string _pf_settings_receipt()', 1)[1].split('return _pf_document', 1)[0]
     assert 'defaultSide' not in receipt
-    assert f'get_input_int("Side", {integer_store("defaultSide")})' in cpp
+    # expectation corrected: the member defaultSide -> Side.long, which its line gives it, because
+    # the inputs are read ahead of the script's lines, where the member is still na
+    # (docs/reference/support-contracts.md). The same script without var has Side.long, too
+    # (test_enum_options_supply_type_for_nonliteral_default).
+    assert f'get_input_int("Side", {integer_store("(Side__long_)")})' in cpp
 
 
 def test_both_override_setters_read_a_key_and_its_value_in_one_place():
@@ -578,6 +582,26 @@ int main() {
         overrides = {entry["name"]: entry["effective_value"]
                      for entry in json.loads(receipt)["overrides"]}
         assert overrides["default_qty_value"] == quantity
+
+
+def test_a_refused_setting_shows_in_the_run_status_at_once():
+    """1 also means a refused setter: ``strategy_last_run_status`` in the engine's pineforge.h."""
+    driver = r'''
+#include <cassert>
+int main() {
+    GeneratedStrategy idle, streaming;
+    assert(strategy_last_run_status(&idle) == 0);
+    strategy_set_override(&idle, "initial_capital", "abc");
+    assert(strategy_last_run_status(&idle) == 1);
+    // An open stream keeps its status; the text tells of the setter.
+    Bar bars[]{{100, 101, 99, 100, 1000, 1577836800000LL}};
+    assert(streaming.stream_begin(bars, 1, "1", "1"));
+    strategy_set_override(&streaming, "initial_capital", "abc");
+    assert(strategy_last_run_status(&streaming) == 0);
+    assert(streaming.last_error() == idle.last_error() && !idle.last_error().empty());
+}
+'''
+    run_emitted_tu(transpile(SOURCE), driver, opt="-O0", label="status of a refused setting")
 
 
 def test_legacy_setter_failure_is_readable_and_prevents_execution():

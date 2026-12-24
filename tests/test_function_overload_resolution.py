@@ -734,33 +734,65 @@ def test_a_request_evaluates_the_definition_its_types_fit() -> None:
     ) == "7\n"
 
 
-def test_a_call_whose_type_is_not_told_names_the_definitions() -> None:
-    # na fits an array as well as a map.
-    definitions = "show(array<float> v) => v.size()\nshow(map<string, float> v) => v.size()\n"
-    with pytest.raises(CompileError) as caught:
-        transpile(HEADER + definitions + "a = show(na)\nb = show(map.new<string, float>())\n")
-    [refusal] = caught.value.diagnostics
-    # Two header lines and two definitions stand above the call.
-    assert (refusal.code, refusal.location.line) == ("PF-E5112", 5)
-    assert "show(array<float>) or show(map<string,float>)" in refusal.message
+# Which definition a call means. One is out where another is as narrow for every argument, by type
+# and by qualifier, and narrower for one. Of those that are left the first is meant. An int is
+# narrower than a float, a simple value than a series. The word na has no type: it goes to a plain
+# value before a list, a map, a drawing or an object, and plain values don't compare for it, but
+# for an int and a float. Recorded on TradingView in December 2026 for the first four rows, for na
+# with a number written before a text, and for a list before a line. The others follow the rule.
+# expectation corrected: the refusal PF-E5112 -> the first of a line and a label, of a list and a
+# map, and by a named argument, and the int of an int and a float, because TradingView refuses no
+# such call and takes the first of a list and a line.
+# name -> (the definitions, each with a number of its own, the call, the number of the one meant)
+CHOICES = {
+    # The second and the third are narrower than the first.
+    "one_narrower": (
+        "{f}(float a, float b) => 1\n{f}(int a, float b) => 2\n{f}(float a, int b) => 3\n",
+        "{f}(3, 4)", 2),
+    # Here one is narrower by its type and the other one by its qualifier or for the other value.
+    "type_or_qualifier": (
+        "{f}(simple float v) => 1\n{f}(series int v) => 2\n", "{f}(7)", 1),
+    "qualifier_and_type": (
+        "{f}(series int a, int b) => 1\n{f}(simple int a, float b) => 2\n", "{f}(3, 4)", 1),
+    "na_and_type": ("{f}(int a, float b) => 1\n{f}(string a, int b) => 2\n", "{f}(na, 4)", 1),
+    "number_text": ("{f}(int v) => 1\n{f}(string v) => 2\n", "{f}(na)", 1),
+    "text_number": ("{f}(string v) => 2\n{f}(int v) => 1\n", "{f}(na)", 2),
+    "color_number": ("{f}(color v) => 3\n{f}(float v) => 1\n", "{f}(na)", 3),
+    "float_int": ("{f}(float v) => 4\n{f}(int v) => 1\n", "{f}(na)", 1),
+    # A bool is never missing: it is false.
+    "bool_number": ("{f}(bool v) => v ? 10 : 11\n{f}(int v) => 1\n", "{f}(na)", 11),
+    "list_text": ("{f}(array<float> v) => 5\n{f}(string v) => 2\n", "{f}(na)", 2),
+    "line_color": ("{f}(line v) => 6\n{f}(color v) => 3\n", "{f}(na)", 3),
+    "line_label": ("{f}(line v) => 6\n{f}(label v) => 7\n", "{f}(na)", 6),
+    "list_map": ("{f}(array<float> v) => 5\n{f}(map<string, float> v) => 8\n", "{f}(na)", 5),
+    # Numbers rank ahead of the list and of a parameter without a type.
+    "four": ("{f}(array<float> v) => 5\n{f}(float v) => 4\n{f}(int v) => 1\n{f}(v) => 0\n",
+             "{f}(na)", 1),
+    # The same named argument goes to different positions in the definitions.
+    "by_name": ("{f}(int n, line v) => 6\n{f}(box v, int n) => 9\n", "{f}(v = na, n = 1)", 6),
+    # The receiver settles the method's first parameter, but not its second. TradingView refuses
+    # a method that never uses its first parameter (PF-E5087 in docs/PUBLIC_CONTRACT.md), so
+    # these two read it.
+    "method_argument": ("method {f}(float x, line v) => na(x) ? 0 : 6\n"
+                        "method {f}(float x, box v) => na(x) ? 0 : 9\n", "close.{f}(na)", 6),
+    # One line of a function that is called with a number and with a text: 13 and 14.
+    "in_a_helper": (
+        "{f}(int a, bool b) => b ? 12 : 13\n{f}(string a, int b) => na(b) ? 14 : 15\n"
+        "{f}_of(x) => {f}(x, na)\n", '{f}_of(1) * 100 + {f}_of("a")', 1314),
+}
 
 
+def test_a_call_means_the_first_definition_that_no_other_is_narrower_than() -> None:
+    body = "".join(f"{definitions}{name} = {call}\n".format(f=f"show_{name}")
+                   for name, (definitions, call, _meant) in CHOICES.items())
+    out = run_emitted_tu(transpile(HEADER + body), _driver(tuple(CHOICES)), opt="-O0",
+                         label="which definition a call means")
+    assert dict(zip(CHOICES, map(int, out.split()), strict=True)) == {
+        name: meant for name, (_definitions, _call, meant) in CHOICES.items()}
+
+
+# Here the converter doesn't know the type, and the first definition would be a guess.
 @pytest.mark.parametrize("body, line, choices", [
-    # Neither definition has a better claim on na, even with no other call.
-    pytest.param(
-        "show(array<float> v) => v.size()\nshow(map<string, float> v) => v.size()\n"
-        "result = show(na)\n",
-        5, "show(array<float>) or show(map<string,float>)", id="only-call"),
-    # Using the first drawing elsewhere does not give na a drawing type.
-    pytest.param(
-        "show(line v) => line.get_y1(v)\nshow(label v) => label.get_y(v)\n"
-        "line trend = na\nknown = show(trend)\nresult = show(na)\n",
-        7, "show(line) or show(label)", id="first-definition-used"),
-    # Both numbers rank ahead of the array and an untyped parameter.
-    pytest.param(
-        "show(float v) => v\nshow(array<float> v) => v.size()\n"
-        "show(int v) => v\nshow(v) => 0\nresult = show(na)\n",
-        7, "show(float) or show(int)", id="equally-close-numbers"),
     # The first call supplies a type. The next one passes na through the same helper.
     pytest.param(
         "show(string v) => str.length(v)\nshow(color v) => color.r(v)\n"
@@ -771,16 +803,6 @@ def test_a_call_whose_type_is_not_told_names_the_definitions() -> None:
         "show(array<int> v) => v.size()\nshow(array<float> v) => v.size()\n"
         "result = show(array.from(na))\n",
         5, "show(array<int>) or show(array<float>)", id="unknown-element"),
-    # The same named argument goes to different positions in the definitions.
-    pytest.param(
-        "show(int n, line v) => n\nshow(box v, int n) => n\n"
-        "result = show(v = na, n = 1)\n",
-        5, "show(int, line) or show(box, int)", id="named-argument"),
-    # The receiver settles the method's first parameter, but not its second.
-    pytest.param(
-        "method show(float x, line v) => x\nmethod show(float x, box v) => x\n"
-        "result = close.show(na)\n",
-        5, "show(float, line) or show(float, box)", id="method-argument"),
 ])
 def test_an_unresolved_call_lists_only_its_closest_definitions(body, line, choices):
     with pytest.raises(CompileError) as caught:

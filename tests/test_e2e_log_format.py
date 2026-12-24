@@ -30,6 +30,7 @@ from dataclasses import dataclass
 
 import pytest
 
+from pineforge_codegen import transpile, transpile_full
 from tests._e2e import (
     Build, Outcome, derive_chart_feed, execute_all, ok, skip_unless_e2e_env,
 )
@@ -88,6 +89,19 @@ CASES: tuple[LogCase, ...] = (
             'log.error("n={0}, again {0}", n)',
             'log.error(str.format("n={0}, again {0}", n))',
             lambda bar: f"[ERROR] n={bar['n']}, again {bar['n']}"),
+    LogCase("info_named",
+            'log.info(arg1 = low, formatString = "{0}: low {1}", arg0 = n)',
+            'log.info(str.format("{0}: low {1}", n, low))',
+            lambda bar: f"[INFO] {bar['n']}: low {_tv_number(float(bar['low']))}"),
+    # A name from arg2 on, or arg1 without arg0: the text stands as it is written.
+    LogCase("info_third_named",
+            'log.info(formatString = "{0} and {2}", arg0 = low, arg2 = n)',
+            'log.info("{0} and {2}")',
+            lambda bar: "[INFO] {0} and {2}"),
+    LogCase("info_second_named_alone",
+            'log.info(formatString = "low {1}", arg1 = low)',
+            'log.info("low {1}")',
+            lambda bar: "[INFO] low {1}"),
     LogCase("placeholder_without_argument",
             'log.info("{0} and {5}", low)',
             'log.info(str.format("{0} and {5}", low))',
@@ -95,9 +109,47 @@ CASES: tuple[LogCase, ...] = (
     # Control: the one-argument overload logs its message as is.
     LogCase("message_only", 'log.info("plain {0} text")', 'log.info("plain {0} text")',
             lambda bar: "[INFO] plain {0} text"),
+    LogCase("message_named", 'log.info(message = "bar {0} " + str.tostring(n))',
+            'log.info("bar {0} " + str.tostring(n))',
+            lambda bar: f"[INFO] bar {{0}} {bar['n']}"),
 )
 CASES_BY_NAME = {c.name: c for c in CASES}
 assert len(CASES_BY_NAME) == len(CASES), "duplicate case name"
+
+
+@pytest.mark.parametrize("function", ["log.info", "log.warning", "log.error"])
+@pytest.mark.parametrize("named, plain", [
+    ('formatString = "{0}", arg0 = close', '"{0}", close'),
+    ('arg0 = close, formatString = "{0}"', '"{0}", close'),
+    ('arg1 = n, arg0 = close, formatString = "{0} {1}"', '"{0} {1}", close, n'),
+    ('"{0} {1}", arg1 = n, arg0 = close', '"{0} {1}", close, n'),
+    ('"{0} {1}", close, arg1 = n', '"{0} {1}", close, n'),
+    ('message = "bar " + str.tostring(n)', '"bar " + str.tostring(n)'),
+])
+def test_values_given_by_name_stand_at_their_places(function: str, named: str, plain: str) -> None:
+    # The names are those of TradingView's reference: message, or formatString, arg0, arg1.
+    assert (transpile(HEADER + f"{function}({named})\n")
+            == transpile(HEADER + f"{function}({plain})\n"))
+
+
+@pytest.mark.parametrize("call, cpp", [
+    ("log.info", "pine_log_info("), ("shown = str.format", "shown = ")])
+@pytest.mark.parametrize("values, text", [
+    ('formatString = "{0} {2}", arg0 = close, arg2 = n', '"{0} {2}"'),
+    ('formatString = "{1}", arg1 = n', '"{1}"'),
+    # The values given by place stay in the text.
+    ('"{0} {1} {2}", close, arg2 = n', '"{0} {1} {2}", close'),
+])
+def test_a_gap_among_named_values_leaves_them_out_with_a_warning(
+        call: str, cpp: str, values: str, text: str) -> None:
+    # Whether TradingView takes such names isn't recorded: the text is that of 1.16.0.
+    named, plain = (transpile_full(HEADER + f"{call}({given})\n") for given in (values, text))
+    written, expected = ([line.strip() for line in made["cpp"].splitlines() if cpp in line]
+                         for made in (named, plain))
+    assert written == expected != []
+    warning, = (each for each in named["diagnostics"] if each.code == "PF-W1558")
+    assert (warning.location.line, warning.args) == (5, {"name": call.split()[-1]})
+    assert not any(each.code == "PF-W1558" for each in plain["diagnostics"])
 
 
 @pytest.fixture(scope="session")

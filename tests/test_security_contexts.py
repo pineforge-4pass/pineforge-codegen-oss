@@ -611,8 +611,9 @@ def test_helper_local_resolves_through_its_definition():
         'a = h(tfA)\nb = close\n') + TAIL)
     (reg,) = _registrations(cpp)
     # expectation corrected: script_tf_ -> its text in version 6, because TradingView,
-    # recorded, gives a single day, week or month its number.
-    assert reg == ('0, (((get_input_string("A", std::string("60")) == std::string("")))'
+    # recorded, gives a single day, week or month its number. The empty text is only
+    # compared, so it is a view (codegen/helpers.py, compared_text).
+    assert reg == ('0, (((get_input_string("A", std::string("60")) == std::string_view("")))'
                    ' ? (::_pf_period_text(script_tf_)) : (get_input_string("A", std::string("60")))),'
                    ' input_tf_, false, false'), reg
     compile_cpp(cpp, label="nested-local")

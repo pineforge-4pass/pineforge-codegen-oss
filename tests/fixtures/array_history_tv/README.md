@@ -101,6 +101,23 @@ probes' `-1` placeholders):
   (`n2`: `na` there, else 0), int arithmetic by position (`w2` is 1), an
   epoch (`d3` is 0) and a function's int parameter (`d4` is 0).
 
+## The text of a past array, and the past of a past
+
+On 2026-12-24, two more owned synthetic scripts were recorded on TradingView.
+
+`str.tostring(a[1])` writes the whole array of the bar before. On the bar with
+the index 10, for arrays that every bar makes anew, it gave `[9, 9.5]` for
+decimals, `[9, 7]` for whole numbers, `[false, true]` for bools and `[x9, y]`
+for strings. In an earlier recording a script gives `b = a[1]` both to `na()`
+and to `str.tostring()`: on the first bar `na(b)` is true.
+
+`(a[1])[1]` is what `a[1]` was on the bar before: `na` on the first two bars,
+then the array of two bars before. In a block that runs on every second bar it
+is what `a[1]` was when the block ran last, so the array of three bars before.
+
+**Not covered:** The text where there was no array yet, `str.format()`, the
+text of a past matrix, or the past of the past of a matrix or a map.
+
 ## Spellings TradingView refuses
 
 TradingView's compiler (checked 2026-10-01) refuses

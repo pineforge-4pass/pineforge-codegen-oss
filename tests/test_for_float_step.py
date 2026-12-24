@@ -381,7 +381,10 @@ def test_unproved_division_uses_double_headers(prefix, start):
 # Whole numbers 32 bits may not hold: a loop that starts at one counts in 64.
 # Recorded on TradingView: a whole number has 64 bits. By the start: the C++ of
 # the operand that is widened before it is used, if there is one.
-_STARTS_OF_64_BITS = {"math.floor(n / 2)": (), "math.round(n / 2)": (), "n * 2": ("n",)}
+# expectation corrected: 64 bits -> 32 for the rounded half of a setting, because it is half of
+# a number of 32 bits. Its loop ends at 6 and goes by one, so the step behind the last pass is
+# 5 or 7.
+_STARTS_OF_64_BITS = {"n * 2": ("n",)}
 
 
 @pytest.mark.parametrize("prefix,start,end", [
@@ -461,19 +464,56 @@ def test_fractional_carrier_keeps_its_current_counter_family(name):
         assert re.findall(rf"\b(\w+) _for_{slot}_\d+ = ", cpp) == ["double"]
 
 
-@pytest.mark.parametrize("argument", ["0", "0.0", "4 / 2"])
-def test_untyped_parameter_start_keeps_documented_call_argument_gap(argument):
-    # TradingView refuses the measured int call and accepts the float call.
-    # Shared inference leaves the parameter unknown even for a division
-    # argument, so each call keeps the float-step route here.
-    source = _script(
-        "measure(first) =>\n"
+def _called_loop(
+    call: str, *, head: str = "measure(first)", before: str = "", lines: str = "",
+    after: str = "", start: str = "first", step: str = "0.25",
+) -> str:
+    return _script(
+        f"{before}{head} =>\n"
         "    float acc = 0.0\n"
-        "    for i = first to 1.0 by 0.25\n"
+        f"{lines}"
+        f"    for i = {start} to 1.0 by {step}\n"
         "        acc += 1.0\n"
         "    acc\n"
-        f"plot(measure({argument}))\n"
+        f"{after}"
+        f"plot({call})\n"
     )
+
+
+# expectation corrected: a call that gives the start an int was taken. TradingView types a
+# function without types for each of its calls and refuses this one at the step
+# (helper_int_argument_float_step in tradingview_quantities.json, CE10106).
+@pytest.mark.parametrize("source", [
+    pytest.param(_called_loop("measure(0)"), id="int"),
+    # An int divided by an int is an int to the check, as in DIVISION_STARTS.
+    pytest.param(_called_loop("measure(4 / 2)"), id="int-division"),
+    pytest.param(_called_loop("measure(0.0) + measure(0)"), id="beside-a-float"),
+    pytest.param(_called_loop("measure(0)", lines="    begin = first + 1\n", start="begin"),
+                 id="through-a-local"),
+    pytest.param(_called_loop("outer(0)", after="outer(value) => measure(value)\n"),
+                 id="through-another-function"),
+    pytest.param(_called_loop("measure(0.25)", start="0", step="first"), id="step-of-the-call"),
+    # A method has to read its first parameter.
+    pytest.param(_called_loop("close.measure(0)", head="method measure(float this, first)",
+                              lines="    price = this\n"), id="method"),
+])
+def test_a_call_that_gives_the_start_an_int_forbids_a_float_step(source):
+    assert_float_step_refused(source)
+
+
+@pytest.mark.parametrize("source", [
+    pytest.param(_called_loop("measure(0.0)"), id="float"),
+    pytest.param(_called_loop("measure(4 / 2.0)"), id="float-division"),
+    pytest.param(_called_loop("outer(0.0)", after="outer(value) => measure(value)\n"),
+                 id="through-another-function"),
+    # The int goes to ``measure`` and not to the parameter of the same name.
+    pytest.param(_called_loop("measure(0)", before="whole(first) => first\n",
+                              start="whole(0.0)"), id="namesake-in-another-function"),
+    # No recording refuses the call in a body that never runs.
+    pytest.param(_called_loop("measure(0.0)", after="unused() => measure(0)\n"),
+                 id="beside-an-uncalled-function"),
+])
+def test_a_call_that_gives_the_start_a_float_keeps_the_step(source):
     cpp = transpile(source)
     assert re.search(r"\bfor \(double i = ", cpp)
 

@@ -14,7 +14,10 @@ from tests._checked_ta_cpp import without_ordered_na_predicate
 from tests._compile import run_emitted_tu
 from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import legacy_tickerid_cpp, without_order_forms, without_udt_namespace
-from tests._numeric_expected import prior_array_index_checks, require_numeric_hunk
+from tests._numeric_expected import (
+    integer_store, prior_array_index_checks, prior_integer_casts, require_numeric_hunk,
+    without_missing_questions,
+)
 from tests._series_sma_oracle import per_bar_driver, per_bar_rows
 
 
@@ -378,10 +381,20 @@ def _assert_unchanged(source, reference, tmp_path, *, fixture=None):
         expected = before["cpp"]
     else:
         expected = without_order_forms(fixture.read_bytes().decode("utf-8"))
+    # expectation corrected: a sum that asks whether its numbers are missing -> the plain
+    # sum, because a whole number that can be missing is a double now, and every other one
+    # is always there (docs/reference/known-codegen-quirks.md, 9).
+    expected = without_missing_questions(expected)
     cpp = legacy_tickerid_cpp(transpile(source))
     # Derived, not measured: keep the complete qualifier control outside index checks.
     projected = without_udt_namespace(without_ordered_na_predicate(cpp))
     projected = prior_array_index_checks(projected)
+    if "result = first(shifted)\n" in source:
+        # expectation corrected: shifted -> shifted asked whether it is missing, because the
+        # variable is a double and the parameter an int. A missing number that C++ makes a
+        # whole one by itself is another one on each machine.
+        asked = prior_integer_casts(integer_store("shifted"))
+        projected = require_numeric_hunk(projected, "first(shifted);", f"first({asked});")
     if "Ledger.new(values=na)\n" in source:
         # expectation corrected: the whole text -> the strategy's class, and in it the two
         # places of the field, because a field that can be na is held as every other array
@@ -393,6 +406,19 @@ def _assert_unchanged(source, reference, tmp_path, *, fixture=None):
         field = "_pf_udt_Ledger.get(ledger).values"
         projected = require_numeric_hunk(projected, "_PFArrayField<int>()", f"{holder}()")
         projected = require_numeric_hunk(projected, f"(*{field})", f"_pf_array_id({field})")
+    if fixture is not None:
+        # expectation corrected: int -> double for ``result``, for ``keep`` and for its
+        # parameter, because the loop in ``last`` gives na when it makes no pass, and a whole
+        # number that can be missing is a double (docs/reference/known-codegen-quirks.md, 9).
+        # Nothing narrows it on its way.
+        given = 'last(get_input_int("result", 7))'
+        for older, today in (
+            ("    int result = 0;\n", "    double result = 0.0;\n"),
+            ("this->result = 0;\n", "this->result = 0.0;\n"),
+            ("    int keep(int amount) {\n", "    double keep(double amount) {\n"),
+            (f"keep({prior_integer_casts(integer_store(given))});\n", f"keep({given});\n"),
+        ):
+            projected = require_numeric_hunk(projected, older, today)
     assert projected == expected
 
 

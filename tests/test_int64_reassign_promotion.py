@@ -7,6 +7,9 @@ the member was emitted as ``int`` and downstream time math (e.g. MaxHold) misfir
 
 ``time`` (and ``time_close`` / ``timenow``) are bare ``Identifier`` builtins in
 Pine, so the guard must also match an identifier RHS, not only a ``FuncCall``.
+
+A variable that starts as ``na`` is a ``double``, which holds each time exactly
+(docs/reference/known-codegen-quirks.md, 9).
 """
 
 from __future__ import annotations
@@ -25,11 +28,11 @@ if close > open
 plot(na(entryTime) ? na : 1.0)
 """
     cpp = transpile(src)
-    # Member declared int64_t, ctor na-init re-typed.
-    assert "int64_t entryTime;" in cpp
-    assert "entryTime(na<int64_t>())" in cpp
+    # Member and ctor na-init have one type.
+    assert "double entryTime;" in cpp
+    assert "entryTime(na<double>())" in cpp
     # No 32-bit slip-through.
-    assert "int entryTime;" not in cpp.replace("int64_t entryTime;", "")
+    assert "int entryTime;" not in cpp
 
 
 def test_local_int_reassigned_to_time_promotes_to_int64():
@@ -43,8 +46,8 @@ if exitNow
 plot(close)
 """
     cpp = transpile(src)
-    assert "int64_t et;" in cpp
-    assert "et(na<int64_t>())" in cpp
+    assert "double et;" in cpp
+    assert "et(na<double>())" in cpp
 
 
 def test_timenow_identifier_reassign_promotes():
@@ -56,7 +59,7 @@ if barstate.isconfirmed
 plot(na(t0) ? na : 1.0)
 """
     cpp = transpile(src)
-    assert "int64_t t0;" in cpp
+    assert "double t0;" in cpp
 
 
 def test_int_var_never_reassigned_to_time_stays_int():

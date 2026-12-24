@@ -46,6 +46,42 @@ def test_requested_read_of_one_selection_store_is_refused(source):
     assert_holder_refusal(source, "CE10098", 5, 1)
 
 
+IN_BOTH_ARMS = """if close > open
+    stored := close
+    close - open
+else
+    stored := open
+    open - close
+"""
+
+
+# TradingView runs a script whose request reads what the ``if`` gives as well, where the ``if``
+# declares its variable with a type and both arms store (R-G). These forms aren't recorded, so
+# the refusal speaks of PineForge alone.
+@pytest.mark.parametrize("line, lines", (
+    pytest.param(4, "chosen = " + IN_BOTH_ARMS, id="a declaration without a type"),
+    pytest.param(5, "float chosen = 0.0\nchosen := " + IN_BOTH_ARMS, id="an assignment"),
+    pytest.param(4, "float chosen = " + IN_BOTH_ARMS.replace("    stored := open\n", ""),
+                 id="a store in one arm"),
+    pytest.param(4, """float chosen = switch
+    close > open =>
+        stored := close
+        close - open
+    =>
+        stored := open
+        open - close
+""", id="a switch"),
+))
+def test_a_request_for_a_store_and_the_value_needs_the_form_that_is_recorded(line, lines):
+    diagnostic = assert_located_refusal(f'''//@version=6
+strategy("Requested store and value of one selection")
+float stored = na
+{lines}[a, b] = request.security(syminfo.tickerid, "60", [stored, chosen])
+plot(chosen)
+''', "PF-E3129", line, 1)
+    assert "TradingView" not in diagnostic.message
+
+
 @pytest.mark.parametrize("source", (
     pytest.param('''//@version=6
 strategy("Request reads the holder's variable only")

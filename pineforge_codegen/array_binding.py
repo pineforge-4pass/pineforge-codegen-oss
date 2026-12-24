@@ -6,10 +6,12 @@ from collections.abc import Iterable
 from typing import NoReturn
 
 from . import signatures as sigs
-from .ast_nodes import ASTNode, FuncCall, FuncDef, MemberAccess, MethodDef, NaLiteral, Program
+from .ast_nodes import (
+    ASTNode, FuncCall, FuncDef, MemberAccess, MethodDef, NaLiteral, Program, Subscript,
+)
 from .diagnostic_codes import render_diagnostic
 from .errors import CompileError, Diagnostic, Level, Phase, SourceLocation
-from .limits import syntax_children
+from .limits import iter_ast_nodes, syntax_children
 from .pine_spelling import expr_start
 from .symbols import SCALAR_TYPE_NAMES, PineType, TypeSpec
 
@@ -70,6 +72,44 @@ def bind_array_namespace_calls(program: Program) -> None:
             call.kwargs = {}
 
 
+class PresentReads(Exception):
+    """The analyzer met reads ``a[0]`` in whose place ``a`` itself has to stand
+    (``name_present_reads``): the translation starts over with them."""
+
+    def __init__(self, reads: frozenset) -> None:
+        super().__init__(reads)
+        self.reads = reads
+
+
+def read_key(read: Subscript) -> tuple | None:
+    """A history read's identity across the passes of one translation: where it
+    is written."""
+    loc = read.loc
+    return None if loc is None else (loc.file, loc.line, loc.col)
+
+
+def name_present_reads(program: Program, reads: frozenset) -> None:
+    """Write ``a`` for each ``a[0]`` that ``reads`` names (``read_key``).
+
+    The past of an array, a matrix or a map is a copy that the script can't
+    change (``collection_history``). At a zero offset there is no past:
+    TradingView gives the collection itself (fixtures/array_history_tv,
+    ahist_zero_push), so ``b = a[0]`` is a second name of it, as ``b = a`` is.
+    """
+    from .collection_history import literal_offset
+    from .security_contexts import replace_nodes
+
+    if not reads:
+        return
+    names = {
+        id(node): node.object for node, _depth in iter_ast_nodes(program)
+        if isinstance(node, Subscript) and literal_offset(node) == 0
+        and read_key(node) in reads}
+    # A choice in front of a mark, (c ? a[0] : b)[0], can hold another one.
+    for tree in (program, *names.values()):
+        replace_nodes(tree, names)
+
+
 def array_from_element_type(
     arguments: Iterable[tuple[ASTNode, TypeSpec | None]],
 ) -> TypeSpec | None:
@@ -87,9 +127,14 @@ def array_from_element_type(
     return elements[0]
 
 
+# The elements that a list of decimals has no room for.
+NOT_NUMBERS = frozenset(map(TypeSpec.primitive, ("bool", "string", "color")))
+
 # On an ``array.from`` in the body of a function: the element type that the
-# definition shows, before any call gives its parameters a type.
+# definition shows, before any call gives its parameters a type, and whether it
+# leaves the type of a value in the list open.
 DEFINED_ELEMENT = "defined_element"
+OPEN_ELEMENT = "open_element"
 
 
 def element_in_every_call(call: ASTNode, element: TypeSpec | None) -> TypeSpec | None:

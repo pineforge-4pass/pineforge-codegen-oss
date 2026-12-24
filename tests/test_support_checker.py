@@ -559,6 +559,33 @@ def test_request_security_lower_tf_helper_choice_warning_names_call():
     assert warning.code == "PF-W1543"
 
 
+@pytest.mark.parametrize("made, note", [
+    pytest.param("asked = Ask.new(syminfo.tickerid)\n", None, id="the-chart's"),
+    pytest.param("var asked = Ask.new()\nif close > open\n    asked.symbol := syminfo.tickerid\n",
+                 None, id="the-chart's-later"),
+    # "This request can select another symbol", and "lowered to na".
+    pytest.param('asked = Ask.new(close > open ? "AAA:YYY" : syminfo.tickerid)\n', "PF-W1523",
+                 id="either"),
+    pytest.param('asked = Ask.new("AAA:YYY")\n', "PF-W1532", id="another"),
+])
+def test_a_drawn_request_notes_which_symbols_an_object_can_hold(made, note):
+    src = (PRELUDE + "type Ask\n    string symbol\n" + made
+           + 'plot(request.security(asked.symbol, "D", close))\n')
+    assert [d.code for d in _check(src) if d.code in ("PF-W1523", "PF-W1531", "PF-W1532")] == (
+        [] if note is None else [note])
+
+
+@pytest.mark.parametrize("named", [
+    pytest.param('sym = "AAA:YYY"\nif close > open\n    sym := syminfo.tickerid\n', id="a-variable"),
+    pytest.param('pick() => close > open ? "AAA:YYY" : syminfo.tickerid\nsym = pick()\n',
+                 id="a-function"),
+])
+def test_a_drawn_request_notes_another_symbol_behind_a_name(named):
+    src = PRELUDE + named + 'plot(request.security(sym, "D", close))\n'
+    assert [d.code for d in _check(src) if d.code in ("PF-W1523", "PF-W1531", "PF-W1532")] == [
+        "PF-W1523"]
+
+
 def test_request_security_nested_rebind_of_global_reads_its_feed():
     src = (
         PRELUDE

@@ -270,8 +270,10 @@ result = current.previous()
 '''
 
     cpp = transpile(source)
+    # expectation corrected: a result of int64_t -> of double, because an earlier value can
+    # be missing (docs/reference/known-codegen-quirks.md, 9). The history itself is whole.
     assert re.search(
-        r"int64_t _udt_int_previous(?:_cs0)?\(const Series<int64_t>& self\)",
+        r"double _udt_int_previous(?:_cs0)?\(const Series<int64_t>& self\)",
         cpp,
     )
     assert "current.previous()" not in cpp

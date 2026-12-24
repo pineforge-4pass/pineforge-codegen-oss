@@ -19,6 +19,17 @@ class PineType(Enum):
 # Scalar type names that can be written in a type hint. The other PineType
 # members describe an expression or the absence of a known result type.
 SCALAR_TYPE_NAMES = frozenset({"int", "float", "bool", "string", "color"})
+# Every word of Pine that can stand in a written type. The last three qualify a
+# type, and one can stand alone: ``var series x = close``.
+TYPE_WORDS = SCALAR_TYPE_NAMES | {
+    "array", "matrix", "map",
+    "line", "label", "box", "linefill", "polyline", "table", "chart.point",
+    "plot", "hline", "footprint", "volume_row",
+    "const", "simple", "series",
+}
+# A program's note on the written types that neither Pine nor the script has:
+# each name with its place.
+UNDECLARED_TYPES = "undeclared_types"
 
 
 def unify_pine_types(left: PineType, right: PineType) -> PineType:

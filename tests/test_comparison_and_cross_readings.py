@@ -5,6 +5,7 @@ import re
 import pytest
 
 from pineforge_codegen import transpile, transpile_full
+from tests._checked_ta_cpp import with_long_comparisons
 from tests.test_na_relational_lowering import _float_cmp
 
 
@@ -54,7 +55,7 @@ def test_discovered_feeds_follow_the_emitted_registration_conditions(left, right
     expected_symbols = [f"SYNTH:{letter}" for letter in expected.split()]
     actual = [entry["symbol"].get("value") for entry in result["requests"]]
     assert actual == expected_symbols, f"{_OPS}: expected {expected_symbols}, actual {actual}"
-    registrations = [line.strip() for line in result["cpp"].splitlines()
+    registrations = [line.strip() for line in with_long_comparisons(result["cpp"]).splitlines()
                      if "const std::string _pf_symbol =" in line]
     assert len(registrations) == len(_OPS), f"expected {_OPS}, actual {registrations}"
     for op, line in zip(_OPS, registrations, strict=True):
@@ -72,7 +73,7 @@ def test_discovered_feeds_follow_the_emitted_registration_conditions(left, right
      "n = matrix.get(cells, 0, 0) == open ? 1.0 : 0.0\n", "=="),
 ], ids=["if", "while", "switch-guard", "request", "array-elements", "matrix-element"])
 def test_guards_and_element_reads_use_the_float_operator(body, op):
-    cpp = transpile(_HEADER + body + "plot(n)\n")
+    cpp = with_long_comparisons(transpile(_HEADER + body + "plot(n)\n"))
     actual = [line.strip() for line in cpp.splitlines()
               if any(part in line for part in ("current_bar_.close", "bar.close", "points", "cells"))]
     assert _float_cmp(cpp, op), f"expected {op} with |left - right| <= 1e-10, actual {actual}"

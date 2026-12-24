@@ -59,9 +59,9 @@ def test_drawing_style_keeps_its_value_through_a_call_and_comparison(name, value
         f"sameStyle = held == {name}\n"
     )
     cpp = transpile(HEADER + body)
-    literal = f'std::string("{value}")'
-    assert f"held = echoStyle({literal});" in cpp
-    assert f"(held == {literal})" in cpp
+    assert f'held = echoStyle(std::string("{value}"));' in cpp
+    # A text that is only compared is a view of the same bytes.
+    assert f'(held == std::string_view("{value}"))' in cpp
 
 
 STRING_DRIVER = r'''
@@ -244,8 +244,9 @@ otherChosen = style != plot.style_line
     assert (context.symbols.resolve("style").type_spec
             == constant_value("plot", "style_line").type_spec)
     cpp = transpile(HEADER + body)
-    assert 'style == std::string("style_line")' in cpp
-    assert 'style != std::string("style_line")' in cpp
+    # The spelling moved, no value did: a text that is only compared is a view.
+    assert 'style == std::string_view("style_line")' in cpp
+    assert 'style != std::string_view("style_line")' in cpp
 
 
 @pytest.mark.parametrize("expression,kind", [

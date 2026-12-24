@@ -13,7 +13,7 @@ import re
 
 import pytest
 
-from pineforge_codegen import transpile, transpile_full
+from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
 from tests._compile import compile_cpp
 from tests.test_runtime_var_initialization import _compile_and_run
@@ -602,10 +602,11 @@ left_value = left()
 right_value = right()
 """
     cpp = transpile(source)
-    # expectation corrected: int64_t -> double, because the second matrix goes ten further
-    # on every bar and isn't known to stay below 2 to the 53rd. TradingView's whole
-    # numbers are doubles as well (``_leaves_exact_range``).
-    cpp_type = "PineMatrix"
+    # expectation corrected: double -> int64_t, because the second matrix goes ten further
+    # on every bar, and no run has more than 2 to the 30th (``_MOST_COUNTED``): that ends
+    # near 1.3 * 10^10. The elements were a double only because their bound was counted on
+    # one side of zero. Recorded on TradingView: a whole number has 64 bits.
+    cpp_type = "PineGenericMatrix<int64_t>"
     left = _qualified_member(cpp, cpp_type, "state", "left")
     right = _qualified_member(cpp, cpp_type, "state", "right")
 
@@ -635,17 +636,14 @@ b = beta()
 c = gamma()
 """)
 
-    # A whole number has 64 bits on TradingView; one that counts by one fits 32. There a
-    # sum could end on the number that means na, so that member is asked whether it is
-    # missing before it is added to (known-codegen-quirks.md, quirk 9).
-    # expectation corrected: the members of 64 bits are asked as well -> they just add,
-    # because they begin with a written number and only written ones are added to them.
+    # A whole number has 64 bits on TradingView; one that counts by one fits 32.
+    # expectation corrected: the member of 32 bits is asked whether it is missing -> it just
+    # adds, as the other two do, because it begins with a written number and only written ones
+    # are added to it (docs/reference/known-codegen-quirks.md, 9).
     for owner, cpp_type, step in (
             ("alpha", "int", 1), ("beta", "int64_t", 2), ("gamma", "int64_t", 3)):
         member = _qualified_member(cpp, cpp_type, "dominantPeriod", owner)
-        update = (rf"{member} = .*\({member}\).* \+ " if cpp_type == "int"
-                  else rf"{member} \+= {step};$")
-        assert re.search(rf"^ +{update}", cpp, re.M), cpp
+        assert re.search(rf"^ +{member} \+= {step};$", cpp, re.M), cpp
     assert not re.search(r"^    \w+ dominantPeriod;", cpp, re.M)
     compile_cpp(cpp, label="persistent-owner-three-callables")
     # After two bars: 1 + 2 * 1, 10 + 2 * 2 and 100 + 2 * 3.
@@ -1481,13 +1479,19 @@ global_seen = state
     )
 
 
-def test_callable_numeric_for_history_binder_is_refused_by_its_written_name() -> None:
-    source = """//@version=6
-strategy("callable numeric for history binder")
+@pytest.mark.parametrize("loop", [
+    "for state = 0 to 1",
+    # expectation corrected: the current value with a warning -> refused, because
+    # TradingView refuses this loop's variable, too.
+    "for state in array.from(1.0, 2.0)",
+])
+def test_callable_loop_history_binder_is_refused_by_its_written_name(loop) -> None:
+    source = f"""//@version=6
+strategy("callable loop history binder")
 state = 5.0
 hist() =>
     result = 0.0
-    for state = 0 to 1
+    {loop}
         result += nz(state[1])
     result
 observed = hist()
@@ -1499,28 +1503,6 @@ observed = hist()
     diagnostic, = caught.value.diagnostics
     assert diagnostic.code == "PF-E5111"
     assert diagnostic.message == "Variable state doesn't have history values"
-
-
-def test_callable_for_in_history_binder_leaves_the_direct_global_alone() -> None:
-    source = """//@version=6
-strategy("callable for-in history binder")
-state = 5.0
-hist() =>
-    values = array.from(1.0, 2.0)
-    result = 0.0
-    for state in values
-        result += nz(state[1])
-    result
-observed = hist()
-"""
-
-    # The loop's variable is read as its current value and noted as such
-    # (docs/PUBLIC_CONTRACT.md); what TradingView reads is not recorded, so
-    # only the note and the script's own 5 are pinned.
-    result = transpile_full(source)
-    notes = [d for d in result["diagnostics"] if d.code == "PF-W5011"]
-    assert {d.args["object_name"] for d in notes} == {"state"}
-    assert _compile_and_run(result["cpp"] + _driver(["state"], bars=1)) == "5.0\n"
 
 
 def test_block_local_scalar_before_history_udf_remains_lexical() -> None:

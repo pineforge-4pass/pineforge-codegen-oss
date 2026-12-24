@@ -149,12 +149,15 @@ def test_bare_strategy_receipts():
         '"recorded_series":false},"unresolved":[],"version":1}'
     )
     # The standard host reads and settings in test_order_shapes, with no order sites.
+    # expectation corrected: three names more, "BacktestEngine", "load_script_state" and
+    # "save_script_state", for the reasons that stand in test_order_shapes.
     assert json.loads(documents[2]) == (
         '{"calls":[],"entry_ids":{"long":0,"multi_site":0,"shared":0,"short":0},'
-        '"host_reads":["commit_script_state","config_","configure_pine_strategy","fill_report",'
-        '"inputs_","last_error","last_error_","on_source_bar","override_","prepare_script_run",'
-        '"restore_script_state","run","set_input","set_magnifier_volume_weighted",'
-        '"set_strategy_override","set_trade_history_streamable","snapshot_script_state"],'
+        '"host_reads":["BacktestEngine","commit_script_state","config_","configure_pine_strategy",'
+        '"fill_report","inputs_","last_error","last_error_","load_script_state","on_source_bar",'
+        '"override_","prepare_script_run","restore_script_state","run","save_script_state",'
+        '"set_input","set_magnifier_volume_weighted","set_strategy_override",'
+        '"set_trade_history_streamable","snapshot_script_state"],'
         '"process_orders_on_close":false,"settings":{"close_entries_rule":"FIFO",'
         '"commission_type":"percent","commission_value":0.0,"default_qty_type":"percent_of_equity",'
         '"default_qty_value":100.0,"initial_capital":100000.0,"margin_long":100.0,'

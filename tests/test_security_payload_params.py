@@ -35,6 +35,7 @@ from pineforge_codegen import transpile, transpile_full
 from tests import _series_sma_oracle as oracle
 from tests._compile import compile_cpp, run_emitted_tu
 from tests._e2e import Build, skip_unless_e2e_env
+from tests._own_lines import no_own_lines
 from tests._security_tapes import mismatches, replay, source, tape_exits
 
 
@@ -42,10 +43,6 @@ XSYM_TV = Path(__file__).parent / "fixtures" / "xsym_tv"
 PRELUDE = '//@version=6\nstrategy("T")\n'
 TRADE = 'if x > close\n    strategy.entry("L", strategy.long)\n'
 UNBOUND = "whose argument PineForge does not recompute on the requested bars: it reads na"
-# A request in Heikin-Ashi bars that reads the value of another one, here ``other``,
-# has no lines of its own, so it keeps the warning: that value is the chart's there.
-OTHER = 'other = request.security(syminfo.tickerid, "240", close)\n'
-CANDLES = "ticker.heikinashi(syminfo.tickerid)"
 
 
 def _evaluators(cpp: str) -> list[str]:
@@ -237,6 +234,9 @@ def test_only_the_fixed_argument_selects_the_simple_request():
     # put in: tests/test_security_global_history.py).
     'am = math.abs(close - open)\n'
     'g(_e) => request.security(syminfo.tickerid, "D", _e[1])\nx = g(am)\n',
+    # A text, which is also what the request gives.
+    'g(_e) => request.security(syminfo.tickerid, "D", _e[1])\n'
+    'x = str.tonumber(g(str.tostring(close)))\n',
     # A value doubling through twenty nested helpers.
     'g(_e) => request.security(syminfo.tickerid, "D", _e[1])\n'
     + "".join(f'h{i}(x) => {"g" if i == 1 else f"h{i - 1}"}(x + x)\n' for i in range(1, 21))
@@ -341,26 +341,29 @@ def test_symbol_and_timeframe_parameters_beside_the_payload_compile(body, read):
 
 @pytest.mark.parametrize("declare", ["src = close\n", "var float src = close\nsrc := open\n"])
 def test_warning_names_a_global_of_the_parameters_name(declare):
-    result = transpile_full(PRELUDE + OTHER + declare + (
-        'y = src[3]\n'
-        f'f(src) => request.security({CANDLES}, "D", src[1] + other)\n'
-        'x = f(src) + y * 0\n') + TRADE)
+    with no_own_lines():
+        result = transpile_full(PRELUDE + declare + (
+            'y = src[3]\n'
+            'f(src) => request.security(syminfo.tickerid, "D", src[1])\n'
+            'x = f(src) + y * 0\n') + TRADE)
     assert any(d.message.endswith("it reads the global 'src' instead")
                for d in result["diagnostics"])
 
 
 def test_helper_copies_warn_once_under_the_helpers_name():
-    result = transpile_full(PRELUDE + OTHER + (
-        f'g(tf, _e) => request.security({CANDLES}, tf, _e[1] + other)\n'
-        'h(tf, _e) => g(tf, _e)\nx = h("60", close[1]) + h("D", close[1])\n') + TRADE)
+    with no_own_lines():
+        result = transpile_full(PRELUDE + (
+            'g(tf, _e) => request.security(syminfo.tickerid, tf, _e[1])\n'
+            'h(tf, _e) => g(tf, _e)\nx = h("60", close[1]) + h("D", close[1])\n') + TRADE)
     warned = [d.message for d in result["diagnostics"] if d.message.endswith(UNBOUND)]
     assert len(warned) == 1 and "parameter of 'g'" in warned[0]
 
 
 def test_a_past_that_reads_na_has_the_parameters_type():
-    result = transpile_full(PRELUDE + OTHER + (
-        f'g(_e) => request.security({CANDLES}, "D", str.tonumber(_e[1]) + other)\n'
-        'x = g(str.tostring(close))\n') + TRADE)
+    with no_own_lines():
+        result = transpile_full(PRELUDE + (
+            'g(_e) => request.security(syminfo.tickerid, "D", str.tonumber(_e[1]))\n'
+            'x = g(str.tostring(close))\n') + TRADE)
     assert any(d.message.endswith(UNBOUND) for d in result["diagnostics"])
     compile_cpp(result["cpp"], label="the past of a text that reads na")
 

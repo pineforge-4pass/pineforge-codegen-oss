@@ -245,7 +245,7 @@ def test_shared_method_history_gets_a_name_of_its_own(source, histories, outputs
     assert _compile_and_run(cpp + _driver(outputs, split_ohlc=True)) == values
 
 
-def test_shared_method_history_of_whole_numbers_stays_64_bits_wide():
+def test_shared_method_histories_of_a_time_and_a_bar_number_hold_all_their_bits():
     # A trade's time is in milliseconds since 1970, too large for 32 bits.
     cpp = cpp_code_only(transpile(_CELL + """method opened(Cell this) =>
     held = this.value
@@ -258,7 +258,9 @@ method count(Cell this) =>
 cell = Cell.new(close)
 plot(cell.opened() + cell.count())
 """))
-    assert re.findall(r"Series<([^;]*)>\s+mark__pfhist\d+\b", cpp) == ["int64_t"] * 2
+    # expectation corrected: 64 bits -> a double for the time, because a trade that isn't there
+    # has none (docs/reference/known-codegen-quirks.md, 9). The bar's number is always there.
+    assert re.findall(r"Series<([^;]*)>\s+mark__pfhist\d+\b", cpp) == ["double", "int64_t"]
 
 
 def test_shared_method_history_in_a_request_gets_a_name_of_its_own():
@@ -480,26 +482,27 @@ plot(one)
 """, {"mark": "double"}, ["one"], "25.0\n", id="function-beside-a-text"),
     # Below its loop the function reads the script's variable: 35 * 2, and
     # 25 * 2 one bar back.
+    # expectation corrected here and in the next row: a buffer for the loop's own variable
+    # -> none, because TradingView refuses to read its past (test_loop_variable_scope.py).
     pytest.param("""mark = close * 2
 walk() =>
     float total = 0.0
     for mark in array.from(close, open)
-        total += nz(mark[1])
+        total += mark
     mark
 one = walk()
 two = mark[1]
 plot(one + two)
-""", {"mark": "double", "mark__pfhist1": "double"},
-                 ["one", "two"], "70.0 50.0\n", id="loop-variable"),
-    # The sum of 1, 2 and 3 stays beside the loop.
+""", {"mark": "double"}, ["one", "two"], "70.0 50.0\n", id="loop-variable"),
+    # The sum of 1 and 2, one bar back, stays beside the loop.
     pytest.param("""var float mark = 0.0
 mark += open
 float total = 0.0
 for mark in array.from(close, low)
-    total += nz(mark[1])
-one = mark
+    total += mark
+one = mark[1]
 plot(one + total)
-""", {"mark__pfhist1": "double"}, ["one"], "6.0\n", id="loop-variable-beside-a-var"),
+""", {"mark": "double"}, ["one"], "3.0\n", id="loop-variable-beside-a-var"),
     # Two written calls have two buffers: 25 and 2, and the block's 2 * 10.
     pytest.param("""prior(float value) =>
     float seen = na

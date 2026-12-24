@@ -300,6 +300,26 @@ int main() {
     assert run_emitted_tu(cpp, driver, opt="-O0", label="na text") == "[][abab]"
 
 
+def test_an_empty_text_is_repeated_without_counting():
+    cpp = transpile('''//@version=6
+strategy("texts")
+a = str.repeat("", 2147483647)
+b = str.repeat("", 2147483647, "")
+''')
+    driver = r'''
+#include <iostream>
+#include <unistd.h>
+int main() {
+    alarm(10);  // two billion steps take longer
+    GeneratedStrategy strategy;
+    Bar bar{1.0, 1.0, 1.0, 1.0, 1.0, 0};
+    strategy.run(&bar, 1);
+    std::cout << strategy.last_error() << "[" << strategy.a << "][" << strategy.b << "]";
+}
+'''
+    assert run_emitted_tu(cpp, driver, opt="-O0", label="empty text") == "[][]"
+
+
 def test_the_text_of_str_format_time_may_be_longer():
     # Recorded on TradingView: 45,000 units. The first day of 1970 was a Thursday.
     cpp = transpile('''//@version=6

@@ -10,6 +10,7 @@ import pytest
 
 from pineforge_codegen import transpile
 from tests._compile import run_emitted_tu
+from tests.test_request_inside_request import HEADER as REQUESTS, OTHERS_DRIVER, TAPE
 from tests.test_requested_loop_state import _request_run
 
 
@@ -174,3 +175,60 @@ touch(array<float> xs) => xs.push(open)
 ''' + f"readIt(float {receiver}) => touch({receiver}.new_float())\n" + '''readIt(close)
 observed = saved.size()
 ''') == "3"
+
+
+JOINED = '''counted(array<int> a) => a.size()
+grown(array<int> a) =>
+    a.push(4)
+    a.size()
+two() => array.new<int>(2, 7)
+var owner = array.from(1, 2, 3)
+'''
+
+
+# Two elements and the three of ``owner``. The third row has two more.
+@pytest.mark.parametrize("joined, size", [
+    pytest.param("two().concat(owner)", 5, id="behind the array of a function"),
+    pytest.param("array.concat(array.from(7, 8), owner)", 5, id="behind a new array"),
+    pytest.param("two().concat(owner).concat(two())", 7, id="behind a joined array"),
+    pytest.param("close > 0 ? two().concat(owner) : owner", 5, id="in a selection"),
+])
+def test_a_function_is_given_a_joined_array_without_a_name(joined, size):
+    assert _observe(f"{JOINED}observed = counted({joined}) * 10 + owner.size()\n") == str(
+        size * 10 + 3)
+
+
+def test_a_change_of_a_joined_array_without_a_name_reaches_no_other():
+    # 2 + 3 elements and one push. ``owner`` keeps its three.
+    assert _observe(
+        JOINED + "observed = grown(two().concat(owner)) * 10 + owner.size()\n") == "63"
+
+
+OTHER = 'request.security_lower_tf("PF:A", "15", close)'
+
+
+# The chart's k-th bar closes at k, that of PF:A at 100 + k and that of PF:B at 500 + k.
+@pytest.mark.parametrize("given, first, last, step", [
+    pytest.param(OTHER, 101, 112, 1, id="of another symbol"),
+    pytest.param('request.security("PF:A", "15", array.from(close, close))', 202, 224, 2,
+                 id="that a request makes"),
+    # Only the run knows this timeframe.
+    pytest.param("request.security_lower_tf(syminfo.tickerid, "
+                 "str.tostring(15 * math.ceil(close / 100)), close)", 1, 12, 1,
+                 id="of a timeframe that the run finds"),
+    pytest.param(f"{OTHER}.concat(array.from(1000.0))", 1101, 1112, 1, id="joined with another"),
+    pytest.param(f'close > 0 ? {OTHER} : request.security_lower_tf("PF:B", "15", close)',
+                 101, 112, 1, id="in a selection of two"),
+])
+def test_a_function_is_given_the_array_of_a_request(given, first, last, step):
+    cpp = transpile(f"{REQUESTS}total(array<float> xs) => xs.sum()\nv = total({given})\n{TAPE}")
+    shown = run_emitted_tu(cpp, OTHERS_DRIVER, opt="-O0", label="the array of a request")
+    assert shown.split() == [str(value) for value in range(first, last + 1, step)]
+
+
+def test_a_method_is_given_the_array_of_a_request_beside_its_receiver():
+    # k and 100 + k.
+    cpp = transpile(f"{REQUESTS}method plus(float v, array<float> xs) => v + xs.sum()\n"
+                    f"v = close.plus({OTHER})\n{TAPE}")
+    shown = run_emitted_tu(cpp, OTHERS_DRIVER, opt="-O0", label="the array of a request")
+    assert shown.split() == [str(value) for value in range(102, 125, 2)]

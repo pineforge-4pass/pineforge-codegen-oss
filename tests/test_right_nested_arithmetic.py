@@ -73,6 +73,8 @@ SUMS = [
     ("one_constant_first", "(p + (1.0 + one)) - p", 0.0),
     ("one_constant_last", "(p + (one + 1)) - p", 0.0),
     ("name_that_changes", "(p + (changed + changed)) - p", 0.0),
+    # nz() waits for the bar, also for a number of the script (recorded 2026-12-23).
+    ("nz_of_a_constant", "(p + (nz(1.0) + 1.0)) - p", 0.0),
     ("inside_max", "math.max(p + (one + one), 0) - p", 0.0),
     ("inside_an_arm", "close > 0 ? (p + (one + one)) - p : 9.0", 0.0),
     ("inside_ta", "ta.sma(p + (one + one), 2) - p", 0.0),

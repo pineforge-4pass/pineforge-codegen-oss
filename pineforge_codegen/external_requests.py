@@ -38,6 +38,7 @@ handle or the list of tables they can reach an order.
 
 from __future__ import annotations
 
+import copy
 import json
 from functools import cached_property
 
@@ -55,7 +56,8 @@ from .drawing_all import TABLE_CHANGES, observed_table_types
 from .errors import CompileError, Phase
 from .parser import short_circuits
 from .security_contexts import (
-    OPENED_ANNOTATION, ScriptIndex, context_key, copied_function, replace_nodes, taken_names,
+    OPENED_ANNOTATION, SPARE_ANNOTATION, ScriptIndex, context_key, copied_function,
+    replace_nodes, taken_names,
 )
 from .signatures import UNSERVED_REQUESTS, get_intrinsic, resolve_overload
 from .symbols import TypeSpec
@@ -133,8 +135,21 @@ FOOTPRINT_COLUMN_ANNOTATION = "pf_footprint_column"
 
 class RequestRef:
     """Names a request lowered onto pinned data from the reads marked for
-    it. A plain object, not a node, so no AST walk follows it; a helper copy
-    (``security_contexts``) copies it once for the request and its reads."""
+    it. A plain object, not a node, so no AST walk follows it. A helper copy
+    (``security_contexts``) copies it once for the request and its reads. A
+    read that is copied without its request has a ref that no request carries:
+    ``behind`` leads to it, first through what was copied along with the read,
+    then through the read that was copied."""
+
+    def __init__(self) -> None:
+        self.behind: list[RequestRef] = []
+
+    def __deepcopy__(self, memo: dict) -> RequestRef:
+        copied = memo[id(self)] = RequestRef()
+        copied.behind = [*copy.deepcopy(self.behind, memo), self]
+        return copied
+
+
 # request.* calls whose data PineForge never has.
 NO_DATA_REQUEST_FUNCS = frozenset({"financial", "earnings", "dividends", "splits", "footprint"})
 # Pine's other request.* calls. Each asks for a symbol of its own, and a
@@ -1054,7 +1069,7 @@ def _na_of(request: FuncCall, types: _RequestTypes) -> ASTNode:
     if namespace == "ticker":
         # The call stays: codegen writes a text there that names no bars.
         return request
-    if function in ABSENT_REQUEST_FUNCS:
+    if function in ABSENT_REQUEST_FUNCS or function in NO_DATA_REQUEST_FUNCS - {"footprint"}:
         # A number. Only ``request.seed`` can have another type, the one of
         # its expression.
         spec = (types._value_spec(payload) if function == "seed" and payload is not None
@@ -1199,35 +1214,41 @@ def request_place(loc) -> tuple:
 
 
 class OpenedRequests:
-    """The requests a script opens while it runs (``OPENED_ANNOTATION``), and
-    those of them ``given_up``: their expression cannot run on bars that are
-    chosen then. The support checker lowers these like a request without
-    data, so the pipeline starts over whenever one is added. A request is
-    named by its ``request_place``."""
+    """The requests a script opens while it runs (``OPENED_ANNOTATION``), those
+    it can do without (``SPARE_ANNOTATION``), and the ones ``given_up``: their
+    expression cannot run on bars that are chosen then, or not at all. The
+    support checker lowers these like a request without data, so the pipeline
+    starts over whenever one is added. A request is named by its
+    ``request_place``."""
 
     def __init__(self) -> None:
         self.given_up: set[tuple] = set()
         self._opened: list[tuple[tuple, dict]] = []
 
     def read(self, program: Program) -> None:
-        """Take over the requests ``program`` opens, each copy of one."""
+        """Take over the requests ``program`` opens or can do without, each
+        copy of one."""
         self._opened = [(request_place(node.loc), node.annotations) for node in _nodes(program)
-                        if OPENED_ANNOTATION in (node.annotations or {})]
+                        if OPENED_ANNOTATION in (node.annotations or {})
+                        or SPARE_ANNOTATION in (node.annotations or {})]
 
     def refused(self, error: CompileError) -> bool:
         """Give up the request a pass refused with ``error``, or each one where
         the refusal names none of them. True where there is one. What the
         analysis refuses in the expression of a request that can also read the
-        chart is refused for the chart's bars too."""
+        chart is refused for the chart's bars too, unless the script can do
+        without the request. Such a one is given up for a limit, too."""
         if getattr(error, "limit", False):
-            return False
+            return self._give_up(
+                place for place, notes in self._opened if SPARE_ANNOTATION in notes)
         refused = getattr(error, "request_place", None)
         if any(place == refused for place, _ in self._opened):
             return self._give_up([refused])
         analysis = any(d.phase == Phase.ANALYZER for d in error.diagnostics)
         return self._give_up(
             place for place, notes in self._opened
-            if not analysis or notes.get(LOWERING_ANNOTATION) == FEED_LOWERING
+            if not analysis or SPARE_ANNOTATION in notes
+            or notes.get(LOWERING_ANNOTATION) == FEED_LOWERING
             and CHART_FALLBACK_ANNOTATION not in notes)
 
     def _give_up(self, places) -> bool:

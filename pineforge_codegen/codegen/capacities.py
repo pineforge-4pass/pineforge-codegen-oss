@@ -10,6 +10,7 @@ from ..errors import CompileError, Diagnostic, Level, Phase, SourceLocation
 from ..limits import syntax_children
 from ..session_reads import _dropped_arguments
 from ..symbols import PineType
+from .constant_fold import takes_arm
 from .constant_values import ConstantResolver
 from .tables import BAR_SERIES_PUSH
 
@@ -28,11 +29,13 @@ def history_limit(name):
     return PRICE_HISTORY_LIMIT if name == "time" or name in BAR_SERIES_PUSH else HISTORY_LIMIT
 
 
-def validate_codegen_options(history_capacity, drawing_capacity, loop_timeout_ms, filename):
+def validate_codegen_options(history_capacity, drawing_capacity, loop_timeout_ms, filename,
+                             expansion_limit=None):
     for option, value, minimum in (
         ("history_capacity", history_capacity, 2),
         ("drawing_capacity", drawing_capacity, 1),
         ("loop_timeout_ms", loop_timeout_ms, 1),
+        ("expansion_limit", expansion_limit, 1),
     ):
         if value is not None and (type(value) is not int or value < minimum):
             raise CompileError([Diagnostic(
@@ -228,7 +231,7 @@ class CapacityPolicy:
                         if value is None:
                             possible.append(case)
                             possible.extend(body)
-                        elif value == selector:
+                        elif takes_arm(selector, value):
                             possible.extend(body)
                             break
                     else:

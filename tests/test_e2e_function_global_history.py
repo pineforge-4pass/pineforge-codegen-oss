@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from tests._checked_ta_cpp import without_nonfinite_float_forms, without_ordered_na_predicate
 from tests._legacy_cpp import legacy_close_sites, legacy_cpp, legacy_tickerid_cpp
-from tests._numeric_expected import integer_arithmetic, require_numeric_hunk
+from tests._numeric_expected import integer_to_double, require_numeric_hunk
 import concurrent.futures
 import csv
 import datetime as dt
@@ -207,14 +207,15 @@ def test_chart_builtins_keep_the_pre_lane_lowering(outcomes):
         rhs = f"auto _pna_r = ({call}); "
         current = require_numeric_hunk(current, rhs + old_equality, rhs + equality)
     # Chart timestamp history is int64_t and can be missing before bar one.
-    # Its difference must stay missing before conversion to floating division.
+    # Whoever reads it takes a double, and so does the caller of ft
+    # (docs/reference/known-codegen-quirks.md, 9).
     # A scalar builtin uses its own series member; price fields use _s_*.
     assert "    Series<int64_t> time" in current
-    assert "    int64_t ft()" in current
-    old_division = "((double)((ft() - time[1])) / (double)(900000))"
-    new_difference = integer_arithmetic("ft()", "-", "time[1]")
-    current = require_numeric_hunk(
-        current, old_division,
-        integer_arithmetic(new_difference, "/", "900000"),
-    )
+    earlier = f"({integer_to_double('time[1]')})"
+    for old, new in (
+        ("    int64_t ft()", "    double ft()"),
+        ("return time[1];", f"return {earlier};"),
+        ("(ft() - time[1])", f"(ft() - {earlier})"),
+    ):
+        current = require_numeric_hunk(current, old, new)
     assert without_nonfinite_float_forms(without_ordered_na_predicate(current)) == previous

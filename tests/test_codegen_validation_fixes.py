@@ -191,9 +191,10 @@ def test_bar_index_history_series_is_pushed_from_offset_helper():
         "if (history_advances_new_bar()) bar_index.push(pine_bar_index());" in cpp
     )
     assert "else bar_index.update(pine_bar_index());" in cpp
-    from tests._numeric_expected import integer_arithmetic
-    # A missing history value stays missing before the subtraction.
-    assert integer_arithmetic("pine_bar_index()", "-", "past") in cpp
+    # An earlier value can be missing: past is a double, and na stays na in the
+    # subtraction (docs/reference/known-codegen-quirks.md, 9).
+    assert "double past = 0.0;" in cpp
+    assert "span = (pine_bar_index() - past);" in cpp
 
 
 def test_security_param_tf_mixed_with_series_callsite_selects_registered_arms():
@@ -401,9 +402,11 @@ def test_comma_separated_statements_and_array_fill_emit_all_side_effects():
     assert "a = 1;" in cpp
     assert "b = 2;" in cpp
     # Size checks wrap constructors without changing their na initializers.
+    # expectation corrected: int and na<int>() -> double and na<double>() for ys, because
+    # its elements can be missing (docs/reference/known-codegen-quirks.md, 9).
     for name, value_type, size, initial in (
         ("xs", "double", 3, "na<double>()"),
-        ("ys", "int", 2, "na<int>()"),
+        ("ys", "double", 2, "na<double>()"),
         ("lbs", "Label", 2, "Label{}"),
     ):
         assert f"{name} = [&]" in cpp
@@ -412,8 +415,8 @@ def test_comma_separated_statements_and_array_fill_emit_all_side_effects():
         assert f"}}(({size}), ({initial}));" in cpp
     assert "std::fill(xs.begin(), xs.end(), na<double>());" in cpp
     assert "}((7)); }((1)); }((xs));" in cpp
-    assert "std::fill(ys.begin(), ys.end(), na<int>());" in cpp
-    assert "}((na<int>())); }((1)); }((ys));" in cpp
+    assert "std::fill(ys.begin(), ys.end(), na<double>());" in cpp
+    assert "}((na<double>())); }((1)); }((ys));" in cpp
     assert "std::fill(lbs.begin(), lbs.end(), Label{});" in cpp
     assert "std::vector<double>((size_t)(3), 0.0)" not in cpp
 
@@ -1207,14 +1210,15 @@ def test_text_align_wrapper_param_infers_string():
 # ---------------------------------------------------------------------------
 def test_tuple_return_infers_local_string_var_from_hint():
     # Both tuple elements take their string type from the local declarations,
-    # even though both variables start as na.
+    # even though both variables start as na. The script has a name for each of the
+    # two values: one name for both is refused (PF-E2151).
     cpp = _cpp(
         "f() =>\n"
         "    string bullTag = na\n"
         "    string bearTag = na\n"
         "    bullTag := \"BOS\"\n"
         "    [bullTag, bearTag]\n"
-        "_a = f()\n"
+        "[_a, _b] = f()\n"
         "plot(close)"
     )
     # The function's tuple return type includes std::string for both elements.

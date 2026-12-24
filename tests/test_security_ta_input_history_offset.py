@@ -352,8 +352,10 @@ plot(x)
     assert _hours(src, "security_containing_udf_offset_beside_a_global") == [7, 7, 7, 7, 7]
 
 
-# expectation corrected: get_input_int(...) -> (int)(get_input_int(...)), because
-# the request now uses the caller's input directly, with the usual history index cast.
+# The request uses the caller's input directly.
+# expectation corrected: (int)(get_input_int(...)) -> get_input_int(...) in three tests,
+# because an input is never missing, so its whole number is taken as it is
+# (docs/reference/known-codegen-quirks.md, 9).
 def test_containing_udf_parameter_resolves_unique_input_callsite():
     src = """//@version=6
 strategy("containing helper input offset")
@@ -365,7 +367,7 @@ plot(x)
 """
     cpp = transpile(src)
     body = _eval_body(cpp)
-    assert 'int _hidx = (int)(get_input_int("Offset", 2));' in body
+    assert 'int _hidx = get_input_int("Offset", 2);' in body
     assert body.count('get_input_int("Offset", 2)') == 1
     assert "_sec0__ta_ema_1_hist[_hidx - 1]" in body
     assert "_sec0__ta_ema_1_hist.push(_secval_0);" in body
@@ -388,8 +390,7 @@ plot(x + y)
     compile_cpp(cpp, label="security_uniform_udf_input_history_offset")
 
 
-# expectation corrected: get_input_int(...) -> (int)(get_input_int(...)), because
-# a named argument now gives the request the same input as a positional one.
+# A named argument gives the request the same input as a positional one.
 def test_containing_udf_parameter_resolves_keyword_input_callsite():
     src = """//@version=6
 strategy("keyword containing helper input offset")
@@ -401,7 +402,7 @@ plot(x)
 """
     cpp = transpile(src)
     body = _eval_body(cpp)
-    assert 'int _hidx = (int)(get_input_int("Offset", 2));' in body
+    assert 'int _hidx = get_input_int("Offset", 2);' in body
     assert body.count('get_input_int("Offset", 2)') == 1
     compile_cpp(cpp, label="security_keyword_udf_input_history_offset")
 
@@ -443,7 +444,7 @@ y = requested(1)
 plot(x + y)
 """
     cpp = transpile(src)
-    assert 'int _hidx = (int)(get_input_int("Offset", 2));' in _eval_body(cpp)
+    assert 'int _hidx = get_input_int("Offset", 2);' in _eval_body(cpp)
     second = cpp[cpp.index("void _eval_security_1("):cpp.index("void evaluate_security(")]
     assert "_req_sec_1 = _sec1__ta_ema_2_hist[0];" in second
     compile_cpp(cpp, label="security_mixed_udf_input_history_offset")
@@ -546,18 +547,19 @@ plot(x)
 
 
 def test_a_loop_counter_cannot_capture_same_named_global_input():
-    # One request serves every pass, and each pass has another counter.
+    # expectation corrected: "TA history index must be a literal integer" -> PF-E3130, because
+    # TradingView refuses the counter in the expression of a request (recorded on 2026-12-24,
+    # CE10052).
     src = """//@version=6
 strategy("local offset shadow")
 k = input.int(2, "Global offset")
 for k = 0 to 1
     x = request.security(syminfo.tickerid, "60", ta.ema(close, 5)[k])
 """
-    with pytest.raises(
-        CompileError,
-        match=r"TA history index must be a literal integer",
-    ):
+    with pytest.raises(CompileError) as refused:
         transpile(src)
+    [found] = refused.value.diagnostics
+    assert (found.code, found.args, found.location.line) == ("PF-E3130", {"name": "k"}, 5)
 
 
 @pytest.mark.parametrize("index, values", [

@@ -10,9 +10,11 @@ from pineforge_codegen.codegen.run_stops import (
     RUN_STOP_SHIMS_CPP, TIMEZONE_STOP_SHIM_CPP,
 )
 from pineforge_codegen.codegen.tv_string_units import TV_STRING_UNITS_CPP
+from tests._checked_ta_cpp import with_long_forms
 from tests._cpp_tokens import code_only, regions
 from tests._list_memory import _RECEIPT as _LIST_ENDS_RECEIPT, _STANDING_DRAWINGS, without_list_memory
 from tests._numeric_expected import integer_store, prior_integer_casts, require_numeric_hunk
+from tests._saved_state import without_saved_state
 
 
 # Literal from a89a1fd2:pineforge_codegen/codegen/helpers_syminfo.py, preserved in the wire fixture.
@@ -147,6 +149,15 @@ def _with_host_reads(cpp: str, *earlier: str) -> str:
     return re.sub(r'(\\"host_reads\\":\[)([^\]]*)\]', host_reads, cpp, count=1)
 
 
+def without_host_class_read(cpp: str) -> str:
+    """Take the host class itself out of the receipt's list: earlier lists of host members lack it."""
+    def host_reads(match):
+        names = [name for name in re.findall(r'\\"(\w+)\\"', match[2]) if name != "BacktestEngine"]
+        return match[1] + ",".join(f'\\"{name}\\"' for name in names) + "]"
+
+    return re.sub(r'(\\"host_reads\\":\[)([^\]]*)\]', host_reads, cpp, count=1)
+
+
 def legacy_settings_freeze(cpp: str) -> str:
     """Restore the wrappers, the two historical guards and their sorted host read."""
     cpp = with_cap_fallback(without_list_memory(without_magnifier_number(cpp)))
@@ -201,7 +212,7 @@ def without_max_unfilled_orders(cpp: str) -> str:
     cpp = legacy_settings_freeze(without_requested_periods(with_one_last_bar_text(cpp)))
     for block in _UNFILLED_ORDER_BLOCKS:
         cpp = cpp.replace(block, "", 1)
-    return cpp
+    return without_host_class_read(cpp)
 
 
 def legacy_literal_get(cpp: str) -> str:
@@ -285,6 +296,19 @@ _PRO_NAME_BLOCK = ("#ifdef PINEFORGE_HAS_SYMBOL_PRO_NAME_V1\n"
                    "#else\n" + _TICKER_LINE + "#endif\n")
 
 
+# A program that requests syminfo.ticker first asks the engine whether the chart is its market.
+_TICKER_QUESTION = re.compile(
+    r"        if \(!pineforge::source::PineStrategyHost::names_chart_symbol\(syminfo_\.ticker\)\)\n"
+    r"            _PF_OTHER_SYMBOL_STOP\([^\n]*\);\n")
+
+
+def without_ticker_question(cpp: str) -> str:
+    """Drop the stop of a request of ``syminfo.ticker`` on another listing's chart, and take the
+    symbol data, which only this question reads, out of the receipt's list."""
+    earlier, asked = _TICKER_QUESTION.subn("", cpp)
+    return earlier.replace(',\\"syminfo_\\"]', "]", 1) if asked else earlier
+
+
 def legacy_symbol_key_cpp(cpp: str) -> str:
     """Restore the written-string lookups of the two other-symbol helpers and
     the chart test's ticker line without the engine's pro_name check."""
@@ -359,22 +383,6 @@ def legacy_request_clears(cpp: str, reference: str) -> str:
     return cpp
 
 
-_BAR_COUNT_QUESTION = re.compile(
-    r"\(\[&\]\(\) \{ auto _pna_l = \(([^;{]*)\); "
-    r"auto _pna_r = \((\(\[&\]\(\) -> double \{ auto _pf_bar_back = .*? \}\(\)\))\); "
-    r"using _pf_val_t = .*? : \(static_cast<_pf_val_t>\(_pna_l\) "
-    r"\+ static_cast<_pf_val_t>\(_pna_r\)\); \}\(\)\)")
-
-
-def without_bar_count_question(cpp: str) -> str:
-    """Drop the question around a sum of prices and a request's earlier ``bar_index``.
-
-    It asks whether a whole number is missing. That count is a double, as the
-    prices are, and for a double the question is ``false``.
-    """
-    return _BAR_COUNT_QUESTION.sub(r"(\1 + \2)", cpp)
-
-
 # An exit's arguments up to its percent, which earlier builds wrote as 100.0.
 _EXIT_PERCENT = re.compile(r"(\bstrategy_exit\((?:[^,;\n]*, ){7})100\.0(?=, )")
 
@@ -411,6 +419,7 @@ def without_udt_namespace(cpp: str, source: str | None = None) -> str:
 
     The optional source argument is kept for existing reference tests.
     """
+    cpp = without_saved_state(cpp)
     openings = list(re.finditer(r"^namespace pfudt \{\n", cpp, re.MULTILINE))
     if openings:
         inert = regions(cpp)
@@ -482,6 +491,7 @@ def without_loop_watchdog(cpp: str) -> str:
 
     if LOOP_CLOCK_INCLUDE + "\n" not in cpp:
         return cpp
+    cpp = without_saved_state(cpp)
     declaration = re.compile(
         r"^(?P<indent> *)::(?P<type>_pf_LoopWatchdog(?:__pf\d+)?) "
         r"(?P<timer>_pf_loop_watchdog_(?P<index>\d+)(?:__pf\d+)?)\{bar_index_, \d+\};\n"
@@ -491,7 +501,13 @@ def without_loop_watchdog(cpp: str) -> str:
     instances = list(declaration.finditer(cpp))
     assert instances, "watchdog support without a loop"
     kind, sites = instances[0].group("type", "sites")
-    support = LOOP_WATCHDOG_CPP.replace("@TYPE@", kind) + "\n\n"
+    support = without_saved_state(LOOP_WATCHDOG_CPP).replace("@TYPE@", kind) + "\n\n"
+    limit = 60_000
+    if support not in cpp:
+        # Until a loop had a minute by default it had two seconds, and the message did not
+        # name the setting.
+        support = support.replace("; loop_timeout_ms sets it", "")
+        limit = 2000
     assert cpp.count(support) == 1
     storage = re.findall(
         rf"^    std::array<::{kind}::State, ([1-9]\d*)> {sites}\{{\}};\n", cpp, re.M)
@@ -532,7 +548,7 @@ def without_loop_watchdog(cpp: str) -> str:
         cpp, checks = re.subn(rf"(?m)^ *{timer}\.finish\({count}\);\n", "", cpp)
         assert polls and checks, f"incomplete watchdog {timer}: {polls} polls, {checks} exits"
     if "::kLoopTimeLimitMs" not in cpp:  # An immediate stop still needs the limit.
-        cpp = cpp.replace("inline constexpr int kLoopTimeLimitMs = 60000;\n\n", "", 1)
+        cpp = cpp.replace(f"inline constexpr int kLoopTimeLimitMs = {limit};\n\n", "", 1)
     # The receipt lists actual host reads. A script that already read bar_index_
     # keeps its entry; only the read contributed by the timer disappears.
     if not re.search(r"\bbar_index_\b", code_only(cpp)):
@@ -611,6 +627,22 @@ def with_whole_loop_ends(cpp: str) -> str:
     return cpp
 
 
+def with_asked_loop_ends(cpp: str) -> str:
+    """The C++ from before a loop took an end that is always there with a cast alone.
+
+    A missing end stayed missing in its cast, and each pass asked whether one of the
+    loop's three numbers was missing.
+    """
+    for number, value in re.findall(r"^ *int _for_end_(\d+) = \(int\)(\(.+\));$", cpp, re.M):
+        start, end, step, down = (
+            f"_for_{part}_{number}" for part in ("start", "end", "step", "down"))
+        cpp = cpp.replace(f"{end} = (int){value}", f"{end} = {na_preserving_int_cast(value)}")
+        cpp = cpp.replace(f"if ({step} < 0)", f"if (!is_na({step}) && {step} < 0)")
+        cpp = cpp.replace(f"; ({down} ? (", f"; !is_na({start}) && !is_na({end}) && "
+                          f"!is_na({step}) && ({down} ? (")
+    return cpp
+
+
 def without_open_sample_flags(cpp: str) -> str:
     """The C++ from before a requested indicator knew whether its last sample stays.
 
@@ -657,6 +689,7 @@ _EMITTER_SOURCE_SPELLINGS = (
     "#include <pineforge/source/pine_ta_series_ma.hpp>",
     "#include <pineforge/source/pine_ta_series_stats.hpp>",
     "#include <pineforge/source/pine_ta_series_osc.hpp>",
+    "#include <pineforge/source/save_ta.hpp>",
     "::pineforge::source::ticker_id_prefix",
     "::pineforge::source::ticker_id_ticker",
     "pineforge::source::PineStrategyHost",
@@ -813,12 +846,13 @@ def without_id_sites_receipt(cpp: str) -> str:
     """Remove the id-sites receipt export pair, which builds before it do not define.
 
     The pair is additive metadata beside the order-shapes receipt: whole-C++
-    fixtures and reference builds that predate it compare without it.
+    fixtures and reference builds that predate it compare without it. What a live
+    run saves came later still.
     """
     return re.sub(
         r'^    uint32_t strategy_id_sites_api_version\(void\) \{ return 1u; \}\n'
         r'    int strategy_id_sites_receipt\(.*?^        \}\);\n    \}\n',
-        '', cpp, flags=re.MULTILINE | re.DOTALL)
+        '', without_saved_state(cpp), flags=re.MULTILINE | re.DOTALL)
 
 
 def without_timezone_stop_macros(cpp: str) -> str:
@@ -871,8 +905,10 @@ def without_restore_script_state(cpp: str) -> str:
     A fill recalculation restores chart state only; the request.security
     context's own progression is left alone, so that one function's text
     differs from every older reference. Pins that guard everything else in
-    the emission compare with it removed on both sides.
+    the emission compare with it removed on both sides. What a live run saves is
+    newer than any reference, too.
     """
+    cpp = without_saved_state(cpp)
     marker = "    void restore_script_state() override {\n"
     if marker not in cpp:
         return cpp
@@ -1098,6 +1134,11 @@ _EARLIER_SETTING_MEMBERS = """\
     }
 """
 
+# Earlier programs left the run status as it was when a setter refused a value.
+SETTER_STATUS = (
+    "        if (!pineforge::source::PineStrategyHost::settings_in_use()) "
+    "pineforge::source::PineStrategyHost::last_run_status_ = 1;\n")
+
 _EARLIER_CREATE = """\
 #if defined(PINEFORGE_HAS_RUN_FAILURE_CODES_V1) && defined(PF_SETTINGS_API_VERSION)
     int strategy_create_checked(const char* params_json, void** out, char* error, size_t error_capacity);
@@ -1160,6 +1201,7 @@ _QUESTIONS = (
            "        return pine_time_tradingday(t, syminfo_.session, syminfo_.timezone);\n"),
     _asked("#ifdef PINEFORGE_HAS_SESSION_KIND_V1",
            "        return syminfo_.session_kind;\n", "        return syminfo_.session;\n"),
+    (SETTER_STATUS, ""),
     (_newest(_EARLIER_SETTING_MEMBERS), _EARLIER_SETTING_MEMBERS),
     *((_inside(block), block) for block in (*_UNFILLED_ORDER_BLOCKS, _LIST_ENDS_RECEIPT)),
     *((block, "") for block in _FILL_LIMIT_BLOCKS),
@@ -1396,9 +1438,25 @@ def _with_pine_ta_questions(cpp: str) -> str:
     return cpp
 
 
+def without_text_views(cpp: str) -> str:
+    """A written text that the script only compares or searches is a view of the
+    literal. An earlier text made a ``std::string`` of the same bytes there. The
+    helpers that only read a text took one by reference."""
+    cpp = cpp.replace('std::string_view("', 'std::string("')
+    for name in ("length", "decode", "half_at", "has_half", "pos", "contains", "affix"):
+        cpp = re.sub(
+            rf"^inline .*\b_pf_u16_{name}\(.*\) \{{$",
+            lambda head: head.group().replace("std::string_view ", "const std::string& "),
+            cpp, flags=re.MULTILINE)
+    return cpp
+
+
 def with_engine_questions(cpp: str) -> str:
     """Today's generated C++ in the form that asked the engine. A text without
-    today's release check (an earlier one, or a piece of one) stays as it is."""
+    today's release check (an earlier one, or a piece of one) stays as it is, but
+    for what a live run saves, for the views of texts and for the short forms of a
+    comparison and of an index: no earlier text has those."""
+    cpp = with_long_forms(without_text_views(without_saved_state(cpp)))
     if _RELEASE_ERROR not in cpp:
         return cpp
     cpp = cpp.replace(_RELEASE_ERROR, _EARLIER_RELEASE_ERROR)

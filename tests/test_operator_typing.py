@@ -376,8 +376,7 @@ HISTORY_EXPECTATIONS = [
 ] + [
     # Nested collection subscripts stop in the history checker, independently
     # of the operator consuming them (TV rejects the second bracket as syntax).
-    (f"hist_nested_{operation}.pine", "CE10156", "PF-E6012",
-     {"label": "arr_h[1]", "kind": "array"})
+    (f"hist_nested_{operation}.pine", "CE10156", "PF-E6083", {"label": "arr_h[1]"})
     for operation in ("binary", "unary", "cond", "compound")
 ]
 
@@ -486,8 +485,9 @@ def test_operator_requirements_name_the_operand_role(
 @pytest.mark.parametrize(
     "probe,fragment",
     [
-        # String equality remains std::string equality, without numeric casts.
-        ("accept-real-close", '(std::string("a") == std::string("a"))'),
+        # String equality compares the bytes of both texts, without numeric casts. A text
+        # that is written out is a view: nobody keeps it.
+        ("accept-real-close", '(std::string_view("a") == std::string_view("a"))'),
     ],
 )
 def test_nullable_and_string_operator_emission_pins(probe, fragment):

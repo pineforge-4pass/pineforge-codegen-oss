@@ -381,7 +381,7 @@ static bool run_bars(Strategy& strategy, const Bar* bars, int count,
 
 
 def run_emitted_tu(cpp_source: str, driver_main: str, *, opt: str,
-                   label: str = "snippet") -> str:
+                   label: str = "snippet", extra_flags: tuple[str, ...] = ()) -> str:
     """Compile the emitted TU together with ``driver_main`` at ``opt`` and run it.
 
     The generated source is included verbatim — this exercises the translation
@@ -389,7 +389,8 @@ def run_emitted_tu(cpp_source: str, driver_main: str, *, opt: str,
     binary is linked against the real engine runtime. ``opt`` is a single
     optimisation flag (``-O0`` … ``-O3``): the na->int narrowing class resolves
     differently per optimisation level, so a behavioural check is only
-    meaningful when it pins more than one.
+    meaningful when it pins more than one. ``extra_flags`` go to the compiler
+    behind it, as a sanitizer's.
 
     Returns the program's stdout.
     """
@@ -403,7 +404,7 @@ def run_emitted_tu(cpp_source: str, driver_main: str, *, opt: str,
         drv.write_text('#include "generated.cpp"\n' + driver_main)
         exe = Path(tmpdir) / "driver"
         cmd = [
-            _COMPILER, "-std=c++17", opt, *STRATEGY_FP_FLAGS,
+            _COMPILER, "-std=c++17", opt, *STRATEGY_FP_FLAGS, *extra_flags,
             *_include_flags(isolate_headers=True),
             "-I", tmpdir, str(drv), str(_ENGINE_LIB), "-o", str(exe),
         ]

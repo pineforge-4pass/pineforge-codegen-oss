@@ -107,8 +107,13 @@ def test_translated_counter_keeps_fractional_continuation():
 
 
 @pytest.mark.parametrize("requested", [False, True], ids=["chart", "request"])
-@pytest.mark.parametrize("header", ["4 / 2 to 0.5", "3 to i / 2 + 1"], ids=["plain", "reads-i"])
-def test_a_whole_number_loop_keeps_the_fraction_of_its_end(header, requested):
+@pytest.mark.parametrize("header, held", [
+    pytest.param("4 / 2 to 0.5", "double", id="plain"),
+    pytest.param("3 to i / 2 + 1", "double", id="reads-i"),
+    # The C++ of this one is a double, but it is always a finite whole number.
+    pytest.param("0 to array.size(two) - 1", "int", id="number-of-elements"),
+])
+def test_a_whole_number_loop_keeps_the_fraction_of_its_end(header, held, requested):
     # Recorded on TradingView: 4 / 2 to 0.5 counts 2 and 1. Cut to 0, it counted 0, too.
     call = "walk()"
     if requested:
@@ -116,6 +121,7 @@ def test_a_whole_number_loop_keeps_the_fraction_of_its_end(header, requested):
     cpp = transpile(f"""//@version=6
 strategy("Kept end")
 walk() =>
+    two = array.from(1, 2)
     int n = 0
     for i = {header}
         n += 1
@@ -128,12 +134,16 @@ plot({call})
     assert starts, cpp
     for start in starts:
         end = start.replace("_for_start", "_for_end")
-        assert re.search(rf"\bdouble {end} = ", cpp), cpp
-        test, = [line for line in cpp.splitlines() if "for (" in line and f"{end} " in line]
-        # expectation corrected: a plain comparison -> the 1e-10 by which a counter may lie past
-        # its end, because TradingView counts to 115 in 0 to 1.15 * 100
-        assert test.count("<= ::kTvFloatStepEnd") == 2, test
-    assert cpp.count("constexpr double kTvFloatStepEnd = ") == 1
+        assert re.search(rf"\b{held} {end} = ", cpp), cpp
+        test, = [line for line in cpp.splitlines()
+                 if "for (" in line and re.search(rf"\b{end}\b", line)]
+        if held == "double":
+            # expectation corrected: a plain comparison -> the 1e-10 by which a counter may lie
+            # past its end, because TradingView counts to 115 in 0 to 1.15 * 100
+            assert test.count("<= ::kTvFloatStepEnd") == 2, test
+        else:
+            assert f" >= {end}) : (" in test and f" <= {end}))" in test, test
+    assert cpp.count("constexpr double kTvFloatStepEnd = ") == (held == "double")
 
 
 def test_a_version_5_librarys_loop_cuts_its_end():

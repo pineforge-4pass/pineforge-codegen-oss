@@ -97,6 +97,12 @@ for walkIndex = {header}
     pytest.param("kept = 1", "give()", 1, id="function"),
     pytest.param("kept = Held.new()", "kept.read()", 1, id="method"),
     pytest.param("kept = array.from(2, 2)", "kept.get(1)", 232, id="number-that-is-there"),
+    # A request keeps a variable in 64 bits, also one that fits in 32 on the chart.
+    pytest.param("var int kept = int(na)", "kept", 1, id="kept-variable"),
+    pytest.param("var int kept = int(na)", "(close > 0 ? kept : 2)", 1, id="kept-in-a-choice"),
+    pytest.param("var int kept = int(na)", "hand(kept)", 1, id="kept-and-handed-on"),
+    pytest.param("kept = 1", "last()", 1, id="kept-by-a-function"),
+    pytest.param("var int kept = 2", "kept", 232, id="kept-number-that-is-there"),
 ])
 def test_loop_passes_with_a_whole_number_of_a_call(line, number, expected, requested):
     # A loop that goes on reaches its break on pass seven.
@@ -106,7 +112,8 @@ def test_loop_passes_with_a_whole_number_of_a_call(line, number, expected, reque
                              ("steps", f"0 to 3 by {number}")))
     passes = "100 * starts + 10 * ends + steps"
     pine = ('//@version=6\nstrategy("Missing bound")\ntype Held\n    int it\n'
-            "give() => int(na)\nmethod read(Held this) => this.it\n")
+            "give() => int(na)\nmethod read(Held this) => this.it\nhand(n) => n\n"
+            "last() =>\n    var int held = int(na)\n    held\n")
     if requested:
         pine += "total() =>\n" + indent(f"{lines}{passes}\n", "    ")
         pine += 'float observed = request.security(syminfo.tickerid, "240", total())\n'
@@ -458,6 +465,11 @@ third = grid.get(0, i)
 fourth = board.cells.get(i, 0)
 observed = (na(first) ? "a" : "-") + (na(second) ? "b" : "-") + (na(third) ? "c" : "-") + (na(fourth) ? "d" : "-")
 """, "abcd", id="read"),
+    # Derived: a time is a number, though C++ keeps it in the 64 bits of a color.
+    pytest.param("""times = array.from(1700000000000, 1700000000002)
+missed = times.get(i)
+observed = (na(missed) ? "a" : "-") + str.tostring(array.get(times, i) + 1) + " " + str.tostring(times.get(1))
+""", "aNaN 1700000000002", id="read-of-a-time"),
     # A finite place still loses its fraction: row int(1.9) = 1 holds the 9, row 0 the first 4.
     pytest.param("""grid.set(int(close + 0.9), math.floor(close / 2), 9.0)
 observed = str.tostring(matrix.get(grid, int(close + 0.9), 0)) + " " + str.tostring(board.cells.get(0, 0))

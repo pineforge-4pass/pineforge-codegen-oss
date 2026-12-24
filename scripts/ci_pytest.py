@@ -1,9 +1,10 @@
-"""Compare pytest inventories and engine skips, refresh timings or join native reports."""
+"""Prepare engine inputs, compare pytest inventories and skips, refresh timings or join reports."""
 import json
 import math
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import xml.etree.ElementTree as ET
 
@@ -12,6 +13,66 @@ REPORTS = Path("reports")
 VERSIONS = ("3.11", "3.12", "3.13", "3.14")
 # The part counts a workflow may run, as tests/test_gke_pr_admission.py admits them.
 PARTS = (10, 15)
+
+
+def require_native_file(path):
+    if not path.is_file() or not path.stat().st_size:
+        raise ValueError(f"required native input missing or empty: {path}")
+
+
+def engine_env():
+    """Use the same builds for the unsharded collection and every Python 3.12 part."""
+    native = Path.cwd() / ".native"
+    engine = native / "engine"
+    reference = native / "reference-engine"
+    for checkout in (engine, reference):
+        archive = native / f"{checkout.name}.tar.zst"
+        require_native_file(archive)
+        # Each archive already includes the checkout directory in its paths.
+        subprocess.run(["tar", "--zstd", "-xf", archive], cwd=native, check=True)
+        commit = checkout / "build/commit"
+        require_native_file(commit)
+        actual = commit.read_text(encoding="ascii").strip()
+        expected = subprocess.check_output(
+            ["git", "-C", checkout, "rev-parse", "--verify", "HEAD^{commit}"], text=True,
+        ).strip()
+        if actual != expected:
+            raise ValueError(f"{checkout.name} archive {actual}, checkout {expected}")
+        for name in ("scripts/run_strategy.py", "build/include/pineforge/version.h",
+                     "build/lib/libpineforge.a"):
+            require_native_file(checkout / name)
+
+    eigen = engine / "build/_deps/eigen-src"
+    corpus = engine / "corpus"
+    feed = corpus / "data/ohlcv_ETH-USDT-USDT_1m.csv"
+    hourly = Path.cwd() / "tests/fixtures/binance_btcusdt_1h_2024_jan_feb.csv"
+    for path in (engine / "include/pineforge/engine.hpp",
+                 reference / "include/pineforge/source/pine_strategy_host.hpp",
+                 eigen / "Eigen/Dense", feed, hourly):
+        require_native_file(path)
+    size = feed.stat().st_size
+    if size < 1_000_000:
+        raise ValueError(f"corpus 1m feed looks like an LFS pointer: {feed} "
+                         f"(expected at least 1000000 bytes, got {size})")
+    strategies = list(corpus.glob("*/*/strategy.pine"))
+    if not strategies:
+        raise ValueError(f"expected at least one {corpus}/*/*/strategy.pine, found none")
+    for strategy in strategies:
+        require_native_file(strategy)
+
+    # The ordinary matrix uses duration-based sharding and may lack private fixtures.
+    paths = {
+        "PINEFORGE_ENGINE_INCLUDE": engine / "include",
+        "PINEFORGE_GENERATED_INCLUDE": engine / "build/include",
+        "PINEFORGE_ENGINE_LIB": engine / "build/lib/libpineforge.a",
+        "PINEFORGE_EIGEN_INCLUDE": eigen,
+        "PINEFORGE_ENGINE_CORPUS": corpus,
+        "PINEFORGE_REFERENCE_ENGINE": reference,
+        "PINEFORGE_BTCUSDT_1H_FEED": hourly,
+    }
+    with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as output:
+        for name, path in paths.items():
+            print(f"{name}={path}", file=output)
 
 
 def inputs(names, filename):
@@ -204,7 +265,8 @@ def engine_skips():
         listed[key] = reason
 
     blocked = {}
-    other = set()
+    other_skips = {}
+    ran = set()
     for path in reports:
         for row in suites(path):
             for case in row.findall("testcase"):
@@ -212,13 +274,18 @@ def engine_skips():
                     raise ValueError(f"{path}: expected testcase classname and name, got {case.attrib}")
                 key = f"{case.attrib['classname']}::{case.attrib['name']}"
                 reason = engine_skip_reason(case)
-                if reason is None:
-                    # A run or a different prerequisite disproves "engine skip everywhere".
-                    other.add(key)
-                else:
+                if reason is not None:
                     blocked.setdefault(key, set()).add(reason)
+                elif (skip := case.find("skipped")) is not None:
+                    other_skips.setdefault(key, set()).add(skip.get("message") or skip.text or "unspecified")
+                else:
+                    ran.add(key)
 
-    missing = blocked.keys() - other
+    # Private fixtures and other prerequisites are separate from engine inputs.
+    # Name each skipped parameter without exempting its siblings or a whole module.
+    for key in sorted(other_skips.keys() - ran):
+        print(f"SKIP: {key}: " + "; ".join(sorted(other_skips[key])))
+    missing = blocked.keys() - ran - other_skips.keys()
     for key in sorted(missing):
         if key in listed:
             print(f"SKIP: {key}: {listed[key]}")
@@ -248,7 +315,11 @@ def merge():
 
 if __name__ == "__main__":
     try:
-        commands = {"count": count, "refresh": refresh, "merge": merge, "engine-skips": engine_skips}
+        commands = {"count": count, "refresh": refresh, "merge": merge,
+                    "engine-env": engine_env, "engine-skips": engine_skips}
         sys.exit(commands[sys.argv[1]]())
-    except (OSError, ValueError, KeyError, ET.ParseError) as error:
+    except (OSError, ValueError, KeyError, ET.ParseError, subprocess.CalledProcessError) as error:
+        if sys.argv[1] == "engine-env":
+            print(f"::error::NOT COMPARED: expected complete native inputs, got {error}")
+            sys.exit(1)
         sys.exit(f"NOT COMPARED: expected complete pytest reports, received {error}")

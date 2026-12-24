@@ -108,7 +108,9 @@ def test_enum_string_lookup_uses_allocated_table_name(monkeypatch):
             'text = str.tostring(choice)\n' + TRADE
         )
         # The legacy class escape is _class_; appending the table suffix adds a second underscore.
-        assert "pine_enum_str_at(_class__str_values, 1, choice)" in code_only(cpp), (
+        # expectation corrected: choice -> _pf_place, the name of its value while the
+        # program asks whether it is there.
+        assert "pine_enum_str_at(_class__str_values, 1, _pf_place)" in code_only(cpp), (
             f"{name}: emitted lookup does not use the allocated enum table"
         )
         assert "static const std::string _class__str_values[]" in cpp, (

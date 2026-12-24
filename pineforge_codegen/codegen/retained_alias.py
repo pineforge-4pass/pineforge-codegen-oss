@@ -13,6 +13,7 @@ from ..ast_nodes import (
 )
 from ..errors import Phase
 from ..limits import iter_ast_nodes
+from .object_memory import object_lines
 
 
 class RetainedAliasPlan:
@@ -43,6 +44,7 @@ class RetainedAliasPlan:
     def runtime(self):
         text = RUNTIME.replace("@SHARE@", SHARE if self.copies else "")
         text = text.replace("@VALUE@", VALUE if self.copies else "")
+        text = text.replace("@FORGET@", FORGET if self.types else "")
         # An array that concat gave back copies its identity too. The array of a
         # copied object parts by its elements.
         text = text.replace("@OWN@", "binding->pending->begin(), binding->pending->end()"
@@ -272,6 +274,10 @@ public:
     struct Binding {
         std::vector<T>* pending = nullptr;
         std::shared_ptr<std::vector<T>> owned;
+        PF_SAVED_INSIDE(Binding) {
+            visit(self.pending);
+            visit(self.owned);
+        }
     };
     @FIELD@() = default;
 @VALUE@    bool is_na() const { return !binding_; }
@@ -284,6 +290,9 @@ public:
     void rebind(std::shared_ptr<Binding> binding) { binding_ = std::move(binding); }
 private:
     std::shared_ptr<Binding> binding_;
+    PF_SAVED_INSIDE(@FIELD@) {
+        visit(self.binding_);
+    }
 };
 
 template <typename T>
@@ -310,8 +319,11 @@ public:
         }
         open_.clear();
     }
-private:
+@FORGET@private:
     std::vector<std::weak_ptr<typename @FIELD@<T>::Binding>> open_;
+    PF_SAVED_INSIDE(@MANAGER@) {
+        // not saved: open_, emptied at the end of each calculation
+    }
 };
 """
 
@@ -330,6 +342,13 @@ SHARE = """    // The field of a copied object reads the array of its original u
         field.binding()->owned = std::move(owned);
     }
 """
+
+# The objects that a calculation makes and frees again leave nothing here.
+FORGET = "\n".join(object_lines("""\
+    void forget_freed() {
+        open_.erase(std::remove_if(open_.begin(), open_.end(),
+            [](const auto& field) { return field.expired(); }), open_.end());
+    }""")) + "\n"
 
 
 def checkpoint_traits(cg):

@@ -133,14 +133,24 @@ void show(const char* chart, std::int64_t minutes, const char* wanted) {
     std::cout << strategy.seen << ' ' << strategy.newest << ' ' << strategy.averages << ' '
               << strategy.earliers << ' ' << strategy.place << '\n';
 }
-int main() {
-    show("15", 15, "4");
-    show("15", 15, "6");
-    show("15", 15, "2");
-    show("5", 5, "4");
-    show("15", 15, "0");
-}
 """
+
+
+def _counts(number: str, *runs: str) -> list[str]:
+    """What a script counts that asks for ``number`` bars of 15 minutes three times,
+    one line for each run: the chart, its minutes and the input ``bars``."""
+    ask = f'request.security(syminfo.tickerid, "15", {{}}, calc_bars_count = {number})'
+    script = _script(
+        'bars = input.int(4, "Bars")\n'
+        f"average = {ask.format('ta.sma(close, 3)')}\n"
+        f"earlier = {ask.format('close[1]')}\n"
+        f"place = {ask.format('bar_index')}\n"
+        "var int seen = 0\nvar int averages = 0\nvar int earliers = 0\n"
+        "seen += 1\naverages += na(average) ? 1 : 0\nearliers += na(earlier) ? 1 : 0\n"
+        "newest = last_bar_index\n", declared=3)
+    shown = "".join(f"    show({run});\n" for run in runs)
+    return run_emitted_tu(transpile(script), f"{_DRIVER}int main() {{\n{shown}}}\n",
+                          opt="-O0", label="last bars").splitlines()
 
 
 def test_a_request_of_15_minutes_leaves_a_chart_of_15_minutes_its_last_bars():
@@ -157,19 +167,19 @@ def test_a_request_of_15_minutes_leaves_a_chart_of_15_minutes_its_last_bars():
     21, so the average is missing for 17 bars, the previous close for 14, and
     the last requested index is 3. TradingView does not take 0.
     """
-    ask = 'request.security(syminfo.tickerid, "15", {}, calc_bars_count = bars)'
-    script = _script(
-        'bars = input.int(4, "Bars")\n'
-        f"average = {ask.format('ta.sma(close, 3)')}\n"
-        f"earlier = {ask.format('close[1]')}\n"
-        f"place = {ask.format('bar_index')}\n"
-        "var int seen = 0\nvar int averages = 0\nvar int earliers = 0\n"
-        "seen += 1\naverages += na(average) ? 1 : 0\nearliers += na(earlier) ? 1 : 0\n"
-        "newest = last_bar_index\n", declared=3)
-    out = run_emitted_tu(transpile(script), _DRIVER, opt="-O0", label="last bars")
     # expectation corrected: "21 20 8 5 6" -> "21 20 17 14 3", because a request of another
     # timeframe, too, reads only its last four bars when it is asked for four.
-    assert out.splitlines() == [
+    assert _counts("bars", '"15", 15, "4"', '"15", 15, "6"', '"15", 15, "2"',
+                   '"5", 5, "4"', '"15", 15, "0"') == [
         "4 3 2 1 3", "6 5 2 1 5", "21 20 2 1 20", "21 20 17 14 3",
         "Error before the first bar: Invalid value of the 'calc_bars_count' argument (0) "
         "in the 'request.security' function. It must be > 0."]
+
+
+@pytest.mark.parametrize("number", ["int(12 / bars)", "math.floor(12 / bars)", "int(4 * bars / bars)"],
+                         ids=["infinite", "infinite-floor", "missing"])
+def test_a_number_that_turns_out_to_be_none_leaves_the_chart_whole(number):
+    """12 / 3 and 4 * 3 / 3 are 4: the script runs on four bars, as above. 12 / 0 is
+    infinite and 4 * 0 / 0 is missing. Neither is a number, like a written na, and the
+    script runs on all 21 bars. What TradingView does with either is not recorded."""
+    assert _counts(number, '"15", 15, "3"', '"15", 15, "0"') == ["4 3 2 1 3", "21 20 2 1 20"]

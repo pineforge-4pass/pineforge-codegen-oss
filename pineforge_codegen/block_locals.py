@@ -116,8 +116,14 @@ def rename_block_locals(program: Program, keys: frozenset) -> None:
     same name, or a loop variable of it, shadows it there)."""
     if not keys:
         return
+    from .analyzer.callable_history_names import AUTHORED_LOCAL_NAMES
+
     renamer = _Renamer(program, keys)
     renamer.block(program.body, {})
+    # A message shows the name that the script has.
+    notes = program.annotations or {}
+    program.annotations = {**notes, AUTHORED_LOCAL_NAMES: {
+        **notes.get(AUTHORED_LOCAL_NAMES, {}), **renamer.written}}
 
 
 class _BlockWalk:
@@ -197,6 +203,7 @@ class _Renamer(_BlockWalk):
         self._keys = keys
         self._taken = _names(program)
         self._next = 0
+        self.written: dict[str, str] = {}  # a new name -> the script's
         # ``math`` in ``math.abs(x)`` is the namespace beside a variable math.
         calls = NamespaceCalls(program)
         self._namespaces = {
@@ -210,6 +217,7 @@ class _Renamer(_BlockWalk):
             new = f"{name}__pfblk{self._next}"
             if new not in self._taken:
                 self._taken.add(new)
+                self.written[new] = name
                 return new
 
     def declare(self, stmt, names):

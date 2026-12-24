@@ -844,9 +844,12 @@ class TestInputKwargs:
         cpp = _generate(_pine('x = input.int(5, "t", display=display.none)'))
         assert "5" in cpp
 
-    def test_input_price_defval_close(self):
-        cpp = _generate(_pine('x = input.price(close, "p")'))
-        assert "close" in cpp or "current_bar_" in cpp
+    def test_input_price_defval(self):
+        # expectation corrected: the close of the first bar -> a constant, because an input has
+        # one value for the whole run. TradingView's reference wants a const number here, and
+        # a default that follows the bars is refused (PF-E5117).
+        cpp = _generate(_pine('x = input.price(42.5, "p")'))
+        assert 'get_input_double("p", 42.5)' in cpp
 
     def test_display_none_emits_int(self):
         cpp = _generate(_pine('x = display.none'))

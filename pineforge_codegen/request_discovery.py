@@ -21,7 +21,9 @@ lowered to ``na`` and reads nothing, a helper nothing reaches never runs, and a
 text that is no timeframe registers nothing: none of them is listed. A request
 that is opened where its line is reached
 (``security_contexts.OPENED_ANNOTATION``) is listed once for each symbol,
-timeframe and currency the script names for it. A deferred refusal -- another symbol's
+timeframe and currency the script names for it. A request inside others is
+listed once for each of them, with that one's symbol and timeframe where it
+names none. A deferred refusal -- another symbol's
 request whose value can reach a trade but that no feed can serve -- is listed
 with an ``unresolvable`` symbol: its first read stops the run.
 Every other request reads no feed: the chart's symbol, ``request.*`` of
@@ -48,7 +50,7 @@ from .ast_nodes import (
     NumberLiteral, StringLiteral, Subscript, SwitchStmt, Ternary, UnaryOp,
 )
 from .builtin_constants import CONSTANT_GROUPS
-from .codegen.constant_fold import fold_constant_expression
+from .codegen.constant_fold import fold_constant_expression, takes_arm
 from .errors import CompileError, Phase
 from .external_requests import FEED_LOWERING, LOWERING_ANNOTATION, _nodes, security_request_key
 from .limits import syntax_children
@@ -108,7 +110,6 @@ def discover_requests(gen, ctx, sites: list[FuncCall]) -> list[dict]:
     """The requests of another symbol's data (module docstring), by line,
     each distinct entry once."""
     entries: list[tuple[tuple, dict]] = []
-    calls = {call.sec_id: call for call in ctx.security_calls}
     mutable_reads = set(gen._security_tf_mutable_reads)
 
     def add(loc, function: str, entry: dict) -> None:
@@ -123,16 +124,31 @@ def discover_requests(gen, ctx, sites: list[FuncCall]) -> list[dict]:
                      or info.get("currency_node") is not None)
                  and info.get("series_tf_invalid") is None
                  and not info.get("beside_plain")]
-    opened = {item["sec_id"] for item in gen._security_calls if item.get("opened")}
-    index = ScriptIndex(ctx.ast) if opened else None
+    index = (ScriptIndex(ctx.ast) if any(item.get("opened") for item in gen._security_calls)
+             else None)
+    run_on: dict[int, list[tuple[dict, dict]]] = {}
+
+    def bars(sec_id: int, expand: bool) -> list[tuple[dict, dict]]:
+        """The symbol and the timeframe of each kind of bars a request runs on."""
+        if sec_id not in run_on:
+            item = gen._security_calls[sec_id]
+            callers = [pair for outer in item.get("asked_by", ()) for pair in bars(outer, expand)]
+            if not callers or item.get("read_by_chart"):
+                callers.append(None)
+            run_on[sec_id] = [
+                pair for caller in callers
+                for pair in _bars(gen, index if item.get("opened") else None,
+                                  gen._security_eval_info[sec_id], caller, expand)]
+        return run_on[sec_id]
+
     try:
         for info in requested:
             # Past the time budget the rest are listed as written, unexpanded:
             # discovery never fails a script that transpiled.
             expand = _within(budget)
+            item = gen._security_calls[info["sec_id"]]
             entry = {
-                "symbol": _guarded(_symbol, gen, info["symbol_node"], expand=expand),
-                "timeframe": _guarded(_registered_timeframe, gen, info, expand=expand),
+                "symbol": None, "timeframe": None,
                 "lookahead": (_guarded(
                     _flag, gen, info.get("lookahead_value"), expand=expand)
                     if info.get("lookahead_expr") else info["lookahead_on"]),
@@ -142,21 +158,25 @@ def discover_requests(gen, ctx, sites: list[FuncCall]) -> list[dict]:
                 "ignore_invalid_symbol": _guarded(
                     _flag, gen, info.get("ignore_invalid_node"), expand=expand),
             }
+            contexts = [{**entry, "symbol": symbol, "timeframe": timeframe}
+                        for symbol, timeframe in bars(info["sec_id"], expand)]
             if (currency := info.get("currency_node")) is not None:
-                entry["currency"] = _guarded(_currency, gen, currency, expand=expand)
+                values = [StringLiteral(value="") if isinstance(value, NaLiteral) else value
+                          for value in index.taken_values(currency)] if item.get("opened") else []
+                contexts = [
+                    {**context, "currency": _guarded(_currency, gen, value, expand=expand)}
+                    for context in contexts for value in values or [currency]]
             function = "security_lower_tf" if info.get("is_lower_tf_array") else "security"
             column = gen._security_footprint_column(info["sec_id"])
-            for context in (_opened_contexts(gen, index, info, entry, expand)
-                            if info["sec_id"] in opened else (entry,)):
+            for context in contexts:
                 if currency is not None:
-                    item = gen._security_calls[info["sec_id"]]
                     context["key"] = security_request_key(
                         function, context, authored_payload(item), info["gaps_value"],
                         item["lookahead_node"], info["ignore_invalid_node"],
                         identifier_binding_nodes=ctx.identifier_binding_nodes)
                 if column:
                     context["column"] = column
-                add(getattr(calls.get(info["sec_id"]), "loc", None), function, context)
+                add(item.get("loc"), function, context)
         for site in sites:
             if (site.annotations or {}).get(LOWERING_ANNOTATION) != _UNPINNED_LOWERING:
                 continue
@@ -210,30 +230,57 @@ def _within(budget) -> bool:
     return True
 
 
-def _opened_contexts(gen, index: ScriptIndex, info: dict, entry: dict, expand: bool):
-    """``entry``, a request opened where its line is reached, once for each
-    symbol, timeframe and currency the script names for it. The chart's own
-    symbol needs no feed, and is listed for its currency alone; ``na`` names it
-    as an empty text does."""
-    def named(node, classify) -> list[dict]:
+def _bars(gen, index: ScriptIndex | None, info: dict, caller, expand: bool):
+    """The symbol and the timeframe of each kind of bars a request runs on, as
+    registration computes them. With ``index`` it is opened where its line is
+    reached, and has each symbol and timeframe the script names for it. The
+    chart's own symbol needs no feed, and is listed for a currency alone;
+    ``na`` names it as an empty text does. ``caller`` is such a pair as well,
+    of a request that makes this one: it has that symbol and that timeframe
+    where it names none. None: the chart makes it."""
+    def named(node, classify, written: dict, own) -> list[dict]:
         found: list[dict] = []
-        for value in index.taken_values(node):
+        for value in [node] if index is None else index.taken_values(node):
             if isinstance(value, NaLiteral):
                 value = StringLiteral(value="")
-            if classify is _symbol and is_chart_symbol(value) and "currency" not in entry:
+            if own is not None and _is_callers(gen, value, classify, expand):
+                listed = own
+            elif index is None:
+                listed = written
+            elif (classify is _symbol and is_chart_symbol(value)
+                    and info.get("currency_node") is None):
                 continue
-            listed = _guarded(classify, gen, value, expand=expand)
+            else:
+                listed = _guarded(classify, gen, value, expand=expand)
             if listed not in found:
                 found.append(listed)
-        return found
+        return found or [written]
 
-    contexts = [{**entry, "symbol": symbol, "timeframe": timeframe}
-                for symbol in named(info["symbol_node"], _symbol) or [entry["symbol"]]
-                for timeframe in named(info["tf_node"], _timeframe) or [entry["timeframe"]]]
-    if "currency" not in entry:
-        return contexts
-    return [{**context, "currency": currency} for context in contexts
-            for currency in named(info["currency_node"], _currency) or [entry["currency"]]]
+    symbol, timeframe = caller or (None, None)
+    return [(one, other) for one in named(
+                info["symbol_node"], _symbol,
+                _guarded(_symbol, gen, info["symbol_node"], expand=expand), symbol)
+            for other in named(
+                info["tf_node"], _timeframe,
+                _guarded(_registered_timeframe, gen, info, expand=expand), timeframe)]
+
+
+def _is_callers(gen, node, classify, expand: bool) -> bool:
+    """Whether a request with this symbol or timeframe has that of the bars it
+    is asked on. The ``main_`` ones are the chart's."""
+    try:
+        if expand and node is not None:
+            node = _expand(gen, node)
+    except Exception:  # noqa: BLE001 -- listed as computed (``_guarded``)
+        return False
+    if classify is _symbol:
+        node = _passthrough(node)
+    if isinstance(node, StringLiteral):
+        return not node.value
+    if isinstance(node, MemberAccess) and node.member.startswith("main_"):
+        return False
+    return is_chart_symbol(node) if classify is _symbol else (
+        node is None or _is_timeframe_period(node))
 
 
 def _guarded(classify, gen, node, **options):
@@ -357,7 +404,15 @@ def _flag(gen, node, expand: bool = True) -> bool | None:
 
 def _expand(gen, node):
     """``node`` with its names expanded as registration expands them."""
-    return gen._substitute_tf_input_reads(node, set())
+    budget = getattr(gen, "_budget", None)
+    if budget is None:
+        return gen._substitute_tf_input_reads(node, set())
+    # Registration counted these copies: the list does not count them again.
+    counted, budget.expanded = budget.expanded, 0
+    try:
+        return gen._substitute_tf_input_reads(node, set())
+    finally:
+        budget.expanded = counted
 
 
 def _passthrough(node):
@@ -520,8 +575,7 @@ def _fold_switch(state: _Fold, node: SwitchStmt, depth: int):
         value = _fold(state, condition, depth)
         if value is _UNKNOWN or value is _CHART:
             return _UNKNOWN
-        if (value is True if node.expr is None
-                else type(value) is type(subject) and value == subject):
+        if value is True if node.expr is None else takes_arm(subject, value):
             return arm(body)
     return arm(default) if default else _CHART
 

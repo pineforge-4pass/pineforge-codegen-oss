@@ -59,8 +59,7 @@ Sibling-mixin methods consumed via ``self``:
   ``_ta_name_from_site``.
 - ``InputHelper`` (``codegen/input.py``): ``_is_input_call``,
   ``_get_input_default``, ``_get_input_title``,
-  ``_input_type_to_getter``,
-  ``_enforce_enum_declared_before_input_enum``.
+  ``_input_type_to_getter``.
 - ``CodeGen.base``: ``_visit_expr``, ``_visit_func_call``,
   ``_is_skip_expr`` (still on the host class — the expression
   visitors and the skip-expression predicate are extracted in later
@@ -77,12 +76,14 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 import functools
 
+from ..diagnostic_codes import render_diagnostic
 from ..errors import Phase
 from ..left_grouping import update_parts
 from ..loop_types import (
     CountedLoop, Continuation, HeaderUse, StepRule, counted_loop, for_in_element_spec,
 )
 from ..ast_nodes import (
+    LOOP_VALUE_ANNOTATION,
     ASTNode,
     Assignment,
     BinOp,
@@ -102,7 +103,6 @@ from ..ast_nodes import (
     NaLiteral,
     NumberLiteral,
     StrategyDecl,
-    Subscript,
     SwitchStmt,
     Ternary,
     TupleAssign,
@@ -119,7 +119,10 @@ from ..signatures import STRATEGY_RISK_FUNCTIONS, STRATEGY_SIZING_CONSTANTS
 from .array_names import can_replace_arrays
 from .constant_values import ConstantResolver
 from .for_loops import for_continuation
-from .helpers import NA_PRESERVING_INT_TYPES, na_preserving_int_cast
+from .helpers import (
+    NA_PRESERVING_INT_TYPES, compared_text, limit_int_cast, na_preserving_int_cast,
+)
+from .lent_texts import kept_text, lends_text
 from .memory_sites import note_list, note_list_variable, note_tuple_lists
 from .tables import (
     ARRAY_NEW_CTORS,
@@ -220,11 +223,7 @@ class StmtVisitor:
                 getattr(self, "_active_func_name", None) is not None
                 and id(node) in self._callable_collection_bindings
             )
-            activation_spec = (
-                self._callable_collection_bindings.get(id(node))
-                if is_callable_binding
-                else None
-            )
+            activation_spec = self._local_collection_spec(node) if is_callable_binding else None
             if is_callable_binding and activation_spec is None:
                 inferred_spec = self._type_spec_from_expr(node.value)
                 if (inferred_spec is not None
@@ -243,10 +242,9 @@ class StmtVisitor:
                 # the general declaration path remembers their scalar type.
                 self._current_func_local_types[node.name] = self._type_for_decl(node)
             if is_callable_binding:
-                self._activate_callable_collection_binding(
-                    node.name,
-                    self._array_ids.bindings.get((id(node), node.name), activation_spec),
-                )
+                spec = self._array_ids.bindings.get((id(node), node.name))
+                spec = activation_spec if spec is None else self._copy_array_spec(node, spec)
+                self._activate_callable_collection_binding(node.name, spec)
             metadata = getattr(
                 self.ctx, "var_member_metadata_by_node", {}
             ).get(id(node))
@@ -470,12 +468,16 @@ class StmtVisitor:
                             lines.append(f"{pad}{setter}(({cast_type})({val}), {flag});")
                         else:
                             # A missing count stays missing: (int) of a missing
-                            # double is undefined, and 0 on arm64. A number the
-                            # script writes can't be missing and keeps its text.
-                            if cast_type == "int" and not isinstance(first_arg, NumberLiteral):
+                            # double is undefined, and 0 on arm64. An infinite one
+                            # is no limit. A number the script writes is neither
+                            # and keeps its text.
+                            if cast_type != "int" or isinstance(first_arg, NumberLiteral):
+                                value = f"({cast_type})({val})"
+                            elif (self._is_na_expr(first_arg)
+                                    or not self._emitted_value_is_double(first_arg)):
                                 value = self._coerce_int_slot_with_cast(val, first_arg, cast_type)
                             else:
-                                value = f"({cast_type})({val})"
+                                value = limit_int_cast(val)
                             lines.append(f"{pad}{setter}({value});")
                         return
             if self._is_skip_expr(node.expr):
@@ -488,6 +490,10 @@ class StmtVisitor:
             stripped = cpp.strip()
             if stripped == "color" or stripped.startswith("(int64_t)pine_color::"):
                 return
+            if stripped.startswith(("std::vector<", "ChartPoint(", "double(")):
+                # To C++ a line ``type(name);`` is a new variable of that name, and
+                # ``type(name());`` declares a function and doesn't call it.
+                cpp = f"static_cast<void>({cpp})"
             lines.append(f"{pad}{cpp};")
 
     @contextmanager
@@ -527,6 +533,8 @@ class StmtVisitor:
         return self._type_spec_to_cpp(spec)
 
     def _visit_var_decl(self, node: VarDecl, lines: list[str], pad: str) -> None:
+        self._refuse_several_values(node)
+        self._refuse_stored_collection(node)
         # An array or a matrix whose history the script reads: this execution
         # of its declaration opens a slot, after closing a sibling
         # declaration's (codegen/collection_history.py).
@@ -694,7 +702,7 @@ class StmtVisitor:
                     init_cpp = self._typed_na_init(
                         init_cpp, member_name, info["ptype"]
                     )
-                    init_cpp = self._coerce_int_slot(
+                    init_cpp = self._coerce_raw_slot(
                         init_cpp, node.value,
                         self._int_slot_cpp_type(member_name),
                     )
@@ -748,10 +756,9 @@ class StmtVisitor:
         if isinstance(node.value, FuncCall) and self._is_input_call(node.value):
             func_name_i, namespace_i = self._resolve_callee(node.value.callee)
 
-            if namespace_i == "input" and func_name_i == "enum":
-                self._enforce_enum_declared_before_input_enum(node.value)
             title = self._get_input_title(node.value, var_name=node.name)
-            cpp_val = self._render_input_value(node.value, func_name_i, namespace_i, title)
+            cpp_val = self._missing_number_cpp(node.value, self._render_input_value(
+                node.value, func_name_i, namespace_i, title))
             if declaration_is_series:
                 self._emit_declared_history(node, lines, pad, safe, cpp_val)
             elif is_global_member:
@@ -766,7 +773,7 @@ class StmtVisitor:
         if isinstance(node.value, FuncCall):
             func_name, namespace = self._resolve_callee(node.value.callee)
             if namespace == "array" and func_name in ARRAY_NEW_CTORS | {"new", "from", "copy", "slice"}:
-                captured = self._callable_collection_bindings.get(id(node))
+                captured = self._local_collection_spec(node)
                 hinted = self._type_spec_from_hint_name(node.type_hint)
                 inferred = self._type_spec_from_expr(node.value)
                 declared = (
@@ -942,7 +949,7 @@ class StmtVisitor:
                     else self._series_handle_cpp_type(node.name)
                 ),
             )
-            cpp_val = self._coerce_int_slot(
+            cpp_val = self._coerce_raw_slot(
                 cpp_val, node.value,
                 self._int_slot_cpp_type(None, self._series_type_for(node.name)),
             )
@@ -1042,7 +1049,7 @@ class StmtVisitor:
             node.name,
             target_cpp_type=target_cpp_type or cpp_type,
         )
-        cpp_val = self._coerce_int_slot(
+        cpp_val = self._coerce_raw_slot(
             cpp_val, node.value,
             self._int_slot_cpp_type(node.name, cpp_type),
         )
@@ -1050,6 +1057,9 @@ class StmtVisitor:
             lines.append(f"{pad}{safe} = {cpp_val};")
         else:
             remember_local_type(cpp_type)
+            if cpp_type == "std::string" and lends_text(self, node):
+                # Nobody writes this name again, so it shows the text where the engine has it.
+                cpp_type = "const auto"
             lines.append(f"{pad}{cpp_type} {safe} = {cpp_val};")
 
     def _compound_assign_rhs(self, target_read: str, op: str, val_cpp: str,
@@ -1066,38 +1076,33 @@ class StmtVisitor:
         for operators where the native C++ compound form is correct
         (+=, -=, *= of numbers). A text is joined by an addition, which checks
         its end; it hands its memory over and so still grows in place. A series
-        is read as a copy already.
+        is read as a copy already. A whole number that can be missing is read
+        as a double, like everywhere (``_missing_number_cpp``).
         """
-        # Requested helper state has its own physical type. A missing integer
-        # must be tested before operating on either operand.
+        # Requested helper state has its own physical type.
         target_type = series_type or self._infer_type(target_node)
         if (op == "+=" and target_type == "std::string"
                 and not self._is_na_expr(value_node)):
             self._joins_texts = True
             text = target_read if target_read.endswith("[0]") else f"std::move({target_read})"
-            return self._rejoin_string_units(f"({text} + {val_cpp})")
+            return self._rejoin_string_units(f"({text} + {kept_text(self, value_node, val_cpp)})")
+        stored = target_read
+        if series_type != "double":
+            target_read = self._missing_number_cpp(target_node, stored)
         expression = BinOp(left=target_node, op=op[0], right=value_node)
         if (self._int_operation_is_double(expression)
                 and not any(map(self._emitted_value_is_double, (target_node, value_node)))):
             return self._wide_value_arithmetic_cpp(expression, target_read, val_cpp)
-        if (target_type != "std::string" and series_type != "double"
-                and (series_type == "int64_t" or self._integer_na_operand(target_node)
-                     or self._integer_na_operand(value_node))):
-            return self._na_arithmetic_cpp(
-                expression, target_read, val_cpp,
-                lambda a, b: self._lower_binop(
-                    expression, a, b, na_checked=True),
-            )
         if op == "/=":
             return f"((double)({target_read}) / (double)({val_cpp}))"
         if op == "%=":
             return f"std::fmod((double)({target_read}), (double)({val_cpp}))"
-        return None
+        return None if target_read == stored else f"({target_read} {op[0]} {val_cpp})"
 
     def _update_slot(self, value, int_slot: str | None) -> str | None:
         """The integer type ``x += y`` has to be converted to. An ``int64_t``
         plus a whole number is an ``int64_t`` as C++ writes it."""
-        if int_slot == "int64_t" and not self._emitted_value_is_double(value):
+        if int_slot == "int64_t" and not self._stands_in_a_double(value):
             return None
         return int_slot
 
@@ -1214,12 +1219,14 @@ class StmtVisitor:
     def _visit_assignment(self, node: Assignment, lines: list[str], pad: str) -> None:
         if isinstance(node.value, FuncCall) and self._is_skip_expr(node.value):
             return
+        self._refuse_several_values(node)
 
         # Validate against the active lexical target before any syntax-specific
         # early return. In particular, if/switch expressions and UDT-field
         # targets otherwise bypass the ordinary identifier assignment path.
         target_name = self._get_target_name(node.target)
         self._validate_matrix_reassignment(node, target_name)
+        self._refuse_stored_collection(node)
         binding = self._assignment_binding(node.target) if target_name is not None else None
         # What the target can hold is asked of its declaration.
         slot_name = self._storage_name(node.target) if target_name is not None else None
@@ -1344,7 +1351,9 @@ class StmtVisitor:
             val_cpp = self._visit_rhs_value(
                 node.value, target_cpp_type=target_cpp_type
             )
-            field_int = "double" if infinite else self._udt_field_int_cpp_type(node.target)
+            element_int = None if infinite else self._array_element_int_cpp_type(node.target)
+            field_int = "double" if infinite else (
+                element_int or self._udt_field_int_cpp_type(node.target))
             array_field = self._udt_array_field_target(node.target)
             if node.op == ":=" and array_field is not None:
                 # The field rebinds to the array: an alias of a stable
@@ -1353,7 +1362,7 @@ class StmtVisitor:
                     f"{pad}{target_cpp} = "
                     f"{self._udt_array_field_value(array_field, node.value, val_cpp)};")
             elif node.op == ":=":
-                val_cpp = self._coerce_int_slot(val_cpp, node.value, field_int)
+                val_cpp = self._coerce_raw_slot(val_cpp, node.value, field_int)
                 if self._udt_field_is_double(node.target):
                     # An int reaching a float field keeps its na (the
                     # constructor's conversion: fixtures/array_history_tv
@@ -1363,7 +1372,9 @@ class StmtVisitor:
             else:
                 rhs = self._compound_assign_rhs(
                     target_cpp, node.op, val_cpp, node.target, node.value)
-                if infinite or rhs is not None:
+                # The sum of an element and a decimal is made whole, not the decimal.
+                decimal = element_int is not None and self._stands_in_a_double(node.value)
+                if infinite or decimal or rhs is not None:
                     if infinite or node.op in ("+=", "-=", "*="):
                         # A checked lvalue is evaluated once, as by native compound assignment.
                         slot = "_pf_assign_target"
@@ -1376,8 +1387,9 @@ class StmtVisitor:
                             rhs = self._index_int_update(
                                 node.target, node.op, node.value, slot, value)
                         else:
-                            rhs = self._compound_assign_rhs(
+                            rhs = (self._compound_assign_rhs(
                                 slot, node.op, value, node.target, node.value)
+                                or f"({slot} {node.op[0]} {value})")
                             rhs = self._coerce_int_slot(
                                 rhs, node.value, field_int, value_is_double=True,
                             )
@@ -1392,9 +1404,8 @@ class StmtVisitor:
                     )
                     lines.append(f"{pad}{target_cpp} = {rhs};")
                 else:
-                    val_cpp = self._coerce_int_slot(
-                        val_cpp, node.value, field_int,
-                    )
+                    if element_int is None:
+                        val_cpp = self._coerce_raw_slot(val_cpp, node.value, field_int)
                     lines.append(f"{pad}{target_cpp} {node.op} {val_cpp};")
             return
 
@@ -1422,7 +1433,7 @@ class StmtVisitor:
                 None, self._series_type_for(slot_name),
             )
             if node.op == ":=":
-                val_cpp = self._coerce_int_slot(val_cpp, node.value, elem_int)
+                val_cpp = self._coerce_raw_slot(val_cpp, node.value, elem_int)
                 lines.append(f"{pad}{safe}.update({val_cpp});")
             else:
                 newest = self._newest_value_cpp(node.target, f"{safe}[0]")
@@ -1436,11 +1447,16 @@ class StmtVisitor:
                     lines.append(f"{pad}{safe}.update({rhs});")
                 else:
                     # Compound assignment: x += y → x.update(x[0] + y)
-                    self._joins_texts |= self._series_type_for(slot_name) == "std::string"
+                    if self._series_type_for(slot_name) == "std::string":
+                        self._joins_texts = True
+                        val_cpp = kept_text(self, node.value, val_cpp)
                     op_char = node.op[0]  # e.g., "+" from "+="
                     combined = self._coerce_int_slot(
                         f"{newest} {op_char} {val_cpp}", node.value, elem_int,
-                        value_is_double=self._emitted_value_is_double(node.target) or None,
+                        value_is_double=(
+                            self._emitted_value_is_double(node.target)
+                            or elem_int in NA_PRESERVING_INT_TYPES
+                            and self._stands_in_a_double(node.value)) or None,
                     )
                     lines.append(f"{pad}{safe}.update({combined});")
         elif target_name in self._var_names:
@@ -1459,24 +1475,9 @@ class StmtVisitor:
                 tct = self._na_reassign_cpp_type(slot_name)
             val_cpp = self._visit_rhs_value(node.value, slot_name, target_cpp_type=tct)
             if node.op == ":=":
-                val_cpp = self._coerce_int_slot(val_cpp, node.value, int_slot)
+                val_cpp = self._coerce_raw_slot(val_cpp, node.value, int_slot)
                 val_cpp = self._leave_histories(node, binding, val_cpp)
-                store = self._array_journal_initializer(safe, val_cpp)
-                counter = self._int32_counter(binding) if int_slot == "int" else None
-                step = counter.steps.get(id(node.value)) if counter is not None else None
-                if step:
-                    # Check the current operand, not a presumed number of
-                    # bars. Outside the finite int range use the ordinary
-                    # wide arithmetic and sentinel-preserving store above.
-                    limit = counter.update_limit(node.value)
-                    op = "+" if step > 0 else "-"
-                    lines.append(f"{pad}if ({-limit} <= {safe} && {safe} <= {limit}) {{")
-                    lines.append(f"{pad}    {safe} = ({safe} {op} {abs(step)});")
-                    lines.append(f"{pad}}} else {{")
-                    lines.append(f"{pad}    {store}")
-                    lines.append(f"{pad}}}")
-                else:
-                    lines.append(f"{pad}{store}")
+                lines.append(f"{pad}{self._array_journal_initializer(safe, val_cpp)}")
             else:
                 rhs = self._compound_assign_rhs(
                     safe, node.op, val_cpp, node.target, node.value)
@@ -1491,7 +1492,7 @@ class StmtVisitor:
                     # Narrow the WHOLE compound expression, not the operand:
                     # ``x -= 0.5`` on an int slot truncated (x - 0.5), and
                     # truncating the operand first would round differently.
-                    combined = self._coerce_int_slot(
+                    combined = self._coerce_raw_slot(
                         f"{safe} {node.op[0]} {val_cpp}", node.value,
                         self._update_slot(node.value, int_slot),
                     )
@@ -1512,7 +1513,7 @@ class StmtVisitor:
             val_cpp = self._visit_rhs_value(node.value, slot_name, target_cpp_type=tct)
             int_slot = self._int_slot_cpp_type(slot_name, scalar_type)
             if node.op == ":=":
-                val_cpp = self._coerce_int_slot(val_cpp, node.value, int_slot)
+                val_cpp = self._coerce_raw_slot(val_cpp, node.value, int_slot)
                 val_cpp = self._leave_histories(node, binding, val_cpp)
                 lines.append(f"{pad}{safe} = {val_cpp};")
             else:
@@ -1529,7 +1530,7 @@ class StmtVisitor:
                     # Narrow the WHOLE compound expression, not the operand:
                     # ``x -= 0.5`` on an int slot truncated (x - 0.5), and
                     # truncating the operand first would round differently.
-                    combined = self._coerce_int_slot(
+                    combined = self._coerce_raw_slot(
                         f"{safe} {node.op[0]} {val_cpp}", node.value,
                         self._update_slot(node.value, int_slot),
                     )
@@ -1538,7 +1539,34 @@ class StmtVisitor:
                     else:
                         lines.append(f"{pad}{safe} {node.op} {val_cpp};")
 
+    def _values_given(self, value) -> int | None:
+        """How many values a call gives: 0 for one that is no tuple. None for
+        any other value, and for a request without data, which says nothing."""
+        if not isinstance(value, FuncCall):
+            return None
+        if self._resolve_callee(value.callee) in (
+                ("security", "request"), ("security_lower_tf", "request")):
+            item = self._security_by_payload.get(id(request_argument(value, "expression")))
+            if item is None:
+                return None
+            return item["tuple_size"] if item["returns_tuple"] else 0
+        return self._tuple_value_size(value)
+
+    def _refuse_count(self, node, names: int, values: int) -> None:
+        """The script does not write one name for each value."""
+        self._codegen_error(node, *render_diagnostic(
+            "PF-E2151", {"names": names, "values": values}))
+
+    def _refuse_several_values(self, node: VarDecl | Assignment) -> None:
+        """One name without brackets takes no call that gives several values."""
+        given = self._values_given(node.value)
+        if given:
+            self._refuse_count(node, 1, given)
+
     def _visit_tuple_assign(self, node: TupleAssign, lines: list[str], pad: str) -> None:
+        given = self._values_given(node.value)
+        if given is not None and given < len(node.names):
+            self._refuse_count(node, len(node.names), given or 1)
         # A tuple declaration writing a member whose history a sibling
         # block's declaration keeps closes that history first
         # (codegen/collection_history.py).
@@ -1600,6 +1628,10 @@ class StmtVisitor:
                 if name != "_"
                 and self._decl_binding_is_series(id(node), name)
             }
+            taken_apart = decompose or not (series_names or global_targets)
+            if taken_apart and given is not None and given > len(node.names):
+                # Such a C++ declaration needs a name for every value.
+                self._refuse_count(node, len(node.names), given)
             if not series_names and not global_targets:
                 binding_names = ", ".join(
                     self._tuple_placeholder_name() if name == "_"
@@ -1749,11 +1781,12 @@ class StmtVisitor:
             value = TupleLiteral(
                 elements=[NaLiteral(loc=value.loc) for _name in node.names],
                 loc=value.loc, annotations=value.annotations)
-        if isinstance(value, TupleLiteral) and len(value.elements) == len(node.names):
+        values = len(value.elements) if isinstance(value, TupleLiteral) else 1
+        if isinstance(value, TupleLiteral) and values == len(node.names):
             emit_call_tuple(self._visit_expr(value))
             return
 
-        lines.append(f"{pad}/* unsupported tuple assignment */")
+        self._refuse_count(node, len(node.names), values)
 
     def _tuple_placeholder_name(self) -> str:
         """A fresh C++ name for one ``_`` of a tuple declaration's structured
@@ -1790,10 +1823,10 @@ class StmtVisitor:
             if (item is not None and self._request_gives_object(value)
                     and isinstance(item["expr_node"], TupleLiteral)):
                 # An object's fields convert each part from its declared type.
-                return [
-                    self._request_part_cpp_types.get((item["sec_id"], index), "double")
-                    for index in range(count)
-                ]
+                held = [self._request_part_cpp_types.get((item["sec_id"], index), "double")
+                        for index in range(count)]
+                return ["double" if self._request_part_reads_as_float(item, index, cpp_type)
+                        else cpp_type for index, cpp_type in enumerate(held)]
         return self._tuple_value_types(value, count)
 
     def _push_block_var_remap(self, owner):
@@ -2072,20 +2105,20 @@ class StmtVisitor:
         else:
             end_cpp_type = self._loop_end_cpp_type(
                 node, end_cpp_type, self._emitted_value_is_double)
-            start_cpp = self._coerce_int_slot(f"({start})", node.start, counter_cpp_type)
-            end_cpp = self._coerce_int_slot(f"({end})", node.end, end_cpp_type)
-            step_cpp = self._coerce_int_slot(f"({step})", node.step, counter_cpp_type)
-            # Even an uncoerced bound can hold the integer na sentinel.
+            start_cpp = self._coerce_loop_slot(f"({start})", node.start, counter_cpp_type)
+            end_cpp = self._coerce_loop_slot(f"({end})", node.end, end_cpp_type)
+            if end_cpp != f"({end})" and self._loop_slot_is_there(node.end, end_cpp_type):
+                end_cpp = f"({end_cpp_type})({end})"
+            step_cpp = self._coerce_loop_slot(f"({step})", node.step, counter_cpp_type)
+            # A bound that can be missing is a double until here.
             na_capable = (
-                start_cpp != f"({start})"
-                or end_cpp != f"({end})"
-                or step_cpp != f"({step})"
-                or any(self._for_bound_may_be_missing(operand)
-                       for operand in (node.start, node.end, node.step))
+                start_cpp not in (f"({start})", f"({counter_cpp_type})({start})")
+                or end_cpp not in (f"({end})", f"({end_cpp_type})({end})")
+                or step_cpp not in (f"({step})", f"({counter_cpp_type})({step})")
             )
         timer = self._start_loop_watchdog(node, lines, indent)
         self._emit_plain_for_header(
-            operation, lines, indent, var, names, start_cpp, end_cpp, step_cpp, na_capable,
+            node, lines, indent, var, names, start_cpp, end_cpp, step_cpp, na_capable,
             (counter_cpp_type, end_cpp_type),
         )
         timer.tick(lines, indent + 1)
@@ -2093,32 +2126,13 @@ class StmtVisitor:
         lines.append(f"{pad}}}")
         timer.finish(lines, indent)
 
-    def _for_bound_may_be_missing(self, operand) -> bool:
-        """Whether a counted-loop bound can hold the integer na sentinel at run time.
-
-        The header guard is needed only for a bound that reads a history value, spells na,
-        makes a call that can give na (``_call_may_give_na``), or reads a name or a field the
-        integer-missing analysis cannot prove present. Other calls over present arguments
-        (``int(n / 2)``, a helper called with literals) cannot become missing and keep the
-        established C++ of integer loops; a callee's own name is not a value read.
-        """
-        if operand is None:
-            return False
-        parts = list(self._walk_ast(operand))
-        callees = {id(part.callee) for part in parts if isinstance(part, FuncCall)}
-        return any(
-            isinstance(part, (NaLiteral, Subscript))
-            or self._call_may_give_na(part)
-            or (isinstance(part, (Identifier, MemberAccess)) and id(part) not in callees
-                and self._integer_na_operand(part))
-            for part in parts)
-
     def _emit_plain_for_header(
-        self, operation: CountedLoop, lines, indent, var, names,
+        self, node: ForStmt, lines, indent, var, names,
         start_cpp, end_cpp, step_cpp, na_capable, types,
     ) -> None:
         """A counter whose declaration can stay inside the for statement.
         ``types`` are that of the counter and that of the end."""
+        operation = self._counted_loop(node)
         start, end, step, _down = names
         pad = "    " * indent
         counter_type, end_type = types
@@ -2126,6 +2140,8 @@ class StmtVisitor:
         lines.append(f"{pad}{end_type} {end} = {end_cpp};")
         lines.append(f"{pad}{counter_type} {step} = {step_cpp};")
         self._emit_for_direction(operation, end_type, lines, indent, names, na_capable)
+        if self._end_is_read_twice_first(node):
+            lines.append(f"{pad}{end} = {end_cpp};")
         tail = self._for_test_and_advance(
             operation, end_type, var, names, end_cpp, step_cpp, na_capable)
         lines.append(f"{pad}for ({counter_type} {var} = {start}; {tail}) {{")
@@ -2137,9 +2153,9 @@ class StmtVisitor:
 
         The signed distance comparison rejects NaN, including inf - inf, and a
         NaN step only reaches the counter after the first pass. Whole numbers
-        ask for their sentinel to do the same. An end in a double isn't asked:
-        ``is_na`` would call an infinite one missing, but such a loop goes on
-        until something in it leaves it.
+        ask for their sentinel to do the same. A start or an end in a double
+        isn't asked: ``is_na`` would call an infinite one missing, but such a
+        loop goes on until something in it leaves it.
         """
         start, end, step, down = names
         if end_type == "double":
@@ -2165,6 +2181,17 @@ class StmtVisitor:
         """
         operation = self._counted_loop(node)
         return operation.binds_header or operation.continuation is Continuation.SIGNED_DISTANCE
+
+    def _end_is_read_twice_first(self, node: ForStmt) -> bool:
+        """Whether the end is worked out twice before the first pass.
+
+        TradingView works it out for the direction, then ahead of every pass. The
+        first pass needs a line for that only where it makes a difference: the end
+        reads the counter, which is 0 for the direction, or it changes something.
+        """
+        operation = self._counted_loop(node)
+        return operation.refreshes_end and (
+            operation.header_use is HeaderUse.END or self._changes_each_time(node.end))
 
     def _emit_for_direction(
         self, operation: CountedLoop, end_type, lines, indent, names, na_capable,
@@ -2201,7 +2228,7 @@ class StmtVisitor:
         start_cpp = (
             self._coerce_double_slot(f"({start})", node.start)
             if counter_cpp_type == "double"
-            else self._coerce_int_slot(f"({start})", node.start, counter_cpp_type)
+            else self._coerce_loop_slot(f"({start})", node.start, counter_cpp_type)
         )
         fid = self._for_counter
         self._for_counter += 1
@@ -2220,7 +2247,7 @@ class StmtVisitor:
         self, node: ForStmt, lines: list[str], indent: int, types: tuple[str, str], *,
         start: str, start_cpp: str, var: str, names: tuple[str, str, str, str],
         render, coerce_float, is_double, emit_body, guard_na: bool = False,
-        timer: _LoopWatchdog | None = None,
+        timer: _LoopWatchdog | None = None, coerce_whole=None,
     ) -> None:
         """Shared chart/security lowering; callers supply lexical renderers.
 
@@ -2247,24 +2274,24 @@ class StmtVisitor:
             step_cpp = coerce_float(f"({step})", node.step)
             na_capable = False
         else:
+            coerce_whole = coerce_whole or self._coerce_loop_slot
             end_cpp_type = self._loop_end_cpp_type(node, end_cpp_type, is_double)
             end_cpp = (coerce_float(f"({end})", node.end) if end_cpp_type == "double"
-                       else self._coerce_int_slot(f"({end})", node.end, end_cpp_type))
-            step_cpp = self._coerce_int_slot(f"({step})", node.step, counter_cpp_type)
+                       else coerce_whole(f"({end})", node.end, end_cpp_type,
+                                         value_is_double=is_double(node.end) or None))
+            step_cpp = coerce_whole(f"({step})", node.step, counter_cpp_type)
             na_capable = (
-                guard_na or start_cpp != f"({start})"
-                or end_cpp != f"({end})" or step_cpp != f"({step})"
-                or any(self._call_may_give_na(part)
-                       for bound in (node.start, node.end, node.step)
-                       for part in self._walk_ast(bound))
+                guard_na or start_cpp not in (f"({start})", f"({counter_cpp_type})({start})")
+                or end_cpp not in (f"({end})", f"({end_cpp_type})({end})")
+                or step_cpp not in (f"({step})", f"({counter_cpp_type})({step})")
             )
         lines.append(f"{inner}{end_cpp_type} {e_var} = {end_cpp};")
         lines.append(f"{inner}{counter_cpp_type} {step_var} = {step_cpp};")
         self._emit_for_direction(operation, end_cpp_type, lines, indent + 1, names, na_capable)
         if operation.refreshes_end:
             lines.append(f"{inner}{var} = {s_var};")
-            if operation.header_use is HeaderUse.END:
-                lines.append(f"{inner}{e_var} = {end_cpp};")
+        if self._end_is_read_twice_first(node):
+            lines.append(f"{inner}{e_var} = {end_cpp};")
         tail = self._for_test_and_advance(
             operation, end_cpp_type, var, names, end_cpp, step_cpp, na_capable)
         lines.append(f"{inner}for (; {tail}) {{")
@@ -2655,6 +2682,10 @@ class StmtVisitor:
             WhileStmt: self._visit_while,
         }[type(node)]
         value_cpp = self._loop_value_cpp_type(node, target_cpp_type)
+        if value_cpp is None and LOOP_VALUE_ANNOTATION in (node.annotations or {}):
+            word = "while" if isinstance(node, WhileStmt) else "for"
+            self._codegen_error(node, *render_diagnostic(
+                "PF-E0037", {"token_type": word.upper(), "token": word}))
         if value_cpp is None:
             # No value the slot can take (a void call, another type): the
             # loop is a plain statement.
@@ -2847,6 +2878,12 @@ class StmtVisitor:
     def _loop_value_cpp_type(self, node, slot_cpp_type: str | None) -> str | None:
         """C++ type of the value a loop leaves, when its body's last statement
         yields one that fits ``slot_cpp_type``; None otherwise."""
+        handle = self._handle_spec(self._type_spec_from_expr(node))
+        if handle is not None:
+            # That statement can read a name that its body has yet to declare.
+            held = self._type_spec_to_cpp(handle)
+            if slot_cpp_type in (held, f"_PFArrayHistoryValue<{held}>"):
+                return slot_cpp_type
         return self._block_value_cpp_type(
             getattr(node, "body", None) or [], slot_cpp_type
         )
@@ -2909,16 +2946,34 @@ class StmtVisitor:
             return node
         return None
 
+    def _switch_arm_test(self, node: SwitchStmt, lines: list[str], pad: str):
+        """Keep the value of a ``switch`` in a name of its own, and give what
+        writes the question whether it takes an arm. Bools are compared as in
+        ``==`` (``_lower_relational``), any other value as in ``_takes_arm``."""
+        kept = f"__switch_val_{self._switch_counter}"
+        self._switch_counter += 1
+        bools = any(self._compares_a_bool_kept_as_number(node.expr, case)
+                    for case, _ in node.cases)
+
+        def write(value) -> str:
+            cpp = self._visit_expr(value)
+            return self._coerce_bool_expr(cpp, value) if bools else cpp
+
+        def takes(arm) -> str:
+            written = write(arm)
+            plain = f"{kept} == {compared_text(written)}"
+            return plain if bools else self._takes_arm(node.expr, arm, kept, written, plain)
+
+        lines.append(f"{pad}auto {kept} = {write(node.expr)};")
+        return takes
+
     def _visit_switch(self, node: SwitchStmt, lines: list[str], indent: int) -> None:
         pad = "    " * indent
         if node.expr:
-            expr_var = f"__switch_val_{self._switch_counter}"
-            self._switch_counter += 1
-            lines.append(f"{pad}auto {expr_var} = {self._visit_expr(node.expr)};")
+            takes = self._switch_arm_test(node, lines, pad)
             for i, (case_expr, case_body) in enumerate(node.cases):
                 prefix = "if" if i == 0 else "else if"
-                case_val = self._visit_expr(case_expr)
-                lines.append(f"{pad}{prefix} ({expr_var} == {case_val}) {{")
+                lines.append(f"{pad}{prefix} ({takes(case_expr)}) {{")
                 self._visit_block_statements(case_body, lines, indent + 1)
                 lines.append(f"{pad}}}")
         else:
@@ -2932,7 +2987,8 @@ class StmtVisitor:
                 lines.append(f"{pad}}}")
 
         if node.default_body:
-            lines.append(f"{pad}else {{")
+            # With no case in front, an ``else`` would join an ``if`` before the switch.
+            lines.append(f"{pad}else {{" if node.cases else f"{pad}{{")
             self._visit_block_statements(
                 node.default_body, lines, indent + 1
             )
@@ -2998,7 +3054,7 @@ class StmtVisitor:
                             or self._result_has_no_place_for(stmt.expr, target)):
                         self._visit_stmt(stmt, written, indent)
                         continue
-                    cpp = self._coerce_int_slot(
+                    cpp = self._coerce_raw_slot(
                         self._visit_rhs_value(
                             stmt.expr,
                             target_cpp_type=target_cpp_type,
@@ -3035,7 +3091,7 @@ class StmtVisitor:
                     # statement, then read what it left.
                     self._visit_stmt(stmt, written, indent)
                     value = self._statement_value_node(stmt)
-                    cpp = self._coerce_int_slot(
+                    cpp = self._coerce_raw_slot(
                         self._visit_rhs_value(
                             value, target_cpp_type=target_cpp_type,
                         ),
@@ -3126,13 +3182,10 @@ class StmtVisitor:
                 lines.append(f"{pad}}}")
         elif isinstance(node, SwitchStmt):
             if node.expr:
-                expr_var = f"__switch_val_{self._switch_counter}"
-                self._switch_counter += 1
-                lines.append(f"{pad}auto {expr_var} = {self._visit_expr(node.expr)};")
+                takes = self._switch_arm_test(node, lines, pad)
                 for i, (case_expr, case_body) in enumerate(node.cases):
                     prefix = "if" if i == 0 else "else if"
-                    case_val = self._visit_expr(case_expr)
-                    lines.append(f"{pad}{prefix} ({expr_var} == {case_val}) {{")
+                    lines.append(f"{pad}{prefix} ({takes(case_expr)}) {{")
                     self._emit_block_with_assign(
                         case_body,
                         target,

@@ -7,7 +7,7 @@ from ..ast_nodes import (
     Assignment, FuncCall, Identifier, IfStmt, MemberAccess, NaLiteral, SwitchStmt, Ternary,
     TupleLiteral, VarDecl,
 )
-from ..collection_history import history_annotation
+from ..collection_history import history_annotation, literal_offset
 from ..errors import Phase
 from ..limits import iter_ast_nodes
 from ..symbols import TypeSpec
@@ -53,7 +53,7 @@ def plan_array_ids(gen):
             or (node.annotations or {}).get("param_defaults")
             for node in nodes)):
         return result
-    values, _, _ = gen._int_binding_inventory()
+    values, _ = gen._int_binding_inventory()
     specs = {}
     receivers = defaultdict(list)
     sources = defaultdict(list)
@@ -148,6 +148,10 @@ def plan_array_ids(gen):
         if annotation and annotation["use"] == "reference":
             needed.add(target)
             remember(target, annotation["spec"])
+            return
+        if annotation and annotation["use"] == "copy" and literal_offset(value) == 0:
+            # ``(a[0])[1]``: ``a[0]`` is the array of ``a``, missing where that is.
+            give(target, value.object, owner)
             return
         if isinstance(value, FuncCall):
             if _request_can_be_na(value):

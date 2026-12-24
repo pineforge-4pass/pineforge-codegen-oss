@@ -101,21 +101,32 @@ def test_the_product_is_an_array_like_any_other(element, body, expected):
     assert _observed(body, element) == expected
 
 
-@pytest.mark.parametrize("method", ["mult", "diff", "sum"])
-@pytest.mark.parametrize("call", [
-    "matrix.{method}(leftMatrix, int(na))",
-    "leftMatrix.{method}(id2 = items.get(0))",
-    "matrix.{method}(id2 = items, id1 = leftMatrix)",
-], ids=["scalar", "element", "array"])
-def test_matrix_arithmetic_preserves_integer_na_on_the_right(method, call):
+RIGHT_SIDES = {
+    # A number that can be missing is a double already
+    # (docs/reference/known-codegen-quirks.md, 9).
+    "scalar": ("matrix.{method}(leftMatrix, int(na))",
+               r"leftMatrix.*std::trunc\(na<double>\(\)\)"),
+    "element": ("leftMatrix.{method}(id2 = items.get(0))", r"^ +std::vector<double> items;"),
+    # An array can have elements of any type, so each one is asked.
+    "array": ("matrix.{method}(id2 = items, id1 = leftMatrix)",
+              r"leftMatrix.*is_na\((\w+)\) \? na<double>\(\) : \(double\)\1\b"),
+}
+
+
+# expectation corrected: diff and sum of a matrix and an array are converted -> refused, below in
+# test_an_array_and_a_map_are_no_second_matrix, because only matrix.mult takes an array: the
+# others take a matrix or a number (docs/reference/support-contracts.md). That C++ never compiled.
+@pytest.mark.parametrize("method, call, missing", [
+    pytest.param(method, *RIGHT_SIDES[side], id=f"{side}-{method}")
+    for side in RIGHT_SIDES for method in ("mult", "diff", "sum")
+    if side != "array" or method == "mult"])
+def test_matrix_arithmetic_preserves_integer_na_on_the_right(method, call, missing):
     cpp = transpile(HEADER + (
         "leftMatrix = matrix.new<float>(1, 1, 2.0)\n"
         "items = array.new<int>(1)\n"
         f"result = {call.format(method=method)}\n"))
-    # An unfilled int element is missing, just like int(na). The engine's
-    # is_na must see the original integer before conversion to double.
-    guard = r"is_na\((\w+)\) \? na<double>\(\) : \(double\)\1\b"
-    assert any(re.search(guard, line) for line in cpp.splitlines() if "leftMatrix" in line)
+    # An unfilled int element is missing, just like int(na).
+    assert any(re.search(missing, line) for line in cpp.splitlines())
 
 
 def test_sums_and_products_of_ints_are_ints():
@@ -163,6 +174,26 @@ def test_a_number_function_refuses_what_is_no_matrix_of_numbers(given, given_typ
     found = error.value.diagnostics[0]
     assert (found.code, found.location.line) == ("PF-E2095", 3)
     assert f"type {given_type} for matrix<float> parameter 'id'" in found.message
+
+
+@pytest.mark.parametrize("call, column", [
+    ("matrix.sum(m, {})", 19), ("m.sum({})", 11), ("matrix.diff(m, {})", 20),
+    ("matrix.kron(m, {})", 20), ("matrix.concat(m, {})", 22),
+])
+@pytest.mark.parametrize("given, given_type", [
+    ("array.from(1.0, 2.0)", "array<float>"),
+    ("array.new<int>(1)", "array<int>"),
+    ("map.new<string, float>()", "map<string,float>"),
+])
+def test_an_array_and_a_map_are_no_second_matrix(call, column, given, given_type):
+    # Only matrix.mult takes an array. The C++ of the others did not compile.
+    with pytest.raises(CompileError) as error:
+        transpile(HEADER + "m = matrix.new<float>(2, 2, 1.0)\n"
+                  f"held = {given}\nx = {call.format('held')}\n")
+    found = error.value.diagnostics[0]
+    assert found.code == "PF-E2095"
+    assert (found.location.line, found.location.col) == (5, column)
+    assert f"type {given_type} for matrix<float> parameter 'id2'" in found.message
 
 
 def test_every_array_a_built_in_makes_can_be_handed_to_a_function():

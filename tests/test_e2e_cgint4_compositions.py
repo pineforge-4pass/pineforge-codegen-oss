@@ -171,7 +171,7 @@ def test_main_typed_both_locals_as_the_string_functions(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# An if without else in an epoch slot is the 64-bit na
+# An if without else in an epoch slot is the na of a double
 # (unmatched selection na lowering 9ad5694 and 64-bit epoch storage)
 # ---------------------------------------------------------------------------
 
@@ -207,10 +207,13 @@ IF_NA_TARGETS = ("t", "u", "w", "x")
 
 def test_an_epoch_slot_takes_the_64_bit_na() -> None:
     cpp = transpile(IF_NA)
+    # expectation corrected: int64_t and na<int64_t>() -> double and na<double>(), because
+    # without the else each of them can be missing, and a time that can be is a double
+    # ("Epoch ints" in docs/reference/support-contracts.md). It holds every time exactly.
     for name in IF_NA_TARGETS:
-        assert re.search(rf"^\s*int64_t (this->)?{name}\b", cpp, re.M), name
-        assert re.search(rf"^\s*{name} = na<int64_t>\(\);$", cpp, re.M), name
-        assert not re.search(rf"^\s*{name} = na<int>\(\);$", cpp, re.M), name
+        assert re.search(rf"^\s*double (this->)?{name}\b", cpp, re.M), name
+        assert re.search(rf"^\s*{name} = na<double>\(\);$", cpp, re.M), name
+        assert not re.search(rf"^\s*{name} = na<int(64_t)?>\(\);$", cpp, re.M), name
 
 
 # ---------------------------------------------------------------------------

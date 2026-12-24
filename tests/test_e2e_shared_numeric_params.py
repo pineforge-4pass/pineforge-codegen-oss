@@ -32,7 +32,9 @@ def shared_script(request):
 
 def test_a_whole_number_and_a_fraction_have_a_body_each(shared_script):
     cpp = transpile(shared_script)
-    assert sorted(re.findall(r"double f7_cs\d\((\w+) x\) \{", cpp)) == ["double", "int64_t"]
+    # One call gives ``x`` a fraction, so a double holds it in both bodies (quirk 9 in
+    # docs/reference/known-codegen-quirks.md).
+    assert re.findall(r"double f7_cs\d\((\w+) x\) \{", cpp) == ["double", "double"]
 
 
 def _bodies_of_leaf(calls, *, params="x, y"):
@@ -55,16 +57,18 @@ def _bodies_of_leaf(calls, *, params="x, y"):
 ], ids=["named", "default"])
 def test_each_mixture_of_whole_numbers_and_fractions_has_its_body(params, last_call):
     # The leaf returns the last slot directly, so the third body gives a fraction.
-    first, second, third = _bodies_of_leaf(
-        f"leaf(1, 2) + leaf(1.5, 2) + {last_call}", params=params)
-    assert (first[1:], second[1:], third) == (
-        ("int64_t", "int64_t"), ("double", "int64_t"), ("double", "int64_t", "double"))
+    # Each slot gets one from some call, and a double holds it in every body (quirk 9
+    # in docs/reference/known-codegen-quirks.md).
+    bodies = _bodies_of_leaf(f"leaf(1, 2) + leaf(1.5, 2) + {last_call}", params=params)
+    assert bodies == [("double", "double", "double")] * 3
 
 
 def test_a_condition_beside_numbers_has_its_own_body():
-    first, second, third = _bodies_of_leaf("leaf(1, 2) + leaf(1.5, 2.5) + leaf(true, 2)")
-    assert (first[1:], second, third[1:]) == (
-        ("int64_t", "int64_t"), ("double", "double", "double"), ("bool", "int64_t"))
+    # A condition is no number, so ``x`` has the type of each call. ``y`` gets a fraction.
+    bodies = _bodies_of_leaf("leaf(1, 2) + leaf(1.5, 2.5) + leaf(true, 2)")
+    assert bodies == [
+        ("double", "int64_t", "double"), ("double", "double", "double"),
+        ("double", "bool", "double")]
 
 
 def test_a_forwarded_call_has_the_types_of_its_bound_arguments():

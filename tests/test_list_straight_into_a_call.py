@@ -12,6 +12,7 @@ import pytest
 from pineforge_codegen import transpile
 from tests._compile import run_emitted_tu
 from tests._series_sma_oracle import per_bar_driver, per_bar_rows
+from tests.test_common_type_of_choice_arms import DRIVER
 
 # The script counts in ``counted``, so its element has 64 bits. Each function takes that list and
 # then the one under test, and gives ten times the sum and the first number.
@@ -51,6 +52,7 @@ LISTS = {
     "copy": ("whole.copy()", 154),  # 4, 5, 6
     "slice_of_a_copy": ("whole.copy().slice(0, 2)", 94),  # 4, 5
     "keys": ("map.keys(book)", 178),  # 8, 9
+    "values": ("book.values()", 52),  # 2, 3
     "row": ("matrix.row(grid, 1)", 217),  # 7, 7, 7
     "col": ("grid.col(0)", 147),  # 7, 7
 }
@@ -70,3 +72,36 @@ def test_a_list_straight_from_a_built_in_fits_its_parameter(name: str):
     out = run_emitted_tu(transpile(script), per_bar_driver(values, closes=(2, 3)),
                          opt="-O0", label=f"{name} straight into a call")
     assert dict(zip(values, per_bar_rows(out, len(values), bars=2)[-1])) == values
+
+
+def test_the_order_of_a_parameter_fits_the_next_one():
+    # No line outside of the function has a list with the name of its parameter.
+    made = "array.sort_indices(quotes, order.ascending)"  # 1, 2, 0
+    script = (f"{TAKERS}ranked(array<float> quotes) =>\n"
+              f"    typed({made}) + untyped({made}) + {made}.own()\n"
+              "int seen = ranked(array.from(3.0, 1.0, 2.0))\n")
+    out = run_emitted_tu(transpile(script), per_bar_driver(("seen",), closes=(2, 3)),
+                         opt="-O0", label="the order of a parameter")
+    assert per_bar_rows(out, 1, bars=2) == [(93,), (93,)]  # 3 * 31
+
+
+# The engine gives the keys and the values of a map out piece by piece, texts too.
+@pytest.mark.parametrize("made, shown", [
+    ("map.keys(book)", "a+b"), ("book.keys()", "a+b"),
+    ("map.values(book)", "x+y"), ("book.values()", "x+y"),
+])
+def test_the_texts_of_a_map_fit_a_parameter(made: str, shown: str):
+    script = f"""//@version=6
+strategy("Texts of a map straight into a call")
+typed(array<string> list) => array.join(list, "+")
+untyped(list) => array.join(list, "+")
+method own(array<string> list) => array.join(list, "+")
+book = map.new<string, string>()
+book.put("a", "x")
+book.put("b", "y")
+handed(map<string, string> book) => typed({made})
+string seen = typed({made}) + " " + untyped({made}) + " " + {made}.own()
+seen += " " + typed(close > open ? {made} : {made}) + " " + handed(book)
+"""
+    assert run_emitted_tu(transpile(script), DRIVER, opt="-O0", label=f"{made} into a call",
+                          ).split() == [shown] * 5

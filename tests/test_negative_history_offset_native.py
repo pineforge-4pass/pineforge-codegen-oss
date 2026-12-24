@@ -222,14 +222,85 @@ def test_constant_offset_keeps_running(tmp_path, native_env):
     """)
 
 
-@pytest.mark.parametrize("declarations, index", [
-    ("", "na"),
-    ("var int lag = na\n", "lag"),
-    ("var int lag = time_close\nlag := na\n", "lag"),
-])
-def test_missing_offsets_keep_missing_history(tmp_path, native_env, declarations, index):
+# expectation corrected: na -> what the series has on the bar itself, because TradingView
+# reads that at an offset that is na (recorded).
+MISSING_OFFSETS = {
+    "variable": "var int lag = na\nreference = close\nobserved = close[lag]\n",
+    "written_na": (
+        "var int lag = time_close\nlag := na\nreference = close\nobserved = close[lag]\n"
+    ),
+    "now_and_then": (
+        "int lag = bar_index % 3 == 0 ? na : 1\n"
+        "reference = bar_index % 3 == 0 ? close : close[1]\nobserved = close[lag]\n"
+    ),
+    "cast": "float ratio = na\nreference = close\nobserved = close[int(ratio)]\n",
+    "event_that_never_came": (
+        "reference = high\nobserved = high[ta.barssince(bar_index < 0)]\n"
+    ),
+    "bar_of_a_missing_trade": (
+        "reference = low\n"
+        "observed = low[bar_index - strategy.closedtrades.entry_bar_index(0)]\n"
+    ),
+    "series_of_the_script": (
+        "int lag = na\nvalue = close + open\nreference = value\nobserved = value[lag]\n"
+    ),
+    "indicator": (
+        "int lag = na\nreference = ta.sma(close, 2)\nobserved = ta.sma(close, 2)[lag]\n"
+    ),
+    "bar_index": "int lag = na\nreference = bar_index\nobserved = bar_index[lag]\n",
+    "yes_or_no": (
+        "int lag = na\nup = close > open\nreference = up\nobserved = up[lag]\n"
+    ),
+    "text": (
+        "int lag = na\nword = str.tostring(bar_index)\nreference = word\n"
+        "observed = word[lag]\n"
+    ),
+    "function": (
+        "int lag = na\nread(float src, int back) => src[back]\n"
+        "reference = close\nobserved = read(close, lag)\n"
+    ),
+    "requested_price": (
+        'int lag = na\nreference = request.security(syminfo.tickerid, "15", close)\n'
+        'observed = request.security(syminfo.tickerid, "15", close[lag])\n'
+    ),
+    "requested_series": (
+        "int lag = na\nvalue = close + open\n"
+        'reference = request.security(syminfo.tickerid, "15", value)\n'
+        'observed = request.security(syminfo.tickerid, "15", value[lag])\n'
+    ),
+    "var": (
+        "int lag = na\nvar float held = 0.0\nheld := close\n"
+        "reference = close\nobserved = held[lag]\n"
+    ),
+    "array": (
+        "int lag = na\nvalues = array.from(close)\nreference = close\n"
+        "observed = na(values[lag]) ? na : (values[lag]).get(0)\n"
+    ),
+    "matrix": (
+        "int lag = na\nvalues = matrix.new<float>(1, 1, close)\nreference = close\n"
+        "observed = na(values[lag]) ? na : (values[lag]).get(0, 0)\n"
+    ),
+    "object": (
+        "type Cell\n    float at\nint lag = na\ncell = Cell.new(close)\nread = cell[lag]\n"
+        "reference = close\nobserved = na(read) ? na : read.at\n"
+    ),
+    "line": (
+        "int lag = na\nmark = line.new(bar_index, close, bar_index, close)\nread = mark[lag]\n"
+        "reference = bar_index\nobserved = na(read) ? na : line.get_x1(read)\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("shape", tuple(MISSING_OFFSETS))
+def test_a_missing_offset_reads_the_bar_itself(tmp_path, native_env, shape):
+    _assert_logs_match(tmp_path, native_env, MISSING_OFFSETS[shape])
+
+
+@pytest.mark.parametrize("offset", ["na", "int(close / (close - close))"], ids=["na", "infinite"])
+def test_an_offset_that_names_no_bar_reads_na(tmp_path, native_env, offset):
+    # What TradingView gives for these two is not recorded.
     _assert_logs_match(tmp_path, native_env, (
-        declarations + f"observed = close[{index}]\nreference = float(na)\n"
+        f"observed = close[{offset}]\nreference = float(na)\n"
     ))
 
 

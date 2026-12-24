@@ -21,6 +21,7 @@ import pytest
 from pineforge_codegen import transpile, transpile_full
 from pineforge_codegen.errors import CompileError, Level
 from tests._e2e import skip_unless_e2e_env
+from tests._own_lines import no_own_lines
 from tests._requests import Feed, Run, build, run, same, write_root
 
 
@@ -292,13 +293,96 @@ def test_the_past_of_a_value_asks_for_the_symbol_that_came_then(tmp_path):
     assert not stopped.ok and PINNED in stopped.error
 
 
-def test_a_drawn_value_of_a_symbol_without_bars_is_na(tmp_path):
+@pytest.mark.parametrize("own", [
+    pytest.param('""', id="an-empty-one"), pytest.param("na", id="a-missing-one")])
+def test_a_drawn_value_of_a_symbol_without_bars_is_na(tmp_path, own):
     """Only a plot reads the value, so nothing stops: the odd bars draw the
-    chart's own hours, and the even ones, which ask for PF:A, draw nothing."""
-    go = _script(tmp_path, ('c = request.security(close > open ? "PF:A" : "", "60", close)\n'
+    chart's own hours, for an empty symbol as for a missing one, and the even ones,
+    which ask for PF:A, draw nothing."""
+    go = _script(tmp_path, (f'c = request.security(close > open ? "PF:A" : {own}, "60", close)\n'
                             'plot(c)\n'
                             'if close > open\n    strategy.entry("L", strategy.long)\n'))
     _check(go(), c=lambda i: CHART_HOUR(i) if i % 2 else NAN)
+
+
+LATER = "var string sym = na\nif bar_index == 8\n    sym := syminfo.tickerid\n"
+EMPTY_LATER = 'var string sym = na\nif bar_index == 8\n    sym := ""\n'
+
+
+@pytest.mark.parametrize("symbol, read", [
+    pytest.param(LATER, "plot(c)\n", id="a-variable-that-is-drawn"),
+    pytest.param("string sym = na\n", "plot(c)\n", id="one-that-never-comes"),
+    pytest.param("sym = if bar_index >= 8\n    syminfo.tickerid\n", "plot(c)\n",
+                 id="an-arm-that-is-not-written"),
+    pytest.param("own() =>\n    syminfo.tickerid\nsym = own()\n", "plot(c)\n",
+                 id="a-function-that-gives-it"),
+    pytest.param(EMPTY_LATER, "plot(c)\n", id="an-empty-text"),
+    pytest.param('own(ready) =>\n    ready ? "" : na\nsym = own(bar_index >= 8)\n', "plot(c)\n",
+                 id="an-empty-text-that-a-function-gives"),
+    pytest.param(LATER, TRADE, id="a-variable-that-an-order-reads"),
+    pytest.param("sym = bar_index >= 8 ? syminfo.tickerid : na\n", "plot(c)\n",
+                 id="a-choice-that-is-drawn"),
+])
+def test_the_charts_symbol_can_come_later(tmp_path, symbol, read):
+    """A missing symbol is the chart's, as an empty one is: the value is the
+    chart's hours on every bar. Recorded on TradingView on 24 December 2026 for a
+    variable that takes the chart's symbol late, for one that stays na and for an
+    empty text; the other rows go by the same rule."""
+    # expectation corrected: na before bar 8 -> the chart's hours, because of these recordings.
+    go = _script(tmp_path, symbol + 'c = request.security(sym, "60", close)\n' + read)
+    _check(go(), c=CHART_HOUR)
+
+
+def test_an_empty_symbol_stays_empty_where_the_script_reads_it(tmp_path):
+    """A request takes the chart's symbol for an empty text, and the script still
+    reads the empty one."""
+    go = _script(tmp_path, EMPTY_LATER + 'plot(request.security(sym, "60", close))\n'
+                 'empty = bar_index >= 8 and sym == "" ? 1.0 : 0.0\n', traced="empty")
+    _check(go(), empty=lambda i: 1.0 if i >= 8 else 0.0)
+
+
+@pytest.mark.parametrize("made, is_the_charts", [
+    pytest.param("asked = Ask.new(syminfo.tickerid)\n", lambda i: True, id="given-to-new"),
+    pytest.param("var asked = Ask.new()\nif bar_index == 8\n    asked.symbol := syminfo.tickerid\n",
+                 lambda i: True, id="written-later"),
+    pytest.param("method ask(Ask this, string symbol) =>\n    this.symbol := symbol\n"
+                 "var asked = Ask.new()\nif bar_index == 8\n    asked.ask(syminfo.tickerid)\n",
+                 lambda i: True, id="written-by-a-method"),
+    pytest.param('var asked = Ask.new()\nif bar_index == 8\n    asked.symbol := ""\n',
+                 lambda i: True, id="an-empty-text-later"),
+    pytest.param('asked = Ask.new(input.symbol("", "Symbol"))\n', lambda i: True,
+                 id="an-input-that-starts-empty"),
+    pytest.param('asked = Ask.new(close > open ? "PF:A" : syminfo.tickerid)\n',
+                 lambda i: i % 2 == 1, id="among-others"),
+])
+def test_a_drawn_request_takes_its_symbol_out_of_an_object(tmp_path, made, is_the_charts):
+    """The value is the chart's hours on every bar on which the object holds the
+    chart's symbol or none yet, and na on the others."""
+    # expectation corrected: na before bar 8 -> the chart's hours, because a missing symbol
+    # is the chart's on TradingView (the test above).
+    go = _script(tmp_path, "type Ask\n    string symbol\n" + made
+                 + 'c = request.security(asked.symbol, "60", close)\nplot(c)\n')
+    _check(go(), c=lambda i: CHART_HOUR(i) if is_the_charts(i) else NAN)
+
+
+@pytest.mark.parametrize("named, is_the_charts", [
+    pytest.param('var string sym = "PF:A"\nif bar_index == 8\n    sym := syminfo.tickerid\n',
+                 lambda i: i >= 8, id="a-variable"),
+    pytest.param('pick() =>\n    close > open ? "PF:A" : syminfo.tickerid\nsym = pick()\n',
+                 lambda i: i % 2 == 1, id="a-function"),
+])
+def test_a_drawn_request_finds_the_charts_symbol_behind_a_name(tmp_path, named, is_the_charts):
+    """The value is na on the bars on which the name holds PF:A."""
+    go = _script(tmp_path, named + 'c = request.security(sym, "60", close)\nplot(c)\n')
+    _check(go(), c=lambda i: CHART_HOUR(i) if is_the_charts(i) else NAN)
+
+
+def test_one_function_draws_the_chart_and_another_symbol(tmp_path):
+    """Each call asks for a symbol of its own, and PF:A has no bars."""
+    go = _script(tmp_path, 'asked(sym) =>\n    request.security(sym, "60", close)\n'
+                 'c = asked(syminfo.tickerid)\nother = asked("PF:A")\nplot(c)\nplot(other)\n',
+                 traced="c,other")
+    _check(go(), c=CHART_HOUR, other=lambda i: NAN)
 
 
 def test_an_invalid_symbol_is_na_where_the_request_ignores_it(tmp_path):
@@ -334,13 +418,13 @@ def test_another_symbols_bars_never_stand_in_for_its_candles(tmp_path):
 
 
 def test_a_request_no_other_symbol_can_serve_reads_the_chart_for_the_chart_only(tmp_path):
-    """The expression holds a request of its own, which PineForge runs on bars
-    of the chart's symbol alone. With that symbol the choice reads what the
-    chart's own request reads, and with the other one it stops the run: it
-    read the chart's bars for both."""
+    """One arm of the expression asks for earnings, and PineForge runs such an
+    expression on bars of the chart's symbol alone. No bar takes that arm. With
+    that symbol the choice reads what the chart's own request reads, and with
+    the other one it stops the run: it read the chart's bars for both."""
     body = ('useOther = input.bool(false, "Other")\n'
-            'c = request.security({symbol}, "60", request.security(syminfo.tickerid, "60", close))\n'
-            + TRADE)
+            'c = request.security({symbol}, "60", close > 0 ? close : '
+            'request.earnings(syminfo.tickerid))\n' + TRADE)
     choice, chart = tmp_path / "choice", tmp_path / "chart"
     choice.mkdir()
     chart.mkdir()
@@ -385,15 +469,15 @@ def test_the_symbol_a_call_hands_over_has_the_type_it_has_there():
 
 
 def test_an_expression_that_needs_the_chart_is_no_reason_to_refuse_the_script():
-    """The value of another request is the chart's, and so the counter beside
-    it cannot run on bars that are chosen while the script runs. The request
-    then has no data: the script compiles, and a read of the value stops the
-    run."""
-    result = transpile_full(HEAD + (
-        'count() =>\n    var int n = 0\n    n += 1\n    n\n'
-        'other = request.security(syminfo.tickerid, "D", close)\n'
-        'sym = close > open ? "PF:A" : "PF:B"\n'
-        'c = request.security(sym, "60", nz(count() + other))\n' + TRADE))
+    """Only the chart knows whether its bar is new. So the counter beside that
+    cannot run on bars that are chosen while the script runs, where the request
+    can't have lines of its own. The request then has no data: the script
+    compiles, and a read of the value stops the run."""
+    with no_own_lines():
+        result = transpile_full(HEAD + (
+            'count() =>\n    var int n = 0\n    n += 1\n    n\n'
+            'sym = close > open ? "PF:A" : "PF:B"\n'
+            'c = request.security(sym, "60", nz(count() + (barstate.isnew ? 0 : 1)))\n' + TRADE))
     warning, = [d for d in result["diagnostics"] if "no data is pinned" in d.message]
     assert "only when its expression can run on bars chosen during the run" in warning.hint
     assert '_PF_OTHER_SYMBOL_STOP("request.security",' in result["cpp"]

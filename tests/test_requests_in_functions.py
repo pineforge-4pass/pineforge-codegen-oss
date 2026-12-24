@@ -36,6 +36,10 @@ KEPT_IN_AN_OBJECT = (
     "    kept.number := kept.number * 100\n"
     "    kept.number + request.security(syminfo.tickerid, tf, close)\n"
     'p = g("60", 1)\nq = g("30", 2)\n')
+# A sum that a request works out in lines of its own, and a method that asks for it.
+SUMMED = (
+    "s = 0.0\nfor v in array.from(close, close[1])\n    s := s + nz(v)\n"
+    'method scaled(float factor) => request.security(syminfo.tickerid, "60", s * factor)\n')
 
 # For each row a script and what its variables show at the end of each hour.
 ROWS = {
@@ -122,6 +126,40 @@ ROWS = {
         "u = g(higher(close))\n",
         {"p": (NA, NA, 5, 6, 6.5), "q": (NA, 14, 6, 18, 8), "r": (NA, 1.5, 1.5, 1.5, 1.5),
          "s": (NA, NA, 7, 3, 9), "t": (NA, 2, 2, 4, 1), "u": (NA, 7, 5, 9, 5)}),
+    # In two rows one call needs a function for its argument, and what the other one
+    # writes stands in a line of the script. Whether the input is "A", by its name and as
+    # the call writes it: it was in every hour before, and the first one has none.
+    "the_past_of_a_comparison_that_a_call_writes": (
+        'mode = input.string("A")\nsame = mode == "A"\n'
+        'was(bool v) => request.security(syminfo.tickerid, "60", v[1])\n'
+        'a = was(same)\nb = was(mode == "A")\np = a ? 1 : 0\nq = b ? 1 : 0\n',
+        {"p": (0, 1, 1, 1, 1), "q": (0, 1, 1, 1, 1)}),
+    # The close an hour before, twice that, and 0 where it wasn't above 5.
+    "the_past_of_a_product_that_a_call_writes": (
+        'g(float v) => request.security(syminfo.tickerid, "60", v[1])\n'
+        "p = g(math.abs(close))\nq = g(close * 2.0)\nr = g(close > 5.0 ? close : 0.0)\n",
+        {"p": (NA, 7, 3, 9, 4), "q": (NA, 14, 6, 18, 8), "r": (NA, 7, 0, 9, 0)}),
+    # A loop works s out: each close and the one before it, 7, 10, 12, 13 and 14. An hour
+    # before: twice that and the negative of it, whether it was above 11, whether it was above
+    # 5 with the input as it is, and the number with a 0 behind it.
+    "the_past_of_what_a_call_works_out": (
+        "s = 0.0\nfor v in array.from(close, close[1])\n    s := s + nz(v)\n"
+        'mode = input.string("A")\n'
+        'g(float v) => request.security(syminfo.tickerid, "60", v[1])\n'
+        'was(bool v) => request.security(syminfo.tickerid, "60", v[1] ? 1 : 0)\n'
+        'reads(string v) => request.security(syminfo.tickerid, "60", str.tonumber(v[1]))\n'
+        "p = g(s * 2.0)\nq = g(-s)\nr = was(s > 11.0)\n"
+        't = was(mode == "A" and s > 5.0)\nu = reads(str.tostring(s) + "0")\n',
+        {"p": (NA, 14, 20, 24, 26), "q": (NA, -7, -10, -12, -13), "r": (0, 0, 0, 1, 1),
+         "t": (0, 1, 1, 1, 1), "u": (NA, 70, 100, 120, 130)}),
+    # The same s and twice that, each out of a call, and through a second function.
+    "the_past_of_a_call_that_a_call_is_given": (
+        "s = 0.0\nfor v in array.from(close, close[1])\n    s := s + nz(v)\n"
+        "twice(float v) => v * 2.0\n"
+        'g(float v) => request.security(syminfo.tickerid, "60", v[1])\n'
+        "through(float v) => g(v + 1.0)\n"
+        "p = g(math.abs(s))\nq = g(twice(s))\nr = through(s)\n",
+        {"p": (NA, 7, 10, 12, 13), "q": (NA, 14, 20, 24, 26), "r": (NA, 8, 11, 13, 14)}),
     # The first bar opens at 0.
     "the_time_an_hour_before": (
         'g(v) => request.security(syminfo.tickerid, "60", v[1])\np = g(time)\n',
@@ -144,24 +182,76 @@ ROWS = {
         "h(x) =>\n    y = if x > 5.0\n        x * 2\n    else\n        x\n    g(y)\n"
         "p = h(close)\n",
         {"p": (14, 3, 18, 4, 20)}),
+    # The past of what an if or a switch gives: all that it reads, and what a line behind it
+    # reads, belongs to the hours. The price before is none, 7, 3, 9 and 4, here an hour later.
+    "the_past_of_a_number_that_an_if_gives": (
+        "g() =>\n    level = if close > 5.0\n        close[1]\n    else\n        high[1]\n"
+        '    request.security(syminfo.tickerid, "60", level[1])\np = g()\n',
+        {"p": (NA, NA, 7, 3, 9)}),
+    # The hours 2 and 4 close higher than the one before.
+    "the_past_of_a_bool_that_an_if_gives": (
+        "g() =>\n    bool up = if close < 5.0\n        false\n    else\n        close > close[1]\n"
+        '    request.security(syminfo.tickerid, "60", up[1] ? 1 : 0)\np = g()\n',
+        {"p": (0, 0, 0, 1, 0)}),
+    # The close, and in the hours 1 and 3 the one before: 7, 7, 9, 9 and 10, an hour later.
+    "the_past_of_a_number_that_a_switch_gives": (
+        "g() =>\n    level = switch\n        close > 5.0 => close\n        => close[1]\n"
+        '    request.security(syminfo.tickerid, "60", level[1])\np = g()\n',
+        {"p": (NA, 7, 7, 9, 9)}),
+    # None, none, 9, 3 and 10, an hour later; with the low before, 9 + 9 and 3 + 4.
+    "an_if_in_an_arm_and_a_line_behind_it": (
+        "g() =>\n    level = if close > 8.0\n        close\n    else\n"
+        "        if close > 5.0\n            close[1]\n        else\n            close[2]\n"
+        "    before = low[1]\n"
+        '    request.security(syminfo.tickerid, "60", level[1] + before)\np = g()\n',
+        {"p": (NA, NA, NA, 18, 7)}),
+    # The same as an if. The function behind it adds the two lows before: 7, 3 + 7 and so on.
+    "a_function_behind_one_that_an_if_fills": (
+        "g() =>\n    level = if close > 5.0\n        close\n    else\n        close[1]\n"
+        '    request.security(syminfo.tickerid, "60", level[1])\n'
+        "h() =>\n    s = 0.0\n    for i = 1 to 2\n        s := s + nz(low[i])\n"
+        '    request.security(syminfo.tickerid, "60", s)\np = g()\nq = h()\n',
+        {"p": (NA, 7, 7, 9, 9), "q": (0, 7, 10, 12, 13)}),
     # Each call keeps a highest value: of the close, and of 3, 7, 1, 6 and 0.
     "a_var_of_the_function": (
         "g(v) =>\n    var float top = 0.0\n    top := math.max(top, v)\n"
         '    request.security(syminfo.tickerid, "60", top)\n'
         "p = g(close)\nq = g(10.0 - close)\n",
         {"p": (7, 7, 9, 9, 10), "q": (3, 7, 7, 7, 7)}),
-    # 2 * close + 1 in an arm, 3 * close + 1 in each pass of a loop.
+    # 2 * close + 1. In a loop TradingView refuses such a variable
+    # (tests/test_request_reads_function_locals.py).
     "a_name_of_a_block": (
-        "p = 0.0\nq = 0.0\n"
+        "p = 0.0\n"
         "if close > 0.0\n    m = close * 2\n    m := m + 1\n"
-        '    p := request.security(syminfo.tickerid, "60", m)\n'
-        "for i = 1 to 2\n    n = close * 3\n    n := n + 1\n"
-        '    q := request.security(syminfo.tickerid, "60", n)\n',
-        {"p": (15, 7, 19, 9, 21), "q": (22, 10, 28, 13, 31)}),
+        '    p := request.security(syminfo.tickerid, "60", m)\n',
+        {"p": (15, 7, 19, 9, 21)}),
+    # The line that adds to the sum stands below the requests, so every pass reads the 0 from
+    # ahead of the loop (recorded on TradingView, 192 of 192 bars, also for the hour before):
+    # twice the close, and twice the one an hour before.
+    "a_name_that_a_loop_changes_below_the_request": (
+        "total = 0.0\np = 0.0\nq = 0.0\nfor i = 1 to 2\n    m = total + close\n"
+        '    p += request.security(syminfo.tickerid, "60", m)\n'
+        '    q += request.security(syminfo.tickerid, "60", m[1])\n'
+        "    total += close\n",
+        {"p": (14, 6, 18, 8, 20), "q": (NA, 14, 6, 18, 8)}),
+    "a_name_that_a_loop_of_the_function_changes_below_the_request": (
+        "g() =>\n    total = 0.0\n    out = 0.0\n    for i = 1 to 2\n        m = total + close\n"
+        '        out += request.security(syminfo.tickerid, "60", m)\n'
+        "        total += close\n    out\np = g()\n",
+        {"p": (14, 6, 18, 8, 20)}),
     "a_name_of_a_method": (
         "method g(float v) =>\n    m = v * 2\n    m := m + 1\n"
         '    request.security(syminfo.tickerid, "60", m)\np = close.g()\n',
         {"p": (15, 7, 19, 9, 21)}),
+    # s is each close and the one before it: 7, 10, 12, 13 and 14. Times the close,
+    # and times 3, 7, 1, 6 and 0.
+    "a_method_that_two_values_call": (
+        SUMMED + "p = close.scaled()\nq = (10.0 - close).scaled()\n",
+        {"p": (49, 30, 108, 52, 140), "q": (21, 70, 12, 78, 0)}),
+    "a_method_that_a_function_calls_with_two_values": (
+        SUMMED + "through(float value) => value.scaled()\n"
+        "p = through(close)\nq = through(10.0 - close)\n",
+        {"p": (49, 30, 108, 52, 140), "q": (21, 70, 12, 78, 0)}),
     # The close, and its average over two hours as above. A method that no line
     # calls names the function too.
     "beside_a_method_that_no_line_calls": (
@@ -254,6 +344,17 @@ ROWS = {
         "int k = 1\nf() =>\n    int k = 5\n    k := k + bar_index % 2\n"
         '    request.security(syminfo.tickerid, "60", close * k)\np = f()\n',
         {"p": (35, 18, 45, 24, 50)}),
+    # The hours close above 5, not, above, not and above. Before the first one no
+    # hour did. The chart's own quarter before has the close of the same hour.
+    "a_bool_one_hour_back_that_the_script_has_too": (
+        "up = close\nwas() =>\n    bool up = close > 5\n    up[1] ? 1 : 0\n"
+        'p = request.security(syminfo.tickerid, "60", was())\nq = up[1]\n',
+        {"p": (0, 1, 0, 1, 0), "q": (7, 3, 9, 4, 10)}),
+    # The same hours.
+    "a_bool_one_hour_back_that_goes_through_a_function": (
+        "same(v) => v\nwas() =>\n    up = close > 5\n    same(up[1]) ? 1 : 0\n"
+        'p = request.security(syminfo.tickerid, "60", was())\n',
+        {"p": (0, 1, 0, 1, 0)}),
     # Twice the closes: both calls hand the script's own k in.
     "a_name_that_is_given_the_scripts_own": (
         "k = input.float(2.0)\n"
@@ -266,6 +367,15 @@ ROWS = {
         + KEPT_IN_AN_OBJECT + "r = kept.number\n",
         {"p": (107, 103, 109, 104, 110), "q": (207, 203, 209, 204, 210),
          "r": (9, 9, 9, 9, 9)}),
+    # Twice the close where that is above 5. The past of the script's object, the
+    # quarter before, has the close of the same hour.
+    "an_object_in_a_block_that_the_script_has_too": (
+        "type Reading\n    float number\n"
+        "twice() =>\n    float out = 0.0\n    if close > 5\n"
+        "        Reading kept = Reading.new(close * 2)\n        out := kept.number\n    out\n"
+        'kept = Reading.new(close)\np = request.security(syminfo.tickerid, "60", twice())\n'
+        "q = na(kept[1]) ? 0.0 : (kept[1]).number\n",
+        {"p": (14, 0, 18, 0, 20), "q": (7, 3, 9, 4, 10)}),
     # The script has no other name here. The number of the hour from 1 on, whose
     # change the function works out on the chart as well.
     "an_argument_whose_past_another_line_reads": (
@@ -429,6 +539,9 @@ OF_THE_QUARTERS = {
         "worked() =>\n    xs = array.from(close, close * 2)\n    earlier = xs[1]\n"
         "    na(earlier) ? 0.0 : earlier.get(1)\n",
         (18, 16)),
+    # Three times the close. What a method of a list gives is the function's last line.
+    "the_sum_of_a_list": (
+        "worked() =>\n    xs = array.from(close, close * 2)\n    xs.sum()\n", (12, 18)),
     # The number of the bar before, which the first bar doesn't have.
     "a_number_that_can_be_missing_in_a_list": (
         "worked() =>\n    xs = array.from(bar_index[1], 5)\n    xs.get(0) * 1.0\n", (2, 6)),
@@ -461,6 +574,16 @@ def test_calls_with_two_finer_timeframes_have_a_state_each():
     # The halves close at 3 and 4, and then at 2 and 6.
     function, (first, second) = OF_THE_QUARTERS["a_kept_object"]
     assert _finer(function, "15", "30") == [[first, 7], [second, 15]]
+
+
+def test_a_function_gives_back_a_tuple_of_finer_bars():
+    # The last quarter's close, its place among all quarters, and twice the close.
+    source = ("ask(tf) => request.security_lower_tf("
+              "syminfo.tickerid, tf, [close, bar_index, close * 2])\n"
+              '[closes, places, doubled] = ask("15")\n'
+              "p = array.last(closes)\nq = array.last(places)\nr = array.last(doubled)\n")
+    assert _shown(source, ["p", "q", "r"], (7.0, 3.0, 9.0, 4.0, 10.0, 2.0, 8.0, 6.0),
+                  parts=1, chart="60") == [[4, 3, 8], [6, 7, 12]]
 
 
 @pytest.mark.parametrize("declaration, count", [

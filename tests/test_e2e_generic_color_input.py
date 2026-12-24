@@ -72,7 +72,9 @@ static std::vector<Bar> read_bars(const char* path) {
     return bars;
 }
 
-static void save(const std::string& path, const char* text) {
+// Not "save": the generated C++ opens namespace pineforge, where save is a
+// namespace (pineforge/save/strategy.hpp).
+static void write_evidence(const std::string& path, const char* text) {
     std::ofstream out(path, std::ios::binary);
     out.exceptions(std::ios::failbit | std::ios::badbit);
     out << (text ? text : "");
@@ -87,14 +89,14 @@ static void receipt(void* handle, const std::string& path, std::ostream& status,
                                                         error, sizeof(error));
     status << phase << "_size_rc\t" << size_rc << '\n'
            << phase << "_size\t" << required << '\n';
-    save(path + ".size.error", error);
+    write_evidence(path + ".size.error", error);
     if (size_rc != PF_SETTINGS_BUFFER_TOO_SMALL || !required) return;
     std::vector<char> json(required);
     const int rc = strategy_get_effective_settings(handle, json.data(), json.size(),
                                                    &required, error, sizeof(error));
     status << phase << "_rc\t" << rc << '\n';
-    save(path + ".error", error);
-    if (rc == PF_SETTINGS_OK) save(path + ".json", json.data());
+    write_evidence(path + ".error", error);
+    if (rc == PF_SETTINGS_OK) write_evidence(path + ".json", json.data());
 }
 
 // Read the engine's ledger on the handle that made the checked batch call.
@@ -147,14 +149,14 @@ int main(int argc, char** argv) {
         const std::unique_ptr<void, decltype(&strategy_free)> owned(handle, strategy_free);
         status << "create_rc\t" << create_rc << '\n'
                << "create_ok\t" << (create_rc == PF_SETTINGS_OK && handle) << '\n';
-        save(dir + "create.error", error);
+        write_evidence(dir + "create.error", error);
         if (create_rc != PF_SETTINGS_OK || !handle) return 3;
 
         receipt(handle, dir + "before", status, "before");
         const int set_rc = strategy_set_input_checked(handle, argv[3], argv[4], error, sizeof(error));
         status << "set_rc\t" << set_rc << '\n' << "set_ok\t" << (set_rc == PF_SETTINGS_OK) << '\n'
                << "set_invalid\t" << (set_rc == PF_SETTINGS_INVALID_ARGUMENT) << '\n';
-        save(dir + "set.error", error);
+        write_evidence(dir + "set.error", error);
         receipt(handle, dir + "after", status, "after");
         // Checked refusal is an observation. Pytest judges it after all cases.
         if (set_rc != PF_SETTINGS_OK) return 0;
@@ -170,9 +172,9 @@ int main(int argc, char** argv) {
                << "bars_processed\t" << s.script_bars_processed() << '\n'
                << "report_total_trades\t" << report.total_trades << '\n'
                << "script_color\t" << s.lineCol << '\n';
-        save(dir + "run.error", error);
-        save(dir + "last_run.error", strategy_get_last_error(handle));
-        save(dir + "last_run_code.error", strategy_get_last_error_code(handle));
+        write_evidence(dir + "run.error", error);
+        write_evidence(dir + "last_run.error", strategy_get_last_error(handle));
+        write_evidence(dir + "last_run_code.error", strategy_get_last_error_code(handle));
         receipt(handle, dir + "post_run", status, "post_run");
         if (run_rc != PF_SETTINGS_OK) return 4;
         Ledger::write(s, status, dir + "trades.csv");

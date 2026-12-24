@@ -24,8 +24,10 @@ def test_a_missing_time_is_not_the_timestamp():
 
 
 def test_a_later_declaration_does_not_hide_the_requested_counter():
+    # A function reads the counter. TradingView refuses the declaration below a read among
+    # the script's own lines (tests/test_builtin_name_shadow.py).
     body = _eval_body(transpile(_script(
-        "before = bar_index\nbar_index = high\n", "before + bar_index")), 0, None)
+        "before() => bar_index\nbar_index = high\n", "before() + bar_index")), 0, None)
     # Only the first read counts requested bars. The second reads their high.
     assert "_sec0_bar_index_" in body and "bar.high" in body
     assert "pine_bar_index()" not in body

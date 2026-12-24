@@ -379,12 +379,17 @@ def test_host_reads_for_a_daily_close_and_a_timeframe_change(body, call, extra_r
     # Include the standard strategy scaffold in the exact receipt comparison.
     # The settings check calls the host's settings_in_use() (pine_strategy_host.hpp),
     # so the program itself reads no stream phase.
+    # expectation corrected: no host class -> "BacktestEngine", because the list of the
+    # host's members is written from the headers and names the class itself.
+    # expectation corrected: load_script_state and save_script_state without a request alone ->
+    # in both, because a live run saves what a script with requests keeps, too
+    # (codegen/saved_state.py), and the class answers the engine's two calls for that.
     assert _receipt_from_cpp(cpp)["host_reads"] == sorted([
-        "commit_script_state", "config_", "configure_pine_strategy",
-        "fill_report", "inputs_", "last_error", "last_error_", "on_source_bar", "override_",
-        "prepare_script_run", "restore_script_state", "run",
-        "set_input", "set_magnifier_volume_weighted", "set_strategy_override",
-        "set_trade_history_streamable", "snapshot_script_state",
+        "BacktestEngine", "commit_script_state", "config_", "configure_pine_strategy",
+        "fill_report", "inputs_", "last_error", "last_error_", "load_script_state",
+        "on_source_bar", "override_", "prepare_script_run", "restore_script_state", "run",
+        "save_script_state", "set_input", "set_magnifier_volume_weighted",
+        "set_strategy_override", "set_trade_history_streamable", "snapshot_script_state",
         *extra_reads,
     ])
 

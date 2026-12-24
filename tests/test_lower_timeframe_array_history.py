@@ -10,7 +10,6 @@ from __future__ import annotations
 import pytest
 
 from pineforge_codegen import transpile
-from pineforge_codegen.errors import CompileError
 from tests._compile import run_emitted_tu
 
 HEAD = """//@version=6
@@ -136,11 +135,14 @@ def test_a_name_of_the_tuple_keeps_the_arrays_of_the_bars_before(name):
         column: list(map(str, values)) for column, values in columns.items()}
 
 
-def test_a_requested_function_is_not_given_the_array_of_the_same_bar():
-    """No array is kept from one requested bar to the next. The words say so."""
-    with pytest.raises(CompileError, match="an array variable declared in a function") as error:
+def test_a_requested_function_reads_the_finer_bars_of_the_requested_bar_before():
+    """The function runs on the bars of the hour, and so does the request in it."""
+    output = run_emitted_tu(
         transpile(HEAD + """before() =>
     [stamps, closes] = """ + REQUEST + """    na(closes[1]) ? -1.0 : (closes[1]).last()
 asked = request.security(syminfo.tickerid, "60", before())
-""")
-    assert [(d.code, d.location.line) for d in error.value.diagnostics] == [("PF-E6072", 5)]
+"""), DRIVER.replace("@COLUMNS@", "asked").replace("n < 12", "n < 36"), opt="-O0",
+        label="requested")
+    # Three hours of four bars each. An hour is known with its last bar, and the first one has
+    # no hour before it.
+    assert output.split() == ["nan"] * 3 + ["-1"] * 4 + ["11.5"] * 4 + ["23.5"]

@@ -25,7 +25,7 @@ _BOOL_CASES = [
     ),
     pytest.param(
         "", "session.isfirstbar",
-        # A session flag is bool even when its inferred type is INT.
+        # A session flag is bool.
         id="session_flag",
     ),
     pytest.param(

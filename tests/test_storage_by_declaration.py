@@ -172,6 +172,17 @@ TYPED_PAIRS = {
             nz(copy, 4.0)
         observed = seed() + empty()
     """, 7.0),
+    # On the second bar: 4, the number of the object before, and the 2 signs of "5!"
+    "a_text_with_a_past_beside_the_scripts_object": ("""
+        type Reading
+            float number
+        Reading s = Reading.new(bar_index + 4.0)
+        measure() =>
+            var string s = "5"
+            s += "!"
+            str.length(s[1])
+        observed = measure() + (na(s[1]) ? 0.0 : (s[1]).number)
+    """, 6.0),
     # On the second bar: 5 of the script's, 2.5 and 2.5 of the function's
     "a_float_history_beside_the_scripts_int": ("""
         int s = n
@@ -181,6 +192,14 @@ TYPED_PAIRS = {
             nz(s[1]) + s
         observed = nz(s[1]) + measure()
     """, 10.0),
+    # On the second bar: 4, the number of the object before, and the 2 signs of "5!"
+    "an_object_with_a_past_beside_the_scripts_text": ("""
+        type Reading
+            float number
+        before(Reading s) => na(s[1]) ? 0.0 : (s[1]).number
+        string s = str.tostring(n)
+        observed = before(Reading.new(bar_index + 4.0)) + str.length(s[1] + "!")
+    """, 6.0),
     # 5 + 2.5
     "a_float_in_the_next_block": ("""
         float observed = 0.0

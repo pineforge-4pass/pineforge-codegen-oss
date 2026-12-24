@@ -59,6 +59,16 @@
     "PF-E3007": {
       "explanation": "PineForge no longer reports this error. Since 2.0.0 a switch without a matching arm gives the chart's own timeframe, as on TradingView, and request.security_lower_tf takes it: the array has one element, the chart bar."
     },
+    "PF-E3016": {
+      "message": "A request runs a function that writes to a field, and PineForge cannot do that on the requested bars from here",
+      "hint": "If the object belongs to the script, make it inside the function, or let the function give the new value back as its value. Or write the request on a line of its own, with the call of the function as its expression.",
+      "explanation": "TradingView works out the expression of a request on the chart as well, so an object of the script that it changes is changed there, too. PineForge does the same for a request that every bar makes, on a line of its own. Elsewhere the chart would keep the old value, so the script is refused."
+    },
+    "PF-E3019": {
+      "message": "A request runs a function with a statement that PineForge cannot run on the requested bars from here",
+      "hint": "If the statement changes an array, a map or a matrix of the script, make it inside the function, or let the function give its content back as its value. Or write the request on a line of its own, with the call of the function as its expression.",
+      "explanation": "TradingView works out a request's expression on the chart as well, so an array, a map or a matrix of the script that it changes is changed there, too. PineForge does so for a request that every bar makes, on a line of its own. Elsewhere the chart would keep the old content, so the script is refused."
+    },
     "PF-E6067": {
       "message": "{label}: history for a {kind} variable declared in a function is not supported in PineForge."
     },

@@ -3,6 +3,7 @@
 The hashes pin generated C++ for these sources.
 """
 
+import re
 from textwrap import dedent
 
 from tests._numeric_expected import prior_int_widths
@@ -249,22 +250,31 @@ LOOP_SOURCES.update(INT_START_SOURCES)
 # Starts 32 bits may not hold: a loop that begins at one counts in 64. Recorded
 # on TradingView: a whole number has 64 bits. By the start's name: the C++ of
 # the operand that is widened before it is used, if there is one.
+# expectation corrected: 64 bits -> 32 for a loop that starts at a rounded 4, because a rounded
+# number stays between the whole numbers around it: such a loop counts from 4 to 0 by one, and
+# the step behind its last pass is -1.
 STARTS_OF_64_BITS = {
     "open_trade_count": ("((int)pyramid_entries_.size())",),
     "closed_trade_count": ("((int)trades_.size())",),
-    "math_round_int": (),
-    "math_floor_int": (),
-    "math_ceil_int": (),
 }
+# expectation corrected: 32 bits -> 64 for a loop that steps by a setting, because the number
+# behind its last pass can leave 32 bits, and the counter would go on from the other side of
+# zero (test_whole_number_bounds.py).
+STEPS_OF_64_BITS = {"input_bounds_and_step"}
 
 
 def prior_counter_widths(cpp: str, name: str) -> str:
     """The C++ of the script ``name`` with its loop in the older 32 bits."""
-    operands = STARTS_OF_64_BITS.get(name.partition("_")[2])
-    if operands is None:
-        return cpp
-    return prior_int_widths(
+    operands = () if name in STEPS_OF_64_BITS else STARTS_OF_64_BITS.get(name.partition("_")[2])
+    return cpp if operands is None else with_loop_in_32_bits(cpp, *operands)
+
+
+def with_loop_in_32_bits(cpp: str, *operands: str) -> str:
+    """The C++ with its loop, which counts in 64 bits, in the older 32. A setting
+    has 32 bits: it goes into 64 with a cast, also where a pass reads the end again."""
+    cpp = prior_int_widths(
         cpp, *operands, names=(r"\w*walkIndex", r"\w*_for_(?:start|end|step)(?:_\d+)?"))
+    return re.sub(r"(\b_for_(?:start|end|step)_\d+ = )\(int64_t\)", r"\1", cpp)
 
 
 # TradingView s1/s2 stop instead of executing these loops. They now have

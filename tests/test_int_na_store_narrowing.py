@@ -1,17 +1,20 @@
-"""An int that can be na crosses into int storage with its na kept.
+"""An int that can be na keeps its na wherever it is stored.
 
-The codegen declares an int global that can be na (``int q = switch ... => na``) as a
-``double`` (NaN is its na). Every store of it into an integer element, tuple
-slot or parameter must narrow na-preserving: an implicit double to int
-conversion of NaN is undefined and gave 0 on the engine runs, where Pine
-stores na. A store of a present int keeps its spelling, unless a matrix or a
-map takes it: they hold whole numbers in 64 bits.
+The codegen holds an int that can be na (``int q = switch ... => na``) in a ``double``
+(NaN is its na), and so every place that is given it: an element, a tuple slot, a
+field, a parameter and a result (quirk 9 in docs/reference/known-codegen-quirks.md). A
+conversion of NaN to int is undefined and gave 0 on the engine runs, where Pine
+stores na. A store of a present int keeps its spelling, unless a matrix or a map
+takes it: they hold whole numbers in 64 bits.
 """
+
+import re
 
 import pytest
 
 from pineforge_codegen import transpile
-from tests._numeric_expected import INT64_STORE_BRANCHES, INT_STORE_BRANCHES
+from tests._checked_ta_cpp import without_nonfinite_float_forms
+from tests._numeric_expected import INT64_STORE_BRANCHES, integer_to_double
 
 HEADER = (
     '//@version=6\nstrategy("int na stores", initial_capital = 100000)\n'
@@ -19,11 +22,8 @@ HEADER = (
     'fixed = input.int(2, "Fixed", minval = 1, maxval = 2)\n'
 )
 Q_SWITCH = "int q = switch\n    not missing => fixed\n    => na\n"
-# The cast ``na_preserving_int_cast`` spells for a double operand named q.
-Q_CAST = "auto _pf_v = (q); " + INT_STORE_BRANCHES
-# The same for a map and a matrix. Recorded on TradingView: a whole number has
-# 64 bits, in a map too.
-Q_HELD = "auto _pf_v = (q); " + INT64_STORE_BRANCHES
+# An element that is a double takes ``q`` so.
+Q_HELD = integer_to_double("q")
 
 
 def _emitted_line(cpp: str, needle: str) -> str:
@@ -70,11 +70,11 @@ MAP_READ = 'float t = na(mp.get("q")) ? 1.0 : 0.0\n'
         ),
         pytest.param(
             "arr = array.from(q, q)\n" + ARRAY_READ,
-            "arr = std::vector<int>{", id="array-from",
+            "arr = std::vector<double>{", id="array-from",
         ),
         pytest.param(
             "m = matrix.new<int>(1, 1, q)\n" + MATRIX_READ,
-            "m = PineGenericMatrix<int64_t>::new_(1, 1,", id="matrix-new",
+            "m = PineMatrix::new_(1, 1,", id="matrix-new",
         ),
         pytest.param(
             "m = matrix.new<int>(1, 1, 0)\nm.set(0, 0, q)\n" + MATRIX_READ,
@@ -93,8 +93,7 @@ MAP_READ = 'float t = na(mp.get("q")) ? 1.0 : 0.0\n'
 def test_int_held_as_double_is_stored_na_preserving(body, needle):
     cpp = transpile(HEADER + Q_SWITCH + body)
     assert "double q = 0.0;" in cpp
-    cast = Q_CAST if body.startswith("arr = ") else Q_HELD
-    assert cast in _emitted_line(cpp, needle)
+    assert Q_HELD in _emitted_line(cpp, needle)
 
 
 @pytest.mark.parametrize(
@@ -117,7 +116,7 @@ def test_int_held_as_double_is_stored_na_preserving(body, needle):
 def test_store_of_a_present_int_keeps_its_spelling(body, needle):
     cpp = transpile(HEADER + body)
     line = _emitted_line(cpp, needle)
-    assert "auto _pf_v" not in line
+    assert not re.search(r"auto _pf_[vw]\b", line)
     assert "2147483648.0" not in line
 
 
@@ -154,10 +153,10 @@ PAIR_SOURCE = (
 )
 
 
-def test_tuple_return_narrows_an_int_held_as_double():
+def test_tuple_return_keeps_an_int_held_as_double():
     cpp = transpile(PAIR_SOURCE)
     line = _emitted_line(cpp, "return std::make_tuple(")
-    assert "return std::make_tuple([&](){ " + Q_CAST in line
+    assert "return std::make_tuple(q, " in line
 
 
 UDT_SOURCE = (
@@ -175,13 +174,15 @@ UDT_SOURCE = (
 
 def test_udt_int_field_that_may_hold_na_keeps_it_through_parameter_and_return():
     cpp = transpile(UDT_SOURCE)
+    # The field, the parameter and the result are doubles, so nothing is converted.
+    assert re.search(r"\bdouble _udt_Size_read\([^()]* self, double value\)", cpp)
     call = _emitted_line(cpp, "x = _udt_Size_read(")
-    assert (
-        "_udt_Size_read(s, [&](){ auto _pf_v = (_pf_udt_Size.read(s).value);" in call
-    )
-    returned = _emitted_line(cpp, "is_na(_pf_udt_Size.read(self).value)")
-    assert "return [&](){ auto _pf_v = (" in returned
-    assert "na<int>()" in returned
+    assert "_udt_Size_read(s, _pf_udt_Size.read(s).value)" in call
+    # expectation corrected: is_na() of the field -> na() of a double, which is true for an
+    # infinity as well, because the field is one (docs/reference/known-codegen-quirks.md, 9).
+    returned = _emitted_line(
+        without_nonfinite_float_forms(cpp), "is_na(_pf_udt_Size.read(self).value)")
+    assert not re.search(r"\b_pf_[vw]\b", returned)
 
 
 def test_udt_int_field_that_cannot_hold_na_keeps_its_spelling():
@@ -195,6 +196,6 @@ def test_udt_int_field_that_cannot_hold_na_keeps_its_spelling():
         "float code = na(x) ? 1.0 : 2.0\n"
     )
     call = _emitted_line(cpp, "x = _udt_Counter_read(")
-    assert "_pf_v" not in call
+    assert not re.search(r"\b_pf_[vw]\b", call)
     returned = _emitted_line(cpp, "is_na(_pf_udt_Counter.read(self).n)")
-    assert "_pf_v" not in returned
+    assert not re.search(r"\b_pf_[vw]\b", returned)

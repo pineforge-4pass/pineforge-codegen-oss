@@ -178,14 +178,48 @@ static inline void _pf_text_replace_room(const std::string& text, const std::str
 
 static inline void _pf_text_replace_all_room(const std::string& text, const std::string& part,
                                              const std::string& other) {
-    // The exchange finds an empty part again at every step and never ends.
-    if (part.empty()) return _pf_text_replace_room(text, part, other, _pf_text_end + 1);
+    if (part.empty()) return _pf_text_replace_room(text, part, other, _pf_text_units(text) + 1);
     const std::size_t longer = other.size() > part.size() ? other.size() - part.size() : 0;
     if (text.size() * (1 + longer) <= _pf_text_end) return;
     std::size_t finds = 0;
     for (std::size_t at = 0; (at = text.find(part, at)) != std::string::npos; at += part.size())
         ++finds;
     _pf_text_replace_room(text, part, other, finds);
+}
+
+// An empty part is found in front of every unit of a text and behind the last one, and a
+// later find is that last one again. ``other`` goes in at the finds ``first`` to ``last``.
+// A letter of four bytes is two units: a find between them leaves two halves of three bytes.
+static inline std::string _pf_text_put(const std::string& text, const std::string& other,
+                                       std::size_t first, std::size_t last) {
+    if (other.empty()) return text;
+    first = std::min(first, _pf_text_units(text));
+    const auto asked = [&](std::size_t find) { return first <= find && find <= last; };
+    std::string result;
+    std::size_t find = 0;
+    for (std::size_t at = 0, size; at < text.size(); at += size) {
+        const auto byte = [&](std::size_t i) { return static_cast<unsigned char>(text[at + i]); };
+        const unsigned lead = byte(0);
+        size = std::min<std::size_t>(text.size() - at,
+                                     lead < 0xC0u ? 1 : lead < 0xE0u ? 2 : lead < 0xF0u ? 3 : 4);
+        if (asked(find++)) result += other;
+        if (size < 4 || !asked(find++)) {
+            result.append(text, at, size);
+            continue;
+        }
+        const unsigned letter = ((lead & 0x07u) << 18 | (byte(1) & 0x3Fu) << 12
+                                 | (byte(2) & 0x3Fu) << 6 | (byte(3) & 0x3Fu)) - 0x10000u;
+        const auto half = [&](unsigned unit) {
+            result += static_cast<char>(0xE0u | unit >> 12);
+            result += static_cast<char>(0x80u | (unit >> 6 & 0x3Fu));
+            result += static_cast<char>(0x80u | (unit & 0x3Fu));
+        };
+        half(0xD800u + (letter >> 10));
+        result += other;
+        half(0xDC00u + (letter & 0x3FFu));
+    }
+    if (asked(find)) result += other;
+    return result;
 }
 // text memory: end
 """.replace("@END@", str(TEXT_UNIT_LIMIT))
@@ -205,7 +239,7 @@ def define_text_end(cpp: str, joins_texts: bool) -> str:
     """Define the end of a text in a program that makes one longer; leave any
     other as it is. An addition looks like one of numbers, so the emitter tells
     whether it wrote one; every other way is found by its name."""
-    formats = cpp.count("pine_str_format_tv(") > 1  # what defines it, and a call
+    formats = cpp.count("pine_str_format_tv(") > 2  # twice where it is defined, and a call
     if not (joins_texts or formats or "::_pf_text_" in cpp or "::_PFText " in cpp):
         return cpp
     if formats:
@@ -270,12 +304,32 @@ def checked_history_offset(offset: str, line: int, capacity: int | None = None,
     )
 
 
-def request_stop(marker: dict) -> str:
-    """Metadata comes only from the original request's compile-time spelling."""
+def missing_offset_as_zero(offset: str) -> str:
+    """The offset of a history read. A missing one is 0: TradingView reads the
+    bar itself there. An infinite one stays, and the read gives na."""
+    return (
+        f"([&]() {{ auto _pf_idx_v = ({offset}); "
+        "return (std::is_floating_point_v<decltype(_pf_idx_v)> "
+        "? std::isnan((double)_pf_idx_v) : is_na(_pf_idx_v)) ? 0 : _pf_idx_v; }())"
+    )
+
+
+# What a run on another listing of its ticker stops with, once the host has told that
+# TradingView takes this one for a request of ``syminfo.ticker``.
+TICKER_ALONE_CPP = (
+    "(std::string(\"This script requests '\") + syminfo_.ticker"
+    " + \"' without its exchange, and the chart isn't the market that TradingView takes for it. "
+    "Write syminfo.tickerid for the chart's own market, or the full id of the other one.\").c_str()"
+)
+
+
+def request_stop(marker: dict, words: str | None = None) -> str:
+    """Metadata comes only from the original request's compile-time spelling.
+    ``words`` is C++ for a text that only the run knows."""
     escape = NamingHelper._cpp_string_escape
     function = f'"{escape(marker["function"])}"'
     call = f'"{escape(marker["call"])}"'
-    english = f'"{escape(marker["message"])}"'
+    english = words or f'"{escape(marker["message"])}"'
     arguments = f'{function}, {call}, {marker["line"]}, {english}'
     if marker["kind"] == "other_symbol":
         literal = marker["symbol_literal"]

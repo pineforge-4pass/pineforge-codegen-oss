@@ -79,12 +79,17 @@ insert_slice(float value) =>
     part = numbers.slice(0, numbers.size())
     part.insert(50000, value)
     part.size()
+push_part(float value) =>
+    part = numbers.slice(0, 1)
+    part.push(value)
+    numbers.size()
 join_numbers() =>
     joined = numbers.concat(one)
     joined.size()
 if armed
     push_slice(1.0)
     insert_slice(1.0)
+    push_part(1.0)
     join_numbers()
 ''', "class _PFSliceArray {"),
     "a_field": (
@@ -105,6 +110,8 @@ if armed
 OWN_PLACES = {
     "a_slice_and_a_joined_list": [
         ("push_slice", "numbers", "1.0"), ("insert_slice", "numbers", "1.0"),
+        # A short window: its new entry comes into the list behind it.
+        ("push_part", "numbers", "1.0"),
         ("join_numbers", "numbers", ""),
     ],
 }

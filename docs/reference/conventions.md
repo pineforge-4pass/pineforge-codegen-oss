@@ -71,11 +71,21 @@ for a calculation that is taken back.
 member of the class reaches any more gives its slot back
 (`codegen/object_memory.py`). A new kind of member or field that can hold
 an object needs a form there; without one, a script that uses it frees
-nothing. The next look waits for two new objects for each place that the
-last one passed, so a form that passes many places also counts them
-(`visited`). With `_PF_OBJECTS_CHECKED` defined, a use of a freed object
-ends the run; an ordinary program does not ask, because every read of a
-field would (`tests/test_object_memory.py`).
+nothing. While a calculation runs, the same happens at the top of a pass of
+a loop that makes objects (`codegen/object_places.py`). That look also
+starts from the names of the running function, and every object that is
+older than this function stays, because the functions above it can hold it.
+A request whose lines run on its own bars has objects of its own, and the
+same two looks at them: as its next bar opens, and in the loops of its lines
+(`codegen/requested_run.py`). A new way to declare a local name, or to write
+the head of a block, needs a form there; without one, the loops in its reach
+free nothing until the calculation ends. The next look waits for two new
+places for each place that the last one passed, so a form that passes many
+places also counts them (`visited`); a new object is one place, and one more
+for each 16 numbers of its lists. With `_PF_OBJECTS_CHECKED` defined, a use
+of a freed object ends the run; an ordinary program does not ask, because
+every read of a field would (`tests/test_object_memory.py`,
+`tests/test_objects_inside_a_calculation.py`).
 - **TA tuple request helpers.** A helper whose value is a
 `request.security` of a TA tuple (`htf() => request.security(t, "D",
 ta.macd(...))`) returns the request's stored result struct
@@ -153,14 +163,15 @@ grammar only. `array.new<T>` and `array.from<T>` accept a Pine primitive, a
 drawing/visual type, an enum the script declares, or a declared UDT; anything
 else is refused before generation (and again in the emitter, because a switch
 arm downgrades the checker's error to a warning). Validate nested element
-types too: the current substitution of `double` for an undeclared inner name
-is an implementation gap under the emission invariant.
+types too. The parser refuses a declared array of a name that neither Pine nor
+the script has (PF-E0050). Any other declaration can still write such a name:
+PF-W2018 names it, and its elements are held as `double`.
 A call on a user type left after its constructor, `copy` and typed
 methods, an unknown method outside its receiver's own table, and a member read
 on a non-user-type value are refused instead of emitted. A `chart.point` read
-of `time` / `index` / `price` stays allowed. The historical pass-through of a
-Pine table method on an unresolved receiver is also an implementation gap;
-resolve the receiver and implement its signature under the emission invariant.
+of `time` / `index` / `price` stays allowed. A method of an array, a map, a matrix
+or a drawing on a value of another type, or of one that the emitter can't tell, is
+refused with `PF-E5115`: no method name is written into the C++ as it stands.
 - **Reserved names.** `codegen/helpers.py::CPP_RESERVED` carries every C++17
 and C++20 keyword/operator alternative plus header macros and emitter names
 that can collide. `_safe_name` allocates distinct escapes against all authored
@@ -191,7 +202,9 @@ large. 5 MiB of source (TradingView's 5MB compilation request), 512 levels
 of nesting (brackets, blocks, prefix operators, `?:`/`else if` chains and
 syntax-tree depth; TradingView documents none), 64 MiB of C++ in the copies
 of functions (it documents none) and a cooperative 120-second
-guard (its two-minute compile limit). There is no statement-count or
+guard (its two-minute compile limit). A pass that copies a part of the script
+or writes it again asks `TimeBudget.expand` first, which refuses a script that
+grows past `expansion_limit`. There is no statement-count or
 statement-size budget: none guarded a crash, and TradingView counts compiled
 tokens. The parser bounds the tree it builds, because freeing a tree about
 4,000 levels deep overflows Pyodide's stack (fatal). A long chain of `+` and

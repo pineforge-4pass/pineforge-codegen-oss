@@ -609,7 +609,8 @@ observed = read_local()
     cpp = transpile(source)
     assert "std::string global_value =" in cpp
     assert "bool read_local(" in cpp
-    assert 'local_value == std::string("x")' in cpp
+    # A text that is only compared is a view (codegen/helpers.py, compared_text).
+    assert 'local_value == std::string_view("x")' in cpp
     compile_cpp(cpp)
 
 
@@ -852,17 +853,25 @@ read_value() =>
 observed = read_value()
 '''
 
+    if not compiles:
+        # expectation corrected: C++ that keeps the hint and does not compile -> refused where
+        # the declaration stands, because Pine rejects a number for a text, also one that
+        # comes out of an array.
+        with pytest.raises(CompileError) as caught:
+            transpile(source)
+        diagnostic, = caught.value.diagnostics
+        assert diagnostic.code == "PF-E2107"
+        assert diagnostic.args == {
+            "actual": "int", "name": "local_value", "declared": type_hint,
+            "example": "str.tostring(x)",
+        }
+        assert (diagnostic.location.line, diagnostic.location.col) == (6, 5)
+        return
     cpp = transpile(source)
     assert f"{expected_cpp} read_value(" in cpp
     assert f"{expected_cpp} local_value =" in cpp
     assert "int read_value(" not in cpp
-    if compiles:
-        compile_cpp(cpp)
-    else:
-        # Pine rejects the incompatible declaration. Keep its authoritative
-        # hint instead of making the invalid source appear valid by refining
-        # the UDF return to the initializer's element type.
-        assert "std::vector<int>" in cpp
+    compile_cpp(cpp)
 
 
 def _direct_terminal_element_shadow_source(

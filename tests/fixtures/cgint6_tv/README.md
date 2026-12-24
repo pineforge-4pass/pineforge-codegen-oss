@@ -40,7 +40,7 @@ What each tape shows:
   call its own state (`hh = u(u(close))`: nested helper specialization with helper var
   lengths). A helper's `var int n` counter reads 1, 2, ... on the requested
   bars while another function binds `n` to a 64-bit product (`cnt`, `gv`:
-  wide integer arithmetic with helper state width). Every field but `a0` replays on
+  wide integer arithmetic with helper state width). Every field replays on
   every exit; `a0` is the constant transparency below.
 - `cgint6_const_transp` shows how TradingView reads back a fractional
   transparency. A constant one given to `color.new` is truncated: `color.new(
@@ -55,6 +55,4 @@ What each tape shows:
   bar's value, on the chart (`src`, `s2`, `d = src - src[1]` is 0, `y =
   src[2]`) and on the requested bars (`x = ta.sma(src, 3)`, `z = src[1]` at 60
   minutes read the first requested bar's close); `e = ta.sma(src, 5) - s2`
-  reads the same constants (-1.155). PineForge reads every field but `e`,
-  which it reads na: `precalculate()` computes the chart site over the `var`
-  before any bar has run.
+  reads the same constants (-1.155).

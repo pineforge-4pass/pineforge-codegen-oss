@@ -7,6 +7,7 @@ results from AnalyzerContext instead of walking the AST to collect info.
 from __future__ import annotations
 import re
 
+from collections import Counter
 from dataclasses import dataclass, replace
 from functools import cache, cached_property
 
@@ -30,6 +31,7 @@ from ..analyzer import (
     TA_LENGTH_ONLY_DEFAULT_SOURCE,
 )
 from ..analyzer.value_bindings import ValueBindings, _declared_names
+from ..builtin_constants import is_namespace_value
 from ..collection_history import history_annotation
 from ..diagnostic_codes import render_diagnostic
 from ..symbols import PineType, TypeSpec, public_type_name
@@ -43,6 +45,9 @@ from ..matrix_overloads import is_number_type, matrix_right_side
 from ..operator_chains import as_written, chain_operands
 from ..reference_casts import na_reference_cast_kind
 from ..request_objects import NOT_GIVEN_ANNOTATION
+from ..security_contexts import (
+    REQUESTED_LINE_ANNOTATION, builds_heikinashi_id, requested_whole,
+)
 from . import graph_journal
 from .array_ids import ArrayIDs, plan_array_ids
 from .capacities import CapacityPolicy, validate_codegen_options
@@ -150,6 +155,10 @@ private:
 
     std::shared_ptr<std::vector<T>> owned_;
     std::vector<T>* data_ = nullptr;
+    PF_SAVED_INSIDE(_PFArrayField) {
+        visit(self.owned_);
+        visit(self.data_);
+    }
 };
 """
 
@@ -357,8 +366,10 @@ from .helpers import (
     checked_int_length, cpp_code_only, number_cpp, pine_truth_cast,
 )
 from .constant_fold import FoldedBinding, fold_numeric_expression
-from .heikinashi import MARKED_TICKER_ID_CALLS, TICKER_ID_CALLS
-from .object_memory import object_lines, object_memory, varip_object_marks, without_object_memory
+from .heikinashi import HEIKINASHI_TICKER_ID_CALLS, TICKER_ID_CALLS
+from .object_memory import OBJECT_MEMORY_PLACE, object_lines, varip_object_marks
+from .object_places import settle_object_memory
+from .saved_state import saved_line, saved_strategy_lines, saved_template_lines
 from .for_loops import TV_FLOAT_STEP_END_CPP
 from .value_types import MAP_DRAWING_VALUE_CPP, requested_value
 
@@ -398,8 +409,9 @@ from .emit_top import (
 # plus the per-kind handlers for var-decl, assignment, tuple-assign,
 # if/for/while/switch and the if/switch-as-expression lowering).
 from .visit_stmt import StmtVisitor
-from .visit_expr import ExprVisitor, _BUILTIN_NAMESPACE_NAMES, _MemberFallback
+from .visit_expr import ExprVisitor, _BUILTIN_NAMESPACE_NAMES
 from .visit_call import CallVisitor
+from .lent_texts import settle_lent_texts
 from .settled_texts import settle_date_texts, settle_trimmed_texts
 
 # DrawingVisitor detects which drawings the script uses, computes their
@@ -476,16 +488,14 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # During emission (declaration id, name) identifies a writer and
         # (None, name) the corresponding class member.
         self._plain_member_types: dict[tuple[int | None, str], str] = {}
-        # The places a whole number that can be infinite is written to
-        # (``_plan_index_int_reads``): a variable, a parameter or a function's
-        # result by its declaration, a field by its type, and the elements of
-        # all arrays, maps and matrices together. Each has the C++ type of its
-        # whole numbers, None while it holds a float.
+        # The places a whole number that can be missing, infinite or a fraction
+        # is written to (``_plan_index_int_reads``): a variable, a parameter or
+        # a function's result by its declaration, a field by its type, and the
+        # elements of all arrays, maps and matrices together. Each has the C++
+        # type of its whole numbers, None while it holds a float.
         self._index_int_widths: dict[tuple, str | None] = {}
         # The variables among them that are whole numbers whatever their type.
         self._index_int_whole: set[tuple] = set()
-        # The places among them whose whole numbers can have a fraction.
-        self._index_int_fractions: set[tuple] = set()
         # Whether a read of one has the type of the double it is stored as.
         self._index_int_doubles = True
         # The values written to a place, the names that read one, and the
@@ -495,8 +505,28 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._index_int_calls: set[int] = set()
         # The callees of the calls that give back an element of one.
         self._element_reads: set[int] = set()
-        # The indexes, rows and columns that can be infinite.
-        self._infinite_indexes: set[int] = set()
+        # The indexes, rows and columns that can be infinite or missing, and the
+        # parts of loop headers that lose their fraction.
+        self._checked_indexes: set[int] = set()
+        self._whole_headers: set[int] = set()
+        # The writes that decide what a number can be, the answers so far with
+        # the values they are of, and whether the plan is made (``_can_be``).
+        # Until then an element can be anything.
+        self._number_writes: dict = dict.fromkeys(
+            (self._ELEMENT, self._FLOAT_ELEMENT), [(self._UNKNOWN_VALUE, None)])
+        self._number_kinds: dict[tuple, bool] = {}
+        self._number_nodes: dict[int, object] = {}
+        self._numbers_are_planned = False
+        # What gives a zero whose minus sign a text shows, by its id
+        # (``_plan_minus_zeros``).
+        self._minus_zeros: dict[int, object] = {}
+        # Whether a read is one of a number that can be missing, None where one
+        # call of a function decides that, the answers of these calls
+        # (``_is_number_here``), and the reads being asked for the type that
+        # C++ gives them.
+        self._missing_numbers: dict[int, bool | None] = {}
+        self._numbers_here: dict[tuple, bool] = {}
+        self._asked_numbers: set[int] = set()
         # The names of such fields, persistent variables and history buffers.
         self._index_int_fields: set[str] = set()
         self._index_int_members: dict[str, tuple] = {}
@@ -527,6 +557,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._init_requested_runs()
         settle_date_texts(self, ctx.ast)
         settle_trimmed_texts(self, ctx.ast)
+        settle_lent_texts(self, ctx.ast)
         self._initialise_safe_names(ctx.ast)
         from ..analyzer.callable_history_names import OWN_HISTORY_NAMES
         self._private_history_names = {
@@ -759,14 +790,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # have, each with that read. None of them is left on the chart either.
         self._security_arm_vars: dict[int, dict[int, VarDecl | Subscript]] = {}
         # Whether the result of a function with a collection, as written, is a
-        # double, and whether it is an integer that can be na.
-        self._security_result_storage: dict[int, tuple[bool, bool]] = {}
-        # The elements of a function's tuple that read a whole number out of an
-        # array or a map of the function, where that number can be na.
-        self._security_integer_na_elements: set[int] = set()
-        # Whether the result of a pure call is a whole number that can be na,
-        # by ``_security_shared_call_key`` and the depth of the question.
-        self._security_integer_na_calls: dict[tuple, bool] = {}
+        # double.
+        self._security_double_results: dict[int, bool] = {}
         # Whether a script variable that nothing writes again stands for a whole
         # number of C++ where a request reads it (``_security_is_whole``).
         self._security_whole_globals: dict[str, bool] = {}
@@ -785,10 +810,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._security_local_specs: dict[str, TypeSpec | None] = {}
         # The type of each array, matrix and map that a parameter of a
         # requested function was given (``_security_name_spec``), whether it
-        # was given a text (``_security_holds_text``), and the type of a value
+        # was given a text (``_security_holds_text``), the type that this has
+        # in a list (``_security_given_element``), and the type of a value
         # given to one without a type (``_security_given_type``).
         self._security_given_specs: dict[tuple[int, int], tuple] = {}
         self._security_given_texts: dict[tuple[int, int], tuple] = {}
+        self._security_given_elements: dict[tuple[int, int], tuple] = {}
         self._security_given_types: dict[tuple[int, int], tuple] = {}
         # Identifier nodes inside an active top-level rebind statement that
         # resolve to block-local bindings rather than top-level globals.
@@ -1099,6 +1126,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._uses_tv_string_trim = False
         self._uses_case_mapping = False
         self._timeframe_from_seconds_name: str | None = None
+        self._timeframe_seconds_name: str | None = None
         self._period_text_name: str | None = None
         self._date_text_name: str | None = None
         self._tuple_assign_counter = 0
@@ -1367,11 +1395,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             if payload is None or id(payload) in self._security_by_payload:
                 raise CodegenInvariantError(payload)
             self._security_by_payload[id(payload)] = item
-        # Whether ``ticker.heikinashi`` marks the ids it gives: a request reads
-        # there which candles are meant (``codegen/heikinashi.py``).
-        self._marks_candles = any(
-            item.get("candles_chosen") and not item.get("dead") for item in self._security_calls)
-        self._ticker_id_calls = MARKED_TICKER_ID_CALLS if self._marks_candles else TICKER_ID_CALLS
+        # Whether ``ticker.heikinashi`` gives a text of its own: every reader
+        # of an id takes the symbol out of it (``codegen/heikinashi.py``).
+        self._marks_candles = builds_heikinashi_id(self.ctx.ast)
+        self._ticker_id_calls = (HEIKINASHI_TICKER_ID_CALLS if self._marks_candles
+                                 else TICKER_ID_CALLS)
         # Current function parameter types (set during _emit_func_def)
         self._current_func_param_types: dict[str, str] = {}
         # The emitted C++ type of each tuple-destructuring binding, so a field
@@ -1482,6 +1510,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._security_tf_mutable_reads: set[str] = set()
         # Where the script writes an argument that the run does not act on.
         self._security_unused_arguments: set[tuple] = set()
+        # Where a request reads a variable of its function on the chart's bar.
+        self._security_chart_locals: set[tuple] = set()
         # Payloads reached on every run (``_every_run_makes_request``).
         self._security_every_run: set[int] | None = None
         # Those of them a script function reads, from its members.
@@ -1820,6 +1850,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._runtime_scalar_var_init_by_node: dict[int, dict] = {}
         self._runtime_scalar_var_init_by_member: dict[str, dict] = {}
         self._runtime_scalar_var_init_members: set[str] = set()
+        self._inert_table_series: set[str] = set()
         self._drawing_var_member_cpp_types: dict[str, str] = {}
         self._global_drawing_cpp_types: dict[str, str] = {}
         # Exact direct-program UDT identity, including ``None`` tombstones for
@@ -1992,6 +2023,13 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
 
         preamble_links = {}
 
+        # A method call names its member only: every method of that name can
+        # be the one.
+        methods_named: dict[str, list[str]] = {}
+        for name, info in self._func_info_map.items():
+            if info.is_udt_method:
+                methods_named.setdefault(name.rpartition(".")[2], []).append(name)
+
         def needs_statement_order(stmt):
             # A block may first run on a later bar, or never run at all.
             if id(stmt) not in top_level_node_ids:
@@ -2026,15 +2064,20 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     # it as an argument. Use the analyzer's binding identity
                     # so parameters, locals and loop binders cannot capture
                     # an unrelated global of the same spelling.
-                    if (not isinstance(part, FuncCall)
-                            or not isinstance(part.callee, Identifier)):
+                    if not isinstance(part, FuncCall):
                         continue
-                    owner = part.callee.name
-                    fi = self._func_info_map.get(owner)
-                    if fi is None or fi.node is None or owner in visited:
+                    if isinstance(part.callee, Identifier):
+                        owners = (part.callee.name,)
+                    elif isinstance(part.callee, MemberAccess):
+                        owners = methods_named.get(part.callee.member, ())
+                    else:
                         continue
-                    visited.add(owner)
-                    pending.append((fi.node, True))
+                    for owner in owners:
+                        fi = self._func_info_map.get(owner)
+                        if fi is None or fi.node is None or owner in visited:
+                            continue
+                        visited.add(owner)
+                        pending.append((fi.node, True))
             # An initializer can be the first write itself. Keep it after
             # earlier readers, and keep later readers of any alias after it.
             if effect:
@@ -2118,13 +2161,16 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 )
                 and (array_id is not None or needs_statement_order(stmt))
             )
+            inert_table = self._declares_inert_table(stmt)
+            if inert_table and is_series:
+                self._inert_table_series.add(member_name)
             established_decl_site = (
                 (not is_callable_scoped or drawing_cpp is not None)
                 and (
                     statement_ordered_aggregate
                     or nullable_collection_selection_decl_site
                     or (
-                        not self._declares_inert_table(stmt)
+                        not inert_table
                         and self._is_runtime_scalar_var_initializer(
                             member_name, ptype, init_str, stmt.value, drawing_cpp,
                             is_series, node_id in top_level_node_ids
@@ -2304,10 +2350,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             return
 
         func_bodies: dict[str, list] = {}
+        definitions: dict[str, ASTNode] = {}
         for fi in ctx.func_infos:
             node = getattr(fi, "node", None)
             if node is not None and getattr(node, "body", None):
                 func_bodies.setdefault(fi.name, node.body)
+                definitions.setdefault(fi.name, node)
 
         # Pine forbids recursive calls. This pass visits only calls that
         # carry state, directly or through another function. Reject cycles
@@ -2334,6 +2382,21 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
 
         colors: dict[str, int] = {}
         stack: list[str] = []
+        written_calls = Counter(name for name, _ in ctx.func_call_cs_map.values())
+        written_calls.update(inherited_names.values())
+        parts: dict[str, int] = {}
+
+        def count_bodies(name: str) -> None:
+            """Each further call writes the function again with all it calls.
+            Ask for that before the first body is planned."""
+            definition = definitions.get(name)
+            # One that keeps nothing has a copy for each mixture of types only.
+            if self._budget is None or definition is None or name in ctx.func_copies_by_type:
+                return
+            parts[name] = self._budget.size(definition) + sum(
+                parts.get(callee, 0) for callee, _ in stateful_edges[name])
+            self._budget.expand(parts[name] * max(written_calls[name] - 1, 0),
+                                definition.loc, Phase.CODEGEN, name)
 
         def reject_stateful_cycle(name: str) -> None:
             colors[name] = 1
@@ -2357,6 +2420,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     reject_stateful_cycle(callee)
             stack.pop()
             colors[name] = 2
+            count_bodies(name)
 
         for name in sorted(stateful):
             if colors.get(name, 0) == 0:
@@ -2427,6 +2491,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 })
 
         while worklist:
+            if self._budget is not None:
+                self._budget.check(phase=Phase.CODEGEN)
             inst = worklist.pop()
             if inst["name"] in seen_walk:
                 continue
@@ -2796,6 +2862,16 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     candidates.append(spec)
         return candidates[0] if len(candidates) == 1 else None
 
+    def _kept_arrays_by_copy(self) -> dict[tuple[str, int], TypeSpec]:
+        """The arrays that a function without types keeps, by their member and
+        the index of the copy, where that copy makes them of bools, texts or
+        colors and the definition of numbers. Each copy has members of its own."""
+        members = self.ctx.var_member_metadata_by_node
+        return {
+            (self._safe_name(members[node_id][1]), index): own
+            for (_owner, index), arrays in self.ctx.func_callsite_array_specs.items()
+            for node_id, own in arrays.items() if node_id in members}
+
     def _callable_var_udt_spec(
             self, name: str, owner_func: str | None = None) -> TypeSpec | None:
         """Exact UDT TypeSpec for one callable persistent member identity.
@@ -2850,19 +2926,22 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
 
     def _emit_cloned_var_decl(self, orig_safe: str, cloned_safe: str,
                               lines: list[str],
-                              owner_func: str | None = None) -> None:
+                              owner_func: str | None = None,
+                              own_array: TypeSpec | None = None) -> None:
         """Declare a per-clone copy of a function-scoped ``var`` member, matching
         the original's C++ type (series / matrix / array / map / drawing-handle /
-        UDT / scalar). Shared by the per-call-site clone loop and the fresh
-        context-sensitive instance loop."""
+        UDT / scalar), but for ``own_array`` (``_kept_arrays_by_copy``). Shared
+        by the per-call-site clone loop and the fresh context-sensitive
+        instance loop."""
         for vname, ptype, _init_str in self.ctx.var_members:
             if self._safe_name(vname) == orig_safe:
                 if vname in self._array_ids.members:
-                    lines.append(f"    {self._array_history_value_cpp_type(vname)} {cloned_safe};")
+                    lines.append(
+                        f"    {self._array_history_value_cpp_type(vname, own_array)} {cloned_safe};")
                     return
                 series_suffix = self._series_decl_suffix(vname)
                 cpp_type = self._persistent_scalar_cpp_type(vname, ptype)
-                collection_spec = self._callable_var_collection_spec(
+                collection_spec = own_array or self._callable_var_collection_spec(
                     vname, owner_func
                 )
                 udt_spec = self._callable_var_udt_spec(vname, owner_func)
@@ -3093,9 +3172,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     self._array_vars.add(stmt.name)
                     self._collection_types.setdefault(stmt.name, declared_spec)
                     continue
-            elif gem.get(stmt.name) is not stmt.value:
+            elif (gem.get(stmt.name) is not stmt.value
+                  or isinstance(stmt.value, FuncCall)
+                  and self._resolve_callee(stmt.value.callee) == ("security", "request")):
                 # Only the declaration whose initializer was retained can
-                # rely on the later global member pass.
+                # rely on the later global member pass, and that one doesn't
+                # know the matrix that a request gives.
                 declared_spec = self._type_spec_from_expr(stmt.value)
             else:
                 # An available initializer still uses the established member
@@ -3325,7 +3407,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             if getattr(pragma, "expr_node", None) is not None
         ]
         for root in roots:
-            # Every syntax child: ``_walk_ast`` does not enter a tuple literal.
             for node, _depth in iter_ast_nodes(root):
                 if isinstance(node, FuncCall) and (node.args or node.kwargs):
                     fn, ns = self._resolve_callee(node.callee)
@@ -3343,7 +3424,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         for _, _, init_str in self.ctx.var_members:
             if init_str and "ta.vwap" in str(init_str):
                 return True
-        # Every syntax child: ``_walk_ast`` does not enter a tuple literal.
         for node, _depth in iter_ast_nodes(self.ctx.ast):
             if isinstance(node, FuncCall):
                 fn, ns = self._resolve_callee(node.callee)
@@ -3764,14 +3844,15 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 self._input_backed_vars.add(target_name)
 
     # ``math.*`` members that are pure functions over their (stable) args, or
-    # stable constants. Anything outside this set (e.g. ``math.random``) is
-    # treated as non-stable. Used by ``_expr_is_stable``.
+    # stable constants. Anything outside this set is treated as non-stable:
+    # ``math.random``, and ``math.sum``, whose window fills bar by bar
+    # whatever it adds up. Used by ``_expr_is_stable``.
     _MATH_STABLE_MEMBERS: frozenset[str] = frozenset({
         "pi", "e", "phi", "rphi",
         "abs", "max", "min", "round", "floor", "ceil",
         "sqrt", "log", "log10", "exp", "pow",
         "sin", "cos", "tan", "asin", "acos", "atan", "sign",
-        "sum", "avg", "to_precision", "round_to_mintick",
+        "avg", "to_precision", "round_to_mintick",
     })
 
     # ``timeframe.*`` members that are constant for the lifetime of a run —
@@ -3886,8 +3967,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     return False
                 if self._is_input_call(node):
                     return self._is_stable_inline_input(node)
-                # Unbound keywords are not rendered; math.sum is a rolling sum.
-                if node.kwargs or (namespace == "math" and func_name == "sum"):
+                # Unbound keywords are not rendered.
+                if node.kwargs:
                     return False
             if namespace == "ta":
                 return False
@@ -4227,7 +4308,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     elif root == "strategy" and len(parts) == 1:
                         pine_type = sigs.get_variable_type(root, parts[0])
                         if pine_type not in (PineType.BOOL, PineType.STRING):
-                            # Share the sampler, including zero for a scalar fallback.
+                            # Share the sampler.
                             self._register_strategy_series(node.object)
                             continue
                     name = ".".join([root, *reversed(parts)])
@@ -4311,8 +4392,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         def walk_nodes(value):
             """Yield AST nodes in stable field order, including tuple elements.
 
-            NamingHelper._walk_ast predates several AST containers and is
-            intentionally a best-effort utility.  Member pre-registration must
+            NamingHelper._walk_ast leaves the annotations out, which hold the
+            defaults of parameters.  Member pre-registration must
             be exhaustive because a missed node becomes an undeclared C++
             member, so use the dataclass field graph directly here.
             """
@@ -4341,6 +4422,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 owner_by_node[id(child)] = fi.name
             if getattr(fi, "is_udt_method", False):
                 methods.setdefault(fi.name.rpartition(".")[2], []).append(fi)
+        for stmt in self.ctx.ast.body:
+            if REQUESTED_LINE_ANNOTATION in (stmt.annotations or {}):
+                # It is the script's line. The request that it was written for still
+                # names what it works out, in the function that makes the request.
+                for child, _depth in iter_ast_nodes(stmt):
+                    owner_by_node.pop(id(child), None)
 
         def hand_over(arg, parameter: str) -> None:
             """``parameter`` can read the past of ``arg``'s own series."""
@@ -4487,28 +4574,37 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             return (owner_typed(owner, lambda: self._reference_cpp_type(expr))
                     or self._infer_type(expr))
 
+        def type_in_copy(expr, owner: str | None, context: str | None) -> str:
+            """The type that ``expr`` has where one copy of ``owner`` is
+            written: a parameter without a type has the kind of its call."""
+            info = self._func_info_map.get(owner or "")
+            site = owner_cs_for_context(owner, context)
+            inside = ({} if info is None or info.node is None else
+                      self._types_in_copy(info, site, self._copy_param_specs(context)))
+            inside |= {"_current_instance_name": context, "_active_call_site_idx": site}
+            saved = {name: self.__dict__[name] for name in inside if name in self.__dict__}
+            self.__dict__.update(inside)
+            try:
+                return self._infer_type(expr)
+            finally:
+                for name in inside:
+                    del self.__dict__[name]
+                self.__dict__.update(saved)
+
         def register_past(node: Subscript, owner: str | None) -> None:
             """The past of ``node.object``, once for each copy of its function.
-            A call in it can give another kind of value in one copy than in
-            the first."""
+            It holds the kind of value that is written to it there."""
             planned = history_cpp_type(node.object, owner)
             kinds = ("int", "int64_t", "double", "bool", "std::string")
             for context in self._inline_history_contexts_for_owner(owner):
-                cpp_type = planned
-                if planned in kinds:
-                    saved = self._current_instance_name, self._active_call_site_idx
-                    self._current_instance_name = context
-                    self._active_call_site_idx = owner_cs_for_context(owner, context)
-                    try:
-                        own = self._infer_type(node.object)
-                    finally:
-                        self._current_instance_name, self._active_call_site_idx = saved
-                    # A wide number has room for a narrow one. A value of no
-                    # known kind changes nothing.
-                    room = kinds[kinds.index(own):3] if own in kinds else kinds
-                    if planned not in room:
-                        cpp_type = own
-                register_one("hist_call", (id(node),), cpp_type, context)
+                own = type_in_copy(node.object, owner, context) if planned in kinds else None
+                # The past of a call is read as what the call gives there. Every
+                # other one is read as planned, and a wide number has room for a
+                # narrow one.
+                if own not in kinds or (not isinstance(node.object, FuncCall)
+                                        and planned in kinds[kinds.index(own):3]):
+                    own = planned
+                register_one("hist_call", (id(node),), own, context)
 
         def plain_udf_info(call: FuncCall):
             if not isinstance(call.callee, Identifier):
@@ -5725,6 +5821,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 local = handle.rsplit("::", 1)[1]
                 lines.append(f"struct {local} {{")
                 lines.append("    int32_t __pf_id = -1;")
+                lines.extend(saved_line(local, ["__pf_id"]))
                 marker = f"}}; /* end of record handle {len(handle_ends)} */"
                 handle_ends[marker] = type_name
                 lines.append(marker)
@@ -5757,9 +5854,20 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     "    bool _pf_bar_goes_on_ = false;  // the next checkpoint is one more of that bar",
                 ] if new_objects_stay else []),
                 *object_lines(
-                    "    std::size_t _pf_due_ = 4096;    // objects in use at the next collection",
-                    "    std::size_t _pf_visited_ = 0;   // places that the running one has passed",
+                    "    std::size_t _pf_mark_ = 4096;   // the mark that a function begins with",
+                    "    std::size_t _pf_visited_ = 0;   // places that the running collection has passed",
+                    "    uint64_t _pf_made_ = 0;         // objects that this run has made",
                 ),
+                *saved_line(
+                    self._udt_undo_coordinator_cpp_name,
+                    ["_pf_generation_", "_pf_opening_"] if new_objects_stay else [],
+                    "// not saved: _pf_undo_, the last calculation has been taken back or stays",
+                    "// not saved: _pf_bar_goes_on_, said and forgotten within one calculation"
+                    if new_objects_stay else
+                    "// not saved: _pf_generation_, it only tells one checkpoint from the next",
+                    "// not saved: _pf_active_, a loaded run takes its checkpoint anew",
+                    *object_lines(*(f"visit(self.{member});" for member in (
+                        "_pf_mark_", "_pf_visited_", "_pf_made_", "between")))),
                 "public:",
                 "    struct Snapshot { uint64_t generation; };",
                 f"    {self._udt_undo_coordinator_cpp_name}() = default;",
@@ -5776,8 +5884,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "        _pf_undo_.clear();",
                 "        _pf_active_ = false;",
                 *object_lines(
-                    "        _pf_due_ = 4096;",
+                    "        _pf_mark_ = 4096;",
                     "        _pf_visited_ = 0;",
+                    "        _pf_made_ = 0;",
+                    "        between = Look{};",
                 ),
                 "        // Keep generation monotonic: an old token cannot become valid again.",
                 "    }",
@@ -5799,21 +5909,88 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     "    uint64_t opening() const { return _pf_opening_; }",
                     "    void bar_goes_on() { _pf_bar_goes_on_ = true; }",
                 ] if new_objects_stay else []),
+                "    // `take` takes the checkpoint of a loaded run anew.",
+                "    template <typename _PFTake>",
+                "    void take_again(_PFTake take) {",
+                *([
+                    "        // It gets the number that it had, and the running bar opened with the",
+                    "        // same one as before.",
+                    "        const uint64_t opening = _pf_opening_;",
+                    "        --_pf_generation_;",
+                ] if new_objects_stay else []),
+                *object_lines(
+                    "        // No object is freed here. What a run saves depends on its bars alone, never",
+                    "        // on how often it was stopped.",
+                    "        const Look look = between;",
+                    "        between.next = std::numeric_limits<uint64_t>::max();",
+                ),
+                "        take();",
+                *object_lines("        between = look;"),
+                *(["        _pf_opening_ = opening;"] if new_objects_stay else []),
+                "    }",
                 "    bool active() const { return _pf_active_; }",
                 "    bool empty() const { return _pf_undo_.empty(); }",
                 *object_lines(
                     "    // A collection passes every place that can hold an object, however few",
-                    "    // objects are new. The next one waits for two new objects for each place,",
-                    "    // so that the walks stay a small share of the making. The objects in use",
-                    "    // are at most those that the last one kept plus twice the places it passed",
-                    "    // (at least 4,096), plus what one calculation makes.",
-                    "    bool collection_due(std::size_t used) const { return used >= _pf_due_; }",
-                    "    void visited(std::size_t places) { _pf_visited_ += places; }",
-                    "    void collected(std::size_t kept) {",
-                    "        // An object that stays is looked into, so it is a place as well.",
-                    "        _pf_due_ = kept + std::max<std::size_t>(4096, 2 * (_pf_visited_ + kept));",
-                    "        _pf_visited_ = 0;",
+                    "    // objects are new. The next one waits for two new places for each of",
+                    "    // these, so that the walks stay a small share of the making. A new object",
+                    "    // is one place, and one more for each 16 numbers of its lists. What is new",
+                    "    // is then at most twice what the last collection passed and kept (at least",
+                    "    // 4,096 places), plus what is made between two looks.",
+                    "    //",
+                    "    // A look belongs to the function that runs, and one to the time between two",
+                    "    // calculations. The functions above can hold any object that is older than",
+                    "    // the running one, so these stay. They count for the mark of its own look",
+                    "    // only: the one that can free them must not wait longer because of them.",
+                    "    struct Look {",
+                    "        uint64_t older = 0;  // so many objects were made before it",
+                    "        uint64_t seen = 0;   // so many at its last collection",
+                    "        uint64_t next = 0;   // so many when it is due again",
+                    "        std::size_t mark = 4096;  // places that are new at its next collection",
+                    *saved_line("Look", ["older", "seen", "next", "mark"], pad="        "),
+                    "    };",
+                    "    Look between;",
+                    "    uint64_t made() const { return _pf_made_; }",
+                    "    uint64_t next_number() { return ++_pf_made_; }",
+                    "    Look look_from_here(bool weigh) const {",
+                    "        return Look{_pf_made_, _pf_made_, _pf_made_ + (weigh ? 16 : _pf_mark_), _pf_mark_};",
                     "    }",
+                    "    bool due(const Look& look) const { return _pf_made_ >= look.next; }",
+                    "    // The new objects are weighed again when they are twice as many, or when",
+                    "    // they can reach the mark.",
+                    "    bool enough(Look& look, std::size_t objects, std::size_t numbers) const {",
+                    "        const std::size_t places = objects + numbers / 16;",
+                    "        if (places >= look.mark) return true;",
+                    "        look.next = _pf_made_ + std::min<std::size_t>(",
+                    "            look.mark - places, std::max<std::size_t>(16, objects));",
+                    "        return false;",
+                    "    }",
+                    "    void visited(std::size_t places) { _pf_visited_ += places; }",
+                    "    void collected(Look& look, std::size_t kept) {",
+                    "        // An object that stays is looked into, so it is a place as well.",
+                    "        _pf_mark_ = std::max<std::size_t>(4096, 2 * (_pf_visited_ + kept));",
+                    "        _pf_visited_ = 0;",
+                    "        look.mark = _pf_mark_;",
+                    "        look.seen = _pf_made_;",
+                    "        look.next = _pf_made_ + 16;",
+                    "    }",
+                    "    // What one of the objects that hold a list answers for.",
+                    "    template <typename _PFList>",
+                    "    static std::size_t part_of(const std::shared_ptr<_PFList>& list) {",
+                    "        return list ? list->size() / static_cast<std::size_t>(list.use_count()) : 0;",
+                    "    }",
+                    "    // What a name of the running function holds. A small value goes by itself:",
+                    "    // the name then needs no address.",
+                    "    template <typename _PFValue>",
+                    "    static std::conditional_t<",
+                    "        (std::is_trivially_copyable_v<_PFValue> && sizeof(_PFValue) <= 16),",
+                    "        _PFValue, const _PFValue&> held(const _PFValue& value) { return value; }",
+                    "    // What a name refers to. If something else holds it, only the place counts:",
+                    "    // the object that it belongs to stays. A value of its own is looked into.",
+                    "    template <typename _PFValue>",
+                    "    static const void* referred(const _PFValue& value) { return &value; }",
+                    "    template <typename _PFValue>",
+                    "    static const _PFValue& referred(const _PFValue&& value) { return value; }",
                 ),
                 "    void record(uint64_t generation, std::function<void()> undo) {",
                 "        if (!_pf_active_ || generation != _pf_generation_) {",
@@ -5838,10 +6015,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     "        std::swap(one._pf_generation_, other._pf_generation_);",
                     "        std::swap(one._pf_active_, other._pf_active_);",
                     *(["        std::swap(one._pf_opening_, other._pf_opening_);"] if new_objects_stay else []),
-                    *object_lines(
-                        "        std::swap(one._pf_due_, other._pf_due_);",
-                        "        std::swap(one._pf_visited_, other._pf_visited_);",
-                    ),
+                    *object_lines(*(
+                        f"        std::swap(one.{member}, other.{member});" for member in (
+                            "_pf_mark_", "_pf_visited_", "_pf_made_", "between"))),
                     "    }",
                 ] if change_places else ()),
                 "};",
@@ -5858,7 +6034,18 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 *object_lines(
                     "        bool live = true;",
                     "        bool reached = false;",
+                    "        uint64_t number = 0;  // in the order in which all objects are made",
                 ),
+                *saved_line(
+                    "_PFSlot", ["value", *(["opening"] if new_objects_stay else [])],
+                    "// not saved: logged_generation, a loaded run takes its checkpoint anew",
+                    *(["// not saved: stays, forgotten once a calculation has been taken back"]
+                      if varip_collections else []),
+                    *object_lines(
+                        "visit(self.live);",
+                        "// not saved: reached, a mark that no collection leaves behind",
+                        "visit(self.number);"),
+                    pad="        "),
                 "    };",
                 "    std::deque<_PFSlot> _pf_records_;",
                 *(["    std::vector<_PFSlot*> _pf_staying_;"] if varip_collections else []),
@@ -5869,9 +6056,23 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 *object_lines(
                     "    std::vector<int32_t> _pf_used_;     // in the order they were given out",
                     "    std::size_t _pf_checkpoint_used_ = 0;",
+                    "    uint64_t _pf_checkpoint_made_ = 0;",
                     "    std::vector<int32_t> _pf_free_;     // the last one is given out next",
                     "    std::vector<int32_t> _pf_pending_;  // reached, but not looked into yet",
                     "",
+                    "    void note_made(int32_t id) {",
+                    "        _pf_records_[static_cast<std::size_t>(id)].number =",
+                    "            _pf_coordinator_->next_number();",
+                    "        _pf_used_.push_back(id);",
+                    "    }",
+                    "    // Where the objects in use begin that have a higher number.",
+                    "    std::size_t younger(uint64_t number) const {",
+                    "        const auto place = std::partition_point(",
+                    "            _pf_used_.begin(), _pf_used_.end(), [&](int32_t id) {",
+                    "                return _pf_records_[static_cast<std::size_t>(id)].number <= number;",
+                    "            });",
+                    "        return static_cast<std::size_t>(place - _pf_used_.begin());",
+                    "    }",
                     "    void empty_slot(int32_t id) {",
                     "        auto& slot = _pf_records_[static_cast<std::size_t>(id)];",
                     "        // An empty text assigned to a long one may keep its memory. A swap",
@@ -5899,16 +6100,38 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 *([
                     "        // Made since the bar opened, it has nothing to go back to.",
                     "        if (slot.opening == _pf_coordinator_->opening()) return;",
-                ] if new_objects_stay else []),
+                ] if new_objects_stay else object_lines(
+                    "        // An object of this calculation goes when it is taken back, so only a",
+                    "        // list that others hold as well has to be put right.",
+                    "        if (slot.number > _pf_checkpoint_made_",
+                    "                && _PFRecordTraits::alone(slot.value)) return;",
+                )),
                 "        auto snapshot = _PFRecordTraits::take(slot.value);",
                 "        _pf_coordinator_->record(_pf_checkpoint_generation_,",
                 "            [this, index, snapshot = std::move(snapshot)]() mutable {",
                 "                auto& restore_slot = _PF_INVARIANT_AT(_pf_records_, index);",
                 f"                {unless_it_stays}_PFRecordTraits::restore(restore_slot.value, snapshot);",
                 "                restore_slot.logged_generation = 0;",
+                *([] if new_objects_stay else object_lines(
+                    "                // It was freed in the calculation that is taken back.",
+                    "                if (!restore_slot.live) empty_slot(static_cast<int32_t>(index));",
+                )),
                 "            });",
                 "        slot.logged_generation = _pf_checkpoint_generation_;",
                 "    }",
+                *saved_line(
+                    self._udt_arena_template_cpp_name, ["_pf_records_"],
+                    "// not saved: _pf_coordinator_, the constructor names it",
+                    *(["// not saved: _pf_staying_, empty once a calculation has been taken back"]
+                      if varip_collections else []),
+                    *(f"// not saved: {member}, a loaded run takes its checkpoint anew"
+                      for member in ("_pf_checkpoint_size_", "_pf_checkpoint_generation_",
+                                     "_pf_checkpoint_active_")),
+                    *object_lines(
+                        *(f"visit(self.{member});"
+                          for member in ("_pf_used_", "_pf_free_", "_pf_pending_")),
+                        *(f"// not saved: {member}, a loaded run takes its checkpoint anew"
+                          for member in ("_pf_checkpoint_used_", "_pf_checkpoint_made_")))),
                 "public:",
                 "    struct Snapshot {",
                 "        uint64_t generation;",
@@ -5939,6 +6162,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 *object_lines(
                     "        _pf_used_.clear();",
                     "        _pf_checkpoint_used_ = 0;",
+                    "        _pf_checkpoint_made_ = 0;",
                     "        _pf_free_.clear();",
                     "        _pf_pending_.clear();",
                 ),
@@ -5956,7 +6180,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     "            slot.value = std::move(value);",
                     "            slot.live = true;",
                     *(["            slot.opening = _pf_coordinator_->opening();"] if new_objects_stay else []),
-                    "            _pf_used_.push_back(id);",
+                    "            note_made(id);",
                     "            return _PFHandle{id};",
                     "        }",
                     "#endif",
@@ -5967,7 +6191,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "        }",
                 "        const auto id = static_cast<int32_t>(_pf_records_.size());",
                 f"        _pf_records_.push_back(_PFSlot{{std::move(value), {made_in}}});",
-                *object_lines("        _pf_used_.push_back(id);"),
+                *object_lines("        note_made(id);"),
                 "        return _PFHandle{id};",
                 "    }",
                 *([
@@ -6022,9 +6246,43 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 ] if varip_collections else []),
                 *object_lines(
                     "    std::size_t used() const { return _pf_used_.size(); }",
+                    "    // How many objects in use were made after so many, and how many numbers",
+                    "    // stand in their lists.",
+                    "    std::size_t used_after(uint64_t number) const {",
+                    "        return _pf_used_.size() - younger(number);",
+                    "    }",
+                    "    std::size_t numbers_after(uint64_t number) const {",
+                    "        std::size_t sum = 0;",
+                    "        for (std::size_t at = younger(number); at < _pf_used_.size(); ++at)",
+                    "            sum += _PFRecordTraits::numbers(",
+                    "                _pf_records_[static_cast<std::size_t>(_pf_used_[at])].value);",
+                    "        return sum;",
+                    "    }",
                     "    // A collection: reach() what the script holds, look into each object",
                     "    // that next_reached() gives, then free the others.",
+                    "    void reach_older(uint64_t number) {",
+                    "        for (std::size_t at = younger(number); at > 0; --at)",
+                    "            reach(_PFHandle{_pf_used_[at - 1]});",
+                    "    }",
+                    "    // The object that a reference leads into, or to a list of. An older one",
+                    "    // stays anyway.",
+                    "    bool reach_owner(uint64_t number, const void* place) {",
+                    "        const std::less<const void*> before{};",
+                    "        for (std::size_t at = younger(number); at < _pf_used_.size(); ++at) {",
+                    "            const int32_t id = _pf_used_[at];",
+                    "            const auto& value = _pf_records_[static_cast<std::size_t>(id)].value;",
+                    "            if ((before(place, &value) || !before(place, &value + 1))",
+                    "                    && !_PFRecordTraits::lends(value, place)) continue;",
+                    "            reach(_PFHandle{id});",
+                    "            return true;",
+                    "        }",
+                    "        return false;",
+                    "    }",
                     "    void reach(_PFHandle value) {",
+                    *([
+                        "        // An object that a request has not given yet names its record as well.",
+                        "        if (value.__pf_id < -1) value.__pf_id = -2 - value.__pf_id;",
+                    ] if waiting else ()),
                     "        if (value.__pf_id < 0",
                     "                || static_cast<std::size_t>(value.__pf_id) >= _pf_records_.size()) return;",
                     "        auto& slot = _pf_records_[static_cast<std::size_t>(value.__pf_id)];",
@@ -6068,7 +6326,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "        }",
                 "        _pf_checkpoint_generation_ = _pf_coordinator_->generation();",
                 "        _pf_checkpoint_size_ = _pf_records_.size();",
-                *object_lines("        _pf_checkpoint_used_ = _pf_used_.size();"),
+                *object_lines(
+                    "        _pf_checkpoint_used_ = _pf_used_.size();",
+                    "        _pf_checkpoint_made_ = _pf_coordinator_->made();",
+                ),
                 "        _pf_checkpoint_active_ = true;",
                 "        return Snapshot{_pf_checkpoint_generation_,",
                 "                        _pf_checkpoint_size_};",
@@ -6088,8 +6349,14 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 ] if varip_collections else []),
                 *([] if new_objects_stay else [
                     *object_lines(
+                        "        // The slots that are new since then end here, the free ones as well.",
+                        "        if (_pf_records_.size() > snapshot.size)",
+                        "            _pf_free_.erase(std::remove_if(_pf_free_.begin(), _pf_free_.end(),",
+                        "                [&](int32_t id) { return static_cast<std::size_t>(id) >= snapshot.size; }),",
+                        "                _pf_free_.end());",
                         "        // A slot taken from the free ones goes back in the same order, so the",
-                        "        // next calculation is given the same numbers.",
+                        "        // next calculation is given the same numbers. If the one that is taken",
+                        "        // back freed objects itself, they can be others: no script sees them.",
                         "        for (; _pf_used_.size() > _pf_checkpoint_used_; _pf_used_.pop_back()) {",
                         "            const int32_t id = _pf_used_.back();",
                         "            if (static_cast<std::size_t>(id) >= snapshot.size) continue;",
@@ -6112,6 +6379,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     *object_lines(
                         "        std::swap(one._pf_used_, other._pf_used_);",
                         "        std::swap(one._pf_checkpoint_used_, other._pf_checkpoint_used_);",
+                        "        std::swap(one._pf_checkpoint_made_, other._pf_checkpoint_made_);",
                         "        std::swap(one._pf_free_, other._pf_free_);",
                         "        std::swap(one._pf_pending_, other._pf_pending_);",
                     ),
@@ -6167,6 +6435,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     default = self._default_for_spec(spec)
                 lines.append(f"    {cpp_type} {self._safe_name(f.name)} = {default};")
                 record_fields.append((self._safe_name(f.name), cpp_type))
+            if record_fields:
+                lines.extend(saved_line(record_type, [name for name, _cpp in record_fields]))
             lines.append("};")
             lines.append("")
 
@@ -6200,6 +6470,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             lines.extend([*TABLES_CPP.splitlines(), ""])
 
         # 2. Open class
+        strategy_class_at = len(lines)
         lines.append("class GeneratedStrategy : public pineforge::source::PineStrategyHost {")
         lines.append("public:")
         _script_state_decl_start = len(lines)
@@ -6287,12 +6558,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     for stmt in self._security_mutable_source_stmts(name, above):
                         hist_fields |= self._collect_security_ohlc_hist_fields(stmt)
                 self._security_ohlc_hist_fields_by_sec[sec_id] = hist_fields
-                for i, el in enumerate(expr_node.elements):
-                    epoch = self._security_tuple_epoch_element(item, i)
-                    ctype = (
-                        "int64_t" if epoch else self._infer_cpp_type_for_security_elem(el)
-                    )
-                    if ctype == "int" and item.get("foreign"):
+                constants = self._security_asked_constants(item)
+                for i in range(len(expr_node.elements)):
+                    ctype = self._request_part_cpp_type(item, i)
+                    if ctype == "int" and self._security_holds_doubles(item):
                         # Other integer elements from another symbol keep
                         # their double storage and missing value.
                         ctype = "double"
@@ -6300,7 +6569,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     if ctype.startswith("std::vector<"):
                         lines.append(f"    {ctype} _req_sec_{sec_id}_{i}{{}};")
                     else:
-                        default = {
+                        default = self._visit_expr(constants[i]) if constants else {
                             "double": "na<double>()",
                             "bool": "false",
                             "int": "na<int>()",
@@ -6334,12 +6603,16 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     self._collect_security_ohlc_hist_fields_for_call(state_item)
                 )
                 result = self._type_spec_from_expr(expr_node)
-                if result is not None and result.kind == "array":
-                    item["array_result"] = result
-                    lines.append(f"    {self._type_spec_to_cpp(result)} _req_sec_{sec_id}{{}};")
+                if requested_whole(result):
+                    # Held, cleared and handed over like a part of a tuple.
+                    ctype = self._type_spec_to_cpp(result)
+                    self._request_part_cpp_types[sec_id, 0] = ctype
+                    lines.append(f"    {ctype} _req_sec_{sec_id}{{}};")
                 else:
                     held = requested_value(item["result_type"])
-                    lines.append(f"    {held.cpp} _req_sec_{sec_id} = {held.missing};")
+                    constants = self._security_asked_constants(item)
+                    first = self._visit_expr(constants[0]) if constants else held.missing
+                    lines.append(f"    {held.cpp} _req_sec_{sec_id} = {first};")
             for field in sorted(self._security_ohlc_hist_fields_by_sec.get(sec_id, ())):
                 ctype = self._security_bar_hist_type(field)
                 lines.append(
@@ -6452,6 +6725,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # the collection; 8b's plain non-var globals do not.
         _variable_decls_start = len(lines)
         seen_var_members: set[str] = set()
+        kept_arrays = self._kept_arrays_by_copy()
         for name, ptype, init_str in self.ctx.var_members:
             if name in seen_var_members:
                 continue
@@ -6460,12 +6734,13 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 # _callable_var_udt_spec scans every declaration.
                 self._budget.check(phase=Phase.CODEGEN)
             safe = self._safe_name(name)
+            own_array = kept_arrays.get((safe, 0))  # The first copy uses the originals.
             callable_collection_spec = (
                 None
                 if name in self._global_collection_types
-                else self._callable_var_collection_spec(name)
+                else own_array or self._callable_var_collection_spec(name)
             )
-            history_value_cpp = self._array_history_value_cpp_type(name)
+            history_value_cpp = self._array_history_value_cpp_type(name, own_array)
             if history_value_cpp is not None:
                 lines.append(f"    {history_value_cpp} {safe};")
                 continue
@@ -6622,8 +6897,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         for _fi_idx, site in enumerate(self.ctx.fixnan_sites):
             if _fi_idx in self._dead_fixnan_indices:
                 continue
-            cpp_type = self._index_int_type(
-                self._fixnan_site_cpp_type(site), (id(site.node), None))
+            cpp_type = self._fixnan_site_cpp_type(site)
             lines.append(f"    {cpp_type} {site.member_name} = na<{cpp_type}>();")
 
         # 8. Strategy series (e.g., strategy.closedtrades[1])
@@ -6631,17 +6905,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         for svar, access in sorted(self._strategy_series_vars.items()):
             value = self._visit_expr(access)
             cpp_type = "double"
-            if isinstance(value, _MemberFallback):
-                value = "0"
-            else:
-                pine_type = sigs.get_variable_type("strategy", access.member)
-                if pine_type == PineType.INT:
-                    cpp_type = "int"
-                elif pine_type == PineType.STRING:
-                    cpp_type = "std::string"
-                elif pine_type == PineType.BOOL:
-                    # Only strategy.long and strategy.short, which never change.
-                    value = "double{}"
+            pine_type = sigs.get_variable_type("strategy", access.member)
+            if pine_type == PineType.INT:
+                cpp_type = "int"
+            elif pine_type == PineType.STRING:
+                cpp_type = "std::string"
             lines.append(
                 f"    Series<{cpp_type}> {svar}{self._series_decl_suffix(access.member)};")
             strategy_samples[svar] = value
@@ -6720,18 +6988,24 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     continue  # already declared by another function's clone
                 emitted_clones.add(cloned_safe)
                 self._emit_cloned_var_decl(
-                    orig_safe, cloned_safe, lines, owner_func=fname
+                    orig_safe, cloned_safe, lines, owner_func=fname,
+                    own_array=kept_arrays.get((orig_safe, cs_idx)),
                 )
 
         # 8c2. Fresh var members for context-sensitive helper instances (nested
         #      helpers reached through >1 distinct call path). Each fresh instance
         #      gets its OWN scalar/series state so two paths never collide.
+        types_of_fresh = {
+            fresh_safe: instance["type_call_site_idx"]
+            for instance in self._fresh_instances
+            for fresh_safe in instance["var_remap"].values()}
         for owner_func, orig_safe, fresh_safe in self._fresh_var_members:
             if fresh_safe in emitted_clones:
                 continue
             emitted_clones.add(fresh_safe)
             self._emit_cloned_var_decl(
-                orig_safe, fresh_safe, lines, owner_func=owner_func
+                orig_safe, fresh_safe, lines, owner_func=owner_func,
+                own_array=kept_arrays.get((orig_safe, types_of_fresh.get(fresh_safe))),
             )
 
         _variable_decls = _variable_decls + lines[_variable_decls_start:]
@@ -6744,8 +7018,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             if fresh_safe in emitted_clones:
                 continue
             emitted_clones.add(fresh_safe)
-            cpp_type = self._index_int_type(
-                self._fixnan_site_cpp_type(orig_site), (id(orig_site.node), None))
+            cpp_type = self._fixnan_site_cpp_type(orig_site)
             lines.append(f"    {cpp_type} {fresh_safe} = na<{cpp_type}>();")
 
         # 8d. Drawing-objects-as-data arenas (gated on _uses_drawing so
@@ -6862,6 +7135,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         _script_state_members = self._collect_script_state_members(
             _script_state_declarations, precalc_members
         )
+        lines[strategy_class_at:strategy_class_at] = saved_template_lines(
+            self, _script_state_declarations)
         # Keep the hooks here in the C++, but emit them only once each
         # requested evaluator has settled its actual chart-fallback decision.
         _script_state_hooks_at = len(lines)
@@ -6949,10 +7224,14 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         check_selection_value_arms(
             self.ctx.ast,
             is_void=lambda body, bindings: self._value_is_void(body, bindings, tables=True),
+            gives_nothing=self._gives_nothing, uses_every_argument=self._uses_every_argument,
+            arm_of_another_type=self._arm_of_another_type,
             function_node=function_node, error=self._codegen_error,
             budget=self._budget,
         )
 
+        # What the script keeps in members that are declared behind that block.
+        _kept_behind: list[str] = []
         _runtime_templates: list[str] = []
         self._emit_request_currencies(_runtime_templates)
         for sec_id, places in self._random_streams.items():
@@ -6961,11 +7240,15 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             streams = self._random_streams_member(sec_id)
             array_type = f"std::array<math::RandomStream, {len(places)}>"
             _runtime_templates.append(f"    {array_type} {streams}{{}};")
+            _kept_behind.append(streams)
             lines.insert(watchdog_reset_at, f"        this->{streams} = {{}};")
             if sec_id is not None:
                 _runtime_templates.append(f"    std::optional<{array_type}> {streams}_saved;")
+                _kept_behind.append(f"{streams}_saved")
                 lines.insert(watchdog_reset_at, f"        this->{streams}_saved.reset();")
         self._emit_requested_run_members(lines, _runtime_templates, watchdog_reset_at)
+        for sec_id in self._requested_runs:
+            _kept_behind.extend(self._requested_run_member_names(sec_id))
         self._emit_runtime_security_templates(_runtime_templates)
         _script_state_hooks: list[str] = []
         if self._loop_watchdog_count:
@@ -6976,6 +7259,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             _script_state_hooks.append(
                 f"    std::array<{state_type}, {self._loop_watchdog_count}> {sites}{{}};")
             _script_state_members.append(sites)
+            _kept_behind.append(sites)
             lines.insert(watchdog_reset_at, f"        this->{sites} = {{}};")
         # Evaluator emission has also settled what a requested loop steps, and
         # met the last timeframe.change. The state types of requests name
@@ -6987,27 +7271,33 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 _period_declarations.append(declaration)
                 self._list_declarations.append(declaration)
                 _script_state_members.append(saved)
+                _kept_behind.append(saved)
                 lines.insert(watchdog_reset_at, f"        this->{saved}.reset();")
         for states in self._security_loop_states.values():
             for state, (_ran, saved) in states.items():
                 _period_declarations.append(
                     f"    std::optional<std::decay_t<decltype({state})>> {saved};")
                 _script_state_members.append(saved)
+                _kept_behind.append(saved)
                 lines.insert(watchdog_reset_at, f"        this->{saved}.reset();")
         for flags in self._security_open_samples.values():
             for flag in flags:
                 _period_declarations.append(f"    int {flag} = 0;")
                 _script_state_members.append(flag)
+                _kept_behind.append(flag)
                 lines.insert(watchdog_reset_at, f"        this->{flag} = 0;")
         for member, _node in self._period_members.values():
             _period_declarations.append(
                 f"    std::pair<int64_t, int64_t> {member}{{na<int64_t>(), na<int64_t>()}};")
             _script_state_members.append(member)
+            _kept_behind.append(member)
             lines.insert(
                 watchdog_reset_at, f"        this->{member} = {{na<int64_t>(), na<int64_t>()}};")
         self._emit_script_state_hooks(
             _script_state_hooks, _script_state_members,
             varip_object_marks(self, _variable_decls) if varip_collections else [])
+        _script_state_hooks.extend(
+            saved_strategy_lines(self, _script_state_declarations, _kept_behind))
         _script_state_hooks = _period_declarations + _runtime_templates + _script_state_hooks
         lines[_script_state_hooks_at:_script_state_hooks_at] = _script_state_hooks
 
@@ -7035,12 +7325,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         lines.append("};")
         lines.append("")
 
-        # 12a. What frees the objects of the script's own types. Without it
-        #      the marked lines above go too, once the text is whole.
-        object_memory_cpp = (object_memory(self, _script_state_declarations)
-                             if self._udt_defs else None)
-        if object_memory_cpp is not None:
-            lines.append(object_memory_cpp)
+        # 12a. What frees the objects of the script's own types comes here,
+        #      once the text is whole.
+        if self._udt_defs:
+            lines.append(OBJECT_MEMORY_PLACE)
 
         # 13. extern "C" interface
         self._emit_extern_c(lines)
@@ -7068,9 +7356,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "@VALUE@", DRAWING_TYPE_TO_CPP[name]))
         # Only the visitor knows which arguments are collections. The number
         # formatter that their text needs stands above this place already.
-        if re.search(r"::_pf_tv_(?:array|matrix)<", class_code):
-            from .tv_number_format import TV_COLLECTION_TEXT_CPP
-            lines.insert(support_at, TV_COLLECTION_TEXT_CPP)
+        if re.search(r"::_pf_tv_(?:array|matrix|item)<", class_code):
+            from .tv_number_format import TV_COLLECTION_TEXT_CPP, TV_MISSING_ARRAY_TEXT_CPP
+            lines.insert(support_at, TV_COLLECTION_TEXT_CPP + (
+                TV_MISSING_ARRAY_TEXT_CPP if self._uses_nullable_array_ids() else ""))
         # A float counter may first appear in a requested evaluator.
         if self._uses_tv_float_step_end:
             lines.insert(support_at, TV_FLOAT_STEP_END_CPP)
@@ -7099,8 +7388,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._settle_period_text(lines)
         self._settle_date_text(lines)
         cpp = "\n".join(lines)
-        if self._udt_defs and object_memory_cpp is None:
-            cpp = without_object_memory(cpp)
+        if self._udt_defs:
+            cpp = settle_object_memory(self, cpp, _script_state_declarations)
         if self._uses_array_slice_views:
             from .array_slice import lower_storage
             cpp = lower_storage(cpp, self)
@@ -7443,8 +7732,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         return arg_str
 
     # _is_input_call / _is_input_call_by_name / _get_input_default /
-    # _get_input_title / _input_type_to_getter /
-    # _enforce_enum_declared_before_input_enum live on InputHelper
+    # _get_input_title / _input_type_to_getter live on InputHelper
     # (codegen/input.py).
 
     def _is_void_table_call(self, node) -> bool:
@@ -7454,36 +7742,23 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         )
 
     def _is_skip_expr(self, node) -> bool:
-        """Check if an expression should be skipped (visual/unsupported)."""
+        """Whether ``node`` only draws, or reads what the chart looks like, and
+        so can be left out. A name that Pine doesn't have is never left out:
+        the visit refuses it."""
         if isinstance(node, FuncCall):
-            # chart.point.* resolves to namespace "chart" (a SKIP_NAMESPACE) but
-            # is REAL data (a ChartPoint aggregate literal). Never skip it.
-            if self._is_chart_point_callee(node.callee):
-                return False
             func_name, namespace = self._resolve_callee(node.callee)
-            if namespace == "polyline" and func_name in {"new", "delete"}:
-                # The geometry is visual-only; its handle and argument
-                # evaluations must still flow through declarations and calls.
-                return False
             if namespace is None and func_name in SKIP_FUNC_NAMES:
                 return ("bound_user_function" not in (node.annotations or {})
                         and not self._visual_effect_args(node))
-            if isinstance(node.callee, MemberAccess):
-                # A change in which tables stand is itself an effect. For
-                # visual calls only the receiver and arguments can have one.
-                if self._is_table_call(node):
-                    return not (self._changes_tables(node) or self._visual_effect_args(node))
-                root = node.callee.object
-                # A list of drawings is an array, no member of a namespace.
-                while isinstance(root, MemberAccess) and drawing_all_kind(root) is None:
-                    root = root.object
-                return ValueBindings.namespace_name(root) in SKIP_NAMESPACES
-            # strategy.risk.* — handled in _visit_stmt, not skipped
+            # A change in which tables stand is itself an effect. For the other
+            # calls of tables only the receiver and the arguments can have one.
+            return self._is_table_call(node) and not (
+                self._changes_tables(node) or self._visual_effect_args(node))
         if isinstance(node, MemberAccess):
-            if (ValueBindings.namespace_name(node.object) in SKIP_NAMESPACES
-                    and drawing_all_kind(node) is None):
-                return True
-            # strategy.risk member access — not skipped (handled in _visit_stmt)
+            # A list of drawings is an array, no look of the chart.
+            return (ValueBindings.namespace_name(node.object) in SKIP_NAMESPACES
+                    and drawing_all_kind(node) is None
+                    and is_namespace_value(node.object.name, node.member))
         if isinstance(node, Identifier) and ValueBindings.namespace_name(node) in SKIP_NAMESPACES:
             return True
         return False
@@ -7641,7 +7916,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         return out, found
 
     def _runtime_ctor_arg_for_reset(
-        self, arg_str: str, pine_type: PineType = PineType.INT,
+        self, arg_str: str, pine_type: PineType = PineType.INT, takes_int: bool = False,
     ) -> str | None:
         """Convert a TA ctor-arg string into its runtime C++ expression.
 
@@ -7654,6 +7929,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         (the TA ctor guard) rejects them loudly instead of silently
         emitting period 1. ``pine_type`` is the destination signature slot;
         callers without signature metadata retain the integer rendering.
+        ``takes_int``: the class takes a C++ ``int`` there and nothing else
+        (``_ta_ctor_takes_an_int``).
         """
         import re
 
@@ -7689,6 +7966,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         else:
             lowered = self._lower_reset_expr_via_visitor(node, pine_type)
         if lowered is not None:
+            # A sum or a product that is worked out as a double
+            # (``_wide_value_arithmetic_cpp``) has none of the marks by which
+            # the visitor's text gets its cast.
+            if (takes_int and "std::" not in lowered
+                    and self._holds_na_aware_wide_double(node)):
+                return checked_int_length(lowered)
             return lowered
 
         # Keep the fallback renderer for failures in the expression visitor.
@@ -7905,7 +8188,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             # The value a written declaration holds at the call's line, not
             # the final value the reset expression spells.
             at_line = self._ta_ctor_arg_at_line(nodes[arg_pos])
-            rt = None if at_line else self._runtime_ctor_arg_for_reset(a, pine_type)
+            rt = None if at_line else self._runtime_ctor_arg_for_reset(
+                a, pine_type, self._ta_ctor_takes_an_int(site, arg_pos))
             if at_line:
                 rendered = at_line
             elif rt is not None:
@@ -7957,21 +8241,18 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 if not site.ctor_args:
                     continue
                 for variant in variants:
-                    if self._ta_security_plan(
-                        info["sec_id"], site, variant.get("binding_stack", ())
-                    ) is not None:
+                    stack = variant.get("binding_stack", ())
+                    if self._ta_security_plan(info["sec_id"], site, stack) is not None:
                         continue
                     ctor_args, ctor_arg_stability = self._security_ta_ctor_args_for_variant(
-                        info["sec_id"],
-                        site,
-                        variant.get("binding_stack", ()),
-                    )
+                        info["sec_id"], site, stack)
                     runtime_args = []
                     any_runtime = False
                     for arg_pos, a in enumerate(ctor_args):
                         param = self._ta_ctor_param(site, arg_pos)
                         pine_type = param.pine_type if param is not None else PineType.INT
-                        rt = self._runtime_ctor_arg_for_reset(a, pine_type)
+                        rt = self._runtime_ctor_arg_for_reset(
+                            a, pine_type, self._ta_ctor_takes_an_int(site, arg_pos))
                         resolved = self._resolve_ta_ctor_arg(a)
                         lowered_variant = ctor_arg_stability is not None
                         stable_variant_arg = (
@@ -7985,7 +8266,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                             # This is trusted C++ from _build_security_expr: its
                             # fully helper-bound AST passed _expr_is_stable, or
                             # is fixed (_security_fixed_ctor_nodes).
-                            rt = a
+                            rt = self._security_int_ctor_cpp(info["sec_id"], site, arg_pos, a, stack)
                         if (
                             rt is None
                             and lowered_variant
@@ -7995,7 +8276,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                             self._refuse_security_ta_ctor_arg(
                                 site, arg_pos, a,
                                 arg_nodes[arg_pos] if arg_pos < len(arg_nodes) else None,
-                                variant.get("binding_stack", ()),
+                                stack,
                             )
                         if rt is not None:
                             rendered = self._ta_payload_cpp(rt, info["sec_id"])

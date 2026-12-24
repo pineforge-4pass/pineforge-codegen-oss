@@ -5,16 +5,17 @@ TradingView's tape of ``array.new<color>(size=2)`` reads na from its first
 element, where the earlier codegen filled 0 (a valid packed color). A missing size
 (``int n = na`` passed as ``size``) builds an empty array and the script goes
 on: TradingView's tape of that probe is an empty array on every bar, where the
-generated code stopped the run with the coded size_invalid error. A size that is
-present but invalid (not finite, negative, beyond size_t, beyond max_size) keeps
-its coded stop; a present fill of any family keeps its emitted text.
+generated code stopped the run with the coded size_invalid error. An infinite
+size counts as missing, as in version 1.16.0 (not recorded). A size that is
+present but invalid (negative, beyond size_t, beyond max_size) keeps its coded
+stop; a present fill of any family keeps its emitted text.
 """
 
 import pytest
 
 from pineforge_codegen import transpile
-from tests._compile import compile_cpp
-from tests.test_infinite_number_rows import _assert_each_call_stops
+from tests._compile import compile_cpp, run_emitted_tu
+from tests._series_sma_oracle import per_bar_driver, per_bar_rows
 
 HEADER = '//@version=6\nstrategy("array.new color and size", initial_capital = 100000)\n'
 
@@ -87,22 +88,29 @@ def test_an_invalid_size_keeps_its_coded_stop():
     cpp = transpile(
         HEADER + "a = array.new<float>(size=3, initial_value=1.0)\nplot(a.size())\n")
     line = _emitted_line(cpp, "a = [&](auto _pf_array_new_size")
-    # Two stops remain: a size that is not finite, negative or beyond size_t,
-    # and a std::length_error from the allocation itself.
+    # Two stops remain: a size that is negative or beyond size_t, and a
+    # std::length_error from the allocation itself.
     assert line.count('_PF_ARRAY_STOP("size_invalid"') == 2, line
     assert "_pf_array_new_size<0" in line
     assert "std::numeric_limits<size_t>::max()" in line
 
 
-def test_an_infinite_size_stops_the_call():
-    # By the rule above: an infinite size is present, and it is not finite.
-    _assert_each_call_stops([
-        (call, "cannot create std::vector larger than max_size()") for call in (
-            "a = array.new<float>(held)",
-            "b = array.new_int(int(-x), 7)",
-            'c = array.new<string>(initial_value="text", size=floored)',
-        )
-    ])
+def test_an_infinite_size_builds_an_empty_array():
+    # 100 / (10 - 10) is infinite on the first bar and 100 / (60 - 10) = 2 on the
+    # second, where the size of the second array is -2 + 4 = 2.
+    cpp = transpile(HEADER + """x = 100 / (close - 10)
+held = int(x)
+prices = array.new<float>(held)
+counts = array.new_int(int(-x) + 4, 7)
+words = array.new<string>(initial_value="text", size=math.floor(x))
+sizeA = prices.size()
+sizeB = counts.size()
+sizeC = words.size()
+""")
+    members = ("sizeA", "sizeB", "sizeC")
+    output = run_emitted_tu(
+        cpp, per_bar_driver(members, closes=(10, 60)), opt="-O2", label="infinite sizes")
+    assert per_bar_rows(output, width=len(members), bars=2) == [(0, 0, 0), (2, 2, 2)]
 
 
 def test_a_missing_size_with_a_color_fill_is_empty_and_typed():

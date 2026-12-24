@@ -371,6 +371,14 @@ CASES = (
      "-0%"),
     ("message_negative_zero_currency", 'pine_str_format_tv("{0,number,currency}", {-0.004})',
      "-$0.00"),
+    # Places behind a text go on counting, and all of the text stands at the end. The first
+    # row is recorded on TradingView (2026-12-24), the others follow from Java's DecimalFormat.
+    ("places_behind_a_text", 'pine_str_tostring_tv(1.5, "0 0")', "02 "),
+    ("places_behind_a_blank", 'pine_str_tostring_tv(1234.5, "# ##0.00")', "1234.50 "),
+    ("places_between_texts", 'pine_str_tostring_tv(1234.5, "# ##0.00 USD")', "1234.50  USD"),
+    ("places_behind_a_text_below_zero", 'pine_str_tostring_tv(-1.5, "0.0;(0 0)")', "(1.5 )"),
+    ("message_places_behind_a_text", 'pine_str_format_tv("{0,number,# ##0.0}", {1234.25})',
+     "1234.2 "),
     ("format_grouped", 'pine_str_format_tv("{0}", {1234.56789})',
      "1,234.568"),
     # Recorded on TradingView: the half goes to the even digit, and the blank in

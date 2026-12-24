@@ -8,9 +8,9 @@ hold and ``<``/``<=`` do not, while ``==`` and ``!=`` are both false,
 ``shares = math.floor(100 / 0)``, ``shares > 0`` still allows an entry.
 Converting infinity to the C++ integer ``na`` sentinel would block it.
 
-What is written to an int decides whether it can hold an infinity, not where it
-stands or who reads it: such a number is stored as a ``double``. Every read
-takes it as it is, so it compares and calculates like a float. TradingView's
+What is written to an int decides its storage, not where it stands or who reads
+it: a number that can be infinite, missing or a fraction is a ``double``. Every
+read takes it as it is, so it compares and calculates like a float. TradingView's
 tape of ``fixtures/nonfinite_int_tv/int_inf.pine`` is replayed end to end: every
 leg's entry id and quantity and every exit comment -- the read-outs
 ``i=11110000,NaN,true,-1`` and ``n=0000,NaN,true,-1`` -- equal TradingView's.
@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import csv
 import datetime as dt
+import re
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -101,10 +102,8 @@ def test_a_floor_fed_global_keeps_the_double():
         "if shares > 0\n"
         "    strategy.entry(\"L\", strategy.long, qty = shares)\n"))
     assert "double shares = 0.0;" in cpp
-    # Every value written to such a number goes through one store, which keeps
-    # it a double (docs/reference/known-codegen-quirks.md, 9).
-    assert any(line.strip().startswith("shares = ([](auto _pf_v) -> double") and "std::floor(" in line
-               for line in cpp.splitlines())
+    # The double takes the floor as it is (docs/reference/known-codegen-quirks.md, 9).
+    assert any(line.strip().startswith("shares = std::floor(") for line in cpp.splitlines())
     # The ordering operand and the quantity both take the number itself.
     # A parameter with the same name cannot change how the global
     # behaves in comparisons or missing-value checks.
@@ -147,25 +146,53 @@ def test_a_written_infinity_decides_the_storage(body, ordered):
 
 
 def test_a_float_is_no_whole_number():
-    # A round to two digits gives a float: it does not go through the store of
-    # a whole number.
+    # A round to two digits gives a float: nothing cuts its digits.
     cpp = transpile(HEAD + "shares = math.round(100 / z, 2)\nplot(shares > 0 ? 1 : 0)\n")
-    assert "std::trunc(_pf_v)" not in cpp
+    assert any(line.strip().startswith("shares = ::_pf_round_digits(") for line in cpp.splitlines())
 
 
-# No divisor here can be zero, or the infinity is gone before it is written:
-# TradingView's one-argument round gives na for it, and nz a finite number.
-# Such a number is an ordinary whole number, whoever reads it.
+# No divisor here can be zero, or nz gives a finite number for the infinity and
+# for na. Such a number is an ordinary whole number, whoever reads it.
 @pytest.mark.parametrize("reader", ["", "oneMore = shares + 1\n"], ids=["comparison-only", "sum"])
 @pytest.mark.parametrize("value", [
-    "math.floor(length / 2)", "math.floor(close / step)", "math.round(100 / z)",
-    "math.floor(nz(100 / z))",
+    "math.floor(length / 2)", "math.floor(close / step)", "math.floor(nz(100 / z))",
 ])
 def test_a_number_that_is_never_infinite_keeps_its_storage(value, reader):
     cpp = transpile(HEAD + 'length = input.int(14, "Length")\nstep = 5\n'
                     f"shares = {value}\nisUp = shares > 0\n{reader}")
     assert "int64_t shares = 0;" in cpp
     assert "std::isfinite(shares)" not in cpp
+
+
+# One value that can be missing is enough: a double has one na, and every reader
+# finds it (docs/reference/known-codegen-quirks.md, 9).
+@pytest.mark.parametrize("value", [
+    # TradingView's one-argument round gives na for the infinity.
+    pytest.param("math.round(100 / z)", id="calculation"),
+    pytest.param("bar_index[1]", id="earlier-value"),
+    pytest.param("close > open ? 5 : int(na)", id="written-na"),
+    pytest.param("strategy.closedtrades.entry_bar_index(0)", id="built-in"),
+])
+def test_a_number_that_can_be_missing_is_stored_as_a_double(value):
+    assert "double shares = 0.0;" in transpile(HEAD + f"shares = {value}\nisUp = shares > 0\n")
+
+
+def test_a_length_an_index_and_a_counter_stay_whole_numbers():
+    # None of them can be missing, infinite or a fraction. ``place`` begins with 0: a variable
+    # that begins with a calculation has a double for its slot whatever it holds
+    # (docs/reference/known-codegen-quirks.md, 9).
+    cpp = transpile(HEAD + (
+        'length = input.int(14, "Length")\nlevels = array.new<float>(5, 0.0)\nplace = 0\n'
+        "place := bar_index % 5\nlevels.set(place, ta.sma(close, length))\nfilled = 0\n"
+        "for i = 0 to levels.size() - 1\n    filled += na(levels.get(i)) ? 0 : 1\nplot(filled)\n"))
+    for name in ("length", "place", "filled"):
+        assert re.search(rf"\bint(64_t)? {name} = 0;", cpp), name
+    assert re.search(r"\bfor \(int(64_t)? i = ", cpp)
+
+
+def test_a_color_that_can_be_na_stays_a_color():
+    cpp = transpile(HEAD + "shade = close > open ? color.red : na\nisBare = na(shade)\n")
+    assert re.search(r"\bint64_t shade\b", cpp)
 
 
 # The recorded answers, then the size an entry of the number gets on bar 0.
@@ -186,12 +213,13 @@ ANSWER_MEMBERS = (
 )
 
 
-def _answers(body, members=ANSWER_MEMBERS):
+def _answers(body, members=ANSWER_MEMBERS, libraries=None):
     """``members`` on three bars that open at 9, 10, 12 and close at 10, 12, 11.
     An order fills at the next open; the default size is 3."""
     cpp = transpile(
         '//@version=6\nstrategy("Sizes", initial_capital = 1000000, '
-        "default_qty_type = strategy.fixed, default_qty_value = 3)\n" + body)
+        "default_qty_type = strategy.fixed, default_qty_value = 3)\n" + body,
+        libraries=libraries)
     closes = (10, 12, 11)
     output = run_emitted_tu(
         cpp, per_bar_driver(members, closes=closes), opt="-O2", label="stored infinity")
@@ -306,10 +334,16 @@ def _signs(number):
                  id="method"),
     pytest.param(f"method judge(int n) => {_signs('n')}\nshares = {SIZE}\nseen = judge(shares)\n",
                  id="method-as-a-function"),
+    # The call of ``f`` tells the type of ``v``, and so which method runs.
+    pytest.param(f"method judge(int n) => {_signs('n')}\nf(v) => v.judge()\nseen = f({SIZE})\n",
+                 id="method-of-a-parameter"),
+    pytest.param(f"method judge(int n) => {_signs('n')}\nmethod judge(float n) => {_signs('n')}\n"
+                 f"f(v) => v.judge()\nprice = f(close)\nseen = f({SIZE})\n",
+                 id="one-of-two-methods-of-a-parameter"),
+    pytest.param(f"method judge(int n) => {_signs('n')}\nf(v) =>\n    w = v\n    w.judge()\n"
+                 f"seen = f({SIZE})\n", id="method-of-a-copy-of-a-parameter"),
     pytest.param(f"n = close > 0 ? {SIZE} : 0\nseen = {_signs('n')}\n", id="selected-arm"),
     pytest.param(f"shares = {SIZE}\nn = shares\nseen = {_signs('n')}\n", id="copy"),
-    pytest.param(f"seen = 0\nfor i = {SIZE} to 5\n    seen := {_signs('i')}\n    break\n",
-                 id="loop-counter"),
 ])
 def test_every_place_keeps_the_infinity(body):
     assert _answers(body, ("seen",)) == [(100111,), (1100000,), (100000,)]
@@ -339,22 +373,44 @@ def test_a_loop_to_an_infinite_end_goes_on_until_it_is_left(body):
     assert _answers(body, ("seen",)) == [(3,), (3,), (3,)]
 
 
+@pytest.mark.parametrize("body", [
+    pytest.param(f"seen = 0\nfor i = {SIZE} to 500\n{THREE_PASSES}", id="infinity"),
+    pytest.param(f"seen = 0\nfor i = -{SIZE} to 5\n{THREE_PASSES}", id="minus-infinity"),
+    # Its end is 3 at every pass, also beside an infinite counter.
+    pytest.param(f"seen = 0\nfor i = {SIZE} to math.min(i, 3)\n{THREE_PASSES}plot(seen)\n",
+                 id="end-reads-its-counter"),
+    pytest.param(f"passes() =>\n    made = 0\n    for i = {SIZE} to 500\n        made += 1\n"
+                 "        if made == 3\n            break\n    made\n"
+                 "seen = request.security(syminfo.tickerid, timeframe.period, passes())\n",
+                 id="in-a-request"),
+])
+def test_a_loop_from_an_infinite_start_goes_on_until_it_is_left(body):
+    # The same three numbers and the same break.
+    # expectation corrected: 0 passes from infinity -> 3, because TradingView's recording
+    # (the rows below) goes on to the break from both infinities.
+    assert _answers(body, ("seen",)) == [(3,), (3,), (3,)]
+
+
 # Recorded on TradingView with a = math.floor(100 / (close - close)), which is infinite,
 # and u = int(na): how many passes a loop makes that is left at its sixth, and its counter
-# in the last one as a text.
+# in the last one as a text, which is NaN for either infinity. The one below 0 is marked.
 @pytest.mark.parametrize("header, passes, counter", [
-    ("0 to a", 6, "5"), ("0 to math.max(0, a)", 6, "5"), ("0 to -a", 6, "-5"),
-    ("a to 5", 6, "NaN"), ("0 to 5 by a", 1, "0"), ("0 to a by a", 1, "0"),
-    ("a to a", 0, ""), ("0 to u", 0, ""),
+    ("0 to a", 6, "5"), ("0 to math.max(0, a)", 6, "5"), ("0 to -a", 6, "below 0: -5"),
+    ("a to 5", 6, "NaN"), ("-a to 5", 6, "below 0: NaN"), ("-a to a", 6, "below 0: NaN"),
+    ("a to -a", 6, "NaN"),
+    ("0 to 5 by a", 1, "0"), ("3 to 5 by a", 1, "3"), ("5 to 3 by a", 1, "5"),
+    ("0 to a by a", 1, "0"), ("0 to 5 by u", 1, "0"), ("5 to 0 by u", 1, "5"),
+    ("a to a", 0, ""), ("0 to u", 0, ""), ("u to 5", 0, ""),
 ])
-def test_an_infinite_number_in_a_loops_head_makes_the_recorded_passes(header, passes, counter):
+def test_an_infinite_or_missing_number_in_a_loops_head_makes_the_recorded_passes(
+        header, passes, counter):
     assert _answers(f"""int a = math.floor(100 / (close - close))
 int u = int(na)
 int seen = 0
 string last = ""
 for i = {header}
     seen += 1
-    last := str.tostring(i)
+    last := (i < 0 ? "below 0: " : "") + str.tostring(i)
     if seen >= 6
         break
 bool as_recorded = last == "{counter}"
@@ -373,6 +429,26 @@ plot(seen)
     with pytest.raises(AssertionError, match=r"Error on bar 0: Pine line 5: .*\b5 ms\b"):
         run_emitted_tu(cpp, per_bar_driver(("seen",), closes=(10,)), opt="-O2",
                        label="a loop without an end")
+
+
+@pytest.mark.parametrize("header", ["0 to last", "last to 200", "int(last) to 200"],
+                         ids=["end", "start", "cast-start"])
+def test_a_version_5_librarys_loop_makes_no_pass_with_an_infinite_bound(header):
+    # Infinity, 50 and 100 again. Such a loop cuts its start and its end to whole numbers
+    # first, and an infinity is none. That is what version 1.16.0 does; it is not recorded.
+    library = f"""//@version=5
+library("Walk")
+export passes(float last) =>
+    int made = 0
+    for i = {header}
+        made += 1
+        if made == 3
+            break
+    made
+"""
+    assert _answers(
+        f"import examples/Walk/1 as W\nseen = W.passes({SIZE})\n", ("seen",),
+        {"examples/Walk/1": library}) == [(0,), (3,), (3,)]
 
 
 # Recorded on TradingView: such a number calculates like a float. The infinity
@@ -412,8 +488,22 @@ def test_a_calculation_reads_the_infinity(number, expected, stored):
     pytest.param(f"n = {SIZE}\nseen = {_signs('(close > 0 ? n : 0)[1]')}\n", id="selection"),
     pytest.param(f"n = {SIZE}\nf() => [n, 1]\n[part, one] = f()\nseen = {_signs('part[1]')}\n",
                  id="tuple-part"),
-    # A float reads the same (recorded). Here a requested function reads the
-    # history of its parameter, of a float and of a whole number.
+    # A float reads the same (recorded). Each written call keeps the history of
+    # its arguments, and that of a script variable its function reads.
+    pytest.param(f"shares = {SIZE}\nearlier(int v) => v[1]\nn = earlier(shares)\n"
+                 f"seen = {_signs('n')}\n", id="parameter"),
+    pytest.param("ratio = 100 / (close - 10)\nearlier(float v) => v[1]\nn = earlier(ratio)\n"
+                 f"seen = {_signs('n')}\n", id="float-parameter"),
+    pytest.param(f"shares = {SIZE}\nmethod earlier(int v) => v[1]\nn = shares.earlier()\n"
+                 f"seen = {_signs('n')}\n", id="method"),
+    pytest.param("method earlier(int v) => v[1]\nmethod earlier(float v) => v[1]\nf(v) => v.earlier()\n"
+                 f"price = f(close)\nn = f({SIZE})\nseen = {_signs('n')}\n",
+                 id="one-of-two-methods-of-a-parameter"),
+    pytest.param(f"shares = {SIZE}\nearlier(int v) =>\n    int kept = v\n    kept[1]\n"
+                 f"n = earlier(shares)\nseen = {_signs('n')}\n", id="copy-of-a-parameter"),
+    pytest.param(f"shares = {SIZE}\nearlier() => shares[1]\nn = earlier()\nseen = {_signs('n')}\n",
+                 id="script-variable-in-a-function"),
+    # Here a requested function reads the history of its parameter.
     pytest.param("ratio = 100 / (close - 10)\nearlier(float v) => v[1]\n"
                  "n = request.security(syminfo.tickerid, timeframe.period, earlier(ratio))\n"
                  f"seen = {_signs('n')}\n", id="float-parameter-in-a-request"),
@@ -460,6 +550,8 @@ def test_a_call_and_its_function_agree_on_the_type(body, expected):
     pytest.param("f() => [n, 1]\ng() =>\n    [part, one] = f()\n    [part, one]\n[part, one] = g()\n",
                  id="handed-on"),
     pytest.param("method both(int v) => [v, 1]\n[part, one] = n.both()\n", id="method"),
+    pytest.param("method both(int v) => [v, 1]\nf(v) =>\n    [part, one] = v.both()\n    part\n"
+                 "part = f(n)\n", id="method-of-a-parameter"),
     pytest.param("[part, one] = request.security(syminfo.tickerid, timeframe.period, [n, 1])\n",
                  id="request"),
     pytest.param("f() =>\n    m = n\n    [m, 1]\n"
@@ -518,12 +610,18 @@ def test_an_infinite_key_of_a_map_is_not_the_key_of_na():
     assert _answers(body, ("seen",)) == [(278,)] * 3
 
 
-def test_a_lower_timeframe_fills_its_arrays_with_the_infinity():
+@pytest.mark.parametrize("value, printed", [
     # Derived from the recorded elements: 100 / (10 - 10) is infinite and
     # 100 / (12 - 10) = 50, alone and as the first part of a tuple.
+    pytest.param(SIZE, ["inf", "inf", "50", "50"], id="infinity"),
+    # 10 / 4 = 2.5 and 12 / 4 = 3. A whole number keeps its fraction (recorded
+    # for a variable).
+    pytest.param("math.floor(close) / 4", ["2.5", "2.5", "3", "3"], id="fraction"),
+])
+def test_a_lower_timeframe_fills_its_arrays_with_the_number(value, printed):
     cpp = transpile(HEAD + (
-        f'sizes = request.security_lower_tf(syminfo.tickerid, "1", {SIZE})\n'
-        f'[parts, ones] = request.security_lower_tf(syminfo.tickerid, "1", [{SIZE}, 1])\n'
+        f'sizes = request.security_lower_tf(syminfo.tickerid, "1", {value})\n'
+        f'[parts, ones] = request.security_lower_tf(syminfo.tickerid, "1", [{value}, 1])\n'
         "plot(sizes.size() + parts.size())\n"))
     driver = r"""
 #include <iostream>
@@ -538,8 +636,7 @@ int main() {
     }
 }
 """
-    assert run_emitted_tu(cpp, driver, opt="-O2", label="lower timeframe").split() == [
-        "inf", "inf", "50", "50"]
+    assert run_emitted_tu(cpp, driver, opt="-O2", label="lower timeframe").split() == printed
 
 
 def test_a_color_is_no_whole_number_of_an_array():
@@ -551,8 +648,7 @@ def test_a_color_is_no_whole_number_of_an_array():
 
 
 # A float takes the infinity of a whole number, and a request keeps it in a
-# local of the function it calls (recorded on TradingView) and in the counter of
-# a loop there. All are above 0.
+# local of the function it calls (recorded on TradingView). All are above 0.
 @pytest.mark.parametrize("body", [
     pytest.param("shares = math.floor(100 / (close - close))\nfloat copied = shares\n"
                  "seen = copied > 0 ? 1 : 0\n", id="float"),
@@ -568,10 +664,6 @@ def test_a_color_is_no_whole_number_of_an_array():
                  "n = pick(close)\nseen = n > 0 and na(n) ? 1 : 0\n", id="int-to-a-float-result"),
     pytest.param("f() =>\n    n = math.floor(100 / (close - close))\n    n > 0 and na(n) ? 1 : 0\n"
                  "seen = request.security(syminfo.tickerid, timeframe.period, f())\n", id="request"),
-    pytest.param("f() =>\n    kept = 0\n    for i = math.floor(100 / (close - close)) to 5\n"
-                 "        kept := i > 0 and na(i) ? 1 : 0\n        break\n    kept\n"
-                 "seen = request.security(syminfo.tickerid, timeframe.period, f())\n",
-                 id="loop-in-a-request"),
     # A function there reads the number and its past. On bar 0 the past is missing.
     pytest.param("judge(int v) => na(v[1]) and v + 1 > 0 ? 1 : 0\nshares = math.floor(100 / (close - close))\n"
                  "seen = request.security(syminfo.tickerid, timeframe.period, judge(shares))\n",
@@ -579,6 +671,47 @@ def test_a_color_is_no_whole_number_of_an_array():
 ])
 def test_the_infinity_is_handed_on(body):
     assert _answers(body, ("seen",)) == [(1,)] * 3
+
+
+# A reader that needs a whole number of C++ takes an infinity for na, as version
+# 1.16.0 does; TradingView's answers are not recorded. The number is infinite on
+# bar 0 alone, and there its reader gives what it gives for na (1). On the other
+# bars it gives what it gives for the number itself (2). 1720000000000 is a time
+# in 2024.
+@pytest.mark.parametrize("number, reader", [
+    pytest.param("1720000000000", "year({})", id="part-of-a-time"),
+    pytest.param("1720000000000", 'str.format_time({}, "yyyy")', id="written-time"),
+    # 1 is the second "a", na the first one.
+    pytest.param("1", 'str.replace("aba", "a", "z", {})', id="occurrence"),
+    pytest.param("1", "color.r(color.rgb({}, 0, 0))", id="channel"),
+    pytest.param("1", "nz(line.get_x1(line.new({}, close, bar_index, close)), -1)", id="coordinate"),
+])
+def test_a_reader_takes_an_infinity_for_a_missing_number(number, reader):
+    body = (f"n = int({number} / (close == 10 ? 0 : 1))\nint none = na\n"
+            f"given = {reader.format('n')}\nmissing = {reader.format('none')}\n"
+            f"plain = {reader.format(number)}\n"
+            "seen = given == missing ? 1 : given == plain ? 2 : 0\n")
+    assert _answers(body, ("seen",)) == [(1,), (2,), (2,)]
+
+
+# The same for a number that only the engine reads.
+@pytest.mark.parametrize("call, read_by", [
+    pytest.param('time("60", bars_back = n)', "pine_time_offset(", id="bars-back"),
+    pytest.param("matrix.pow(grid, n)", "grid.pow(", id="power-of-a-matrix"),
+])
+def test_the_engine_gets_na_for_an_infinite_number(call, read_by):
+    cpp = transpile(HEAD + f"grid = matrix.new<float>(2, 2, 1)\nn = int(10 / z)\nseen = {call}\n")
+    lines = [line for line in cpp.splitlines() if read_by in line]
+    assert lines
+    assert all(re.search(r"!std::isfinite\(\w+\) \? na<int>\(\)", line) for line in lines), lines
+
+
+# 10 * 1e308 leaves the range of a double. Such an infinity isn't known before
+# the run, so int() makes a whole number of it: na, as in version 1.16.0. On
+# TradingView na() is true for an infinite whole number, too (recorded).
+def test_an_overflow_that_becomes_a_whole_number_is_missing():
+    body = "seen = na(int(close * (close == 10 ? 1e308 : 1.0))) ? 1 : 0\n"
+    assert _answers(body, ("seen",)) == [(1,), (0,), (0,)]
 
 
 def test_an_update_of_a_field_reads_the_number_like_a_difference():
@@ -682,6 +815,8 @@ UNTIL_BAR_2 = [(111,), (111,), (1100000,)]
     # The rounded number beside it is a double: 11 + 39 = 50.
     pytest.param(f"{FIVE_OR_NONE}\nfloat y = close == 11 ? math.round(close) : -x\n"
                  f"seen = {_signs('(y + 39)')}\n", UNTIL_BAR_2, id="beside-a-rounded-number"),
+    pytest.param(f"{FIVE_OR_NONE}\nfloat y = switch\n    close == 11 => math.round(close)\n    => -x\n"
+                 f"seen = {_signs('(y + 39)')}\n", UNTIL_BAR_2, id="beside-a-rounded-number-in-a-switch"),
     # 44 + 1 = 45 and 45 + 1 = 46; then it is set to 5.
     pytest.param(f"var int x = 44\n{COUNTED}\nseen = x\n", [(45,), (46,), (5,)], id="present"),
 ])
@@ -730,6 +865,47 @@ def test_a_choice_beside_nz_keeps_a_missing_number(body, expected):
     assert _answers(BOTH_MISSING_ON_BAR_0 + body, ("seen",)) == expected
 
 
+# m is missing on bar 0 and 50 after it. A number that can be missing is na for
+# whoever takes it.
+@pytest.mark.parametrize("body, expected", [
+    # Bar 1 closes at 12 and takes the other arm, which is missing there. Bar 2
+    # closes at 11: 50.
+    pytest.param("kept = close == 11 ? 50 : na\nfloat y = close == 10 ? m : kept\n"
+                 f"seen = {_signs('y')}\n", UNTIL_BAR_2, id="beside-a-float"),
+    pytest.param("float y = close == 10 ? m : last_bar_time\nseen = na(y) ? 1 : 0\n",
+                 [(1,), (0,), (0,)], id="beside-a-time"),
+    # close[1] is missing on bar 0, then 10 and 12.
+    pytest.param("pick(v) => nz(close[1], v)\n"
+                 "y = request.security(syminfo.tickerid, timeframe.period, pick(m))\n"
+                 f"seen = {_signs('y')}\n", [(111,), (100000,), (100000,)], id="parameter-in-a-request"),
+    # A method that reads the past takes the buffer of x itself, a double like
+    # that of its parameter. 50 + 1 - 1 = 50.
+    pytest.param("method before(int n) => n[1]\nint x = m\nx += 1\nearlier = x.before()\n"
+                 f"seen = {_signs('(x - 1)')}\n", FROM_BAR_1, id="update-beside-a-method"),
+    # Its value one bar earlier: there is none on bar 0, and on bar 1 it is na.
+    pytest.param(f"earlier(int v) => v[1]\nn = earlier(m)\nseen = {_signs('n')}\n", UNTIL_BAR_2,
+                 id="past-of-a-parameter"),
+    # Recorded on TradingView: get and remove at a missing index, and get at a
+    # missing row, give na. m - 50 is na on bar 0, then 0: 5 + 45 = 50.
+    pytest.param(f"sizes = array.from(5, 6)\nseen = {_signs('(sizes.get(m - 50) + 45)')}\n",
+                 FROM_BAR_1, id="element-at-a-missing-index"),
+    pytest.param("sizes = array.from(5, 6)\nx = sizes.remove(index = m - 50)\n"
+                 f"seen = {_signs('(x + 45)')}\n", FROM_BAR_1, id="removed-at-a-missing-index"),
+    pytest.param(f"sizes = matrix.new<int>(1, 1, 5)\nseen = {_signs('(sizes.get(m - 50, 0) + 45)')}\n",
+                 FROM_BAR_1, id="element-of-a-missing-row"),
+    pytest.param("sizeOf() =>\n    sizes = array.from(5, 6)\n    sizes.get(m - 50) + 45\n"
+                 "y = request.security(syminfo.tickerid, timeframe.period, sizeOf())\n"
+                 f"seen = {_signs('y')}\n", FROM_BAR_1, id="element-in-a-request"),
+    # A loop to na makes no pass. n is 1, 2 and 3 and its past is na, 1 and 2:
+    # from int(9 / 2) = 4 down to 1 are 4 passes, from 9 / 3 = 3 down to 2 are 2.
+    pytest.param("passes(int n) =>\n    made = 0\n    for i = int(9 / n) to n[1]\n        made += 1\n"
+                 "    made\nseen = request.security(syminfo.tickerid, timeframe.period, "
+                 "passes(bar_index + 1))\n", [(0,), (4,), (2,)], id="end-of-a-loop-in-a-request"),
+])
+def test_a_missing_number_is_na_for_every_reader(body, expected):
+    assert _answers(MISSING_ON_BAR_0 + body, ("seen",)) == expected
+
+
 # These can be infinite and are not: their values must not move.
 @pytest.mark.parametrize("body, members, expected", [
     # 2 * floor(100 / 10) = 20, 2 * 8 = 16 and 2 * 9 = 18. The price keeps its
@@ -737,6 +913,10 @@ def test_a_choice_beside_nz_keeps_a_missing_number(body, expected):
     pytest.param("twice(x) => x * 2\nwhole = twice(math.floor(100 / close))\n"
                  "price = twice(close + 0.25)\n", ("whole", "price"),
                  [(20, 20.5), (16, 24.5), (18, 22.5)], id="whole-number-and-price"),
+    # The same by two methods, of which the call of ``f`` tells the one that runs.
+    pytest.param("method twice(int x) => x * 2\nmethod twice(float x) => x * 2\nf(v) => v.twice()\n"
+                 "whole = f(math.floor(100 / close))\nprice = f(close + 0.25)\n", ("whole", "price"),
+                 [(20, 20.5), (16, 24.5), (18, 22.5)], id="one-of-two-methods-of-a-parameter"),
     # int(100 / 10) = 10, int(100 / 12 = 8.33) = 8 and int(100 / 11 = 9.09) = 9.
     # The float that takes them has a fraction again after a division.
     pytest.param("float whole = int(100 / close)\nquarter = whole / 4\n", ("whole", "quarter"),
@@ -794,7 +974,8 @@ def test_finite_numbers_keep_their_values(body, members, expected):
 
 
 def test_a_fixed_divisor_leaves_every_place_as_it_is():
-    # close / 5 is never infinite: nothing is stored as a double for it.
+    # close / 5 is never infinite or missing: nothing is stored as a double for
+    # it. What a map gives for a key can be missing, so nothing takes that here.
     cpp = transpile(HEAD + (
         "type Plan\n    int size = 0\nfifth(v) =>\n    n = math.floor(v / 5)\n    n\n"
         "var int kept = 0\nkept := math.floor(close / 5)\nplan = Plan.new(int(close / 5))\n"
@@ -802,7 +983,13 @@ def test_a_fixed_divisor_leaves_every_place_as_it_is():
         "sizes = array.from(math.floor(close / 5))\nages = map.new<string, int>()\n"
         'ages.put("a", math.floor(close / 5))\ngrid = matrix.new<int>(1, 1, math.floor(close / 5))\n'
         "counts = map.new<int, int>()\ncounts.put(math.floor(close / 5), 1)\n"
-        'for size in sizes\n    kept := math.max(size, ages.get("a"), grid.get(0, 0), counts.get(size))\n'
+        "for size in sizes\n    kept := math.max(size, grid.get(0, 0), ages.size(), counts.size())\n"
         "for i = math.floor(close / 5) to 9 by int(close / 5)\n    kept := i\n"
         "isUp = shares[1] > plan.size\n"))
-    assert "std::trunc(_pf_v)" not in cpp
+    for name in ("size", "kept", "sizes", "ages", "grid", "counts", "i"):
+        types = re.findall(rf"([\w:<>, ]+) {name}(?: =|;)", cpp)
+        assert re.search(r"\bint(64_t)?\b", " ".join(types)), name
+        assert "double" not in " ".join(types), name
+    # expectation corrected: int64_t -> double, because the past of a name without a written
+    # type that begins with a rounded number was held so before this list of names, too.
+    assert "Series<double> shares" in cpp

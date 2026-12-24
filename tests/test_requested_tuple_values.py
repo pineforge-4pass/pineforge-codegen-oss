@@ -48,6 +48,34 @@ activeSeen = active ? 1 : 0
     )
 
 
+@pytest.mark.parametrize("gaps", ["off", "on"])
+@pytest.mark.parametrize("asked, hours", [
+    ("barstate.isconfirmed", "1111"),
+    ("close > open ? session.ismarket : false", "1011"),
+    ("session.ismarket[1]", "0111"),
+    ("crossed[1]", "0001"),
+], ids=["bar-state", "choice", "flag-before", "indicator-before"])
+def test_a_requested_flag_is_false_while_there_is_none(asked, hours, gaps):
+    request = (f'request.security(syminfo.tickerid, "60", [close, {asked}], '
+               f"gaps=barmerge.gaps_{gaps})")
+    rows = _bars(f"""\
+crossed = ta.crossover(close, open)
+[price, flag] = {request}
+inside() =>
+    [localPrice, localFlag] = {request}
+    localFlag ? 1 : 0
+seen = flag ? 1 : 0
+seenInside = inside()
+""", ("seen", "seenInside"), (10,) * 4 + (8,) * 4 + (11,) * 4 + (12,) * 4, 15)
+    # The hours rise, fall, rise and rise. TradingView has false for a flag of the
+    # bar before the first one, before the first hour closes, and on a gap: "Boolean
+    # values can no longer be na" (its migration guide to version 6).
+    expected = ["0"] * 3
+    for hour in hours:
+        expected += [hour] + [hour if gaps == "off" else "0"] * 3
+    assert rows == [[value, value] for value in expected[:16]]
+
+
 def test_requested_color_is_missing_until_the_hour_closes():
     rows = _bars("""\
 [price, shade, tint] = request.security("", "60", [close, color.new(color.red, 50), color.new(color.blue, 25)], gaps=barmerge.gaps_on)
@@ -237,3 +265,32 @@ numberMatches = str.tostring(numberValue) == "1"
     # Pine v6: up, down, up. Missing bool history is false. The number in
     # the other position still spells 1 even when the flag is true.
     assert rows == [["1", "-1", "1"], ["-1", "1", "1"], ["1", "-1", "1"]]
+
+
+@pytest.mark.parametrize("asked", ["before()", "handed_on()"])
+def test_a_flag_of_the_hour_before_is_false_in_the_first_hour(asked):
+    rows = _bars(f"""\
+before() =>
+    bool up = close > open
+    [up[1], close]
+handed_on() => before()
+[rose, last] = request.security(syminfo.tickerid, "60", {asked})
+seen = rose ? 1 : 0
+""", ("seen",), (10,) * 4 + (8,) * 4 + (11,) * 4, 15)
+    # The hours rise, fall and rise, and no hour comes before the first.
+    assert [row[0] for row in rows] == ["0"] * 7 + ["1"] * 4 + ["0"]
+
+
+@pytest.mark.parametrize("line", ["", "    older = flag[1]\n"], ids=["a-name", "a-name-with-a-past"])
+def test_a_requested_function_takes_such_a_flag_out_of_a_tuple(line):
+    rows = _bars(f"""\
+before() =>
+    bool up = close > open
+    [up[1], close]
+taken() =>
+    [flag, price] = before()
+{line}    flag and price > 0 ? 1 : 0
+seen = request.security(syminfo.tickerid, "60", taken())
+""", ("seen",), (10,) * 4 + (8,) * 4 + (11,) * 4, 15)
+    # The same hours; before the first one closes there is no number.
+    assert [row[0] for row in rows] == ["na"] * 3 + ["0"] * 4 + ["1"] * 4 + ["0"]

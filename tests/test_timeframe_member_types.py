@@ -18,9 +18,7 @@ def test_timeframe_multiplier_arithmetic_and_float_comparison():
     # _lower_binop keeps numeric +; an int/double relational uses the float band.
     assert "(frameMultiple + 1.0)" in cpp
     assert "auto _pna_l = (frameMultiple); auto _pna_r = (1.5);" in cpp
-    assert "double _pfc_l = static_cast<double>(_pna_l);" in cpp
-    assert "std::fabs(_pfc_l - _pfc_r) <= 1e-10" in cpp
-    assert "((_pfc_l > _pfc_r) && !_pfc_eq)" in cpp
+    assert "static_cast<double>(_pna_l) - static_cast<double>(_pna_r) > 1e-10; }())" in cpp
 
 
 def test_timeframe_flags_are_bool_conditions():

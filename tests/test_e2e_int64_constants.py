@@ -25,7 +25,6 @@ import pytest
 
 from pineforge_codegen import transpile
 from tests._compile import compile_cpp
-from tests._numeric_expected import integer_arithmetic
 from tests._security_tapes import mismatches, replay, source, tape_exits
 from tests._e2e import Build, skip_unless_e2e_env
 
@@ -81,13 +80,13 @@ def test_narrow_arithmetic_keeps_its_spelling(body, spelling):
 
 def test_arithmetic_over_a_variable_is_not_folded():
     # ``n`` is no constant, so nothing folds it; past int32 its product is
-    # computed at run time in 64 bits, na-aware since a script variable can
-    # be na (the C++ int product ``(n * 3600000)`` this
-    # used to pin overflowed at n = 597).
+    # computed at run time in 64 bits (the C++ int product ``(n * 3600000)``
+    # this used to pin overflowed at n = 597). n is never missing, so nothing
+    # asks (docs/reference/known-codegen-quirks.md, 9).
     cpp = transpile('//@version=6\nstrategy("narrow")\n'
                     "var int n = 400\nn += 1\nx = n * 3600000\nplot(x)")
     assert "(n * 3600000)" not in cpp and not re.search(r"\dLL\)", cpp)
-    assert integer_arithmetic("n", "*", "3600000") in cpp
+    assert "(static_cast<int64_t>(n) * 3600000)" in cpp
     compile_cpp(cpp)
 
 

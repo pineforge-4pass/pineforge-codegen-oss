@@ -389,6 +389,10 @@ class MarkedCallEmitter:
                          value: str, index: str) -> str:
         """Read ``member`` at ``index``, after ``value`` was written to it: in a
         line before the statement, or right here."""
+        if cpp_type in ("int", "int64_t", "double"):
+            # Arithmetic over whole numbers gives an integer na, and
+            # ``math.round(x)``, a whole number, is a float in the C++.
+            value = self._coerce_int_slot(value, read.object, cpp_type)
         statement = self._marked_call_statements.get(id(read))
         if statement is None:
             return (

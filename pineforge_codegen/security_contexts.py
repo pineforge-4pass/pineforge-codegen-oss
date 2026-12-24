@@ -114,16 +114,20 @@ whose history the payload doesn't read where it reads it itself. A history
 read on the chart, for example in the choice of timeframe, does not change the
 value the request asks for. A ``ta.*`` length or a history index waits for
 the second translation: until then the codegen follows the local to its value,
-one for every call of the function.
+one for every call of the function. Where working one of the values out changes
+a list or an object that the script keeps, none of the payload's locals is
+written so: their lines run once each, in their order.
 
 Any other name that the function, or a block of the script, declares has its
 value from lines above the request. In the second translation they stand in the
 function made for the request, which runs them on the requested bars. The
 codegen refuses the read of a name that no function can take so
 (``SecurityEmitter._security_refuse_local_read``): the counter of a loop, or a
-value that holds a request of its own. A variable of the script or of Pine with
-the same name doesn't stand for it, nor for a parameter
-(``SecurityEmitter._security_unread_name``).
+value that holds a request which a parameter or a name of the function decides.
+A ``var`` and a variable with a past are declared for every method of the class;
+where no function can take such a one, the request reads the chart's, with a
+warning. A variable of the script or of Pine with the same name doesn't stand
+for it, nor for a parameter (``SecurityEmitter._security_unread_name``).
 
 A request sees only the lines above its call, and one in a function those above
 the call of the function. So the lines of the script that lead to what a payload
@@ -137,12 +141,13 @@ import copy
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from functools import cached_property
+from itertools import islice
 
 from .ast_nodes import (
     ArgOrder, ASTNode, Assignment, BinOp, BoolLiteral, BreakStmt, ColorLiteral, ContinueStmt,
     EnumDecl, ExprStmt, ForInStmt, ForStmt, FuncCall, FuncDef, Identifier, IfStmt, MemberAccess,
     MethodDef, NaLiteral, NumberLiteral, Program, StrategyDecl, StringLiteral, Subscript,
-    SwitchStmt, Ternary, TupleAssign, TupleLiteral, UnaryOp, VarDecl, WhileStmt,
+    SwitchStmt, Ternary, TupleAssign, TupleLiteral, TypeDecl, UnaryOp, VarDecl, WhileStmt,
 )
 from .binding_memo import BindingMemo
 from .builtin_constants import constant_value
@@ -150,7 +155,8 @@ from .errors import (
     CompileError, Diagnostic, Level, Phase, SourceLocation, _reduce_exception,
 )
 from .limits import (
-    MAX_NESTING_DEPTH, MAX_SECURITY_TIMEFRAME_WORK, TimeBudget, iter_ast_nodes, syntax_children,
+    DEFAULT_EXPANSION_LIMIT, MAX_NESTING_DEPTH, MAX_SECURITY_TIMEFRAME_WORK, TimeBudget,
+    iter_ast_nodes, syntax_children,
 )
 from .namespace_calls import NamespaceCalls
 from .parser import short_circuits
@@ -171,10 +177,13 @@ UNREACHED_ANNOTATION = "pf_security_unreached"
 # On a request that is opened where its line is reached (module docstring):
 # only the run knows one or more of its context arguments.
 OPENED_ANNOTATION = "pf_request_opened"
-# ``external_requests.LOWERING_ANNOTATION``, its ``feed`` lowering and its
-# ``SYMBOL_LOWERINGS``, spelled here too: that module imports this one.
+# On a request that is only drawn and whose symbol comes out of a name, a
+# function or a field: with na in its place the script translates as well, so
+# nothing in the request may refuse it (``external_requests.OpenedRequests``).
+SPARE_ANNOTATION = "pf_request_spare"
+# ``external_requests.LOWERING_ANNOTATION`` and its ``SYMBOL_LOWERINGS``, spelled
+# here too: that module imports this one.
 _LOWERING_ANNOTATION = "pf_request_lowering"
-_FEED_LOWERING = "feed"
 _SYMBOL_LOWERINGS = frozenset({"feed", "chart", "drawn"})
 # On a payload's read of a function's parameter: the function and the request.
 # Where the read finds no value, the refusal names them (codegen/visit_expr.py).
@@ -190,14 +199,21 @@ ARRAY_WRITE_ANNOTATION = "pf_security_array_write"
 # with the enclosing call path's parameters substituted. These are inventory
 # sources only; the authored cell still executes in its callable.
 TIMEFRAME_SOURCES_ANNOTATION = "pf_security_timeframe_sources"
-# On the tuple a request of an object evaluates: the values of its fields
-# (``request_objects``).
+# On the tuple that a request of an object evaluates: the places of the values
+# that are an object's (``request_objects``).
 OBJECT_PARTS_ANNOTATION = "pf_object_parts"
 # On a request whose value is worked out by lines of the script
 # (``requested_lines``): its expression as the script wrote it. And on each of
-# those lines.
+# those lines, with the request (``mark_of_steps``) on one that the block holds
+# above it or above the call of its function (``_RequestFunctions.steps`` and ``call``).
 OWN_LINES_ANNOTATION = "pf_own_lines"
 REQUESTED_LINE_ANNOTATION = "pf_requested_line"
+# On the call of a function made for one call of the script, whose request runs
+# lines above that call: the mark of these lines.
+STEPS_ANNOTATION = "pf_steps"
+# On a request that nothing but such lines can work out (``request_objects``,
+# ``_RequestFunctions.call``).
+NEEDS_LINES_ANNOTATION = "pf_needs_lines"
 # On a line with which the chart works out what a request asks for: the
 # request (``request_key``).
 CHART_TURN_ANNOTATION = "pf_chart_turn"
@@ -269,12 +285,18 @@ class PayloadNames:
     block around its request, where the pass can't write their values in place,
     and which payloads become lines of the script."""
 
-    def __init__(self, *, made: bool = False, runs: frozenset = frozenset()) -> None:
+    def __init__(self, *, made: bool = False, runs: frozenset = frozenset(),
+                 nested: bool = False, every_bar_alone: bool = False) -> None:
         # Such a payload calls a function made for it (``_RequestFunctions``).
         self.made = made
         # The requests whose payload becomes a line (``requested_lines``), by
-        # ``request_key``.
+        # ``request_key``; if ``nested``, also a request and the one that its
+        # expression makes.
         self.runs = runs
+        self.nested = nested
+        # The chart works out what a request changes only where every bar makes
+        # the request (``requested_lines.write_chart_turns``).
+        self.every_bar_alone = every_bar_alone
         self.clear()
 
     def clear(self, traces=()) -> None:
@@ -282,15 +304,23 @@ class PayloadNames:
         # functions works out with another call's values, without a word.
         self.left = False
         self.wrong = False
+        # The expression of a request makes another one.
+        self.asks_inside = False
         # Every request of the script, by ``request_key``; and those whose
         # payload takes a name that hides a variable of the script, which is
-        # all that the evaluator, a method of the class, knows by it.
+        # all that the evaluator, a method of the class, knows by it, or gives
+        # an object that no evaluator can make (``request_objects``).
         self.requests: set[tuple] = set()
         self.hiding: set[tuple] = set()
         # The requests whose expression changes a list or an object outside of it,
         # with its names, where no line of the chart does the same
         # (``requested_lines.write_chart_turns``).
         self.turnless: list[tuple] = []
+        # The calls whose request reads what a line changes, where a function or a loop
+        # stands between the two (``requested_lines.changes_unseen``).
+        self.unseen: list[tuple] = []
+        # The chart works such an expression out in a line that a bar can pass by.
+        self.turns_passed_by = False
         # The functions and methods that a trace names, whose definitions stay.
         self.traced = {_callee_name(node) for trace in traces for node in _walk(trace)
                        if isinstance(node, FuncCall)}
@@ -307,9 +337,18 @@ def chart_turn_of(stmt) -> tuple | None:
     return (getattr(stmt, "annotations", None) or {}).get(CHART_TURN_ANNOTATION)
 
 
-def _is_feed(request) -> bool:
-    """``request`` reads another symbol's pinned feed."""
-    return (request.annotations or {}).get(_LOWERING_ANNOTATION) == _FEED_LOWERING
+def step_of(stmt) -> tuple | None:
+    """The mark of the request that alone runs the line ``stmt`` of the script ahead of its
+    own line (``mark_of_steps``), None where any other one can run it, too."""
+    asked = (getattr(stmt, "annotations", None) or {}).get(REQUESTED_LINE_ANNOTATION)
+    return asked if isinstance(asked, tuple) else None
+
+
+def mark_of_steps(payload, request: tuple) -> tuple:
+    """What marks the lines that a request alone runs ahead of its own line, by what it asks
+    for and its ``request_key``. The copies of a function share that key, and each of them
+    can have such lines of its own."""
+    return (getattr(payload, "annotations", None) or {}).get(STEPS_ANNOTATION) or request
 
 
 def _keyed_by_symbol(request) -> bool:
@@ -478,13 +517,22 @@ def keeps_chart_id(index, node) -> bool:
 def ticker_symbol_arg(node: FuncCall):
     """The symbol argument of ``ticker.inherit`` / ``standard`` /
     ``heikinashi``: ``ticker.inherit(from_tickerid, symbol)`` names the
-    symbol second (a one-argument spelling keeps its only one)."""
+    symbol second (a one-argument spelling keeps its only one). ``standard``
+    may leave it out, and then stands for the chart's id."""
     if "symbol" in node.kwargs:
         return node.kwargs["symbol"]
     if (isinstance(node.callee, MemberAccess) and node.callee.member == "inherit"
             and len(node.args) > 1):
         return node.args[1]
+    if (isinstance(node.callee, MemberAccess) and node.callee.member == "standard"
+            and not node.args and not node.kwargs):
+        return chart_symbol(node.loc)
     return node.args[0] if node.args else node.kwargs.get("from_tickerid")
+
+
+def chart_symbol(loc) -> MemberAccess:
+    """``syminfo.tickerid``, as if the script had written it at ``loc``."""
+    return MemberAccess(object=Identifier(name="syminfo", loc=loc), member="tickerid", loc=loc)
 
 
 @dataclass(frozen=True)
@@ -592,6 +640,13 @@ def request_argument(node: FuncCall, name: str):
     return request_arguments(node)[request_parameters(node).index(name)]
 
 
+def requested_whole(spec: TypeSpec | None) -> bool:
+    """Whether a request hands over a value of the type ``spec`` whole: an array, a map,
+    a matrix or a point of the chart. Any other is a number, a bool, a text or a color."""
+    return spec is not None and (
+        spec.kind in ("array", "map", "matrix") or spec == TypeSpec.udt("chart.point"))
+
+
 def _request_currency(node: FuncCall):
     """The currency the request asks its prices in, None without one."""
     return request_argument(node, "currency")
@@ -634,6 +689,24 @@ def asks_for_chart_symbol(index: ScriptIndex, symbol) -> bool:
             and id(getattr(source, "object", None)) not in index.refs)
 
 
+def can_be_ticker_alone(index: ScriptIndex, symbol) -> bool:
+    """Whether a request's symbol can be ``syminfo.ticker``, written there or
+    reached through a name, a function, a field, a choice or an input that
+    starts as it. TradingView takes its own first choice for such a name."""
+    asked, met = [symbol], set()
+    while asked:
+        for value in index.taken_values(asked.pop(), fields=True):
+            if id(value) in met:
+                continue
+            met.add(id(value))
+            if is_input_call(value):
+                asked.append(value.args[0] if value.args else value.kwargs.get("defval"))
+            elif (isinstance(value, MemberAccess) and value.member == "ticker"
+                    and is_chart_symbol(value) and id(value.object) not in index.refs):
+                return True
+    return False
+
+
 def timeframe_known_at_start(index: ScriptIndex, timeframe) -> bool:
     """Whether a request's timeframe is a text, an input or the chart's own,
     or one of them that is chosen before the first bar."""
@@ -669,18 +742,30 @@ def resolve_barmerge_value(prog: ScriptIndex, expr, *allowed: str):
     return None if selection is None else _one_barmerge_member(selection)
 
 
-def _one_barmerge_member(selection):
+def _one_barmerge_member(selection, reduced: dict | None = None):
     """Reduce every selection whose arms name the same constant to it."""
     if not isinstance(selection, Ternary):
         return selection
-    true_val = _one_barmerge_member(selection.true_val)
-    false_val = _one_barmerge_member(selection.false_val)
-    if (isinstance(true_val, MemberAccess) and isinstance(false_val, MemberAccess)
-            and true_val.member == false_val.member):
-        return true_val
-    if true_val is selection.true_val and false_val is selection.false_val:
-        return selection
-    return replace(selection, true_val=true_val, false_val=false_val)
+    # The reads of one name share its selection: reduce that once.
+    reduced = {} if reduced is None else reduced
+    if id(selection) not in reduced:
+        true_val = _one_barmerge_member(selection.true_val, reduced)
+        false_val = _one_barmerge_member(selection.false_val, reduced)
+        if (isinstance(true_val, MemberAccess) and isinstance(false_val, MemberAccess)
+                and true_val.member == false_val.member):
+            result = true_val
+        elif true_val is selection.true_val and false_val is selection.false_val:
+            result = selection
+        else:
+            result = replace(selection, true_val=true_val, false_val=false_val)
+        reduced[id(selection)] = result
+    return reduced[id(selection)]
+
+
+def _is_short(node) -> bool:
+    """``node`` can be gone through part by part: a name that is read twice
+    stands in it twice."""
+    return next(islice(iter_ast_nodes(node), DEFAULT_EXPANSION_LIMIT, None), None) is None
 
 
 def resolve_barmerge_selection(prog: ScriptIndex, expr, *allowed: str):
@@ -800,7 +885,7 @@ def resolve_barmerge_selection(prog: ScriptIndex, expr, *allowed: str):
                 result = node
         else:
             raise _Unresolvable()
-        if enum and isinstance(result, Ternary):
+        if enum and isinstance(result, Ternary) and _is_short(result.condition):
             choice, proven = fold_constant_expression(result.condition, {}, {})
             if proven and isinstance(choice, bool):
                 result = result.true_val if choice else result.false_val
@@ -929,6 +1014,8 @@ class ScriptIndex:
         # A payload's history index takes the caller's value like any other
         # read of a parameter (the module docstring says when).
         self.offsets_by_value = False
+        # Set by the pass that copies helpers and writes their arguments out.
+        self.budget: TimeBudget | None = None
         # The functions written for requests, in the translation that has them.
         self.made: _RequestFunctions | None = None
         self.method_bindings = method_bindings or {}
@@ -1116,9 +1203,13 @@ class ScriptIndex:
             return self.method_targets[id(call)]
         return call.callee.name if isinstance(call.callee, Identifier) else None
 
-    def calls_every_run_makes(self) -> Iterator[FuncCall]:
+    def calls_every_run_makes(self, *, passes: tuple = ()) -> Iterator[FuncCall]:
         """The calls that no branch, loop body or short-circuited operand lets
-        a run pass by, in the script or in a function that is called so."""
+        a run pass by, in the script or in a function that is called so. Also
+        those that every pass of a loop makes whose kind is among ``passes``. A
+        counted loop counts up or down, so any two numbers give it a pass. One
+        with a bound of na has none, and then nobody reads what its request
+        gives. A loop of another kind can be without a pass."""
         entered = set(self.overloaded)
         pending: list[ASTNode] = [self.program]
         while pending:
@@ -1138,6 +1229,10 @@ class ScriptIndex:
             else:
                 reached = syntax_children(node)
             pending.extend(part for part in reached if part is not None)
+            for stmt in node.body if isinstance(node, passes) else ():
+                pending.append(stmt)
+                if any(isinstance(part, (BreakStmt, ContinueStmt)) for part in _walk(stmt)):
+                    break  # A pass can end here.
             if isinstance(node, FuncCall):
                 yield node
                 target = self.call_target(node)
@@ -1150,6 +1245,11 @@ class ScriptIndex:
             call.callee = replace(call.callee, member=name.rsplit(".", 1)[-1])
         else:
             call.callee = replace(call.callee, name=name)
+        method = self.method_targets.get(id(call))
+        if method is not None and method != name:
+            # What the analysis found out about the call goes with its new name.
+            self.method_bindings[id(call), name] = self.method_bindings.pop((id(call), method))
+            self.method_targets[id(call)] = name
 
     def depends_on_scope(self, expr) -> bool:
         """``expr`` reads a parameter, a local or a bound name."""
@@ -1209,6 +1309,10 @@ class ScriptIndex:
     def type_of(self, value) -> str | None:
         """The type that the script's declarations and calls prove for ``value``."""
         return self._types.type_of(value)
+
+    def part_type_of(self, value, index: int) -> str | None:
+        """``type_of`` for one part of the tuple ``value``."""
+        return self._types._item_type(value, index)
 
     def holds_plain(self, value) -> bool:
         """Whether ``value`` is a collection or an object of plain values alone:
@@ -1375,6 +1479,14 @@ class ScriptIndex:
 
         return source(expr, frozenset())
 
+    def with_values(self, expr):
+        """``expr`` with the value of each name that a block or a function declares
+        in the name's place, or as it is where one of them has no one value."""
+        try:
+            return self.resolve(expr, None)
+        except _Unresolvable:
+            return expr
+
     def _held_values(self, binding: tuple) -> list | None:
         """Every expression a name can take its value from, or None where this
         index can't tell."""
@@ -1387,9 +1499,11 @@ class ScriptIndex:
         decl = self.decls.get(binding)
         return None if decl is None else [decl.value, *writes]
 
-    def candles(self, expr) -> frozenset[str]:
+    def candles(self, expr, own: frozenset[str] = PLAIN_CANDLES) -> frozenset[str]:
         """The candles the id ``expr`` can ask for: ``PLAIN_CANDLES``,
-        ``HEIKINASHI_CANDLES`` or, where only the run can tell, both.
+        ``HEIKINASHI_CANDLES`` or, where only the run can tell, both. ``own``
+        are those of the bars it is read on: ``syminfo.tickerid`` is their id,
+        and an empty one stands for it.
 
         Every value a name can hold counts (its declaration, each later write
         and, for a parameter, each call's argument), and so does every arm of
@@ -1423,12 +1537,16 @@ class ScriptIndex:
                 pending.extend((node.left, node.right))
             elif isinstance(node, Subscript):
                 pending.extend((node.object, None))  # na before the first bar
-            elif node is None or isinstance(node, _LITERALS) or is_input_call(node):
+            elif isinstance(node, StringLiteral) and not node.value:
+                found |= own
+            elif is_input_call(node):
+                found |= PLAIN_CANDLES | own  # The user can leave it empty.
+            elif node is None or isinstance(node, _LITERALS):
                 found |= PLAIN_CANDLES
             elif isinstance(node, MemberAccess):
                 if ValueBindings.namespace_name(node.object) != "syminfo":
                     return PLAIN_CANDLES | HEIKINASHI_CANDLES
-                found |= PLAIN_CANDLES
+                found |= own if node.member == "tickerid" else PLAIN_CANDLES
             else:
                 callee = node.callee if isinstance(node, FuncCall) else None
                 space = (ValueBindings.namespace_name(callee.object)
@@ -1500,23 +1618,27 @@ class ScriptIndex:
 
         return set(results(expr, {}))
 
-    def taken_values(self, node) -> list:
+    def taken_values(self, node, *, fields: bool = False) -> list:
         """The values of their own that ``node``, a request's symbol,
-        timeframe or currency, can be, each once."""
-        found: list = []
+        timeframe or currency, can be, each once. With ``fields`` these are
+        also the ones that a field of the script's own types can hold."""
+        return [value for value, taken in self._way([node], fields) if taken is None]
+
+    def _way(self, nodes: list, fields: bool) -> Iterator[tuple[ASTNode, list | None]]:
+        """Every expression that a value of ``nodes`` comes through, each once,
+        with the values one of which it is; None for a value of its own."""
         seen: set[int] = set()
-        pending = [node]
+        pending = nodes[::-1]
         while pending:
             node = pending.pop()
             if node is None or id(node) in seen:
                 continue
             seen.add(id(node))
             values = self._taken_over(node)
-            if values is None:
-                found.append(node)
-            else:
-                pending += reversed(values)
-        return found
+            if values is None and fields and (read := self.field_read(node)) is not None:
+                values = self._given_fields.get(read, [])
+            yield node, values
+            pending += reversed(values or ())
 
     def _taken_over(self, node) -> list | None:
         """The values one of which ``node`` is; None for a value of its own."""
@@ -1537,6 +1659,38 @@ class ScriptIndex:
         # type of chart is a symbol of its own.
         symbol = resolve_ticker(node).symbol
         return None if symbol is node else [symbol]
+
+    def field_read(self, node) -> tuple[str, str] | None:
+        """The type and the field that ``node`` reads, if that is a field of an
+        object of the script's own types."""
+        if not isinstance(node, MemberAccess) or (
+                isinstance(node.object, Identifier) and id(node.object) not in self.refs):
+            return None
+        owner = self.type_of(node.object)
+        return (owner, node.member) if node.member in self._types._fields.get(owner, ()) else None
+
+    @cached_property
+    def _given_fields(self) -> dict[tuple[str, str], list]:
+        """What the script gives each field of its own types: in every
+        ``new()``, there also by its default or as na, and in every line that
+        writes the field."""
+        declared = {node.name: node.fields for node in self.program.body
+                    if isinstance(node, TypeDecl)}
+        given: dict[tuple[str, str], list] = {}
+        for node in _walk(self.program):
+            if isinstance(node, Assignment):
+                if (written := self.field_read(node.target)) is not None:
+                    given.setdefault(written, []).append(node.value)
+            elif (isinstance(node, FuncCall) and isinstance(node.callee, MemberAccess)
+                  and node.callee.member == "new" and isinstance(node.callee.object, Identifier)
+                  and id(node.callee.object) not in self.refs):
+                name = node.callee.object.name
+                for place, item in enumerate(declared.get(name, ())):
+                    value = (node.args[place] if place < len(node.args)
+                             else node.kwargs.get(item.name, item.default))
+                    given.setdefault((name, item.name), []).append(
+                        NaLiteral(loc=node.loc) if value is None else value)
+        return given
 
     @cached_property
     def _setup_constants(self):
@@ -1714,6 +1868,10 @@ class ScriptIndex:
                 if all(write.op == ":=" for write in writes):
                     sources = [self.decls[binding].value,
                                *(write.value for write in writes)]
+                    if self.budget is not None:
+                        # Every read follows all the values of the name again.
+                        self.budget.expand(sum(map(self.budget.size, sources)),
+                                           expr.loc, Phase.ANALYZER)
                     resolved = tuple(self.resolve(
                         source, env, seen | {binding}, per_bar_timeframe=True, memo=memo)
                         for source in sources)
@@ -1938,12 +2096,14 @@ def _error(node, message: str, filename: str) -> Diagnostic:
 
 def specialize_method_security_payloads(
         program: Program, method_bindings: dict, filename: str = "<input>", *,
-        offsets_by_value: bool = False, payloads: PayloadNames | None = None) -> bool:
+        offsets_by_value: bool = False, budget: TimeBudget | None = None,
+        payloads: PayloadNames | None = None) -> bool:
     """Bind request contexts and payloads along typed method call paths."""
     if not method_bindings and not any(isinstance(stmt, MethodDef) for stmt in program.body):
         return False
     payloads = payloads or PayloadNames()
     prog = ScriptIndex(program, method_bindings)
+    payloads.asks_inside = payloads.asks_inside or _makes_inner_requests(prog)
     prog.made = _RequestFunctions(prog, payloads.runs) if payloads.made else None
     # Now it is known which method a call means.
     marked = _mark_unreached(prog, _reached(prog, payloads.traced))
@@ -1963,7 +2123,8 @@ def specialize_method_security_payloads(
     if prog.methods.isdisjoint(leads):
         return marked
     specialize_security_contexts(program, filename, method_bindings=method_bindings,
-                                 offsets_by_value=offsets_by_value, payloads=payloads)
+                                 offsets_by_value=offsets_by_value, budget=budget,
+                                 payloads=payloads)
     return True
 
 
@@ -1995,13 +2156,16 @@ def _specialize(program: Program, filename: str, method_bindings: dict | None,
     written = [request for held in prog.requests.values() for request in held]
     payloads.requests.update(map(request_key, written))
     payloads.left = payloads.left or any(
-        prog.own_names(_request_payload(request)) for request in written)
+        prog.own_names(_request_payload(request)) for request in written) or bool(
+            written and (prog.ways().shares or prog.ways().called_below))
+    payloads.asks_inside = payloads.asks_inside or _makes_inner_requests(prog)
     if payloads.made:
         prog.made = _RequestFunctions(prog, payloads.runs)
         if _write_block_functions(prog):
             prog = ScriptIndex(program, method_bindings)
             prog.made = _RequestFunctions(prog, payloads.runs)
     prog.offsets_by_value = offsets_by_value
+    prog.budget = budget
     reached = _reached(prog, payloads.traced)
     payloads.hiding.update(
         request_key(request) for owner, held in prog.requests.items()
@@ -2102,8 +2266,11 @@ def _specialize(program: Program, filename: str, method_bindings: dict | None,
                 for name in ("symbol", "currency"):
                     if name in context:
                         context[name] = _alias_value(prog, context[name])
-                target.annotations = {
-                    **(target.annotations or {}), CONTEXT_ANNOTATION: context}
+                notes = {**(target.annotations or {}), CONTEXT_ANNOTATION: context}
+                if SPARE_ANNOTATION in notes and _names_another_symbol(prog, context.get("symbol")):
+                    # This call has no bars, and only a drawing reads the value.
+                    notes[DEAD_ANNOTATION] = True
+                target.annotations = notes
             if payload:
                 values = dict(payload)
                 replace_nodes(target, {
@@ -2304,6 +2471,8 @@ def _worked_out_from(prog: ScriptIndex, request: FuncCall, path: tuple) -> list:
     """What the payload of ``request`` takes its value from on the call path
     ``path``, the functions from the top level down with their arguments."""
     roots, values = [], [_request_payload(request)]
+    if prog.made is not None and id(request) in prog.made.shares:
+        values.append(prog.funcs[path[-1][0]].body)
     for func, env in reversed(path):
         if prog.own_names(values):
             values.append(prog.funcs[func].body)
@@ -2311,6 +2480,20 @@ def _worked_out_from(prog: ScriptIndex, request: FuncCall, path: tuple) -> list:
         read = {prog.refs[id(node)][2] for node in prog.scope_names(values, ("param",))}
         values = [env[param][0] for param in prog.funcs[func].params if param in read]
     return [*roots, *values]
+
+
+def _unfolded_parts(budget: TimeBudget, value) -> int:
+    """The parts of a resolved ``value``, the sources of a timeframe with them.
+    The reads of one name share its value here; in a key, a copy and the C++
+    each of them has its own."""
+    parts, pending = 0, [value]
+    while pending:
+        for node, _ in iter_ast_nodes(pending.pop()):
+            parts += 1
+            if parts > budget.expansion_limit:
+                return parts
+            pending.extend((node.annotations or {}).get(TIMEFRAME_SOURCES_ANNOTATION, ()))
+    return parts
 
 
 def _plan(prog: ScriptIndex, reached: set[str], owned: dict, context_owned: set[int],
@@ -2323,6 +2506,8 @@ def _plan(prog: ScriptIndex, reached: set[str], owned: dict, context_owned: set[
     currency or merge setting, and ``_Fallback`` for payloads this pass cannot
     rewrite."""
     leads = _leads(prog, owned)
+    if prog.made is not None:
+        prog.made.copied, prog.made.placed = leads, placed
     ways = prog.ways()
 
     errors: dict[int, Diagnostic] = {}
@@ -2379,6 +2564,9 @@ def _plan(prog: ScriptIndex, reached: set[str], owned: dict, context_owned: set[
     def instantiate(func: str, env: dict, path: tuple, place: int) -> tuple:
         if func in {name for name, _ in path}:
             raise _Unresolvable("the helpers reach it through too many call paths")
+        budget, helper = prog.budget, prog.funcs[func]
+        if budget is not None:
+            budget.check(helper.loc, Phase.ANALYZER)
         here = path + ((func, env),)
         contexts, above = [], []
         for request in owned.get(func, []):
@@ -2417,6 +2605,9 @@ def _plan(prog: ScriptIndex, reached: set[str], owned: dict, context_owned: set[
                                     f"{chain}: {exc}")
                     values[what] = None
                     continue
+                if budget is not None and values[what] is not None:
+                    budget.expand(_unfolded_parts(budget, values[what]),
+                                  arg.loc, Phase.ANALYZER)
                 if what in ("gaps", "lookahead"):
                     # Fold a choice fixed by this call before comparing contexts.
                     # A surviving selection keeps its input getters at registration.
@@ -2464,6 +2655,9 @@ def _plan(prog: ScriptIndex, reached: set[str], owned: dict, context_owned: set[
         signature = (func, tuple(context_key((v, payload)) for _, v, payload in contexts),
                      tuple(above), tuple(detail[sig]["ordinal"] for _, sig in kids))
         if signature not in detail:
+            if budget is not None and func in instances:
+                # Every signature but the first takes a copy of the helper.
+                budget.expand(budget.size(helper), helper.loc, Phase.ANALYZER, func)
             detail[signature] = {"contexts": contexts, "kids": kids, "ordinal": len(detail)}
             instances.setdefault(func, []).append(signature)
         return signature
@@ -2474,6 +2668,8 @@ def _plan(prog: ScriptIndex, reached: set[str], owned: dict, context_owned: set[
             for call in prog.calls[name]:
                 if prog.owner.get(id(call)) is not None:
                     continue
+                if prog.made is not None:
+                    prog.made.top = call
                 env = {p: (prog.param_arg(name, call, p), None)
                        for p in prog.funcs[name].params}
                 top.append((call, instantiate(name, env, (), ways.places[id(call)])))
@@ -2523,6 +2719,15 @@ def copied_function(prog: ScriptIndex, func: str,
     clone = copy.deepcopy(prog.funcs[func], memo)
     clone.name = name.rsplit(".", 1)[-1] if isinstance(clone, MethodDef) else name
     _rename_locals(prog, prog.funcs[func].body, memo, name[len(func):], taken)
+    for node in _walk(prog.funcs[func].body):
+        if (method := prog.method_targets.get(id(node))) is not None:
+            # The copy of a method's call means the same method, with its own arguments.
+            bound, call = prog.method_bindings[id(node), method], id(memo[id(node)])
+            prog.method_targets[call] = method
+            prog.method_bindings[call, method] = replace(
+                bound,
+                args_by_param=tuple(memo.get(id(arg), arg) for arg in bound.args_by_param),
+                evaluation_order=tuple(memo.get(id(arg), arg) for arg in bound.evaluation_order))
     return name, clone, memo
 
 
@@ -2689,18 +2894,11 @@ def _payload_locals(prog: ScriptIndex, request: FuncCall, *,
     return reads
 
 
-def _asks(prog: ScriptIndex, root) -> bool:
-    """Whether ``root`` evaluates a request, itself or in a function it calls."""
-    seen: set[str] = set()
-    pending = [root]
-    while pending:
-        for node in _walk(pending.pop()):
-            if _request_name(node):
-                return True
-            if id(node) in prog.call_ids and (name := prog.call_target(node)) not in seen:
-                seen.add(name)
-                pending.append(prog.funcs[name].body)
-    return False
+def _makes_inner_requests(prog: ScriptIndex) -> bool:
+    """Whether the expression of a request makes another one."""
+    from .requested_lines import _asked_by_requests
+
+    return bool(_asked_by_requests(prog))
 
 
 def _write_local_values(prog: ScriptIndex, budget: TimeBudget | None, *,
@@ -2710,6 +2908,7 @@ def _write_local_values(prog: ScriptIndex, budget: TimeBudget | None, *,
     Whether there was one."""
     from .external_requests import UNPINNED_ANNOTATION
     from .function_overloads import _CallTypes
+    from .requested_lines import _changes_outside
 
     requests = [request for owner, held in prog.requests.items() if owner is not None
                 for request in held]
@@ -2730,15 +2929,20 @@ def _write_local_values(prog: ScriptIndex, budget: TimeBudget | None, *,
         return False
     types = _CallTypes(prog.program, budget)
     plain = _PLAIN_TYPES | {node.name for node in prog.program.body if isinstance(node, EnumDecl)}
+    changes: dict[tuple, bool] = {}
+    in_order: set[int] = set()
 
     def value(binding: tuple, request: FuncCall, kept: set[tuple]) -> ASTNode:
         """A copy of what the local holds, as ``request``'s payload reads it."""
         decl = prog.decls[binding]
         source = decl.value
         if (source is None or isinstance(source, _BLOCK_VALUES)
-                or types.type_of(decl) not in plain
-                # Another symbol's bars would read the chart symbol's request.
-                or _is_feed(request) and _asks(prog, source)):
+                or types.type_of(decl) not in plain):
+            raise _Unresolvable()
+        if binding not in changes:
+            changes[binding] = _changes_outside(prog, source)
+        if changes[binding]:
+            in_order.add(id(request))
             raise _Unresolvable()
         scopes = prog.request_scopes[id(request)]
         values: dict[int, ASTNode] = {}
@@ -2784,6 +2988,9 @@ def _write_local_values(prog: ScriptIndex, budget: TimeBudget | None, *,
             swaps[id(read)] = value(*place)
         except (_Unresolvable, RecursionError):
             pass  # The codegen refuses this read by the local's name.
+    for read, _binding, request, _kept in reads:
+        if id(request) in in_order:
+            swaps.pop(id(read), None)
     if swaps:
         replace_nodes(prog.program, swaps)
     return bool(swaps)
@@ -2903,10 +3110,8 @@ class _Lowered:
                 # The series it selects, read on the requested bars.
                 return "source"
             if space == "request" and member == "security" and self._heikinashi_request(node):
-                # A request of Heikin-Ashi bars inside the payload: evaluating
-                # it stops the run (the codegen's
-                # ``_security_nested_heikinashi_request``), so a selection
-                # that never takes it reads the requested bars.
+                # A request of Heikin-Ashi bars inside the payload: the codegen
+                # makes it there (``_security_request_inside``).
                 return "stop"
             return None
         if (isinstance(callee, Identifier) and callee.name == "input"
@@ -3192,30 +3397,53 @@ class _RequestFunctions:
             top__pfreq1 := math.max(top__pfreq1, close)
             top__pfreq1 * 2
 
-    So do the lines above a call whose arguments read such a name."""
+    So do the lines above a call whose arguments read such a name. One of these
+    lines can make a request, too, which then runs on the bars of the outer one.
+    It has to be the same request in both functions (``_asks_the_same``).
+
+    And so do the lines around the request that change a list or an object which it
+    names, where its bars run them (``requested_lines._Ways.shares``). They are lines of
+    its function or its block, and the turns that the chart has for the requests around
+    it. Those of the requests right of it in its own line stand behind the value. Where a
+    line of the block writes a variable of the script, no function can hold the lines, and
+    the script does (``steps``). So it does for the lines above a call in a block that change
+    what the request in the called function reads (``_Ways.called_below``), for each such
+    call its own."""
 
     def __init__(self, prog: ScriptIndex, runs: frozenset = frozenset()) -> None:
         self.prog = prog
         # The requests that take their own lines along (``request_key``); all
         # of them where there is none.
         self.runs = runs
+        # An evaluator would run such lines on the chart's own list or object.
+        self.shares = prog.ways().shares if runs else {}
         self.taken = taken_names(prog)
         self.names: dict[tuple, str] = {}
         # name -> those parameters of the function around it that it takes,
-        # the lines ahead of its value, its value.
-        self.parts: dict[str, tuple[list[str], tuple, ASTNode]] = {}
+        # the lines ahead of its value, its value, the lines behind that.
+        self.parts: dict[str, tuple[list[str], tuple, ASTNode, tuple]] = {}
         # name -> its definition: of copies, since the request can take another
         # call's value in the parameter's place.
         self.made: dict[str, FuncDef] = {}
         self.written: set[str] = set()
-        # The ids of the names that a value reads -> the lines behind them.
-        self.behind: dict[tuple, tuple] = {}
+        # The call of the script from which ``_plan`` follows the way, and name -> the lines
+        # above it that the script holds for the request there.
+        self.top: FuncCall | None = None
+        self.ahead: dict[str, list] = {}
+        # The ids of the names that a value reads -> the lines around it.
+        self.around: dict[tuple, tuple[tuple, tuple]] = {}
+        # What ``_plan`` writes copies of: functions by their names, and by
+        # their ids the requests that have one for each place of a call.
+        self.copied: set[str] = set()
+        self.placed: set[int] = set()
 
     def takes_lines(self, request: FuncCall) -> bool:
         """Whether the payload of ``request`` reads a name that the function
-        or the block around it declares, and this translation is to run it."""
-        return bool((not self.runs or request_key(request) in self.runs)
-                    and self.prog.own_names(_request_payload(request)))
+        or the block around it declares, or its bars run other lines around it or above a
+        call of its function, and this translation is to run it."""
+        return bool((not self.runs or request_key(request) in self.runs) and (
+            id(request) in self.shares or self.prog.own_names(_request_payload(request))
+            or self.runs and id(request) in self.prog.ways().called_below))
 
     def call(self, path: tuple, request: FuncCall, place: int) -> FuncCall:
         """What ``request`` evaluates on the call path ``path``, the
@@ -3224,9 +3452,10 @@ class _RequestFunctions:
         payload = _request_payload(request)
         func = path[-1][0] if path else None
         stem = func.rsplit(".", 1)[-1] if path else "request"
-        name = self._make(stem, func, payload, (id(request),), request_key(request))
-        made = [name]
+        name = self._make(stem, func, payload, (id(request),), request)
+        made, lines = [name], self._lines_above_call(path, request)
         for index in reversed(range(len(path))):
+            value = self._called(name, [], request)
             params, env = self.parts[name][0], path[index][1]
             if not params:
                 break
@@ -3236,97 +3465,253 @@ class _RequestFunctions:
                 if arg is None:
                     raise _Unresolvable(f"parameter '{param}' has no argument")
                 args.append(arg)
+            value = self._called(name, args, request)
+            if lines and not index:
+                break  # What this call reads of its block stands ahead of it.
             caller = path[index - 1][0] if index else None
-            name = self._make(stem, caller, self._called(name, args, request),
+            name = self._make(stem, caller, value,
                               (name, *(self.argument_key(caller, arg) for arg in args)))
             made.append(name)
-        if any(self.parts[name][1] for name in made):
-            self._refuse_changed(request, made, place)
+        shares = id(request) in self.shares
+        if lines or shares or any(self.parts[name][1] for name in made):
+            read = [self.parts[name][1:] for name in made]
+            self._refuse_changed(request, [*read, value] if lines else read, place, lines)
+        if lines:
+            name = self._behind(lines, value, stem, request)
         call = self._called(name, [], request)
         call.annotations = {WRITTEN_PAYLOAD_ANNOTATION: copy.deepcopy(payload)}
-        if OBJECT_PARTS_ANNOTATION in (payload.annotations or {}):
-            call.annotations[OBJECT_PARTS_ANNOTATION] = True
+        if lines:
+            call.annotations[STEPS_ANNOTATION] = (*request_key(request), name)
+        if lines or shares:
+            request.annotations = {**(request.annotations or {}), NEEDS_LINES_ANNOTATION: True}
+        if (parts := (payload.annotations or {}).get(OBJECT_PARTS_ANNOTATION)) is not None:
+            call.annotations[OBJECT_PARTS_ANNOTATION] = parts
         return call
 
     @staticmethod
     def _called(name: str, args: list, request: FuncCall) -> FuncCall:
         return FuncCall(callee=Identifier(name=name, loc=request.loc), args=args, loc=request.loc)
 
-    def _refuse_changed(self, request: FuncCall, made: list[str], place: int) -> None:
-        """Refuse the functions ``made`` for ``request`` where the way to it
-        from the statement ``place`` changes a variable of the script that they
-        read: on the requested bar they run ahead of that way."""
+    def _lines_above_call(self, path: tuple, request: FuncCall) -> tuple:
+        """The lines above ``top`` in its block of the script that ``request`` runs at the end
+        of ``path``: those that what it reads there has its value from. None where none of
+        them changes a variable, a list or an object of the script: the function that gives
+        the value of ``top`` finds such lines itself (``_lines_around``)."""
+        from .requested_lines import _index_of, _lines_to
+
+        ways = self.prog.ways()
+        if (not self.runs or not path
+                or id(self.top) not in ways.called_below.get(id(request), ())):
+            return ()
+        home = ways.home(self.top)
+        above = [stmt for block, line in _lines_to(home, self.top)[1:]
+                 for stmt in block[:_index_of(block, line)]]
+        lines, wanted = self._leading(
+            above, _worked_out_from(self.prog, request, path), own_lines=True, turns=False)
+        if not any(map(ways.changed_by, lines)):
+            return ()
+        self._refuse_passes(home, self.top, wanted, lambda: ways._asked)
+        return lines
+
+    def _behind(self, lines: tuple, value: FuncCall, stem: str, request: FuncCall) -> str:
+        """The function that gives ``value`` behind copies of ``lines``. It holds them
+        itself, but where one of them writes a variable of the script: the script holds these
+        for this call of it alone (``step_of``)."""
+        from .requested_lines import written_by
+
+        if not self._asks_the_same(lines) or any(id(node) in self.shares for node in _walk(lines)):
+            raise _Unresolvable("it holds a request")
+        name = self._fresh(stem)
+        self.parts[name] = ([], lines, value, ())
+        if any(written_by(self.prog, line) for line in lines):
+            *steps, last = self._copied(self._body(lines, value, ()), name)
+            self._mark(steps, (*request_key(request), name))
+            self.ahead[name] = steps
+            self.parts[name] = ([], (), last.expr, ())
+        self.made[name] = self._definition(name, None)
+        return name
+
+    @staticmethod
+    def _mark(steps: list, mark: tuple) -> None:
+        """Mark ``steps`` as lines that the request with this ``mark`` alone runs."""
+        for step in steps:
+            step.annotations = {
+                key: note for key, note in (step.annotations or {}).items()
+                if key != CHART_TURN_ANNOTATION} | {REQUESTED_LINE_ANNOTATION: mark}
+
+    def steps(self, request: FuncCall, place: int) -> tuple[list, ASTNode] | None:
+        """The lines above ``request`` in a block of the statement ``place`` that its bars
+        run, and its expression behind them, for the script to hold: no other request runs
+        such a line, nor does the chart (``step_of``). None where a function can hold them
+        (``call``), since none of them writes a variable of the script."""
+        from .requested_lines import written_by
+
+        payload = _request_payload(request)
+        lines, behind = self._lines_around(None, payload, request)
+        if not self.runs or not any(written_by(self.prog, line) for line in lines):
+            return None
+        if (not self._asks_the_same([*lines, payload, *behind])
+                or any(id(node) in self.shares for node in _walk(lines))):
+            raise _Unresolvable("it holds a request")
+        self._refuse_changed(request, [lines, payload, behind], place)
+        name = self._fresh("request")
+        *steps, value = self._copied(self._body(lines, payload, behind), name)
+        self._mark(steps, request_key(request))
+        asked = value.expr
+        asked.annotations = {
+            **(asked.annotations or {}), WRITTEN_PAYLOAD_ANNOTATION: copy.deepcopy(payload)}
+        request.annotations = {**(request.annotations or {}), NEEDS_LINES_ANNOTATION: True}
+        return steps, asked
+
+    def _refuse_changed(self, request: FuncCall, read: list, place: int, steps=()) -> None:
+        """Refuse what is made for ``request`` where the way to it from the statement
+        ``place`` changes a variable of the script that ``read`` names, all that is made:
+        on the requested bar it runs ahead of that way. ``steps`` are the lines of the way
+        that the script holds for this request."""
         ways = self.prog.ways()
         on_the_way = ways.functions_to(self.prog.owner.get(id(request)))
-        read = [(*self.parts[name][1], self.parts[name][2]) for name in made]
-        if on_the_way is None or ways.changes_first(request, read, on_the_way, place):
+        if on_the_way is None or ways.changes_first(
+                request, read, on_the_way, place, self.top if on_the_way else None, steps):
             raise _Unresolvable("the script changes what it reads on the way to it")
 
     def argument_key(self, owner: str | None, arg) -> tuple:
         """What tells the value of ``arg``, written in ``owner``, from another
         one: a name can hold something else at each call."""
         try:
-            lines = tuple(map(id, self._lines_behind(owner, arg)))
+            lines = tuple(map(id, self._lines_around(owner, arg)[0]))
         except _Unresolvable:
             lines = None
         return self.prog.argument_key(arg), lines
 
-    def _lines_behind(self, owner: str | None, value, own: tuple = ()) -> tuple:
+    def _lines_around(self, owner: str | None, value,
+                      request: FuncCall | None = None) -> tuple[tuple, tuple]:
         """The statements of ``owner`` (None: of the block of the script)
         above ``value`` that the names in it have their values from: they
         declare or write a variable, or change what a variable or a parameter
-        holds. For what the request ``own`` asks for, its own turn on the
-        chart is none of them."""
-        from .requested_lines import _changed
-        from .unread_results import _bodies
+        holds. ``value`` is what ``request`` asks for, if there is one. Where its bars
+        run other lines (``shares``), these are among them: the turns that the chart has
+        for the requests around it, and each line of the function or the block that changes
+        what it reads. The turns of the requests right of it in its own line come apart:
+        they stand behind the value. A variable that a loop around ``value`` writes below
+        it alone has its value from ahead of the loop (``requested_lines._written_below``)."""
+        from .requested_lines import _index_of, _lines_to, _written_out, ahead_of_turns
 
-        prog = self.prog
-        reads = prog.scope_names(value)
-        key = tuple(map(id, reads))
-        if not reads or key in self.behind:
-            return self.behind.get(key, ())
+        prog, ways = self.prog, self.prog.ways()
+        reads, shares = prog.scope_names(value), id(request) in self.shares
+        # A bar that passes the function by runs none of its own lines.
+        own_lines = shares and (owner is None or id(request) in ways._on_every_bar)
+        key = (id(request), *map(id, reads))
+        if not (reads or shares) or key in self.around:
+            return self.around.get(key, ((), ()))
+        place = reads[0] if request is None else request
 
         def holds(part) -> bool:
-            return any(node is reads[0] for node in _walk(part))
+            return any(node is place for node in _walk(part))
 
-        body = (prog.funcs[owner].body if owner is not None
-                else [next(stmt for stmt in prog.program.body if holds(stmt))])
-        around = [node for node in _walk(body) if isinstance(node, _BLOCK_VALUES) and holds(node)]
-        above = []
-        for block in (body, *(inner for node in around for inner in _bodies(node) if holds(inner))):
-            above += block[:next(index for index, stmt in enumerate(block) if holds(stmt))]
-        above = [stmt for stmt in above if chart_turn_of(stmt) != own]
-        gives = {id(stmt): prog.declared(stmt) | _changed(prog, _walk(stmt)) for stmt in above}
-        wanted = {prog.refs[id(read)] for read in reads}
+        body = prog.program.body if owner is None else prog.funcs[owner].body
+        if owner is None:
+            at = next(index for index, stmt in enumerate(body) if holds(stmt))
+            body = body[ahead_of_turns(body, at):at + 1]
+        way = _lines_to(body, place)
+        above = [stmt for block, line in way for stmt in block[:_index_of(block, line)]]
+        beyond: list = []
+        if request is not None:
+            own = request_key(request)
+            right = {key for key in map(request_key, _written_out(way[-1][1])) if key > own}
+            beyond = [stmt for stmt in above if shares and chart_turn_of(stmt) in right]
+            above = [stmt for stmt in above if chart_turn_of(stmt) not in (own, *right)]
+        ahead, wanted = self._leading(above, [value, *beyond], own_lines, turns=shares)
+        self._refuse_passes(body, place, wanted, lambda: () if request is None else ways.itself(
+            request, set(map(chart_turn_of, ahead))))
+        self.around[key] = ahead, tuple(beyond)
+        return self.around[key]
+
+    def _leading(self, above: list, roots: list, own_lines: bool,
+                 turns: bool) -> tuple[tuple, set[tuple]]:
+        """Those of the lines ``above`` that the names in ``roots`` have their values from,
+        and every name that these and the lines read. With ``own_lines`` the script's
+        variables, lists and objects are among them, also behind a call, and with ``turns``
+        all lines with which the chart works out what a request asks for are taken."""
+        from .requested_lines import (
+            _changed, _changed_names, nodes_asked_for, with_other_names,
+        )
+
+        prog, ways = self.prog, self.prog.ways()
+
+        def names_in(parts) -> set[tuple]:
+            names = {prog.refs[id(read)] for read in prog.scope_names(parts)}
+            return names | ways._names_behind(parts)[1] if own_lines else names
+
+        gives = {}
+        for stmt in above:
+            # What its requests change, their turns do, in a translation that has them.
+            asked = nodes_asked_for(stmt) if self.runs else ()
+            given = prog.declared(stmt) | _changed(
+                prog, [node for node in _walk(stmt) if id(node) not in asked])
+            if filled := _changed_names(prog, stmt, asked):
+                given |= with_other_names(filled, ways.other_names)
+            gives[id(stmt)] = {name for name in given if name[0] != "global"} | (
+                ways.changed_by(stmt) if own_lines else set())
+        wanted = names_in(roots)
         taken: set[int] = set()
-        while more := [stmt for stmt in above
-                       if id(stmt) not in taken and not wanted.isdisjoint(gives[id(stmt)])]:
+        while more := [stmt for stmt in above if id(stmt) not in taken and (
+                turns and chart_turn_of(stmt) is not None
+                or not wanted.isdisjoint(gives[id(stmt)]))]:
             taken.update(map(id, more))
-            wanted.update(prog.refs[id(name)] for name in prog.scope_names(more))
-        for loop in around:
-            if not isinstance(loop, (ForStmt, ForInStmt, WhileStmt)):
+            wanted |= names_in(more)
+        return tuple(stmt for stmt in above if id(stmt) in taken), wanted
+
+    def _refuse_passes(self, body: list, place: ASTNode, wanted: set[tuple], asked) -> None:
+        """Refuse a value that takes one of the names ``wanted`` from the pass before of a loop
+        around ``place`` in ``body``: not what each pass declares, nor what the requests ask
+        for, which have the one value of the requested bar in all of them. ``asked()`` gives
+        the ids of the nodes of that."""
+        from .requested_lines import _changed, _written_below
+
+        prog = self.prog
+        for loop in _walk(body):
+            if not isinstance(loop, (ForStmt, ForInStmt, WhileStmt)) or not any(
+                    node is place for node in _walk(loop)):
                 continue
-            # What a pass hands on to the next one: not what each one declares.
-            handed_on = (prog.declared(loop) | _changed(prog, _walk(loop))) - {
+            left_out = {*asked(), *_written_below(loop, {id(place)})}
+            changed = _changed(prog, [node for node in _walk(loop) if id(node) not in left_out])
+            handed_on = (prog.declared(loop) | changed) - {
                 name for node in _walk(loop.body)
                 if not (isinstance(node, VarDecl) and (node.is_var or node.is_varip))
                 for name in prog.declared(node)}
             if not wanted.isdisjoint(handed_on):
                 raise _Unresolvable("its value differs from pass to pass of a loop")
-        self.behind[key] = tuple(stmt for stmt in above if id(stmt) in taken)
-        return self.behind[key]
+
+    def _asks_the_same(self, root) -> bool:
+        """Whether each request that ``root`` makes, itself or in a function it
+        calls, is the same one in a function made for another request: neither
+        a parameter nor a name of a function decides what it asks for, and
+        ``_plan`` writes no copy of it or of a function on the way to it."""
+        prog, seen, pending = self.prog, set(), [root]
+        while pending:
+            for node in _walk(pending.pop()):
+                if _request_name(node) and (
+                        id(node) in self.placed
+                        or prog.depends_on_scope([*node.args, *node.kwargs.values()])):
+                    return False
+                if id(node) in prog.call_ids and (name := prog.call_target(node)) not in seen:
+                    if name in self.copied:
+                        return False
+                    seen.add(name)
+                    pending.append(prog.funcs[name].body)
+        return True
 
     def _make(self, stem: str, owner: str | None, value: ASTNode, key: tuple,
-              own: tuple = ()) -> str:
-        """The function that gives ``value``, written in ``owner``: what the
-        request ``own`` asks for, or a call on the way to it."""
+              request: FuncCall | None = None) -> str:
+        """The function that gives ``value``, written in ``owner``: what
+        ``request`` asks for, or a call on the way to it."""
         if key in self.names:
             return self.names[key]
-        lines = self._lines_behind(owner, value, own)
-        if _asks(self.prog, [*lines, value]):
+        lines, behind = self._lines_around(owner, value, request)
+        if not self._asks_the_same([*lines, value, *behind]):
             raise _Unresolvable("it holds a request")
         reads = set()
-        for node in _walk([*lines, value]):
+        for node in _walk([*lines, value, *behind]):
             binding = self.prog.refs.get(id(node)) if isinstance(node, Identifier) else None
             if binding is None or binding[0] != "param":
                 continue
@@ -3334,32 +3719,53 @@ class _RequestFunctions:
                 raise _Unresolvable(f"'{node.name}' is a variable of the function")
             reads.add(binding[2])
         params = [p for p in self.prog.funcs[owner].params if p in reads] if owner else []
+        name = self._fresh(stem)
+        self.names[key] = name
+        self.parts[name] = (params, lines, value, behind)
+        self.made[name] = self._definition(name, owner)
+        return name
+
+    def _fresh(self, stem: str) -> str:
+        """A name that nothing has yet."""
         number = 1
         while (name := f"{stem}__pfreq{number}") in self.taken:
             number += 1
         self.taken.add(name)
-        self.names[key] = name
-        self.parts[name] = (params, lines, value)
-        self.made[name] = self._definition(name, owner)
         return name
 
     def definitions(self, call: FuncCall) -> list[FuncDef]:
-        """The functions ``call`` needs that no earlier call did, callees first."""
-        needed = []
+        """The functions ``call`` needs that no earlier call did, callees first, behind the
+        lines that the script holds for its request."""
+        needed, ahead = [], []
         while (isinstance(call, FuncCall) and isinstance(call.callee, Identifier)
                and (name := call.callee.name) in self.parts and name not in self.written):
             self.written.add(name)
             needed.append(self.made[name])
+            ahead += self.ahead.get(name, ())
             call = self.parts[name][2]
-        return needed[::-1]
+        return ahead + needed[::-1]
 
-    def _definition(self, name: str, owner: str | None) -> FuncDef:
-        params, lines, value = self.parts[name]
-        body = [*lines, ExprStmt(expr=value, loc=value.loc)]
+    def _body(self, lines: tuple, value: ASTNode, behind: tuple) -> list:
+        """The lines that give ``value`` and run ``behind`` after it, ``value`` last."""
+        from .requested_lines import _lines_for, names_after
+
+        held, given = [], value
+        if behind:
+            held, given = _lines_for(
+                self.prog, value, names_after("pf_own", self.taken), value.loc, None)
+        return [*lines, *held, *behind, ExprStmt(expr=given, loc=value.loc)]
+
+    def _copied(self, body: list, name: str) -> list:
+        """A copy of ``body`` whose own names end as ``name`` does."""
         memo: dict = {}
         copied = copy.deepcopy(body, memo)
         _rename_locals(self.prog, body, memo, name[name.rindex("__pfreq"):], self.taken)
         self.prog.title_inputs(body, memo)
+        return copied
+
+    def _definition(self, name: str, owner: str | None) -> FuncDef:
+        params, lines, value, behind = self.parts[name]
+        body = self._copied(self._body(lines, value, behind), name)
         notes = {REQUEST_FUNCTION_ANNOTATION: True,
                  "param_type_hints": [], "param_defaults": [None] * len(params)}
         if owner is not None:
@@ -3376,13 +3782,17 @@ class _RequestFunctions:
                 notes["param_type_hints"].append(hints[index] if index < len(hints) else None)
                 if kinds:
                     notes.setdefault("param_qualifiers", []).append(kinds[index])
-        return FuncDef(name=name, params=list(params), body=copied,
-                       is_single_expr=not lines, loc=value.loc, annotations=notes)
+        return FuncDef(name=name, params=list(params), body=body,
+                       is_single_expr=len(body) == 1, loc=value.loc, annotations=notes)
 
 
 def _write_block_functions(prog: ScriptIndex) -> bool:
     """Put the call of a function made for it in the place of each payload
-    that reads a name of a block of the script. Whether there was one."""
+    that reads a name of a block of the script, or whose bars run other lines around
+    the request. Where one of these writes a variable of the script, they stand ahead of
+    the block's statement instead (``_RequestFunctions.steps``). Whether there was one."""
+    from .requested_lines import ahead_of_turns
+
     body = prog.program.body
     ahead: dict[int, list] = {}
     for request in prog.requests.get(None, ()):
@@ -3390,11 +3800,15 @@ def _write_block_functions(prog: ScriptIndex) -> bool:
             continue
         place = prog.ways().places[id(request)]
         try:
-            call = prog.made.call((), request, place)
+            if (steps := prog.made.steps(request, place)) is None:
+                asked = prog.made.call((), request, place)
+                lines = prog.made.definitions(asked)
+            else:
+                lines, asked = steps
         except _Unresolvable:
             continue  # The codegen refuses this read by the name.
-        ahead.setdefault(place, []).extend(prog.made.definitions(call))
-        replace_nodes(request, {id(_request_payload(request)): call})
+        ahead.setdefault(ahead_of_turns(body, place), []).extend(lines)
+        replace_nodes(request, {id(_request_payload(request)): asked})
     prog.program.body = [part for index, stmt in enumerate(body)
                          for part in (*ahead.get(index, ()), stmt)]
     return bool(ahead)
@@ -3459,6 +3873,15 @@ def _alias_value(prog: ScriptIndex, value):
         seen.add(value.name)
         value = decl.value
     return value
+
+
+def _names_another_symbol(prog: ScriptIndex, symbol) -> bool:
+    """Whether ``symbol`` is a text of the script, or an input that starts with
+    one. The chart's is written as an empty text or by its name."""
+    if is_input_call(symbol):
+        symbol = prog.immutable_source(
+            symbol.args[0] if symbol.args else symbol.kwargs.get("defval"))
+    return isinstance(symbol, StringLiteral) and not is_chart_symbol(symbol)
 
 
 def _reached(prog: ScriptIndex, traced=frozenset()) -> set[str]:

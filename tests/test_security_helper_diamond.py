@@ -28,6 +28,7 @@ from pathlib import Path
 import pineforge_codegen.codegen.security as security_module
 from pineforge_codegen import transpile
 from pineforge_codegen.codegen.helpers import is_emitter_temporary
+from pineforge_codegen.codegen.types import TypeInferer
 from tests._e2e import (
     Build, build_strategy_library, chart_feed_head, per_bar_mismatches, run_strategy,
     skip_unless_e2e_env,
@@ -83,15 +84,13 @@ def test_a_22_level_diamond_transpiles_in_seconds():
 
 
 def test_a_diamond_of_whole_numbers_asks_about_each_level_once():
-    # Every operation asks whether an operand can be a missing whole number.
-    # A price never is one, which the first question says. A time is never
+    # Every read asks whether its number can be missing. A time is never
     # missing, which only the leaf says: the question goes down to it.
     short, long = (
-        _calls(_script(f"f{depth}(time)", depth=depth),
-               security_module.SecurityEmitter._security_integer_na_operand)
+        _calls(_script(f"f{depth}(time)", depth=depth), TypeInferer._whole_number_parts)
         for depth in (6, 12)
     )
-    assert long < 8 * short
+    assert 0 < long < 8 * short
 
 
 def test_each_level_adds_a_share_of_a_value_not_a_copy():

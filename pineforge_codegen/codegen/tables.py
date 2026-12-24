@@ -23,6 +23,7 @@ from functools import partial
 from typing import NamedTuple
 
 from .. import signatures as sigs
+from ..ast_nodes import BinOp, FuncCall, Identifier, NaLiteral, NumberLiteral, UnaryOp
 from ..array_binding import ARRAY_SCALAR_CTORS
 from ..collection_history import ARRAY_CHANGING_METHODS, MAP_CHANGING_METHODS, MATRIX_CHANGING_METHODS
 from ..intrinsic_binding import bound_parameters, validate_intrinsic_keywords
@@ -31,8 +32,8 @@ from ..signatures import ARRAY_OPTIONAL_PARAMS, CHECKED_ARRAY_METHOD_KWARGS, MAT
 from ..symbols import PineType
 from ..color_constants import COLOR_CONSTANT_VALUES
 from .helpers import (
-    PINE_FLOAT_COMPARISON_BAND, _int_cast_body, checked_int_length, evaluate_args_once,
-    na_preserving_int_cast, pine_index_int_cast, pine_truth_cast,
+    PINE_FLOAT_COMPARISON_BAND, _int_cast_body, checked_int_length, compared_text,
+    evaluate_args_once, na_preserving_int_cast, pine_index_int_cast, pine_truth_cast,
 )
 from .helpers_syminfo import ChartSymbol
 from .run_stops import list_room
@@ -240,6 +241,8 @@ inline double _pf_on_step(double value, double step) {
 inline double _pf_round_digits(double value, double digits) {
     if (std::isnan(digits)) return digits;
     if (!std::isfinite(value)) return value;
+    // Recorded on TradingView 2026-12-23: with 0 places a zero keeps its minus sign.
+    if (digits == 0.0) return std::round(value);
     const double scale = std::pow(10.0, digits), step = 1.0 / scale;
     // Adding 0.0 keeps zero positive.
     return (step < 1.0 ? _pf_on_step(value, step) : _pf_whole_steps(value, step) / scale) + 0.0;
@@ -625,14 +628,18 @@ def _end_relative_index(raw: str, size: str) -> str:
     return f"{raw}<0?{raw}+{size}:{raw}"
 
 
+def _bounds_words(call: str, index: str, size: str = "(int64_t)__pf_array.size()") -> str:
+    """TradingView's words for an index outside an array, as C++ that gives the text."""
+    return (
+        f"std::string(\"In '{call}()' function. Index \")+{index}+"
+        f'" is out of bounds, array size is "+std::to_string({size})+"."'
+    )
+
+
 # The words of a stop at an infinite index. The calls with the second ones take it as the greatest
 # whole number, and their bounds speak.
 _BY_DIVISION = "\"Division by zero encountered in the '{name}' parameter of the '{call}' function.\""
-_BY_BOUNDS = (
-    "std::string(\"In '{call}()' function. Index \")+"
-    '(__pf_raw_{name}_value>0?"2147483647":"-2147483648")+'
-    '" is out of bounds, array size is "+std::to_string((int64_t)__pf_array.size())+"."'
-)
+_BY_BOUNDS = _bounds_words("{call}", '(__pf_raw_{name}_value>0?"2147483647":"-2147483648")')
 
 
 class _IndexRule(NamedTuple):
@@ -664,12 +671,14 @@ def _return_missing(cpp_type: str) -> str:
     )
 
 
-# ``array.get`` returns these by value, so it can also return a missing one. A packed color uses
-# a wider integer than an ordinary int and keeps its missing-index stop.
+# ``array.get`` returns these by value, so it can also return a missing one. C++ has one type for
+# a packed color, which keeps its missing-index stop, and for a whole number of 64 bits: who reads
+# an array of such numbers says so.
 _READ_BY_VALUE = (
     "std::is_floating_point_v<__pf_array_value_type> || "
     "std::is_same_v<__pf_array_value_type,int>"
 )
+_WIDE_READ_BY_VALUE = f"{_READ_BY_VALUE} || std::is_same_v<__pf_array_value_type,int64_t>"
 
 # Every index of an array's call. Recorded on TradingView: a missing one starts a range at the
 # first element and ends it after the last, where ``insert`` puts its value, too; ``remove`` takes
@@ -735,6 +744,26 @@ def index_with_infinity(value: str) -> str:
     )
 
 
+class DoubleIndex(str):
+    """The C++ of an index of ``array.get`` or ``array.set`` that can be missing or infinite.
+
+    It is a double. One that lies in the array is neither and is taken at once. ``keep`` hands any
+    other one to the check.
+    """
+
+    keep: Callable[[str], str]
+
+    def __new__(cls, value: str, keep: Callable[[str], str]) -> "DoubleIndex":
+        index = super().__new__(cls, value)
+        index.keep = keep
+        return index
+
+
+def _index_parameter(value: str) -> str:
+    """The name that a call's template gives its index, whose C++ is ``value``."""
+    return "__pf_raw_index_double" if isinstance(value, DoubleIndex) else "__pf_raw_index_value"
+
+
 def _checked_array_index_prelude(
     *,
     method: str,
@@ -742,11 +771,17 @@ def _checked_array_index_prelude(
     index: _IndexOperation = _absolute_index,
     allow_size: bool = False,
     name: str = "index",
+    at_once: bool = False,
 ) -> str:
     """C++ body shared by checked single-index operations.
 
     ``value`` is the C++ of the index. One that can be missing or infinite is
     answered as ``_INDEX_RULES`` says.
+
+    ``at_once`` asks first whether the index lies in the array, a whole number
+    with one comparison. That answers every other question, so the check stands
+    behind it. A call that moves elements takes its time anyway and is checked
+    as it stands.
 
     Apply the resolved operation after narrowing, retaining the original
     index for diagnostics. ``percentrank`` and ``fill``/``slice`` endpoints
@@ -783,7 +818,10 @@ def _checked_array_index_prelude(
         whole = f"{raw}_missing?{rule.missing_is}:{whole}"
     else:
         missing = f"if({is_missing}) {{ {rule.missing_ends}}} "
-    return (
+    call = f"array.{method}"
+    too_wide = _bounds_words(call, f"std::to_string((double){raw_value})")
+    outside = _bounds_words(call, f"std::to_string({raw})", size)
+    check = (
         f"using {raw_type}=std::decay_t<decltype({raw_value})>; "
         f"{missing}"
         f"if constexpr(std::is_floating_point_v<{raw_type}>) {{ "
@@ -791,16 +829,26 @@ def _checked_array_index_prelude(
         f"long double {raw_wide}=(long double){raw_value}; "
         f"if({raw_wide}<(long double)std::numeric_limits<int64_t>::min()||"
         f"{raw_wide}>=-(long double)std::numeric_limits<int64_t>::min()) "
-        f'_PF_ARRAY_STOP("index_out_of_bounds", "{method}", std::string("Index ")+ '
-        f"std::to_string((double){raw_value})+"
-        "\" is out of bounds. Array size is \"+"
-        "std::to_string((int64_t)__pf_array.size())); } "
+        f"{_index_stop(method, too_wide)}}} "
         f"int64_t {raw}={whole}; "
         f"int64_t {size}=(int64_t)__pf_array.size(); "
-        f"int64_t {checked}={checked_index}; "
+        f"{'' if at_once else 'int64_t '}{checked}={checked_index}; "
         f"if({checked}<0||{checked}{upper}{size}) "
-        f'_PF_ARRAY_STOP("index_out_of_bounds", "{method}", std::string("Index ")+std::to_string({raw})+'
-        f"\" is out of bounds. Array size is \"+std::to_string({size})); "
+        f"{_index_stop(method, outside)}"
+    )
+    if not at_once:
+        return check
+    given = _index_parameter(value)
+    if isinstance(value, DoubleIndex):
+        check = f"const auto {raw_value}={value.keep(given)}; {check}"
+    # No lambda asks this: clang calls one at -O1.
+    holds = "__pf_array_holds_index"
+    return (
+        f"int64_t {checked}; bool {holds}; "
+        f"if constexpr(std::is_floating_point_v<std::decay_t<decltype({given})>>) "
+        f"{holds}={given}>=0&&{given}<(double)(int64_t)__pf_array.size(); "
+        f"else {holds}=(uint64_t)(int64_t){given}<(uint64_t)__pf_array.size(); "
+        f"if({holds}) {checked}=(int64_t){given}; else {{ {check}}} "
     )
 
 
@@ -809,15 +857,17 @@ def _checked_array_range_prelude(
 ) -> str:
     """Validate the half-open ``[index_from, index_to)`` range of fill/slice.
 
-    Both endpoints are checked with ``allow_size`` (``index_to`` is exclusive,
-    so ``size`` is a legal endpoint) and without negative normalization
+    ``index_from`` is the place of an element, also where the range is empty:
+    recorded on TradingView, both stop the run at a start behind the last
+    element, and so for every array without elements. ``index_to`` is
+    exclusive, so ``size`` is a legal end. There is no negative normalization
     (neither function appears in the Pine v6 reference's negative-indexing
     set). TradingView treats an inverted ``fill`` range as empty, but raises
     for an inverted ``slice`` range. The caller selects that distinction.
     """
     return (
         _checked_array_index_prelude(
-            method=method, value=start, allow_size=True, name="index_from"
+            method=method, value=start, name="index_from"
         )
         + _checked_array_index_prelude(
             method=method, value=end, allow_size=True, name="index_to"
@@ -854,6 +904,16 @@ def _checked_array_insert(a: str, args: list[str], *, index: _IndexOperation,
         f"{write}"
         f"}}(({args[1]})); }}(({args[0]})); }}(({a}))"
     )
+
+
+def _array_fill(a: str, args: list[str], journal: str | None = None) -> str:
+    """``array.fill(id, value)`` — the range of the whole array, whose first
+    element has to be there (``_checked_array_range_prelude``)."""
+    fill = f"{journal}.fill({a}, " if journal else "std::fill("
+    words = _bounds_words("array.fill", '"0"', "0")
+    return (
+        f'{a}.empty() ? _PF_ARRAY_STOP("index_out_of_bounds", "fill", {words}) : void(), '
+        f"{fill}{a}.begin(), {a}.end(), {args[0]})")
 
 
 def _checked_array_fill_range(a: str, args: list[str], journal: str | None = None) -> str:
@@ -957,14 +1017,26 @@ def _array_index_is_proven_finite(index: str) -> bool:
         return False
 
 
-def _checked_array_get(a: str, args: list[str], *, index: _IndexOperation) -> str:
+def _element_lambda(parameter: str) -> str:
+    """The beginning of a lambda around ``array.get`` or ``array.set``, up to its result.
+
+    It holds the whole check of the index, which is too much for a compiler to put it in line by
+    itself: g++ at -O2 and clang at -O1 would call it for every element that is read or written.
+    Each is written for one call, so the program doesn't grow.
+    """
+    return f"[&](auto&& {parameter}) __attribute__((always_inline)) "
+
+
+def _checked_array_get(a: str, args: list[str], *, index: _IndexOperation,
+                       wide_numbers: bool = False) -> str:
     if _array_index_is_proven_finite(args[0]):
         # Keep the original checked getter, including its reference/value
         # lifetime split, when no missing-index value return is needed.
-        check = _checked_array_index_prelude(method="get", value=args[0], index=index)
+        check = _checked_array_index_prelude(
+            method="get", value=args[0], index=index, at_once=True)
         return (
-            "[&](auto&& __pf_array)->decltype(auto){ "
-            "return [&](auto&& __pf_raw_index_value)->decltype(auto){ "
+            f"{_element_lambda('__pf_array')}->decltype(auto){{ "
+            f"return {_element_lambda(_index_parameter(args[0]))}->decltype(auto){{ "
             f"{check}"
             "if constexpr(std::is_lvalue_reference_v<decltype(__pf_array)>) "
             "return (__pf_array[(size_t)__pf_array_index]); "
@@ -973,14 +1045,18 @@ def _checked_array_get(a: str, args: list[str], *, index: _IndexOperation) -> st
             "return __pf_array_value_type(__pf_array[(size_t)__pf_array_index]); } "
             f"}}(({args[0]})); }}(({a}))"
         )
-    check = _checked_array_index_prelude(method="get", value=args[0], index=index)
+    check = _checked_array_index_prelude(method="get", value=args[0], index=index, at_once=True)
+    by_value = _READ_BY_VALUE
+    if wide_numbers:
+        by_value = _WIDE_READ_BY_VALUE
+        check = check.replace(_READ_BY_VALUE, by_value)
     return (
-        "[&](auto&& __pf_array)->decltype(auto){ "
-        "return [&](auto&& __pf_raw_index_value)->decltype(auto){ "
+        f"{_element_lambda('__pf_array')}->decltype(auto){{ "
+        f"return {_element_lambda(_index_parameter(args[0]))}->decltype(auto){{ "
         "using __pf_array_value_type=typename "
         "std::decay_t<decltype(__pf_array)>::value_type; "
         f"{check}"
-        f"if constexpr(!({_READ_BY_VALUE}) && std::is_lvalue_reference_v<decltype(__pf_array)>) "
+        f"if constexpr(!({by_value}) && std::is_lvalue_reference_v<decltype(__pf_array)>) "
         "return (__pf_array[(size_t)__pf_array_index]); "
         "else return __pf_array_value_type(__pf_array[(size_t)__pf_array_index]); "
         f"}}(({args[0]})); }}(({a}))"
@@ -990,12 +1066,12 @@ def _checked_array_get(a: str, args: list[str], *, index: _IndexOperation) -> st
 def _checked_array_set(a: str, args: list[str], *, index: _IndexOperation,
                        journal: str | None = None) -> str:
     # The value has already run when the index is checked, including a nested get.
-    check = _checked_array_index_prelude(method="set", value=args[0], index=index)
+    check = _checked_array_index_prelude(method="set", value=args[0], index=index, at_once=True)
     capture = f"{journal}.save_set(__pf_array, (size_t)__pf_array_index); " if journal else ""
     return (
-        "[&](auto&& __pf_array){ "
-        "return [&](auto&& __pf_raw_index_value){ "
-        "return [&](auto&& __pf_array_value){ "
+        f"{_element_lambda('__pf_array')}{{ "
+        f"return {_element_lambda(_index_parameter(args[0]))}{{ "
+        f"return {_element_lambda('__pf_array_value')}{{ "
         f"{check}"
         f"{capture}"
         "__pf_array[(size_t)__pf_array_index]=__pf_array_value; "
@@ -1458,7 +1534,7 @@ ARRAY_METHODS = {
     "last":      lambda a, args: _checked_array_end_get(a, "last"),
     "size":      lambda a, args: f"(double){a}.size()",
     "clear":     lambda a, args: f"{a}.clear()",
-    "fill":      lambda a, args: f"std::fill({a}.begin(), {a}.end(), {args[0]})" if len(args) == 1
+    "fill":      lambda a, args: _array_fill(a, args) if len(args) == 1
                                  else _checked_array_fill_range(a, args + [f"(int){a}.size()"] if len(args) == 2 else args),
     **_array_searches("_pf_item==_pf_needle"),
     "sort":      _array_sort,
@@ -1474,7 +1550,8 @@ ARRAY_METHODS = {
     "min":       lambda a, args: _array_extreme(a, args, "less"),
     "max":       lambda a, args: _array_extreme(a, args, "greater"),
     "range":     _array_range,
-    "every":     lambda a, args: f"std::all_of({a}.begin(),{a}.end(),[](auto _pf_raw){{ using _pf_val_t=typename std::decay_t<decltype({a})>::value_type; _pf_val_t v=_pf_raw; if constexpr(std::is_same_v<_pf_val_t,bool>) return v; else return !is_na(v) && v!=0; }})",
+    # Of an array without elements both are false, as recorded on TradingView.
+    "every":     lambda a, args: f"(!{a}.empty()&&std::all_of({a}.begin(),{a}.end(),[](auto _pf_raw){{ using _pf_val_t=typename std::decay_t<decltype({a})>::value_type; _pf_val_t v=_pf_raw; if constexpr(std::is_same_v<_pf_val_t,bool>) return v; else return !is_na(v) && v!=0; }}))",
     "some":      lambda a, args: f"std::any_of({a}.begin(),{a}.end(),[](auto _pf_raw){{ using _pf_val_t=typename std::decay_t<decltype({a})>::value_type; _pf_val_t v=_pf_raw; if constexpr(std::is_same_v<_pf_val_t,bool>) return v; else return !is_na(v) && v!=0; }})",
     # stdev/variance honor the optional 2nd ``biased`` arg (Pine v6:
     # biased=true → population (default), false → sample / n-1).
@@ -1524,7 +1601,7 @@ def journal_array_method(a: str, method: str, args: list[str], journal: str) -> 
         return f"{journal}.clear({a})"
     if method == "fill":
         if len(args) == 1:
-            return f"{journal}.fill({a}, {a}.begin(), {a}.end(), {args[0]})"
+            return _array_fill(a, args, journal)
         return _checked_array_fill_range(
             a, args + [f"(int){a}.size()"] if len(args) == 2 else args, journal)
     if method == "sort":
@@ -2087,14 +2164,59 @@ def _math_arguments(func_name: str, nodes, visit, visit_float) -> list[str]:
     ]
 
 
-def _math_minmax_na_expr(func_name: str, args: list[str]) -> str:
+def _written_number(node) -> int | float | None:
+    """A number that the script states, without its sign; None for any other value."""
+    if isinstance(node, UnaryOp) and node.op == "-":
+        node = node.operand
+    return node.value if isinstance(node, NumberLiteral) else None
+
+
+def _signed_zeros_can_meet(nodes: list) -> bool:
+    """Whether two of ``nodes`` can be zeros of different signs: two of them
+    can be zero, and one of those is worked out. A written number has no sign."""
+    zeros = [number for number in map(_written_number, nodes) if number in (None, 0)]
+    return len(zeros) > 1 and None in zeros
+
+
+def _minus_zero_in_front(nodes: list, is_fixed: Callable) -> bool:
+    """Whether a zero with a minus sign can stand before the first of ``nodes`` that
+    isn't zero. A constant, ``na``, an ``int()`` and what a bar gives are never such a
+    zero, and a sum or a difference is one only if its first part is one. ``is_fixed``
+    knows the names of constants."""
+    for node in nodes:
+        if _written_number(node):
+            return False
+        while isinstance(node, BinOp) and node.op in ("+", "-"):
+            node = node.left
+        if isinstance(node, Identifier):
+            plain = node.name in BAR_FIELDS or node.name in BAR_BUILTINS or is_fixed(node)
+        elif isinstance(node, FuncCall):
+            plain = isinstance(node.callee, Identifier) and node.callee.name == "int"
+        else:
+            plain = isinstance(node, NaLiteral) or _written_number(node) is not None
+        if not plain:
+            return True
+    return False
+
+
+def _plain_first_zeros(floats: str) -> str:
+    """``floats``, a new ``std::vector<double>``, as TradingView's ``array.from`` fills it: it
+    begins with plain zeros, and a zero that comes before any other value leaves them."""
+    return (
+        "[](std::vector<double> __pf_array) { for (double& _pf_item : __pf_array) { "
+        f"if (_pf_item != 0) break; _pf_item = 0; }} return __pf_array; }}({floats})"
+    )
+
+
+def _math_minmax_na_expr(func_name: str, args: list[str], signed_zeros: bool) -> str:
     """Emit Pine-compatible math.min/math.max with na propagation.
 
     ``std::min``/``std::max`` do not propagate NaN consistently because their
     comparison is specified in terms of ``operator<``. Pine math.min/max return
     ``na`` when any operand is ``na``, so generated clamp-style expressions
     like ``math.max(-1, math.min(1, na))`` must stay ``na``. An infinity is
-    a number to them.
+    a number to them. Of two equal zeros TradingView's max takes the one
+    without a minus sign and its min the one with it (``signed_zeros``).
     """
     if not args:
         return "na<double>()"
@@ -2105,9 +2227,16 @@ def _math_minmax_na_expr(func_name: str, args: list[str]) -> str:
         f"double _v{i} = (double)({arg});" for i, arg in enumerate(args)
     )
     guard = " || ".join(f"is_na(_v{i})" for i in range(len(args)))
-    updates = " ".join(
-        f"_out = {op}(_out, _v{i});" for i in range(1, len(args))
-    )
+    if signed_zeros:
+        beats, signed = (">", "_out") if func_name == "max" else ("<", "_v{i}")
+        updates = " ".join(
+            f"if (_v{i} {beats} _out || (_v{i} == _out && std::signbit({signed.format(i=i)}))) "
+            f"_out = _v{i};" for i in range(1, len(args))
+        )
+    else:
+        updates = " ".join(
+            f"_out = {op}(_out, _v{i});" for i in range(1, len(args))
+        )
     return (
         f"([&]() -> double {{ {decls} {NAN_ONLY_IS_NA_CPP}"
         f"if ({guard}) return na<double>(); "
@@ -2126,14 +2255,17 @@ def _math_round_digits_expr(args: list[str]) -> str:
 _MATH_SIGN_CPP_FN = (
     f"([](const auto _pf_sign_v) -> double {{ {NAN_ONLY_IS_NA_CPP}"
     "return is_na(_pf_sign_v) ? na<double>() "
+    # A zero is its own sign: TradingView keeps a minus zero.
+    ": _pf_sign_v == 0 ? (double)_pf_sign_v "
     ": (double)((_pf_sign_v > 0) - (_pf_sign_v < 0)); })"
 )
 
 
-# The engine's Pine adapter has the four functions that end in another digit on
+# The engine's Pine adapter has the six functions that end in another digit on
 # TradingView than in a C library now and then.
 PINE_MATH_CPP = {
-    name: f"::pineforge::source::pine_{name}" for name in ("log10", "asin", "acos", "atan")
+    name: f"::pineforge::source::pine_{name}"
+    for name in ("log10", "asin", "acos", "atan", "cos", "tan")
 }
 
 
@@ -2144,12 +2276,13 @@ def calls_pine_math(cpp: str) -> bool:
 MATH_FUNC_MAP = {
     "abs": "std::abs", "max": "std::max", "min": "std::min",
     "ceil": "std::ceil", "floor": "std::floor",
-    # Rounding an infinity to a whole number yields a missing value.
+    # Rounding an infinity to a whole number yields a missing value. On TradingView a
+    # minus zero becomes a plain one (adding 0.0), but -0.4 a minus zero (recorded).
     "round": ("([](double _pf_round_v) { return std::isinf(_pf_round_v) "
-              "? na<double>() : std::round(_pf_round_v); })"),
+              "? na<double>() : std::round(_pf_round_v + 0.0); })"),
     "sqrt": "std::sqrt", "pow": "std::pow", "log": "std::log",
     "log10": PINE_MATH_CPP["log10"], "exp": "std::exp",
-    "sin": "std::sin", "cos": "std::cos", "tan": "std::tan",
+    "sin": "std::sin", "cos": PINE_MATH_CPP["cos"], "tan": PINE_MATH_CPP["tan"],
     "asin": PINE_MATH_CPP["asin"], "acos": PINE_MATH_CPP["acos"],
     "atan": PINE_MATH_CPP["atan"],
     "sign": _MATH_SIGN_CPP_FN,
@@ -2208,22 +2341,24 @@ STR_FUNC_MAP = {
         f"}}(({args[0]}))"
     ),
     "length":      lambda args: f"_pf_u16_length({args[0]})",
-    "contains":    lambda args: f"({args[0]}.find({args[1]}) != std::string::npos)",
-    "startswith":  lambda args: f"({args[0]}.substr(0, {args[1]}.length()) == {args[1]})",
-    "endswith":    lambda args: f"({args[0]}.length() >= {args[1]}.length() && {args[0]}.compare({args[0]}.length() - {args[1]}.length(), {args[1]}.length(), {args[1]}) == 0)",
+    "contains":    lambda args: "({0}.find({1}) != std::string::npos)".format(*map(compared_text, args)),
+    "startswith":  lambda args: "({0}.substr(0, {1}.length()) == {1})".format(*map(compared_text, args)),
+    "endswith":    lambda args: ("({0}.length() >= {1}.length() && {0}.compare({0}.length() - {1}.length(), {1}.length(), {1}) == 0)"
+                                 .format(*map(compared_text, args))),
     # The two statements keep the source before the needle in evaluation order.
     "pos":         lambda args: f"[&](){{ const std::string __pf_s = ({args[0]}); const std::string __pf_t = ({args[1]}); return _pf_u16_pos(__pf_s, __pf_t); }}()",
     "substring":   None,  # handled separately (2 vs 3 args)
-    "replace_all": lambda args: f"[&](){{ std::string __pf_s={args[0]}; ::_pf_text_replace_all_room(__pf_s,{args[1]},{args[2]}); size_t __pf_p=0; while((__pf_p=__pf_s.find({args[1]},__pf_p))!=std::string::npos){{ __pf_s.replace(__pf_p,{args[1]}.length(),{args[2]}); __pf_p+={args[2]}.length(); }} return __pf_s; }}()",
+    "replace_all": lambda args: f"[&](){{ std::string __pf_s={args[0]}; ::_pf_text_replace_all_room(__pf_s,{args[1]},{args[2]}); if({args[1]}.empty()) return ::_pf_text_put(__pf_s,{args[2]},0,std::string::npos); size_t __pf_p=0; while((__pf_p=__pf_s.find({args[1]},__pf_p))!=std::string::npos){{ __pf_s.replace(__pf_p,{args[1]}.length(),{args[2]}); __pf_p+={args[2]}.length(); }} return __pf_s; }}()",
     "replace":     None,  # handled separately (3 vs 4 args)
     "lower":       None,  # handled by the Unicode case-mapping helper
     "upper":       None,  # handled by the Unicode case-mapping helper
     "trim":        lambda args, helper=TV_STRING_TRIM_NAME, fixed=True: (
         f"::{helper}({args[0]})" if fixed else f"::{helper}({args[0]}, true)"),
-    # A missing count gives a missing text.
+    # A missing count gives a missing text. Nothing is counted for an empty one.
     "repeat":      lambda args: (
         f"[&](){{ const int _pf_n={checked_int_length(args[1])}; if(is_na(_pf_n)) return na<std::string>(); "
         f"::_pf_text_repeat_room({', '.join((args[0], '_pf_n', *args[2:3]))}); "
+        f"if({' && '.join(f'{piece}.empty()' for piece in (args[0], *args[2:3]))}) return std::string(); "
         + (f"std::string __pf_r; for(int __pf_i=0;__pf_i<_pf_n;__pf_i++) __pf_r+={args[0]}; return __pf_r; }}()"
            if len(args) < 3 else
            f"std::string __pf_r; for(int __pf_i=0;__pf_i<_pf_n;__pf_i++){{ if(__pf_i>0) __pf_r+={args[2]}; __pf_r+={args[0]}; }} return __pf_r; }}()")
