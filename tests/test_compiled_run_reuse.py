@@ -2,6 +2,8 @@
 from pathlib import Path
 
 from pineforge_codegen import transpile
+from tests._compile import skip_if_no_engine_lib
+from tests._e2e import reference_codegen, transpile_json
 from tests.test_runtime_var_initialization import _compile_and_run
 
 
@@ -87,6 +89,84 @@ void* fresh_handle() {
     return handle;
 }
 '''
+
+
+def test_direct_average_reports_with_and_without_timeframes():
+    """Compare both host routes with the converter that replayed the direct SMA."""
+    skip_if_no_engine_lib()
+    pine = Path(__file__).parent / "fixtures" / "reuse_sma152.pine"
+    main = r'''
+#include <iomanip>
+Snapshot observe(bool stream, const char* tf) {
+    auto bars = literal_bars(200);
+    void* handle = fresh_handle();
+    ReportC report{};
+    if (stream) {
+        assert(strategy_stream_begin(handle, reinterpret_cast<const pf_bar_t*>(bars.data()),
+                                     200, tf, tf) == 0);
+        const pf_trade_tick_t ticks[] = {
+            {201 * int64_t{900000}, 1, 100.0, 1.0},
+            {202 * int64_t{900000}, 2, 102.0, 1.0},
+        };
+        assert(strategy_stream_push_ticks(handle, ticks, 2) == 0);
+        assert(strategy_stream_advance_time(handle, 203 * int64_t{900000}) == 0);
+        assert(strategy_stream_end(handle, 0) == 0);
+        assert(strategy_stream_fill_report(handle, reinterpret_cast<pf_report_t*>(&report)) == 0);
+    } else {
+        run_backtest_full(handle, bars.data(), 200, tf, tf, 0, 4,
+                          static_cast<int>(MagnifierDistribution::ENDPOINTS), &report);
+    }
+    const int count = stream ? 202 : 200;  // history, plus the two completed live bars
+    assert(report.script_bars_processed == count && report.trades_len > 0);
+    auto result = take_report(handle, report, count);
+    strategy_free(handle);
+    return result;
+}
+
+// Serialize the snapshot's values exactly, without pointer addresses or padding.
+void write_report(const Snapshot& s) {
+    std::cout << std::hexfloat << s.total << ' ' << s.net << '\n';
+    for (const auto& t : s.trades)
+        std::cout << t.entry_time << ' ' << t.exit_time << ' ' << t.entry_price << ' '
+                  << t.exit_price << ' ' << t.qty << ' ' << t.pnl << ' ' << t.pnl_pct << ' '
+                  << t.is_long << ' ' << t.commission << ' ' << t.max_runup << ' '
+                  << t.max_drawdown << ' ' << t.entry_bar_index << ' ' << t.exit_bar_index
+                  << ' ' << int(t.open_at_end) << '\n';
+    for (const auto& [entry, exit, comment, incarnation, cause] : s.identities)
+        std::cout << std::quoted(entry) << ' ' << std::quoted(exit) << ' '
+                  << std::quoted(comment) << ' ' << incarnation << ' ' << cause << '\n';
+    for (const auto& point : s.equity)
+        std::cout << point.time_ms << ' ' << point.equity << ' ' << point.open_profit << '\n';
+    std::cout << "STATES\n";
+    for (auto hash : s.hashes) std::cout << hash << '\n';
+}
+int main() {
+    for (bool stream : {false, true}) {
+        for (const char* tf : {"", "15"}) {
+            std::cout << "REPORT\n";
+            write_report(observe(stream, tf));
+        }
+    }
+}
+'''
+    revision = "fdbd126fa257b2d2cbb974e667b17390df7d480a"
+    tree = reference_codegen(revision)
+    assert tree is not None, f"NOT COMPARED: need {revision}, got no reference tree"
+    before = transpile_json(pine, tree)
+    assert before["ok"], f"NOT COMPARED: expected base C++, got {before}"
+    expected = _compile_and_run(before["cpp"] + DRIVER + main)
+    actual = _compile_and_run(transpile(pine.read_text()) + DRIVER + main)
+    for build, output in (("base", expected), ("current", actual)):
+        reports = output.split("REPORT\n")[1:]
+        assert len(reports) == 4 and all(reports), (
+            f"NOT COMPARED: expected 4 complete reports from {build}, got {len(reports)}"
+        )
+        # expectation corrected: the whole reports are equal -> all but the digests of the state
+        # are, because the engine writes the timeframe that a run was given into its state.
+        values = [report.split("STATES\n")[0] for report in reports]
+        assert values[0] == values[1], f"{build}: history differs by timeframe"
+        assert values[2] == values[3], f"{build}: stream differs by timeframe"
+    assert actual == expected
 
 
 def test_corpus_sma_same_c_handle_full_short_full_matches_fresh():

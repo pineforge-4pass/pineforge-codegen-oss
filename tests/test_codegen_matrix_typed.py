@@ -8,6 +8,8 @@ from pineforge_codegen.symbols import TypeSpec
 def _make_codegen():
     cg = CodeGen.__new__(CodeGen)
     cg._udt_defs = {"Pivot": {}}
+    # A call asks for a method of the script before a built-in one. Here there is none.
+    cg._func_info_map = {}
     return cg
 
 
@@ -37,7 +39,8 @@ def test_to_cpp_matrix_float_is_pinematrix():
 def test_to_cpp_matrix_int():
     cg = _make_codegen()
     spec = TypeSpec.matrix(TypeSpec.primitive("int"))
-    assert cg._type_spec_to_cpp(spec) == "PineGenericMatrix<int>"
+    # Recorded on TradingView: a whole number has 64 bits, in a map too.
+    assert cg._type_spec_to_cpp(spec) == "PineGenericMatrix<int64_t>"
 
 
 def test_to_cpp_matrix_color_lowers_to_int64():
@@ -76,7 +79,8 @@ def test_member_access_matrix_row_returns_array_of_element():
     assert spec is not None
     assert spec.kind == "array"
     assert spec.element.kind == "primitive"
-    assert spec.element.name == "int"
+    # A matrix holds whole numbers of 64 bits, so its rows do.
+    assert spec.element.name == "int64"
 
 
 def test_member_access_matrix_copy_returns_same_spec():
@@ -101,7 +105,8 @@ def test_member_access_matrix_copy_returns_same_spec():
 # ---------------------------------------------------------------------------
 
 from pineforge_codegen import transpile
-from tests import _compile as compile_env
+from tests import _compile as compile_env, _series_sma_oracle as oracle
+from tests.test_variables_named_like_namespaces import rows
 
 
 def _emit(src: str) -> str:
@@ -115,7 +120,7 @@ var m = matrix.new<int>(3, 3, 0)
 m.set(0, 0, 7)
 '''
     cpp = _emit(src)
-    assert "PineGenericMatrix<int>::new_(3, 3, 0)" in cpp
+    assert "PineGenericMatrix<int64_t>::new_(3, 3, 0)" in cpp
 
 
 def test_matrix_new_float_unchanged():
@@ -163,7 +168,7 @@ observed = holder.nested.get(0, 0)
     assert "    PineMatrix holder;" not in cpp
     assert (
         "_pf_udt_Holder.create(_PFUdtRecord_Holder{"
-        ".nested = PineGenericMatrix<int>::new_(1, 1, 7)})"
+        ".nested = PineGenericMatrix<int64_t>::new_(1, 1, 7)})"
     ) in cpp
     compile_env.compile_cpp(cpp, label="udt-constructor-wrapping-matrix-new")
 
@@ -172,25 +177,25 @@ observed = holder.nested.get(0, 0)
 # Task 2.9: numeric-only gate
 # ---------------------------------------------------------------------------
 
-def test_method_form_det_on_int_rejected():
+def test_method_form_det_on_bool_rejected():
     src = '''//@version=6
 strategy("t")
-var m = matrix.new<int>(2, 2, 0)
+var m = matrix.new<bool>(2, 2, false)
 x = m.det()
 '''
     import pytest
-    with pytest.raises(Exception, match="requires matrix<float>"):
+    with pytest.raises(Exception, match="type matrix<bool> for matrix<float> parameter 'id'"):
         _emit(src)
 
 
-def test_c_style_det_on_int_rejected():
+def test_c_style_det_on_bool_rejected():
     src = '''//@version=6
 strategy("t")
-var m = matrix.new<int>(2, 2, 0)
+var m = matrix.new<bool>(2, 2, false)
 x = matrix.det(m)
 '''
     import pytest
-    with pytest.raises(Exception, match="requires matrix<float>"):
+    with pytest.raises(Exception, match="type matrix<bool> for matrix<float> parameter 'id'"):
         _emit(src)
 
 
@@ -252,7 +257,7 @@ var m = matrix.new<int>(2, 2, 0)
 var m2 = m.copy()
 '''
     cpp = _emit(src)
-    assert "PineGenericMatrix<int>" in cpp
+    assert "PineGenericMatrix<int64_t>" in cpp
 
 
 def test_lhs_typing_var_m2_eq_m_transpose_udt():
@@ -273,7 +278,7 @@ strategy("t")
 m = matrix.new<int>(2, 2, 0)
 '''
     cpp = _emit(src)
-    assert "PineGenericMatrix<int>" in cpp
+    assert "PineGenericMatrix<int64_t>" in cpp
 
 
 # ---------------------------------------------------------------------------
@@ -298,7 +303,7 @@ var m = matrix.new<int>(2, 2, 0)
 m := matrix.new<int>(3, 3, 1)
 '''
     cpp = _emit(src)
-    assert "PineGenericMatrix<int>" in cpp
+    assert "PineGenericMatrix<int64_t>" in cpp
 
 
 # ---------------------------------------------------------------------------
@@ -355,7 +360,7 @@ strategy("t")
 var m = matrix.new<int>(0, 0, 0)
 '''
     cpp = _emit(src)
-    assert "PineGenericMatrix<int>::new_(0, 0, 0)" in cpp
+    assert "PineGenericMatrix<int64_t>::new_(0, 0, 0)" in cpp
 
 
 def test_series_matrix_history_udt():
@@ -377,7 +382,7 @@ var m = matrix.new<int>(2, 2, 0)
 var m2 = m.transpose().copy()
 '''
     cpp = _emit(src)
-    assert "PineGenericMatrix<int> m2" in cpp or "PineGenericMatrix<int>\n    m2" in cpp
+    assert "PineGenericMatrix<int64_t> m2" in cpp or "PineGenericMatrix<int64_t>\n    m2" in cpp
 
 
 def test_default_for_unregistered_udt_is_not_emitted_as_a_type_name():
@@ -413,28 +418,61 @@ var m = matrix.new<Pt>(2, 2)
     assert "PineGenericMatrix<::pfudt::pf_safe_Pt>::new_(2, 2, ::pfudt::pf_safe_Pt{})" in cpp
 
 
-def test_matrix_concat_emits_assignment_method_form():
-    src = '''//@version=6
-strategy("t")
-var m = matrix.new<int>(2, 2, 0)
-var other = matrix.new<int>(2, 2, 1)
-m.concat(other, false)
-'''
-    cpp = _emit(src)
-    # Engine concat is [[nodiscard]] + Pine semantics is mutate-receiver:
-    # codegen must capture the result back into the receiver.
-    assert "m = m.concat(other" in cpp
+@pytest.mark.parametrize("kind, join", [
+    ("float", "matrix.concat(first, second)"),
+    ("float", "first.concat(second)"),
+    ("int", "matrix.concat(first, second)"),
+])
+def test_concat_puts_the_second_matrix_below_the_first(kind, join):
+    """Recorded on TradingView: two matrices of one row and two columns join to
+    two rows and two columns, and the last element is the second matrix's."""
+    source = f"""//@version=6
+strategy("Two matrices joined")
+first = matrix.new<{kind}>(1, 2, 1)
+second = matrix.new<{kind}>(1, 2, 3)
+{join}
+int height = matrix.rows(first)
+int width = matrix.columns(first)
+float last = matrix.get(first, height - 1, width - 1)
+"""
+    assert rows(source, "height", "width", "last") == [(2, 2, 3)] * oracle.BARS
 
 
-def test_matrix_concat_emits_assignment_c_style():
-    src = '''//@version=6
-strategy("t")
-var m = matrix.new<int>(2, 2, 0)
-var other = matrix.new<int>(2, 2, 1)
-matrix.concat(m, other, false)
-'''
-    cpp = _emit(src)
-    assert "m = m.concat(other" in cpp
+@pytest.mark.parametrize("kind, join", [
+    ("float", "matrix.concat(first, second)"),
+    ("int", "first.concat(second)"),
+])
+def test_concat_gives_the_first_matrix_back(kind, join):
+    """Recorded on TradingView: the first matrix has the rows of both, and the
+    result is that same matrix: a value written to the result shows in the first."""
+    source = f"""//@version=6
+strategy("The joined matrix is the first one")
+first = matrix.new<{kind}>(1, 2, 1)
+second = matrix.new<{kind}>(1, 2, 3)
+joined = {join}
+matrix.set(joined, 0, 0, 9)
+int height = matrix.rows(first)
+int joinedHeight = matrix.rows(joined)
+float corner = matrix.get(first, 0, 0)
+"""
+    assert rows(source, "height", "joinedHeight", "corner") == [(2, 2, 9)] * oracle.BARS
+
+
+def test_concat_grows_the_matrix_under_each_of_its_names():
+    """Pine's manual: a variable or a parameter that is given a matrix holds that
+    matrix, not a copy. Joined to itself, it has its rows twice."""
+    source = """//@version=6
+strategy("One matrix under three names")
+grow(matrix<float> block) =>
+    block.concat(matrix.new<float>(1, 2, 3.0))
+    block.rows()
+first = matrix.new<float>(1, 2, 1.0)
+held = first
+held.concat(first)
+int inside = grow(first)
+int height = matrix.rows(held)
+"""
+    assert rows(source, "inside", "height") == [(3, 3)] * oracle.BARS
 
 
 @pytest.mark.parametrize("kind, binding, offset, expected", [

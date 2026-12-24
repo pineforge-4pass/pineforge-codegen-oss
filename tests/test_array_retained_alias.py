@@ -21,7 +21,9 @@ from pineforge_codegen import transpile
 from tests._checked_ta_cpp import without_nonfinite_float_forms
 from tests._compile import run_emitted_tu
 from tests._e2e import reference_codegen
-from tests._legacy_cpp import legacy_close_sites, legacy_tickerid_cpp, without_udt_namespace
+from tests._legacy_cpp import (
+    legacy_close_sites, legacy_tickerid_cpp, without_order_forms, without_udt_namespace,
+)
 from tests._numeric_expected import prior_array_index_checks
 from tests._slice_identity import assert_slice_cpp
 
@@ -383,7 +385,7 @@ def _reference_cpp(source):
         input=source, text=True, capture_output=True, cwd=tree, env=env,
     )
     assert result.returncode == 0, result.stderr
-    return result.stdout
+    return without_order_forms(result.stdout)
 
 
 @pytest.mark.parametrize("source", [PER_BAR_RECORD, LITERAL])
@@ -404,8 +406,6 @@ def test_unselected_neighbours_keep_base_emission(source):
     Bag nested
 var wrapped = Envelope.new(bag)
 ''', id="nested-record"),
-    pytest.param(NO_LATER_PUSH.replace(
-        "var bag =", "varip bag ="), id="varip"),
     pytest.param(NO_LATER_PUSH.replace(
         "pyramiding = 0,", "pyramiding = 0, calc_on_order_fills = true,"),
         id="intrabar-recalculation"),
@@ -429,6 +429,14 @@ def test_history_tick_recalculation_keeps_the_plain_binding():
     assert "_PFRetainedArray" in transpile(NO_LATER_PUSH)
     cpp = transpile(NO_LATER_PUSH.replace(
         "pyramiding = 0,", "pyramiding = 0, calc_on_every_history_tick = true,"))
+    assert "_PFRetainedArray" not in cpp
+
+
+def test_a_varip_record_keeps_the_plain_binding():
+    # A varip object starts once in a run and outlives a calculation that is
+    # taken back, as recorded on TradingView (tests/test_varip_first_value.py).
+    # The byte oracle has neither, so only the binding is read here too.
+    cpp = transpile(NO_LATER_PUSH.replace("var bag =", "varip bag ="))
     assert "_PFRetainedArray" not in cpp
 
 

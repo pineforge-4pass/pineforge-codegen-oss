@@ -14,10 +14,11 @@ Invented bars, closes 2, 20, 8, 20, 14, 20, 20 with ``take = bar_index % 2 ==
     reached-only (bars 0, 2, 4, 6)   na, na, 8, 14     first value at bar 4
     every chart bar, read when taken na, 10, 14, 18    first value at bar 2
 
-An unconditional call, and a call whose own history is read (``[k]``: hoisted
-to every-bar evaluation), keep their every-bar values and their vectors:
-``test_per_execution_families_keep_inline_compute_and_never_precalc``,
-``test_hoist_is_independent_of_run_mode`` and
+An unconditional call, and a call with a history mark (``[k]`` makes it a
+variable of the block its statement stands in, here the script's top level),
+are worked out on every bar and keep their values and their vectors:
+``test_every_function_moves_where_it_is_reached``,
+``test_a_marked_call_is_independent_of_the_run_mode`` and
 ``test_precalculated_extrema_direct_history_uses_chart_bar_clock`` pin those.
 """
 
@@ -104,8 +105,9 @@ def _script() -> str:
     for index, (_label, every_bar, lazy) in enumerate(_ROWS):
         lines.append(f"gated_{index} = {every_bar}")
         lines.append(f"lazy_{index} = {lazy}")
-    # The call's own history is read: hoisted, every-bar in both runs.
+    # The call has a history mark: worked out on every bar in both runs.
     lines.append("hist_sma = take ? ta.sma(close, 3)[1] : na")
+    lines.append("sum_sma = ta.sma((close + open)[1], 3)")
     return "\n".join(lines) + "\n"
 
 
@@ -115,6 +117,7 @@ def _columns() -> list[str]:
         names.append(f"gated:{label}=gated_{index}")
         names.append(f"lazy:{label}=lazy_{index}")
     names.append("hist=hist_sma")
+    names.append("sum=sum_sma")
     return names
 
 
@@ -224,3 +227,14 @@ def test_sma_arm_example_has_its_first_value_at_bar_4_in_both_runs():
     previous_bar = [na, na, na, na, 16.0, na, 18.0]
     assert batch["hist"] == previous_bar
     assert inline["hist"] == previous_bar
+
+
+def test_an_average_of_an_expression_s_history_is_the_same_in_both_runs():
+    """The history of ``close + open`` is written as the bars run, so nothing that
+    reads it can be worked out before them."""
+    batch, inline = _observed()
+    # The sums are 4, 40, 16, 40, 28, 40 and 40. The three before bar 3 add up to
+    # 60, those before bars 4, 5 and 6 to 96, 84 and 108.
+    averages = [None, None, None, 20.0, 32.0, 28.0, 36.0]
+    assert inline["sum"] == averages
+    assert batch["sum"] == averages

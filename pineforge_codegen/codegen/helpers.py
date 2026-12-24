@@ -37,6 +37,22 @@ _INT_LITERAL_TEXT = re.compile(
 
 # Both the numeric constructor grammar and the chart use this member type.
 NUMERIC_OPERATOR_CPP_TYPE = "double"
+# Pine takes two floats at most this far apart for equal.
+PINE_FLOAT_COMPARISON_BAND = 1e-10
+
+
+def whole_operation(op: str, left: int, right: int) -> int:
+    """``left op right`` for ``+``, ``-`` and ``*`` of whole numbers as
+    TradingView works it out: in a double, so each step is rounded to 53 bits
+    and 9007199254740992 + 1 stays 9007199254740992."""
+    left, right = float(left), float(right)
+    return int(left + right if op == "+" else left - right if op == "-" else left * right)
+
+
+def number_cpp(value: int | float) -> str:
+    """A number the script states, in C++. A whole number from 2 to the 53rd
+    on is a double there, as every number that can grow so far."""
+    return str(float(value) if type(value) is int and abs(value) >= 1 << 53 else value)
 
 
 def operator_cpp_type(node, infer_type) -> str:
@@ -109,6 +125,18 @@ def na_preserving_int_cast(value_cpp: str, int_cpp_type: str = "int") -> str:
     return (f"[&](){{ auto _pf_v = ({value_cpp}); "
             f"return is_na(_pf_v) ? na<{int_cpp_type}>() : "
             f"({int_cpp_type})_pf_v; }}()")
+
+
+def int64_array(array_cpp: str) -> str:
+    """A copy of an array of numbers with 64-bit whole numbers in it."""
+    element = na_preserving_int_cast("_pf_item", "int64_t")
+    return (
+        "[](const auto& _pf_values) { std::vector<int64_t> _pf_result; "
+        "_pf_result.reserve(_pf_values.size()); "
+        "for (auto _pf_item : _pf_values) "
+        f"_pf_result.push_back({element}); "
+        f"return _pf_result; }}({array_cpp})"
+    )
 
 
 def checked_int_length(value_cpp: str) -> str:
@@ -321,7 +349,6 @@ CPP_STANDARD_MACROS = frozenset("""
     M_1_PI M_2_PI M_2_SQRTPI M_SQRT2 M_SQRT1_2
     PINEFORGE_HAS_NATIVE_LOWERING_V1 PINEFORGE_HAS_NATIVE_LIVE_V1
     PINEFORGE_HAS_AUX_SECURITY_FEED_V1 PINEFORGE_HAS_SCRIPT_RUN_PREPARE_V1
-    PINEFORGE_HAS_EXPLICIT_PINE_CAP_V1
     PINEFORGE_HAS_RUN_FAILURE_CODES_V1 PINEFORGE_HAS_TIMEZONE_STOP_V1
     PINEFORGE_HAS_TRADE_HISTORY_POLICY_V1
     PINEFORGE_HAS_MAX_UNFILLED_ORDERS_V1 PINEFORGE_HAS_LIST_LIMITS_V1
@@ -332,8 +359,8 @@ CPP_STANDARD_MACROS = frozenset("""
     PINEFORGE_HAS_RUNTIME_CONTEXT_SERVICE_V1
     PINEFORGE_HAS_SECURITY_CHART_PUBLICATION_V1
     PINEFORGE_HAS_TIME_TRADINGDAY_CALENDAR_V1 PINEFORGE_HAS_SESSION_KIND_V1
-    PINEFORGE_HAS_EXIT_ALERT_TEXTS_V1 PF_EXIT_ALERT_TEXT_ARGS
-    PINEFORGE_HAS_STANDING_DRAWINGS_V1
+    PINEFORGE_HAS_EXIT_ALERT_TEXTS_V1
+    PINEFORGE_HAS_STANDING_DRAWINGS_V1 PINEFORGE_HAS_LINEFILLS_FOLLOW_V1
     _PF_NO_DATA_STOP _PF_OTHER_SYMBOL_STOP _PF_ARRAY_STOP _PF_COLLECTION_STOP
     _PF_NA_STOP _PF_LIMIT_STOP _PF_UNSUPPORTED_STOP _PF_STRING_STOP _PF_TIMEZONE_STOP
     _PF_ENGINE_INVARIANT _PF_INVARIANT_AT _PF_SETTING_FAILURE _PF_LIST_ROOM _PF_LIST_MOST
@@ -374,7 +401,7 @@ CPP_STANDARD_MACROS = frozenset("""
     _GLIBCXX_CMATH _GLIBCXX_CLIMITS __cpp_lib_hypot __cpp_lib_interpolate
     PINEFORGE_EXECUTION_OBSERVER_H PINEFORGE_REPORT_SINK_H
     PINEFORGE_SELECTED_WINDOW_PLAN_H PINEFORGE_NATIVE_C_API_H PINEFORGE_H
-    PINEFORGE_HAS_NATIVE_C_API_V1 PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V19
+    PINEFORGE_HAS_NATIVE_C_API_V1 PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V23
     PINEFORGE_EXPORT_NATIVE_STRATEGY PINEFORGE_HAS_EQUITY_METRICS_FOLD_V1
     PINEFORGE_HAS_NATIVE_DAY_PARTITION_V1
     PF_PENDING_ORDER_STRUCT_VERSION PF_PENDING_ORDER_FIELD_COUNT
@@ -404,6 +431,7 @@ CPP_STANDARD_MACROS = frozenset("""
     PINEFORGE_HAS_PINE_SERIES_ROC PINEFORGE_HAS_PINE_SERIES_CMO
     PINEFORGE_HAS_PINE_SERIES_WPR PINEFORGE_HAS_PINE_SERIES_COG
     PINEFORGE_HAS_PINE_SERIES_RISING PINEFORGE_HAS_PINE_SERIES_FALLING
+    PINEFORGE_HAS_PINE_SERIES_PIVOT PINEFORGE_HAS_PINE_SERIES_CHANGE
     PF_PINE_TIME_HAS_SYMINFO_TZ PF_LEG_PRICE_SETTER
     PINEFORGE_VERSION_H PINEFORGE_VERSION_MAJOR PINEFORGE_VERSION_MINOR
     PINEFORGE_VERSION_PATCH PINEFORGE_VERSION_STRING PINEFORGE_VERSION_FULL
@@ -456,7 +484,7 @@ CPP_STANDARD_MACROS |= frozenset(
 # their own qualified names.
 CPP_EMITTER_NAMES = frozenset("""
     GeneratedStrategy BacktestEngine Bar Series PineArray PineMap PineMatrix map_reference_value
-    PineGenericMatrix PineStrategyConfig PineStrategyHost PineSecurityChartPublisher StrategyOverrides
+    PineGenericMatrix PineStrategyConfig PineStrategyHost StrategyOverrides
     SymInfo ReportC MagnifierDistribution ChartPoint Line Box Label Linefill StandingDrawings
     std pineforge ta math report report_sink report_sequence
     source native_calendar RunFailureCode
@@ -465,13 +493,13 @@ CPP_EMITTER_NAMES = frozenset("""
     on_bar on_source_bar prepare_script_run configure_pine_strategy
     configure_security_evaluators snapshot_script_state restore_script_state
     commit_script_state set_strategy_override set_input
-    publish_security_chart register_security_chart_eval
     set_magnifier_volume_weighted strategy_declares_bar_magnifier fill_report run
     strategy_capabilities_api_version strategy_capabilities_receipt
     strategy_confirmed_bar_api_version strategy_confirmed_bar_receipt
     strategy_order_shapes_api_version strategy_order_shapes_receipt
     strategy_id_sites_api_version strategy_id_sites_receipt
     strategy_memory_sites_api_version strategy_memory_sites_receipt
+    strategy_requested_periods_api_version strategy_requested_periods_receipt
     strategy_settings_api_version strategy_get_effective_settings
     strategy_create strategy_create_checked strategy_free report_free
     run_backtest run_backtest_full run_backtest_full_checked
@@ -482,21 +510,22 @@ CPP_EMITTER_NAMES = frozenset("""
     precalculate bar
     strategy_entry strategy_close strategy_close_all strategy_exit
     strategy_exit_cancel_bracket strategy_cancel strategy_cancel_all strategy_order
-    pine_bar_index pine_last_bar_index prev_chart_close is_first_tick is_last_tick
+    pine_bar_index pine_last_bar_index is_first_tick is_last_tick
     history_advances_new_bar security_series_slot_is_new last_bar_dual_entry_path
     live_position_size pending_order_count market_admission_journal
     pine_time pine_time_close pine_time_tradingday pine_time_tradingday_calendar
     pine_time_offset pine_hour pine_minute pine_second pine_dayofmonth
     pine_dayofweek pine_month pine_year pine_weekofyear
     pine_log_info pine_log_warning pine_log_error
+    pine_asin pine_acos pine_atan pine_log10
     pine_str_match pine_str_split pine_str_format_time
     pine_str_format_tv pine_str_tostring pine_str_tostring_tv
     pine_runtime_error pine_enum_str_at pine_session_ismarket
     pine_no_data_stop pine_other_symbol_stop pine_array_stop pine_collection_stop
     pine_na_stop pine_limit_stop pine_unsupported_stop pine_string_stop
     pine_timezone_stop pine_engine_invariant note_run_failure note_run_failure_unknown
-    pine_session_ispostmarket pine_session_ispremarket _PFSessionMarket
-    _pf_session_market_ _pf_time_tradingday_ _pf_syminfo_session_ script_tf_
+    pine_session_ispostmarket pine_session_ispremarket
+    _pf_time_tradingday_ _pf_syminfo_session_ _pf_period_from _pf_period script_tf_
     tf_change tf_is_daily tf_is_intraday tf_is_monthly tf_is_seconds
     tf_is_weekly tf_multiplier tf_to_seconds time_close timestamp main_period
     round_to_mintick calc_qty
@@ -515,24 +544,33 @@ CPP_EMITTER_NAMES = frozenset("""
     pf_box_set_lefttop pf_box_set_right pf_box_set_rightbottom pf_box_set_top
     pf_box_set_top_left_point pf_box_set_xloc
     pf_linefill_new pf_linefill_delete pf_linefill_get_line1 pf_linefill_get_line2
+    pf_linefills_follow
     _PF_DRAWING_UNBOUNDED _PF_DRAWING_STANDING
     _PFDrawingArg _pf_drawing_get _pf_drawing_set
     _pf_drawing_na _pf_collect_drawings _pf_collect_lines_ _pf_collect_boxes_
     _pf_collect_labels_ _pf_new _pf_held
+    _pf_collect_linefills_ _pf_one_linefill _pf_filled_line_ _pf_delete_line
     get_input_int get_input_float get_input_bool get_input_string
     _pf_record_failure _pf_refuse_failed_setting _pf_settings_declared_config
-    _pf_record_setting_failure _pf_require_settings_ok
+    _pf_record_setting_failure _pf_require_settings_ok _pf_apply_override
     _pf_setting_failed_ _pf_setting_failure_ _pf_setting_failure_info_
     _pf_setting_error_base _pf_latched_setting_error _pf_invariant_at
     _pf_settings_inputs _pf_settings_overrides _pf_set_input_checked
-    _pf_set_override_checked _pf_settings_receipt
+    _pf_set_override_checked _pf_settings_receipt _pf_requested_periods
     _pf_close_entries_rule_word _pf_default_qty_type_word _pf_commission_type_word
-    _pf_recorded _pf_symbol_is_chart _pf_symbol_data_installed _pf_symbol_column
+    _pf_recorded _pf_recorded_by_close
+    _pf_symbol_is_chart _pf_symbol_data_installed _pf_symbol_column
+    _pf_symbol_invalid _pf_symbol_feed_named _pf_symbol_feed_names
+    _pf_bar_in_currency
     _pf_run_backtest_full_impl _pf_array_id
     _pf_insert_concat_range
-    _pf_derive_prefix _pf_derive_main_tickerid
-    _pf_tv_trim _pf_tv_increment_digits _pf_tv_decimal _pf_tv_pattern
-    _pf_tv_number_style _pf_tv_keyword _pf_tv_time_style
+    _pf_derive_prefix _pf_derive_ticker
+    _pf_heikinashi_mark _pf_is_heikinashi _pf_plain_id _pf_heikinashi_id _pf_inherit_id
+    _pf_heikinashi_bar
+    _pf_tv_trim _pf_tv_increment_digits _pf_tv_digits _pf_tv_round_digits _pf_tv_pattern
+    _PFTvPattern
+    _pf_tv_number_style _pf_tv_keyword _pf_tv_time_style _pf_tv_spelling _pf_tv_plain
+    _pf_tv_item _pf_tv_row _pf_tv_array _pf_tv_matrix
     _pf_u16_length _pf_u16_pos _pf_u16_decode _pf_u16_encode _pf_u16_substr
     _pf_u16_substr_position _pf_u16_substr_checked
     _pf_u16_affix _pf_u16_contains _pf_u16_half_at _pf_u16_has_half _pf_u16_rejoin
@@ -542,19 +580,21 @@ CPP_EMITTER_NAMES = frozenset("""
     _pf_whole_steps _pf_on_step _pf_round_digits _pf_round_to_mintick_
     _pf_u8_decode_points _pf_u8_match _pf_u8_trim
     _security_helper_series_ _security_helper_series_str_ _security_helper_series_int_
-    _use_precalc _var_initialized _ta_initialized_ _inputs_initialized_
+    _use_precalc _var_initialized _varip_initialized _varip_bar _ta_initialized_ _inputs_initialized_
     _pf_lines_ _pf_boxes_ _pf_labels_ _pf_linefills_
-    _PFPolyline _pf_polyline_next_id_
+    _PFPolyline _PFPolylineRec _pf_polylines_ _pf_collect_polylines_
+    _PFPoint _PFPoints _pf_points_
+    _PFTables _pf_tables_
     _pf_script_state_checkpoint_ _PFScriptState _PFForeignEmaSeeding
-    _PFALMA _PFKC _PFKCW _PFAnchoredVWAP _PFAnchoredVWAPBands _PFSeriesSma
-    _PFExecutedExtreme
-    _PFSeriesPivot _PFSeriesPivotHigh _PFSeriesPivotLow
+    _PFKC _PFKCW _PFAnchoredVWAP _PFAnchoredVWAPBands _PFSeriesSma
     _PFPivotPointLevels _PFArrayField _PFTvFormatValue
     _PFCollectionTraits _PFArrayHistoryValue _PFCollectionHistory _PFLocalArrayHistory
     _PFListRoom
     _PFText _pf_text_end _pf_text_units _pf_text_check _pf_text_room
     _pf_text_repeat_room _pf_text_replace_room _pf_text_replace_all_room
     _pf_collection_history_changed kLoopTimeLimitMs kTvFloatStepEnd
+    _PFRequestedBar _PFRequestedRun _pf_requested_bar_ _pf_requested_value_ _pf_timeframe_
+    _PFOutside _pf_in_request_
     checked_settings trace is_na na nz fixnan
 """.split())
 
@@ -582,7 +622,7 @@ LIBC_RESERVED_NAMES = frozenset("""
     dlopen dlsym dlclose
     fopen freopen fdopen fclose open openat
     socket connect bind listen accept getaddrinfo
-    getenv setenv unsetenv tzset putenv secure_getenv __secure_getenv
+    getenv setenv unsetenv tzset mktime timegm putenv secure_getenv __secure_getenv
     filesystem fstream ifstream ofstream
     malloc calloc realloc free memcpy memmove memset
 """.split())
@@ -629,8 +669,8 @@ CPP_TEMPORARY_NAMES = frozenset("""
     _pf_series_raw _pf_raw _pf_val_t _pf_out _pf_prior
     _pf_hist_offset_raw _pf_hist_offset_numeric _pf_hist_offset _pf_hist_bar
     _pf_calendar_ts _pf_calendar_tz
-    _pf_timeframe_arg _pf_qty_type
-    _pf_fx_from _pf_fx_to _pf_fx_ignore _pf_fx_account _pf_fx_error
+    _pf_timeframe_arg _pf_word _pf_unit
+    _pf_fx_from _pf_fx_to _pf_fx_ignore _pf_fx_account _pf_fx_error _pf_requested
     _tz _yr _mo _dy _hr _min _sc _res _old _old_tz _had_old _secs
     _last_tz _last_yr _last_mo _last_dy _last_hr _last_min _last_sc
     _last_res
@@ -642,12 +682,13 @@ CPP_TEMPORARY_NAMES = frozenset("""
     _pf_array_new_size _pf_array_new_value _pf_array_new_size_type _pf_array_new_error
     _pf_read _pf_v5_l _pf_v5_r _pf_wide_l _pf_wide_r _pf_w
     _pf_symbol _pf_keys _pf_colon _pf_color _pf_bar_back _pf_ema_seeding
-    _pf_history_array _pf_history_offset _pf_matrix_target
-    _pf_array_index_type
+    _pf_history_array _pf_history_offset _pf_matrix_target _pf_matrix_index _pf_removed
+    _pf_array_bar
     _pf_i _pf_n _pf_sum _pf_value _pf_peer _pf_low _pf_high _pf_ranked
     _pf_missing _pf_needle _pf_size _pf_pos _pf_item _pf_first _pf_chain
     _pf_sort_descending _pf_sort_element _pf_sort_indices _pf_sort_i _pf_sort_j
-    _pf_sort_left _pf_sort_right _pf_sort_left_na _pf_sort_right_na
+    _pf_sort_left _pf_sort_right _pf_last _pf_less _pf_place _pf_check _pf_line
+    _pf_requested_values
 """.split())
 # These numbered members and locals keep their source-order spelling rather
 # than allocating against authored names. Double coercions append underscores
@@ -657,19 +698,20 @@ _CPP_TEMPORARY_PATTERN = re.compile(
     r"_v\d+|_secval_\d+(?:_v\d+)?|_tuple_result_\d+(?:_elem_\d+)?|_tuple_unused_\d+|__switch_val_\d+"
     r"|__selection_value_\d+"
     r"|_for_(?:start|end|end_eval|step|down)_\d+"
-    r"|_pf_(?:str|array|round)_a\d+|_pf_slot_open_\d+"
-    r"|_pf_every_bar_ta_\d+|_pf_shared_\d+_\d+|_pf_len_\d+_*|__pf_array\w*|__pf_raw_\w+"
+    r"|_pf_(?:str|array|round)_a\d+|_pf_slot_open_\d+|_pf_period_\d+"
+    r"|_pf_shared_\d+_\d+|_pf_len_\d+_*|__pf_array\w*|__pf_raw_\w+"
     r"|_pf_collection_hist_\w+"
     r"|_pf_substring_arg\d+|_pf_case_arg\d+|_pf_held_arg\d+"
     r"|_pf_w_+"
-    r"|_req_sec_(?:lower_tf_)?\d+(?:_\d+)?|_precalc_\w+|_sec\d+_\w+"
-    r"|_pf_(?:sec|rec)_missing_\d+|_eval_security_\d+|_chart_sec_\d+"
+    r"|_req_sec_(?:lower_tf_)?\d+(?:_\d+)?|_precalc_\w+|(?:_pf_closed)?_sec\d+_\w+"
+    r"|_pf_(?:sec|rec)_missing_\d+|_pf_sec_(?:missed|larger|currency|rate)_\d+|_eval_security_\d+"
     r"|_RuntimeSec\d+|_runtime_(?:feed|request)_\d+"
+    r"|_PFRequested(?:State|Kept)_\d+|_pf_requested_(?:now|kept|at|result|lines|collect)_\d+_"
     r"|_ta_\w+_\d+(?:(?:_cs|__ni|_u)\d+)*"
     r"|_prev_fixnan_\d+(?:(?:_cs|__ni|_u)\d+)*|_result__ta_\w+"
     r"|_(?:hist_call|series_arg|udf_series_arg|fn_global_hist)_\d+"
-    r"|_s_(?:open|high|low|close|volume|hl2|hlc3|ohlc4|hlcc4)"
-    r"|_strat_\w+|_pf_ctf\d+_\w+|_pf_selection__pf_var_init_\w+"
+    r"|_s_(?:open|high|low|close|volume|hl2|hlc3|ohlc4|hlcc4|ask|bid)"
+    r"|_strat_\w+|_pf_selection__pf_var_init_\w+"
 )
 
 
@@ -1012,42 +1054,49 @@ class NamingHelper:
         and ``TypeDecl.fields[*].default``. Order is depth-first; the
         visit order itself is not part of the public contract — only the
         set of yielded nodes."""
-        if node is None:
-            return
-        yield node
+        # Resume only the immediate parent. Recursive yield from passes a
+        # deep arm through every ancestor for each value it yields.
+        stack = [iter((node,))]
+        while stack:
+            for child in stack[-1]:
+                if child is not None:
+                    yield child
+                    stack.append(self._walk_children(child))
+                    break
+            else:
+                stack.pop()
+
+    @staticmethod
+    def _walk_children(node):
+        """The direct children in the emitter's historical order."""
         for attr in ("body", "else_body"):
             children = getattr(node, attr, None)
             if isinstance(children, list):
-                for child in children:
-                    yield from self._walk_ast(child)
+                yield from children
         if hasattr(node, "cases") and isinstance(node.cases, list):
             for expr, stmts in node.cases:
                 if expr is not None:
-                    yield from self._walk_ast(expr)
-                for child in stmts:
-                    yield from self._walk_ast(child)
+                    yield expr
+                yield from stmts
         if hasattr(node, "default_body") and isinstance(node.default_body, list):
-            for child in node.default_body:
-                yield from self._walk_ast(child)
+            yield from node.default_body
         for attr in ("value", "target", "condition", "true_val", "false_val",
                      "left", "right", "object", "operand", "callee", "index",
                      "expr"):
             child = getattr(node, attr, None)
             if child is not None:
-                yield from self._walk_ast(child)
+                yield child
         args = getattr(node, "args", None)
         if isinstance(args, list):
-            for a in args:
-                yield from self._walk_ast(a)
+            yield from args
         kwargs = getattr(node, "kwargs", None)
         if isinstance(kwargs, dict):
-            for v in kwargs.values():
-                yield from self._walk_ast(v)
+            yield from kwargs.values()
         fields = getattr(node, "fields", None)
         if isinstance(fields, list):
             for f in fields:
                 if hasattr(f, "default") and f.default is not None:
-                    yield from self._walk_ast(f.default)
+                    yield f.default
 
     def _collect_binding_names(self, stmts) -> set[str]:
         """Return every name bound by a statement in ``stmts`` (recursively):

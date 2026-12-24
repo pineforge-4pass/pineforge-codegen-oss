@@ -30,7 +30,6 @@ if strategy.closedtrades > 0
         rows += 1
         seededProfit += profit
         total += profit
-        // fold-body-end
 
 int firstExit = 0
 if strategy.closedtrades == 2

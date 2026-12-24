@@ -1,13 +1,15 @@
-"""A shared untyped parameter keeps the fraction in either call order."""
+"""An untyped parameter keeps the fraction in either call order."""
+
+import re
 
 import pytest
 
-from pineforge_codegen import transpile, transpile_full
+from pineforge_codegen import transpile
 from tests._compile import run_emitted_tu, skip_if_no_engine_lib
 
 
 def _averaging_helpers(bottom):
-    # Two calls through seven levels would need 256 copies of f0.
+    # Each call reaches f0 on 128 paths through these seven levels.
     # Averaging two equal values at every level keeps the input observable.
     return f"f0(x) => {bottom}\n" + "".join(
         f"f{k}(x) => (f{k - 1}(x) + f{k - 1}(x)) / 2.0\n"
@@ -28,43 +30,47 @@ def shared_script(request):
     )
 
 
-def test_shared_parameter_accepts_a_fraction(shared_script):
+def test_a_whole_number_and_a_fraction_have_a_body_each(shared_script):
     cpp = transpile(shared_script)
-    assert "double f7(double x)" in cpp
+    assert sorted(re.findall(r"double f7_cs\d\((\w+) x\) \{", cpp)) == ["double", "int64_t"]
 
 
-def _shared_leaf(calls, *, params="x, y"):
+def _bodies_of_leaf(calls, *, params="x, y"):
     helpers = "".join(
         f"f{k}() => f{k - 1}() + f{k - 1}()\n" for k in range(1, 7)
     )
-    return transpile(
+    cpp = transpile(
         '//@version=6\nstrategy("Shared result")\n'
         f'leaf({params}) => y\n'
         f'f0() => {calls}\n'
         + helpers
         + 'if bar_index == 2\n    strategy.entry("L", strategy.long, qty=f6())\n'
     )
+    return re.findall(r"^    (\w+) leaf_cs\d\((\w+) x, (\w+) y\) \{$", cpp, re.M)
 
 
 @pytest.mark.parametrize("params, last_call", [
     ("x, y", "leaf(y=2.5, x=1)"),
     ("x, y=2.5", "leaf(1)"),
 ], ids=["named", "default"])
-def test_later_conflicts_widen_each_shared_parameter_and_its_result(params, last_call):
-    # The second and third calls need different slots widened. The leaf
-    # returns the last slot directly, so its first int result must widen too.
-    cpp = _shared_leaf(f"leaf(1, 2) + leaf(1.5, 2) + {last_call}", params=params)
-    assert "double leaf(double x, double y)" in cpp
+def test_each_mixture_of_whole_numbers_and_fractions_has_its_body(params, last_call):
+    # The leaf returns the last slot directly, so the third body gives a fraction.
+    first, second, third = _bodies_of_leaf(
+        f"leaf(1, 2) + leaf(1.5, 2) + {last_call}", params=params)
+    assert (first[1:], second[1:], third) == (
+        ("int64_t", "int64_t"), ("double", "int64_t"), ("double", "int64_t", "double"))
 
 
-def test_a_non_numeric_conflict_keeps_the_first_type_for_that_slot():
-    cpp = _shared_leaf("leaf(1, 2) + leaf(1.5, 2.5) + leaf(true, 2)")
-    assert "double leaf(int x, double y)" in cpp
+def test_a_condition_beside_numbers_has_its_own_body():
+    first, second, third = _bodies_of_leaf("leaf(1, 2) + leaf(1.5, 2.5) + leaf(true, 2)")
+    assert (first[1:], second, third[1:]) == (
+        ("int64_t", "int64_t"), ("double", "double", "double"), ("bool", "int64_t"))
 
 
-def test_shared_forwarding_uses_the_bound_argument_type():
-    # Only c triggers sharing. The callers have no conflicts of their own;
-    # they forward a float to b and an explicit integer conversion to a.
+def test_a_forwarded_call_has_the_types_of_its_bound_arguments():
+    # The callers have one mixture of their own; they forward a float to b
+    # and an explicit integer conversion to a. The int
+    # of a float has 64 bits (recorded on TradingView: test_int_cast_wide.py).
     cpp = transpile(
         '//@version=6\nstrategy("Shared slots")\n'
         'leaf(a, b, c) => b\n'
@@ -73,10 +79,10 @@ def test_shared_forwarding_uses_the_bound_argument_type():
         + 'actual = f7(1.5)\n'
         'if bar_index == 2\n    strategy.entry("L", strategy.long, qty=actual + directValue)\n'
     )
-    assert "double leaf(int a, double b, double c)" in cpp
+    assert "double leaf_cs1(int64_t a, double b, double c)" in cpp
 
 
-def test_shared_call_preserves_the_fraction(shared_script):
+def test_a_call_on_many_paths_preserves_the_fraction(shared_script):
     skip_if_no_engine_lib()
     output = run_emitted_tu(
         transpile(shared_script),
@@ -100,10 +106,10 @@ int main() {
     assert output.strip() == "1.5"
 
 
-def test_shared_leaf_preserves_forwarded_fraction():
-    # A direct call types both the leaf's parameter and its result as int.
-    # The float reaches it only through the shared bodies, never directly.
-    result = transpile_full(
+def test_a_leaf_preserves_a_forwarded_fraction():
+    # The direct call hands the leaf a whole number.
+    # The float reaches it only through its callers, never directly.
+    cpp = transpile(
         '//@version=6\nstrategy("Shared forwarding")\n'
         'leaf(value) => value\n'
         'directValue = leaf(1)\n'
@@ -114,9 +120,8 @@ def test_shared_leaf_preserves_forwarded_fraction():
         'if bar_index == 2\n'
         '    strategy.entry("L", strategy.long, qty=chartValue + requestedValue + wholeValue + directValue)\n'
     )
-    assert any(d.code == "PF-W2001" for d in result["diagnostics"])
     output = run_emitted_tu(
-        result["cpp"],
+        cpp,
         r"""
 #include <iostream>
 

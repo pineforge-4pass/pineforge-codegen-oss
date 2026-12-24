@@ -22,7 +22,7 @@ the chart's values there instead:
   (a helper's ``if`` between them must not hold one). A global declared
   after the helper is put in only when it is a number or a bool: the
   analyzer types the name a float, and a later string input compiled to a
-  double request (the parent refused it, as it still does).
+  double request. Any other goes through a function made for the request.
 
 TradingView's tapes of ``xa2_price_later`` and ``xa2_prologue_order``
 (``fixtures/xsym_a2_tv``, BINANCE:ETHUSDT.P 15) spell every read on each
@@ -37,7 +37,6 @@ from pathlib import Path
 import pytest
 
 from pineforge_codegen import transpile, transpile_full
-from pineforge_codegen.errors import CompileError
 from tests._compile import compile_cpp
 from tests._e2e import Build, skip_unless_e2e_env
 from tests._security_tapes import mismatches, replay, source, tape_exits
@@ -261,14 +260,16 @@ def test_earlier_globals_order_every_prologue_read(monkeypatch):
     assert transpile(PRELUDE + body + TRADE) == cpp
 
 
-def test_a_later_string_global_keeps_the_parents_refusal():
+def test_a_later_string_global_gives_a_string():
     # The analyzer types the name it cannot bind a float: put in, the string
-    # request was typed a double and the C++ did not compile.
-    with pytest.raises(CompileError, match="Unknown variable '_e'"):
-        transpile(PRELUDE + (
-            'g(_e) => request.security(syminfo.tickerid, "D", _e)\n'
-            'sv = input.string("abc", "S")\nx = g(sv)\n'
-            'if x == "abc"\n    strategy.entry("L", strategy.long)\n'))
+    # request was typed a double and the C++ did not compile. The function made
+    # for the request stands behind the global, whose type it hands on.
+    cpp = transpile(PRELUDE + (
+        'g(_e) => request.security(syminfo.tickerid, "D", _e)\n'
+        'sv = input.string("abc", "S")\nx = g(sv)\n'
+        'if x == "abc"\n    strategy.entry("L", strategy.long)\n'))
+    assert "std::string _req_sec_0 = na<std::string>();" in cpp
+    compile_cpp(cpp, label="a later string global")
 
 
 def test_prologue_order_replays_tradingview_tape(tmp_path_factory):

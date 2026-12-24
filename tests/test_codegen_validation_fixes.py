@@ -1,4 +1,4 @@
-"""Regression tests for codegen bugs found by pinescript-scrapper validation.
+"""Regression tests for translating Pine declarations, calls and expressions to C++.
 
 Covers ten fix families:
   1. drawing-handle ``na`` reset/assignment (Box{}/Line{}/... not na<double>()),
@@ -7,7 +7,7 @@ Covers ten fix families:
   3. ``request.security`` whose timeframe is a UDF parameter (resolved from the
      function's call sites; dead-code UDFs fall back to the chart timeframe).
   4. parser handling of ``T[]`` array-typed function parameters (``float[] arr``,
-     ``line[] ln``) — previously the whole function was dropped.
+     ``line[] ln``).
   5. typed drawing array constructors ``array.new_line/box/label/linefill``.
   6. Pine v6 bool casts that must treat ``na`` as ``false`` instead of C++'s
      truthy NaN conversion.
@@ -163,7 +163,9 @@ def test_security_input_backed_timeframe_alias_expands_at_registration():
     assert 'register_security_eval(0, tf, input_tf_, false, false)' not in cpp
     assert 'get_input_bool("Use chart", false)' in cpp
     assert 'get_input_string("Fixed TF", std::string("30"))' in cpp
-    assert 'register_security_eval(0, ((get_input_bool("Use chart", false)) ? (script_tf_) : (get_input_string("Fixed TF", std::string("30")))), input_tf_, false, false)' in cpp
+    # expectation corrected: script_tf_ -> its text in version 6, because TradingView,
+    # recorded, gives a single day, week or month its number.
+    assert 'register_security_eval(0, ((get_input_bool("Use chart", false)) ? (::_pf_period_text(script_tf_)) : (get_input_string("Fixed TF", std::string("30")))), input_tf_, false, false)' in cpp
 
 
 def test_bar_index_builtin_uses_public_offset_helper():
@@ -217,14 +219,8 @@ def test_security_param_tf_mixed_with_series_callsite_selects_registered_arms():
 
 
 def test_security_param_tf_mixed_literals_cloned_per_callsite():
-    # Called with two different literal tfs -> a single evaluator cannot serve
-    # both, so the analyzer clones one SecurityCallInfo per call site (each
-    # pinned to that site's literal tf) and the codegen emits one specialized
-    # function body per call site (f_cs0/f_cs1), each reading its own
-    # register_security_eval'd evaluator. No nested ta.* call here, so this
-    # function has no TA/series state of its own — exercises the
-    # func_security_clone_only backfill path (the per-call-site UDF-cloning
-    # machinery otherwise only triggers for has_ta/has_series functions).
+    # Each call reads the result registered for its literal timeframe, even
+    # though the helper has no indicator or history state of its own.
     cpp = _cpp(
         "f(tf) =>\n"
         "    request.security(syminfo.tickerid, tf, close)\n"
@@ -235,9 +231,10 @@ def test_security_param_tf_mixed_literals_cloned_per_callsite():
     assert cpp.count("register_security_eval(") == 2
     assert 'register_security_eval(0, "5", input_tf_, false, false)' in cpp
     assert 'register_security_eval(1, "15", input_tf_, false, false)' in cpp
-    assert "f_cs0" in cpp and "f_cs1" in cpp
-    assert "a = f_cs0(std::string(\"5\"))" in cpp
-    assert "b = f_cs1(std::string(\"15\"))" in cpp
+    for slot, (target, tf) in enumerate((("a", "5"), ("b", "15"))):
+        call = re.search(rf'\b{target} = (\w+)\(std::string\("{tf}"\)\);', cpp)
+        assert call
+        assert re.search(rf"\b{call[1]}\(std::string tf\) \{{\s*return _req_sec_{slot};", cpp)
 
 
 def test_security_param_tf_same_literal_across_callsites_accepted():
@@ -249,14 +246,13 @@ def test_security_param_tf_same_literal_across_callsites_accepted():
         "b = f(\"60\")\n"
         "plot(a + b)"
     )
-    assert "register_security_eval" in cpp
+    assert re.findall(r"register_security_eval\((.*)\);", cpp) == [
+        '0, "60", input_tf_, false, false',
+    ]
 
 
 def test_security_param_tf_six_distinct_literals_cloned_per_callsite():
-    # The masayanfx shape: one param-tf security UDF called with six different
-    # literals (no nested ta.* call, mirroring the test above). Each call site
-    # gets its own clone + evaluator instead of silently collapsing onto the
-    # chart timeframe.
+    # One helper and one evaluator for each of the six timeframes below.
     cpp = _cpp(
         "scoreFromRange(tf) =>\n"
         "    request.security(syminfo.tickerid, tf, close)\n"
@@ -268,18 +264,15 @@ def test_security_param_tf_six_distinct_literals_cloned_per_callsite():
         "g = scoreFromRange(\"W\")\n"
         "plot(a + b + c + d + e + g)"
     )
-    assert cpp.count("register_security_eval(") == 6
-    for cs_idx, tf in enumerate(("5", "15", "60", "240", "D", "W")):
-        assert f'register_security_eval({cs_idx}, "{tf}", input_tf_, false, false)' in cpp
-        assert f"scoreFromRange_cs{cs_idx}" in cpp
+    periods = ("5", "15", "60", "240", "D", "W")
+    assert re.findall(r"register_security_eval\((.*)\);", cpp) == [
+        f'{slot}, "{tf}", input_tf_, false, false' for slot, tf in enumerate(periods)
+    ]
+    assert len(set(re.findall(r"\b(scoreFromRange\w*)\(std::string tf\) \{", cpp))) == len(periods)
 
 
 def test_security_param_tf_nested_ta_six_distinct_literals_cloned_per_callsite():
-    # The EXACT masayanfx shape: a nested ta.* call inside request.security's
-    # expression makes this function has_ta=True, so per-call-site cloning is
-    # ALREADY triggered by the pre-existing TA-isolation mechanism — exercises
-    # the "reuse func_call_cs_map's existing numbering" path rather than the
-    # backfill path the two tests above exercise.
+    # Each helper registers its high and low together, in source order.
     cpp = _cpp(
         "indexPeriod = 14\n"
         "scoreFromRange(tf) =>\n"
@@ -294,10 +287,12 @@ def test_security_param_tf_nested_ta_six_distinct_literals_cloned_per_callsite()
         "g = scoreFromRange(\"W\")\n"
         "plot(a + b + c + d + e + g)"
     )
-    # 2 request.security calls x 6 call sites = 12 evaluators.
-    assert cpp.count("register_security_eval(") == 12
-    for cs_idx, tf in enumerate(("5", "15", "60", "240", "D", "W")):
-        assert f"scoreFromRange_cs{cs_idx}" in cpp
+    periods = ("5", "15", "60", "240", "D", "W")
+    assert re.findall(r"register_security_eval\((.*)\);", cpp) == [
+        f'{2 * i + offset}, "{tf}", input_tf_, false, false'
+        for i, tf in enumerate(periods) for offset in (0, 1)
+    ]
+    assert len(set(re.findall(r"\b(scoreFromRange\w*)\(std::string tf\) \{", cpp))) == len(periods)
 
 
 # ---------------------------------------------------------------------------
@@ -441,7 +436,7 @@ def test_bool_cast_numeric_na_is_false_not_cpp_nan_truthy():
 def test_precalc_clears_replayed_input_source_series():
     cpp = _cpp(
         "src = input.source(high, \"High source\")\n"
-        "ph = ta.pivothigh(src, 5, 5)\n"
+        "ph = ta.pivothigh(src, 5, 5) + 0\n"
         "x = src[5]\n"
         "plot(na(ph) ? x : ph)"
     )
@@ -645,7 +640,10 @@ def test_for_in_binder_shadows_global_series_as_scalar():
         "    total += i\n"
         "plot(globalPrior + total)"
     )
-    assert "for (auto i : values)" in cpp
+    # expectation corrected: "for (auto i : values)" -> the element at the pass's
+    # index, because a pass can change the array (issue #827;
+    # docs/reference/conventions.md, "Array loops").
+    assert "::value_type i = __pf_array_iter_0[(size_t)__pf_array_index_0];" in cpp
     assert "total += i;" in cpp
     assert "total += i[0];" not in cpp
     compile_cpp(cpp, label="for-in-binder-shadows-global-series")
@@ -697,9 +695,10 @@ def test_counted_loop_dynamic_end_counter_shadows_outer_same_named_series():
         "    total += i\n"
         "plot(prior + total)"
     )
-    # TV probes a1/a2/a3 show that the counter shadows an outer binding in
-    # both end and step. The outer series remains available outside the loop.
-    # The decreasing end keeps this shadowing probe finite.
+    # The counter shadows the outer i in the end and step expressions.
+    # See a1_shadow_end_outer_int.pine, a2_shadow_step_outer_int.pine and
+    # a3_shadow_step_parameter.pine in fixtures/for_counter_headers.
+    # As i increases, 10 - i decreases, so the loop terminates.
     assert "int i = 0;" in cpp
     assert "int _for_end_0 = ((10 - i));" in cpp
     assert ", _for_end_0 = ((10 - i))) {" in cpp
@@ -809,7 +808,11 @@ def test_ta_stdev_biased_arg_goes_to_constructor_not_compute():
         "x = ta.stdev(close, 3, false)\n"
         "plot(x)"
     )
-    assert "ta::StdDev(3, false)" in cpp
+    # expectation corrected: pineforge::source::PineFixedStdev(3, false) -> the same arguments
+    # behind the member's name, because the reset takes the type from the member now.
+    assert "pineforge::source::PineFixedStdev _ta_stdev_1;" in cpp
+    assert "GeneratedStrategy() : _ta_stdev_1(3, false) {" in cpp
+    assert "this->_ta_stdev_1 = decltype(this->_ta_stdev_1)(3, false);" in cpp
     assert ".compute(current_bar_.close, false)" not in cpp
     assert ".recompute(current_bar_.close, false)" not in cpp
 
@@ -827,22 +830,12 @@ def test_ta_precalc_skips_user_series_alias_source():
 
 
 
-_EVERY_BAR_RULE_NOTE = """Pinned with a daily US-stock probe (tapes kept outside this repository): a chart
-``ta.*`` call below a Pine-v6 lazy edge of a TOP-LEVEL statement stays on the
-reached-only clock UNLESS the call's own history is read. With ``[1]`` on the
-call the every-bar model is exact -- ``c = bar_index % 7 == 3 and close >
-ta.sma(close, 5)[1]`` matched every TradingView trade; the per-call clock did
-not. The same holds for ``ta.ema`` and ``ta.highest(high, 5)[1]``; for the
-ternary ``v = bar_index % 7 == 3 ? ta.highest(high, 5)[1] : na`` the every-bar
-model matched more trades than the per-call clock -- and codegen hoists such
-highest/lowest/sma/ema sites into a ``const auto _pf_every_bar_ta_N`` local
-before the statement (``_lazy_edge_ta_hoist_plan``), where precalc (the same
-every-bar evaluation) is valid again. WITHOUT a history read the reached-only
-inline compute is TradingView's clock: ``volume < ta.sma(volume, 20)`` under
-``and`` (oliver1002 / pf-probe-oliver-dual-vol-sma), ``adxVal > ta.sma(adxVal,
-7)`` (louislapis9), ``ta.change(ta.sma(close, 50))`` (ycelestine77), five
-``ta.ema(close, 200)`` under ``or`` (quantbyboji) all match TV at 100% on that
-lowering and regressed when hoisted."""
+# Which bars a ``ta.*`` call sees, as TradingView shows it
+# (tests/test_lazy_edge_ta_every_bar.py, tests/test_marked_calls.py): a call
+# moves when it is reached, wherever it is written. A history mark makes it a
+# variable of the block its statement stands in, so ``ready and close >
+# ta.sma(close, 5)[1]`` works the average out before the statement, and ``ready``
+# gates only the read.
 
 
 def _stmt_line(cpp: str, prefix: str) -> str:
@@ -851,64 +844,52 @@ def _stmt_line(cpp: str, prefix: str) -> str:
     )
 
 
-def _hoist_line(cpp: str, name: str) -> str:
-    return _stmt_line(cpp, f"const auto {name} = ")
-
-
 def test_ta_precalc_skips_short_circuit_and_rhs_call_sites():
-    """Dual ta.sma under ``and`` must not use full-history precalc (lazy-stale).
+    """Dual ta.sma under ``and`` must not use full-history precalc.
 
-    Campaign pin: pf-probe-oliver-dual-vol-sma — TV dual-callsite volume SMAs
-    disagree with a hoisted SMA; eager precalc erased that independence.
-    Re-confirmed 2026-09-04: hoisting these sites broke oliver1002 (100 -> 75.2
-    on ETH). Without a ``[k]`` read on the call the reached-only clock is TV's
-    (``_EVERY_BAR_RULE_NOTE``); ``... > ta.sma(close, 5)[1]`` is the every-bar
-    shape.
+    A script's two volume averages behind an ``and`` differ on TradingView from
+    one that every bar works out: they see only the bars that reach them.
     """
     cpp = _cpp(
         "stPred = close > open\n"
         "a = stPred and (volume < ta.sma(volume, 20))\n"
         "b = stPred and (volume > ta.sma(volume, 20) * 1.2)\n"
-        "v = ta.sma(volume, 20)\n"
+        "v = ta.sma(volume, 20) + 0\n"
         "c = stPred and (volume < v)\n"
         "plot(close)"
     )
-    # Hoisted always-evaluated SMA may still precalc; dual sites under `and` must not.
+    # The eager expression can use a cache; the sites under `and` cannot.
     assert "_use_precalc ? _precalc__ta_sma_1" not in cpp
     assert "_use_precalc ? _precalc__ta_sma_2" not in cpp
     assert "stPred &&" in cpp
     assert "_ta_sma_1.compute(current_bar_.volume)" in cpp
     assert "_ta_sma_2.compute(current_bar_.volume)" in cpp
-    # Hoisted third SMA still eligible for precalc
+    # Every bar reaches the third SMA, so it is still eligible for precalc.
     assert "_precalc__ta_sma_3" in cpp
+    assert "_use_precalc ? _precalc__ta_sma_3" in cpp
 
 
 
-def test_nested_ta_below_and_rhs_keeps_inline_sma_and_clocks_outer_change():
-    """``ta.change(ta.sma(...))`` under an ``and`` RHS (ycelestine77): the SMA
-    has no history read, so it stays on the reached-only inline compute (no
-    precalc); ``ta.change`` follows TradingView's hold-last source clock over
-    that value (a daily US-stock probe, tapes kept outside this repository:
-    matched every TradingView trade; length 1 == previous execution)."""
+def test_nested_ta_below_and_rhs_moves_inner_and_outer_call_together():
+    """On the right of ``and``, ``ta.change(ta.sma(...))`` runs only when
+    the left side is true. With length 1, ``ta.change`` compares the SMA
+    with its previous execution, as recorded on TradingView."""
     cpp = _cpp(
         "base = ta.mom(close, 20) > 0 and ta.change(ta.sma(close, 50)) > 0\n"
         "plot(base ? 1 : 0)"
     )
-    assert "_pf_every_bar_ta_" not in cpp
     assert "std::vector<double> _precalc__ta_sma" not in cpp
+    assert "std::vector<double> _precalc__ta_change" not in cpp
     base_line = _stmt_line(cpp, "base = (")
     assert "_ta_sma_" in base_line and ".compute(current_bar_.close)" in base_line
-    assert "_pf_lazy_src_clock_1.change(" in base_line
-    assert "previous_source(_pf_lazy_src_hist_1[0], 1)" in base_line
-    assert "_ta_change_" not in base_line
+    assert re.search(r"_ta_change_\d+\.compute\(", base_line)
     assert "_ta_mom_" in base_line
 
 
 def test_ta_precalc_lazy_scope_routes_recursive_ema_only():
     """Every family follows Pine-v6 lazy edges: a site reached only when its
     operand is selected never precalcs (the name dates from the rule that
-    covered ``ta.ema`` alone), so only the unconditional EMA keeps a vector;
-    ``ta.roc`` takes the hold-last source clock (tests/test_lazy_source_clock*.py)."""
+    covered ``ta.ema`` alone), so only the unconditional EMA keeps a vector."""
     cpp = _cpp(
         "pred = close > open\n"
         "a = pred and ta.ema(close, 20) > close\n"
@@ -919,20 +900,13 @@ def test_ta_precalc_lazy_scope_routes_recursive_ema_only():
         "f = pred ? ta.sma(close, 7) : close\n"
         "g = pred or ta.ema(close, 21) > close\n"
         "h = pred ? ta.ema(close, 22) : close\n"
-        "i = ta.ema(close, 23)\n"
+        "i = ta.ema(close, 23) + 0\n"
         "plot((a or b or c or d or e or g) ? f + h + i : close)"
     )
-    for name in ("lowest", "highest", "sma"):
+    for name in ("lowest", "highest", "sma", "roc"):
         assert f"std::vector<double> _precalc__ta_{name}_" not in cpp
         assert f"_use_precalc ? _precalc__ta_{name}_" not in cpp
-    assert "std::vector<double> _precalc__ta_roc_" not in cpp
-    assert "struct _PFLazySourceClock {" in cpp
-    assert (
-        "_pf_lazy_src_clock_1.roc(current_bar_.close, "
-        "_pf_lazy_src_clock_1.previous_source(_pf_lazy_src_hist_1[2], 3))"
-    ) in _stmt_line(cpp, "b = (")
-    # No site reads its own history, so nothing is hoisted.
-    assert "_pf_every_bar_ta_" not in cpp
+    assert re.search(r"_ta_roc_\d+\.compute\(current_bar_\.close\)", _stmt_line(cpp, "b = ("))
     assert len(re.findall(r"std::vector<double> _precalc__ta_ema_", cpp)) == 1
 
 
@@ -940,11 +914,11 @@ def test_ta_precalc_lazy_scope_routes_recursive_ema_only():
 def test_precalculated_extrema_direct_history_uses_chart_bar_clock(offset_literal):
     """``ta.highest/lowest(...)[k]`` reads the chart-bar clock in every run mode.
 
-    Below a lazy edge the site is hoisted: its ``_hist_call_*`` Series is pushed
-    unconditionally before the statement, so ``[k]`` is ``k`` chart bars ago in
+    Behind an ``and`` the call stands before its statement: every bar gives its
+    ``_hist_call_*`` Series a value, so ``[k]`` is ``k`` chart bars ago in
     precalc and dynamic runs alike (the surrounding boolean still gates the
-    value). An eager direct-history site keeps the precalc-indexed lambda with
-    the synthetic-history fallback for dynamic runs.
+    value). A call that every bar reaches keeps its place and gives its Series
+    the value there.
     """
     cpp = _cpp(
         "pred = close > open\n"
@@ -954,45 +928,30 @@ def test_precalculated_extrema_direct_history_uses_chart_bar_clock(offset_litera
         "plot((lo or hi or flat) ? 1 : 0)"
     )
 
-    assert "std::vector<double> _precalc__ta_lowest_1" in cpp
-    assert "std::vector<double> _precalc__ta_highest_2" in cpp
-    assert "std::vector<double> _precalc__ta_highest_3" in cpp
     lines = cpp.splitlines()
-    for idx, member, stmt_prefix in (
-        (1, "_hist_call_1", "lo = ("),
-        (2, "_hist_call_2", "hi = ("),
+    for ta_member, member, offset, stmt_prefix in (
+        ("_ta_lowest_1", "_hist_call_1", 1, "lo = ("),
+        ("_ta_highest_2", "_hist_call_2", 2, "hi = ("),
     ):
-        hoist = _hoist_line(cpp, f"_pf_every_bar_ta_{idx}")
-        assert hoist.startswith("        const auto")
+        assert f"std::vector<double> _precalc_{ta_member}" in cpp
         statement = _stmt_line(cpp, stmt_prefix)
-        assert lines.index(hoist) < lines.index(statement)
-        push = (
-            f"        if (history_advances_new_bar()) {member}.push("
-            f"_pf_every_bar_ta_{idx});"
-        )
-        assert push in lines
-        assert f"        else {member}.update(_pf_every_bar_ta_{idx});" in lines
-    lo_line = _stmt_line(cpp, "lo = (")
-    hi_line = _stmt_line(cpp, "hi = (")
-    assert "pred &&" in lo_line and "_hist_call_1[(int)(1)]" in lo_line
-    assert "pred &&" in hi_line and "_hist_call_2[(int)(2)]" in hi_line
-    assert "_use_precalc" not in lo_line and "_precalc__" not in lo_line
-    assert "_use_precalc" not in hi_line and "_precalc__" not in hi_line
-    # Eager direct history: precalc-indexed read, synthetic-history fallback.
+        at = lines.index(statement)
+        push, update = lines[at - 2:at]
+        value = f"(_use_precalc ? _precalc_{ta_member}[bar_index_] : "
+        assert push.startswith(
+            f"        if (history_advances_new_bar()) {member}.push({value}")
+        assert update.startswith(f"        else {member}.update({value}")
+        assert "pred &&" in statement and f"{member}[(int)({offset})]" in statement
+        assert "_use_precalc" not in statement and "_precalc__" not in statement
+    # The call in its place: the vector gives the value, the Series the history.
+    assert "std::vector<double> _precalc__ta_highest_3" in cpp
     flat_line = _stmt_line(cpp, "flat = (")
-    # The history buffer and the precalculated read must truncate the
-    # offset the same way before checking whether the bar exists.
-    offset = flat_line.split("return _hist_call_3[", 1)[1].split("];", 1)[0]
-    assert offset_literal in offset and "(int)" in offset
-    assert f"const int _pf_hist_offset = {offset};" in flat_line
-    assert "is_na(_pf_hist_offset) || _pf_hist_offset < 0 || _pf_hist_offset > bar_index_" in flat_line
-    assert "static_cast<std::size_t>(bar_index_ - _pf_hist_offset)" in flat_line
     assert (
-        "if (_pf_hist_bar >= _precalc__ta_highest_3.size()) "
-        "return na<double>();"
+        "double _hv = ((_use_precalc ? _precalc__ta_highest_3[bar_index_] : "
         in flat_line
     )
-    assert "return _precalc__ta_highest_3[(std::size_t)_pf_hist_bar]" in flat_line
+    offset = flat_line.split("return _hist_call_3[", 1)[1].split("];", 1)[0]
+    assert offset_literal in offset and "(int)" in offset
     hist_clock = "_pf_hist_bar_hist_call_3"
     assert (
         f"if (history_advances_new_bar() && {hist_clock} != bar_index_) "
@@ -1013,33 +972,31 @@ def test_precalculated_extrema_direct_history_uses_chart_bar_clock(offset_litera
 
 
 def test_nonprecalculated_extrema_direct_history_uses_every_bar_clock():
-    """Precalc-unsafe extrema below a lazy edge still advance every bar.
+    """Precalc-unsafe extrema behind an ``and`` still advance every bar.
 
-    ``src = close`` is not replayed by ``precalculate()``, so the site cannot
-    read ``_precalc_*`` -- it is hoisted to an inline every-bar compute and its
-    direct history is pushed every bar (``_EVERY_BAR_RULE_NOTE``).
+    ``src = (open + close) / 2`` is not replayed by ``precalculate()``, so the
+    site cannot read ``_precalc_*``. It stands before its statement all the
+    same: its step and its direct history go by every bar.
     """
     cpp = _cpp(
-        "src = close\n"
+        "src = (open + close) / 2\n"
         "pred = close > open\n"
         "signal = pred and close > ta.highest(src, 20)[1]\n"
         "plot(signal ? 1 : 0)"
     )
 
-    assert "std::vector<double> _precalc__ta_highest" not in cpp
     assert "_precalc__ta_highest" not in cpp
-    hoist = _hoist_line(cpp, "_pf_every_bar_ta_1")
-    assert "_ta_highest_1.compute(src)" in hoist
-    assert "_use_precalc" not in hoist
+    lines = cpp.splitlines()
     signal_line = _stmt_line(cpp, "signal = (")
-    # The unsafe contract covers evaluation and consumption; the generated
-    # class may still declare the shared selector for ordinary sites.
-    assert "_use_precalc" not in signal_line
-    assert cpp.splitlines().index(hoist) < cpp.splitlines().index(signal_line)
-    assert (
-        "        if (history_advances_new_bar()) _hist_call_1.push(_pf_every_bar_ta_1);"
-        in cpp.splitlines()
+    at = lines.index(signal_line)
+    step = (
+        "(history_advances_new_bar() ? _ta_highest_1.compute(src) "
+        ": _ta_highest_1.recompute(src))"
     )
+    assert lines[at - 2:at] == [
+        f"        if (history_advances_new_bar()) _hist_call_1.push({step});",
+        f"        else _hist_call_1.update({step});",
+    ]
     assert "pred &&" in signal_line and "_hist_call_1[(int)(1)]" in signal_line
     assert ".compute(" not in signal_line
 
@@ -1245,13 +1202,12 @@ def test_text_align_wrapper_param_infers_string():
 
 
 # ---------------------------------------------------------------------------
-# Round 2: tuple-element type retention + UDF param/return type inference
+# Tuple element types and function parameter and return types
 # (jevondijefferson / thulashimohanr blockers)
 # ---------------------------------------------------------------------------
 def test_tuple_return_infers_local_string_var_from_hint():
-    # jevon's wyckoff_displayStructure: ``string bullTag = na`` then the tuple
-    # ``[..., bullTag, bearTag]``. The tuple element must infer std::string
-    # (not double) from the explicit ``string`` hint on the local decl.
+    # Both tuple elements take their string type from the local declarations,
+    # even though both variables start as na.
     cpp = _cpp(
         "f() =>\n"
         "    string bullTag = na\n"
@@ -1380,9 +1336,7 @@ def test_input_string_unresolvable_default_is_safe():
 
 
 def test_per_call_site_clone_of_drawing_var_is_handle_not_double():
-    # jevon's ``var line topLine`` inside a multi-call-site function: the
-    # per-call-site clones must be ``Line`` (not ``double``) so they can hold a
-    # real handle id.
+    # Each call site needs its own Line handle for the function's var line ln.
     cpp = _cpp(
         "type pivot\n"
         "    float lvl\n"
@@ -1402,7 +1356,7 @@ def test_per_call_site_clone_of_drawing_var_is_handle_not_double():
 
 
 # ---------------------------------------------------------------------------
-# Round 3: function-scoped ``var`` exact declaration-site semantics
+# A function initializes each ``var`` when it reaches the declaration.
 # (jevondijefferson "drawing access on na handle" + counter root cause)
 # ---------------------------------------------------------------------------
 def test_function_scoped_var_numeric_init_runs_once():
@@ -1522,6 +1476,8 @@ def test_function_scoped_var_not_in_constructor_init_list():
     assert m is None or "c(5)" not in m.group(0)
 
 
+# Engine docs/pages/quantity-intent.md: the six exits below name neither
+# units nor a percentage. Both quantity arguments are na in either host call.
 def test_strategy_exit_profit_loss_passes_relative_ticks_to_engine():
     # strategy.exit(profit/loss) can be issued while its entry is still pending.
     # Codegen must not convert the tick offsets to absolute prices using
@@ -1536,7 +1492,7 @@ def test_strategy_exit_profit_loss_passes_relative_ticks_to_engine():
     assert "position_entry_price_ +" not in cpp
     assert "position_entry_price_ -" not in cpp
     assert 'strategy_exit(std::string("X"), std::string("L"), na<double>(), na<double>()' in cpp
-    assert ", 100.0, \"\", na<double>(), \"\", 40, 20);" in cpp
+    assert ", na<double>(), \"\", na<double>(), \"\", 40, 20);" in cpp
 
 
 def test_strategy_exit_passes_all_leg_comments():
@@ -1549,7 +1505,7 @@ def test_strategy_exit_passes_all_leg_comments():
     )
     assert (
         'strategy_exit_with_leg_comments(std::string("X"), std::string("L"), 110, 90, '
-        'na<double>(), na<double>(), na<double>(), 100.0, "", '
+        'na<double>(), na<double>(), na<double>(), na<double>(), "", '
         'na<double>(), "", na<double>(), na<double>(), '
         'std::string("target"), std::string("stop"), std::string("trail"));'
     ) in cpp
@@ -1564,7 +1520,7 @@ def test_strategy_exit_passes_only_loss_comment():
     )
     assert (
         'strategy_exit_with_leg_comments(std::string("Y"), std::string("S"), 82, 127, '
-        'na<double>(), na<double>(), na<double>(), 100.0, "", '
+        'na<double>(), na<double>(), na<double>(), na<double>(), "", '
         'na<double>(), "", na<double>(), na<double>(), '
         'std::nullopt, std::string("short loss"), std::nullopt);'
     ) in cpp
@@ -1579,7 +1535,7 @@ def test_strategy_exit_without_leg_comments_keeps_existing_call():
     )
     assert (
         'strategy_exit(std::string("Z"), std::string("L2"), 115, 93, '
-        'na<double>(), na<double>(), na<double>(), 100.0, "", '
+        'na<double>(), na<double>(), na<double>(), na<double>(), "", '
         'na<double>(), "", na<double>(), na<double>());'
     ) in cpp
 
@@ -1594,7 +1550,7 @@ def test_strategy_exit_treats_na_leg_comment_as_omitted():
     )
     assert (
         'strategy_exit_with_leg_comments(std::string("N"), std::string("SN"), 76, 132, '
-        'na<double>(), na<double>(), na<double>(), 100.0, "", '
+        'na<double>(), na<double>(), na<double>(), na<double>(), "", '
         'na<double>(), "", na<double>(), na<double>(), '
         'std::string("target"), std::nullopt, std::nullopt);'
     ) in cpp
@@ -1609,7 +1565,7 @@ def test_strategy_exit_with_only_na_leg_comment_keeps_existing_call():
     )
     assert (
         'strategy_exit(std::string("N2"), std::string("LN"), 126, 96, '
-        'na<double>(), na<double>(), na<double>(), 100.0, "", '
+        'na<double>(), na<double>(), na<double>(), na<double>(), "", '
         'na<double>(), "", na<double>(), na<double>());'
     ) in cpp
 

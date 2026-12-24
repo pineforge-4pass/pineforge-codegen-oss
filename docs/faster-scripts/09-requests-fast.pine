@@ -1,0 +1,16 @@
+//@version=6
+strategy("Requests (fast)", overlay = true, default_qty_type = strategy.fixed, default_qty_value = 1)
+
+// Eight values of the day before, all in one request.
+[dayOpen, dayHigh, dayLow, dayClose, dayVolume, dayUsual, dayAverage, dayStrength] = request.security(
+     syminfo.tickerid, "D",
+     [open[1], high[1], low[1], close[1], volume[1],
+     ta.sma(volume, 10)[1], ta.sma(close, 10)[1], ta.rsi(close, 10)[1]],
+     lookahead = barmerge.lookahead_on)
+
+// Buy above the high of a strong day, leave below the low of any day.
+bool strong = dayClose > dayOpen and dayClose > dayAverage and dayStrength > 50 and dayVolume > dayUsual
+if strong and close > dayHigh
+    strategy.entry("Long", strategy.long)
+if close < dayLow
+    strategy.close("Long")

@@ -1,15 +1,11 @@
-"""A generic ``input()`` is the type of its default (a prior item).
+"""A generic ``input()`` takes the type of its default.
 
 Pine v6 types ``input(defval)`` by ``defval``: ``input("x")`` is a string
-input, ``input(3)`` an int one, ``input(true)`` a bool one. The codegen typed
-every generic input's member ``double`` and read it through
-``get_input_double``, so a string default assigned ``std::string`` to
-``double`` and the TU did not compile (job-2936-samm1011-lobster-channel-breakout,
-the one population script with a string default: its webhook secret). The
-member and the getter now follow the default, as the inline read
-(``_render_input_value``) already did.
+input, ``input(3)`` an int and ``input(true)`` a bool. The C++ member,
+getter and inline read must agree on that type. For example, a string
+default cannot initialize a ``double``.
 
-TradingView's tape of ``te_generic_input`` (``fixtures/tail_e_tv``) spells
+TradingView's tape of ``fixtures/tail_e_tv/te_generic_input.pine`` spells
 the string input and the int input in its orders -- ``str.tostring(n / 2)``
 reads "1.5" -- and sizes them ``n * x`` = 1.5.
 """

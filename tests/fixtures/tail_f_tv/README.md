@@ -41,9 +41,8 @@ What each tape shows:
   `array.from` and a function's new array are arrays no variable holds, and
   the push stays in them. `array_ref_args` also passes the array a function
   returns (`getHeld(held2)`, which returns its argument): TradingView's push
-  reaches `held2` (its last field reads 6 on the first exit), which
-  PineForge, holding arrays by value, refuses to copy. `array_ref_fresh` is
-  the same script without that call, the one PineForge replays.
+  reaches `held2` (its last field reads 6 on the first exit).
+  `array_ref_fresh` is the same script without that call.
 - `overload_qualifiers`: two overloads differing by their parameter's
   qualifier alone (`simple int` and `series int`): a literal, an input and a
   top-level declaration of an input call the simple one; `bar_index % 5` and
@@ -59,6 +58,5 @@ What each tape shows:
   exact sequence (2076553157 on the sixth bar, where a 32-bit product reads
   -767543190), and `3000000 * 1000` reads 3000000000.
 
-`tests/test_e2e_tail_f_tapes.py` replays every tape but `array_ref_args`
-(whose returned-array call PineForge refuses; the test pins the refusal) on
-the corpus ETH 15m feed from 2025-04-01 00:00 UTC.
+`tests/test_e2e_tail_f_tapes.py` replays every tape on the corpus ETH 15m
+feed from 2025-04-01 00:00 UTC.

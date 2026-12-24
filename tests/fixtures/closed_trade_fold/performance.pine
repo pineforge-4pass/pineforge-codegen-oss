@@ -14,7 +14,6 @@ if strategy.closedtrades > 0
         profit = strategy.closedtrades.profit(i)
         rows += 1
         total += profit
-        // fold-body-end
 
 // @pf-trace rows=rows
 // @pf-trace total=total

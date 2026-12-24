@@ -1,4 +1,9 @@
-"""#495, #514, #518: requested string history across direct reads and later stores."""
+"""#495, #514, #518: requested string history across direct reads and stores.
+
+A request works out the lines above it. A request in a function counts every
+line of the script, those below the function too: where a test needs a store
+that comes later than its request, the request stands in ``past()``.
+"""
 
 import pytest
 
@@ -6,7 +11,6 @@ from pineforge_codegen import transpile, transpile_full
 from pineforge_codegen.analyzer import Analyzer
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
-from tests._compile import compile_cpp
 from tests.test_issue_495_requested_string_history import _requested_values
 from tests.test_issue_517_request_holder_refusal import assert_holder_refusal
 from tests.test_security_helper_arg_history import _run_requested
@@ -15,9 +19,9 @@ from tests.test_security_helper_arg_history import _run_requested
 @pytest.mark.parametrize("name", [
     "txt", "open", "high", "low", "close", "hl2", "hlc3", "hlcc4", "ohlc4", "volume",
 ])
-def test_later_store_reads_its_own_four_hour_history(name):
+def test_store_above_the_request_reads_its_own_four_hour_history(name):
     # A different request already has a string ring. The 240-minute evaluator
-    # must sample the declaration itself, even though only its later store reads it.
+    # must sample the declaration itself, even though only a store above it reads it.
     source = f"""//@version=6
 strategy("location of requested history")
 string {name} = str.tostring(close)
@@ -26,8 +30,8 @@ h() =>
     str.length(previous)
 kept = request.security(syminfo.tickerid, "60", str.length({name}[1]))
 var int held = 0
-v = request.security(syminfo.tickerid, "240", held)
 held := h()
+v = request.security(syminfo.tickerid, "240", held)
 plot(kept + v)
 """
     assert _requested_values(source, sec_id=1, minutes=240)[2:] == [1, 2, 3]
@@ -41,18 +45,19 @@ string open = str.tostring(close)
 h() => str.length(open[2])
 kept = request.security(syminfo.tickerid, "60", str.length(open[1]))
 var int held = 0
-v = request.security(syminfo.tickerid, "240", held)
+past() => request.security(syminfo.tickerid, "240", held)
 held := h()
+v = past()
 plot(kept + v)
 """
     assert _requested_values(source, sec_id=1, minutes=240)[2:] == [1, 2, 3]
 
 
-def test_later_store_reads_the_reassigned_string_not_its_initializer():
-    # Only the later store needs history. Replaying just the global's seed
+def test_store_above_the_request_reads_the_reassigned_string_not_its_initializer():
+    # Only the store needs history. Replaying just the global's seed
     # would give length 1 every hour; chart history would see six-digit closes.
     source = """//@version=6
-strategy("reassigned string history in a later store")
+strategy("reassigned string history in a store above the request")
 string open = "x"
 if close != 42
     open := ">" + str.tostring(close)
@@ -60,8 +65,8 @@ h() =>
     previous = open[1]
     str.length(previous)
 var int held = 0
-v = request.security(syminfo.tickerid, "60", held)
 held := h()
+v = request.security(syminfo.tickerid, "60", held)
 plot(v)
 """
     # After its possible store the first four strings are ">7", "x",
@@ -83,13 +88,14 @@ var int counter = 0
 var int chartOnly = 0
 var int held = 0
 var int other = 0
-v = request.security(syminfo.tickerid, "240", held + str.length(a))
+past() => request.security(syminfo.tickerid, "240", held + str.length(a))
 w = request.security(syminfo.tickerid, "60", close)
 counter += 1
 a := str.tostring(counter)
 if str.length(guardText[1]) > 0
     held := str.length(a[1]) + chartOnly
     other := str.length(b[1])
+v = past()
 plot(v + w + other)
 """
     ast = Parser(Lexer(source).tokenize(), source=source).parse()
@@ -99,9 +105,13 @@ plot(v + w + other)
     ]
 
 
-def test_later_store_does_not_newly_require_replaying_a_top_level_for_in_loop():
-    # This builtin already compiled using chart history. A request cannot
-    # replay a for...in loop that writes txt; adding it as mutable would refuse.
+# Statement replay leaves out a for...in loop, and an if or a switch that gives a
+# value. A request in a function that reads what one of them writes runs the
+# lines above its call on its own bars instead.
+# expectation corrected in the next three: the chart's history (lengths 5, 6, 7,
+# with PF-W3013) -> that of the requested bars (1, 2, 3, without it), because the
+# lines of a request now run on its own bars.
+def test_later_store_reads_requested_history_through_a_top_level_for_in_loop():
     source = """//@version=6
 strategy("existing loop-written string")
 arr = array.from(0, 1)
@@ -110,18 +120,18 @@ for i in arr
     txt := str.tostring(close + i)
 h() => str.length(txt[2])
 var int held = 0
-v = request.security(syminfo.tickerid, "240", held)
+past() => request.security(syminfo.tickerid, "240", held)
 held := h()
+v = past()
 plot(v)
 """
-    result = transpile_full(source, filename="loop.pine")
-    compile_cpp(result["cpp"], label="later store with a for-in-written string")
-    warnings = [(d.args, d.location.file, d.location.line, d.location.col)
-                for d in result["diagnostics"] if d.code == "PF-W3013"]
-    assert warnings == [({"object_name": "txt"}, "loop.pine", 7, 22)]
+    diagnostics = transpile_full(source)["diagnostics"]
+    assert [d for d in diagnostics if d.code == "PF-W3013"] == []
+    # The last write of a bar is close + 1: "8", "43" and "317".
+    assert _four_hour_values_after_warmup(source) == [1, 2, 3]
 
 
-def test_later_store_keeps_chart_history_for_if_with_for_in_loop():
+def test_later_store_reads_requested_history_for_if_with_for_in_loop():
     source = """//@version=6
 strategy("store in an if with a for-in loop")
 arr = array.from(0, 1)
@@ -131,11 +141,12 @@ if close > open
         txt := str.tostring(close + i)
 h() => str.length(txt[2])
 var int held = 0
-v = request.security(syminfo.tickerid, "240", held)
+past() => request.security(syminfo.tickerid, "240", held)
 held := h()
+v = past()
 plot(v)
 """
-    assert _four_hour_values_after_warmup(source) == [5, 6, 7]
+    assert _four_hour_values_after_warmup(source) == [1, 2, 3]
 
 
 @pytest.mark.parametrize("source", [
@@ -149,8 +160,9 @@ else
     0
 h() => str.length(txt[2])
 var int held = 0
-v = request.security(syminfo.tickerid, "240", held)
+past() => request.security(syminfo.tickerid, "240", held)
 held := h()
+v = past()
 plot(v + x)
 """, id="store-in-if-value"),
     pytest.param("""//@version=6
@@ -163,8 +175,9 @@ x = switch
     => 0
 h() => str.length(txt[2])
 var int held = 0
-v = request.security(syminfo.tickerid, "240", held)
+past() => request.security(syminfo.tickerid, "240", held)
 held := h()
+v = past()
 plot(v + x)
 """, id="store-in-switch-value"),
     pytest.param("""//@version=6
@@ -178,13 +191,14 @@ else
     ""
 h() => str.length(txt[2])
 var int held = 0
-v = request.security(syminfo.tickerid, "240", held)
+past() => request.security(syminfo.tickerid, "240", held)
 held := h()
+v = past()
 plot(v)
 """, id="value-writes-plain-global"),
 ])
-def test_later_store_keeps_chart_history_for_selection_value(source):
-    assert _four_hour_values_after_warmup(source) == [5, 6, 7]
+def test_later_store_reads_requested_history_for_selection_value(source):
+    assert _four_hour_values_after_warmup(source) == [1, 2, 3]
 
 
 @pytest.mark.parametrize("source", [
@@ -359,8 +373,9 @@ string txt = str.tostring(close)
 pair() => [str.length(txt[2]), 1]
 [a, n] = pair()
 var int held = 0
-v = request.security(syminfo.tickerid, "240", held)
+past() => request.security(syminfo.tickerid, "240", held)
 held := a
+v = past()
 plot(v + n)
 """
     values = _four_hour_values_after_warmup(source)
@@ -383,8 +398,9 @@ u := str.tostring(close)
 method shout(string s) => s + u
 string txt = "!"
 var string held = ""
-v = request.security(syminfo.tickerid, "240", str.length(held[2]))
+past() => request.security(syminfo.tickerid, "240", str.length(held[2]))
 held := txt.shout()
+v = past()
 plot(v)
 """
     ast = Parser(Lexer(source).tokenize(), source=source).parse()
@@ -443,7 +459,7 @@ plot(v + x)
     assert_holder_refusal(source, "CE10098", 4, 1)
 
 
-def test_blocked_request_reads_chart_string_even_when_another_request_samples_it():
+def test_request_reads_its_own_string_beside_another_request_that_samples_it():
     source = """//@version=6
 strategy("two strings on a blocked request")
 arr = array.from(1)
@@ -455,13 +471,17 @@ if close > open
 hourly = request.security(syminfo.tickerid, "60", str.length(txt[1]))
 h() => 10 * str.length(txt[2]) + str.length(u[1])
 var int held = 0
-v = request.security(syminfo.tickerid, "240", held)
+past() => request.security(syminfo.tickerid, "240", held)
 held := h()
+v = past()
 plot(hourly + v)
 """
-    # The tens digit measures txt alone. The preceding rising chart child
-    # wrote "up" to u, contributing 2 in each group.
-    assert _four_hour_values_after_warmup(source, sec_id=1) == [52, 62, 72]
+    # The tens digit measures txt alone, two four-hour bars back: "7", "42" and
+    # "316". The four-hour bar before rose each time and wrote "up" to u, which
+    # contributes 2.
+    # expectation corrected: 52, 62, 72 -> 12, 22, 32, the past of the chart's
+    # bars -> that of the requested ones, as above.
+    assert _four_hour_values_after_warmup(source, sec_id=1) == [12, 22, 32]
 
 
 def _four_hour_values_after_warmup(source, *, sec_id=0):

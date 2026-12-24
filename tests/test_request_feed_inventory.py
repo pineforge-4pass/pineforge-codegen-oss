@@ -143,16 +143,25 @@ def test_computed_timeframe_is_unknown_never_a_guessed_token(body):
     assert _entries(body + TRADE, primary_chart_timeframe="15") == [UNKNOWN]
 
 
-def test_deferred_refusal_is_listed_by_its_timeframe_as_written():
-    """Registration cannot key the reassigned symbol, so the run stops where
-    the value is read; the site is still a request the script makes."""
+def test_a_request_opened_while_the_bars_run_is_listed_by_its_timeframe():
+    """Only the run knows the symbol of the first and the timeframe of the
+    second: a timeframe the script writes is a token, one that changes is not
+    known."""
     source = ('var string s = "BINANCE:ETHUSDT"\n'
               's := close > open ? "BINANCE:ETHUSDT" : "BINANCE:BTCUSDT"\n'
               'c = request.security(s, "60", close)\n' + TRADE)
     assert _entries(source) == [_token("60")]
-    deferred_tf = ('var string tf = "60"\nif bar_index == 0\n    tf := "240"\n'
+    changing_tf = ('var string tf = "60"\nif bar_index == 0\n    tf := "240"\n'
                    'c = request.security("BINANCE:ETHUSDT", tf, close)\n' + TRADE)
-    assert _entries(deferred_tf) == [UNKNOWN]
+    assert _entries(changing_tf) == [UNKNOWN]
+
+
+def test_deferred_refusal_is_listed_by_its_timeframe_as_written():
+    """No feed serves a request inside another's expression, so the run stops
+    where the value is read; each is still a request the script makes."""
+    assert _entries('c = request.security("BINANCE:ETHUSDT", "60", '
+                    'request.security("BINANCE:BTCUSDT", "D", close))\n' + TRADE) == [
+        _token("60"), _token("D")]
 
 
 def test_lower_timeframe_request_is_listed():
@@ -161,12 +170,32 @@ def test_lower_timeframe_request_is_listed():
     assert entries == [_token("1")]
 
 
-def test_a_request_lowered_to_na_is_not_a_request():
+@pytest.mark.parametrize("value", [
+    'request.security("BINANCE:ETHUSDT", "60", close)',
+    'array.size(request.security_lower_tf("BINANCE:ETHUSDT", "1", close))',
+])
+def test_a_request_lowered_to_na_is_not_a_request(value):
     """Its value reaches plots only: the C++ makes no request, so a complete
     empty list is true of it."""
-    source = ('c = request.security("BINANCE:ETHUSDT", "60", close)\nplot(c)\n'
+    source = (f'c = {value}\nplot(c)\n'
               'if close > open\n    strategy.entry("L", strategy.long)\n')
     assert _entries(source) == []
+
+
+@pytest.mark.parametrize("definitions", [
+    'method never(float v) => v + request.security(syminfo.tickerid, "60", close)\n',
+    # Only this method names the function with the request.
+    'g(n) => request.security(syminfo.tickerid, "60", ta.sma(close, n))\n'
+    'method never(float v, int n) => v + g(n)\n',
+    # The line calls the method of A, the request is in the one of B.
+    'type A\n    float v\ntype B\n    float v\n'
+    'method pull(A this) => this.v\n'
+    'method pull(B this) => this.v + request.security(syminfo.tickerid, "60", close)\n'
+    'a = A.new(close)\nplot(a.pull())\n',
+], ids=["a-method", "a-function-that-only-a-method-names", "a-method-of-another-type"])
+def test_a_request_that_no_line_reaches_is_not_a_request(definitions):
+    """The run never comes to it."""
+    assert _entries(definitions + "c = close\n" + TRADE) == []
 
 
 # ---------------------------------------------------------------------------
@@ -347,7 +376,7 @@ def test_binding_refuses_what_is_no_object(inventory):
 
 # Input metadata of three kinds (string, int, symbol), strategy() parameters, a
 # same-ticker daily request, a feed read by a trade, and the two diagnostics
-# this script raises: ta.ema's warmup note and bar_index's window warning.
+# this script raises: plot's visual-only note and bar_index's window warning.
 METADATA = (
     '//@version=6\n'
     'strategy("metadata", overlay = true, initial_capital = 10000, pyramiding = 2)\n'
@@ -359,6 +388,7 @@ METADATA = (
     'feed = request.security(other, "240", close)\n'
     'if mode == "fast" and e > daily and feed > 0 and bar_index > 0\n'
     '    strategy.entry("L", strategy.long)\n'
+    'plot(e)\n'
 )
 
 

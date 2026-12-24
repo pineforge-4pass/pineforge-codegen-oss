@@ -13,6 +13,11 @@ from pineforge_codegen.source_dialect import LoopRules, SourceDialect
 # Set by the parser, refused by the support checker.
 HISTORY_MEMBER_ANNOTATION = "pf_history_member"
 
+# An IfStmt the script writes as ``else if``: it belongs to the ``if`` above
+# it, one statement with it, while an ``if`` alone in an ``else`` block is a
+# statement of its own. Both parse to an IfStmt in ``else_body``.
+ELSE_IF_ANNOTATION = "pf_else_if"
+
 
 # ---------------------------------------------------------------------------
 # Base class
@@ -309,10 +314,11 @@ class TupleLiteral(ASTNode):
 
 @dataclass
 class TypeField:
-    """One field in a type declaration."""
+    """One field in a type declaration: [varip] type name [= default]"""
     type_name: str = ""
     name: str = ""
     default: ASTNode | None = None
+    is_varip: bool = False
 
 @dataclass
 class TypeDecl(ASTNode):

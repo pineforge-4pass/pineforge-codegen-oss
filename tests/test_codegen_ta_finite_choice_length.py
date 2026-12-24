@@ -1,13 +1,12 @@
-"""Finite-choice series lengths for ``ta.highest`` / ``ta.lowest``.
+"""``ta.highest`` / ``ta.lowest`` with a length chosen on each bar.
 
-The engine extrema ABI owns one fixed-size history per object.  A Pine length
-that selects between two input-qualified values is therefore lowered to two
-fixed histories advanced on every bar, followed by a value selection.  These
-tests pin that bounded lowering. Every other series length of these two
-functions takes the general series-length route:
-``pineforge::source::SeriesLowest`` / ``SeriesHighest``, TradingView's
-re-windowing rule, ``tests/test_e2e_ta_dynamic_length.py``); the shapes below
-that used to be refused must still stay off the finite-choice rewrite.
+A length that picks one of two values by a condition is a series length like
+any other: the call keeps one history and reads its length on every bar,
+through ``pineforge::source::SeriesLowest`` / ``SeriesHighest``. Their rule is
+the engine header's (``pineforge/source/pine_ta_length.hpp``): "A series
+length re-windows every call". It is TradingView's, replayed in
+``tests/test_e2e_ta_dynamic_length.py``. How a script writes the choice does
+not matter.
 """
 
 from __future__ import annotations
@@ -23,22 +22,29 @@ from tests._compile import compile_cpp
 from tests.test_float_relational_runtime import _compile_and_run
 
 
-def _declined_by_finite_route(source: str, *, check_support: bool = True) -> str | None:
-    """The C++ of a program the finite-choice rewrite must leave alone: it
-    either is refused (a spelling PineForge still rejects) or reaches the
-    general series-length lowering, never the fixed-history pair. Returns the
-    C++ when it transpiles."""
+def _series_length_cpp(source: str, *, check_support: bool = True) -> str | None:
+    """The C++ of a program whose length changes by bar, which reads it
+    through a series class; None when the program is refused."""
     try:
         cpp = transpile(source, check_support=check_support)
     except CompileError:
         return None
-    assert "pf_ta_length_choice" not in cpp
     assert re.search(r"pineforge::source::Series(Lowest|Highest) ", cpp), cpp
     return cpp
 
 
+def _series_call(cpp: str, family: str) -> str:
+    """The line that calls the script's one window of ``family``, which reads
+    its length on every bar."""
+    [member] = re.findall(
+        rf"pineforge::source::Series{family}\s+(_ta_\w+_\d+)\s*;", cpp
+    )
+    assert not _member_periods(cpp, family)
+    return next(line for line in cpp.splitlines() if f"{member}.compute(" in line)
+
+
 def _member_periods(cpp: str, family: str) -> list[int]:
-    # Each expanded length is a fixed call: its checked fixed-length type.
+    # A length fixed for the run is a fixed call: its checked fixed-length type.
     names = re.findall(
         rf"pineforge::source::PineFixed{family}\s+(_ta_\w+_\d+)\s*;", cpp
     )
@@ -50,9 +56,9 @@ def _member_periods(cpp: str, family: str) -> list[int]:
     return periods
 
 
-def test_wellman_shape_expands_both_extrema_histories() -> None:
+def test_a_length_chosen_between_two_inputs_reads_one_history() -> None:
     src = """//@version=6
-strategy("wellman finite length reduction")
+strategy("length by regime")
 normalSwingLookback = input.int(10, "Normal", minval=1)
 highVolSwingLookback = input.int(7, "High Vol", minval=1)
 highVolThreshold = input.float(1.2, "Threshold")
@@ -69,27 +75,12 @@ plot(globalLowestLow + globalHighestHigh)
 
     cpp = transpile(src)
 
-    assert sorted(_member_periods(cpp, "Lowest")) == [7, 10]
-    assert sorted(_member_periods(cpp, "Highest")) == [7, 10]
-    assert cpp.count("pf_ta_length_choice_1_true") > 1
-    assert cpp.count("pf_ta_length_choice_1_false") > 1
-    assert cpp.count("pf_ta_length_choice_1_selected") > 1
-    assert cpp.count("pf_ta_length_choice_2_true") > 1
-    assert cpp.count("pf_ta_length_choice_2_false") > 1
-    assert cpp.count("pf_ta_length_choice_2_selected") > 1
-
-    # Snapshot the authored selected length once, then advance both fixed
-    # histories before selecting the matching result.
-    low_snapshot = cpp.index("pf_ta_length_choice_1_selected =")
-    low_true = cpp.index("pf_ta_length_choice_1_true =")
-    low_false = cpp.index("pf_ta_length_choice_1_false =")
-    low_select = cpp.index("globalLowestLow =", low_false)
-    assert low_snapshot < low_true < low_false < low_select
-    high_snapshot = cpp.index("pf_ta_length_choice_2_selected =")
-    high_true = cpp.index("pf_ta_length_choice_2_true =")
-    high_false = cpp.index("pf_ta_length_choice_2_false =")
-    high_select = cpp.index("globalHighestHigh =", high_false)
-    assert high_snapshot < high_true < high_false < high_select
+    # pine_ta_length.hpp: "A series length re-windows every call". The call
+    # passes the length as the script names it.
+    assert (".compute(current_bar_.low, pineforge::source::ta_number(activeSwingLookback))"
+            in _series_call(cpp, "Lowest"))
+    assert (".compute(current_bar_.high, pineforge::source::ta_number(activeSwingLookback))"
+            in _series_call(cpp, "Highest"))
 
 
 @pytest.mark.parametrize("family,source", [("lowest", "low"), ("highest", "high")])
@@ -112,11 +103,13 @@ plot(value)
 
     cpp = transpile(src)
     cxx_family = "Lowest" if family == "lowest" else "Highest"
-    assert sorted(_member_periods(cpp, cxx_family)) == [2, 4]
+    # pine_ta_length.hpp: "A series length re-windows every call".
+    assert (f".compute(current_bar_.{source}, pineforge::source::ta_number("
+            in _series_call(cpp, cxx_family))
     compile_cpp(cpp, label=f"finite_choice_{family}_{'alias' if aliased else 'inline'}")
 
 
-def test_one_argument_default_source_form_expands() -> None:
+def test_one_argument_form_keeps_its_default_source() -> None:
     src = """//@version=6
 strategy("finite choice default source")
 a = input.int(2, "A", minval=1)
@@ -128,10 +121,11 @@ plot(lo + hi)
 """
 
     cpp = transpile(src)
-    assert sorted(_member_periods(cpp, "Lowest")) == [2, 5]
-    assert sorted(_member_periods(cpp, "Highest")) == [2, 5]
-    assert ".compute(current_bar_.low)" in cpp
-    assert ".compute(current_bar_.high)" in cpp
+    # pine_ta_length.hpp: "A series length re-windows every call".
+    assert (".compute(current_bar_.low, pineforge::source::ta_number(n))"
+            in _series_call(cpp, "Lowest"))
+    assert (".compute(current_bar_.high, pineforge::source::ta_number(n))"
+            in _series_call(cpp, "Highest"))
 
 
 def test_stable_input_selector_keeps_existing_single_object_route() -> None:
@@ -147,7 +141,6 @@ plot(x)
 
     cpp = transpile(src)
     assert len(_member_periods(cpp, "Lowest")) == 1
-    assert "pf_ta_length_choice" not in cpp
 
 
 def test_input_manifest_contains_only_authored_inputs() -> None:
@@ -162,45 +155,6 @@ plot(x)
 
     full = transpile_full(src)
     assert [item["title"] for item in full["inputs"]] == ["Short", "Long"]
-    assert "pf_ta_length_choice" not in repr(full["inputs"])
-
-
-def test_generated_names_avoid_authored_collision_and_are_deterministic() -> None:
-    src = """//@version=6
-strategy("finite choice collision")
-pf_ta_length_choice_1_true = 123.0
-pf_ta_length_choice_1_false = 456.0
-a = input.int(2, "A", minval=1)
-b = input.int(4, "B", minval=1)
-n = close > open ? a : b
-x = ta.lowest(low, n)
-plot(x + pf_ta_length_choice_1_true + pf_ta_length_choice_1_false)
-"""
-
-    cpp = transpile(src)
-    assert cpp == transpile(src)
-    assert "pf_ta_length_choice_2_true" in cpp
-    assert "pf_ta_length_choice_2_false" in cpp
-
-
-def test_generated_names_avoid_callable_and_snapshot_collisions() -> None:
-    src = """//@version=6
-strategy("finite choice callable collision")
-pf_ta_length_choice_1_selected() => 1.0
-pf_ta_length_choice_1_true() => 2.0
-pf_ta_length_choice_1_false() => 3.0
-a = input.int(2, "A", minval=1)
-b = input.int(4, "B", minval=1)
-n = close > open ? a : b
-x = ta.lowest(low, n)
-plot(x + pf_ta_length_choice_1_selected() + pf_ta_length_choice_1_true() + pf_ta_length_choice_1_false())
-"""
-
-    cpp = transpile(src)
-    assert "pf_ta_length_choice_2_selected" in cpp
-    assert "pf_ta_length_choice_2_true" in cpp
-    assert "pf_ta_length_choice_2_false" in cpp
-    compile_cpp(cpp, label="finite_choice_callable_collision")
 
 
 @pytest.mark.parametrize(
@@ -208,57 +162,46 @@ plot(x + pf_ta_length_choice_1_selected() + pf_ta_length_choice_1_true() + pf_ta
     [
         # The selected-length alias itself is changed before the call.
         "a = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\nn = close > open ? a : b\nn := bar_index % 3 + 1\nx = ta.lowest(low, n)",
-        # Copying the selector at the call would observe a different decision
-        # than the one captured when n was authored.
+        # The condition is written again after the length was chosen.
         "a = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\nflip = close > open\nn = flip ? a : b\nflip := not flip\nx = ta.lowest(low, n)",
-        # A later write matters on the next bar, so the mutation census spans
-        # the whole program rather than stopping at the call site.
+        # An arm is written after the call.
         "a = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\nn = close > open ? a : b\nx = ta.lowest(low, n)\na := 8",
-        # Persistent aliases have declaration-time semantics outside the
-        # proven ordinary per-bar alias subset.
+        # A persistent length keeps the choice of its first bar.
         "a = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\nvar n = close > open ? a : b\nx = ta.lowest(low, n)",
-        # Inline input declarations would be duplicated by the fixed-history
-        # calls, so require authored top-level aliases for input leaves.
+        # Inputs written in the length itself.
         "x = ta.lowest(low, close > open ? input.int(2, \"A\") : input.int(4, \"B\"))",
-        # Choice leaves must already exist where the aliased ternary is
-        # declared, not merely by the later TA call.
+        # The arms are declared after the length that reads them.
         "n = close > open ? a : b\na = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\nx = ta.lowest(low, n)",
-        # The same source-order rule applies to the selector itself.
+        # So is the condition.
         "a = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\nn = flip ? a : b\nflip = close > open\nx = ta.lowest(low, n)",
-        # And to transitive aliases inside a selector even when another side
-        # of the expression visibly depends on a bar series.
+        # So is a name the condition reads.
         "a = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\nflip = close > threshold\nthreshold = input.float(1.0, \"Threshold\")\nn = flip ? a : b\nx = ta.lowest(low, n)",
-        # Duplicate choice/arm names are authored-invalid and must retain the
-        # analyzer's loud failure instead of being given last-wins semantics.
+        # An arm, the length or the condition is declared twice.
         "a = input.int(2, \"A1\", minval=1)\na = input.int(3, \"A2\", minval=1)\nb = input.int(4, \"B\", minval=1)\nn = close > open ? a : b\nx = ta.lowest(low, n)",
         "a = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\nn = close > open ? a : b\nn = close < open ? b : a\nx = ta.lowest(low, n)",
         "a = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\nflip = close > open\nflip = high > low\nn = flip ? a : b\nx = ta.lowest(low, n)",
-        # A write nested in a callable is conservatively part of the mutation
-        # census; otherwise lowering can mask an authored-invalid global write.
+        # A function writes an arm.
         "a = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\nmutate() =>\n    a := 3\n    a\nn = close > open ? a : b\nx = ta.lowest(low, n)",
-        # Only one direct input alias is admitted per branch; extra alias
-        # chains stay outside the Wellman-shaped subset.
+        # An arm names another name of an input.
         "base = input.int(2, \"Base\", minval=1)\na = base\nb = input.int(4, \"B\", minval=1)\nn = close > open ? a : b\nx = ta.lowest(low, n)",
-        # Constructor lengths must be provably positive for every input value.
+        # An arm can be below 1.
         "a = input.int(2, \"A\")\nb = input.int(4, \"B\", minval=1)\nn = close > open ? a : b\nx = ta.lowest(low, n)",
         "a = input.int(2, \"A\", minval=0)\nb = input.int(4, \"B\", minval=1)\nn = close > open ? a : b\nx = ta.lowest(low, n)",
         "a = input.int(2, \"A\", options=[0, 2])\nb = input.int(4, \"B\", minval=1)\nn = close > open ? a : b\nx = ta.lowest(low, n)",
         "n = close > open ? 0 : 4\nx = ta.lowest(low, n)",
         "n = close > open ? -1 : 4\nx = ta.lowest(low, n)",
-        # A non-VarDecl authored binder is not an external/builtin name and
-        # cannot be forward-referenced through the bounded dependency model.
+        # The condition reads a name of a tuple declared after it.
         "a = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\nn = flag and close > open ? a : b\n[flag, other] = if true\n    [true, false]\nelse\n    [false, true]\nx = ta.lowest(low, n)",
-        # Explicit non-int annotations cannot be erased by synthetic lowering.
+        # The length or an arm is declared with a type other than int.
         "a = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\nfloat n = close > open ? a : b\nx = ta.lowest(low, n)",
         "a = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\nbool n = close > open ? a : b\nx = ta.lowest(low, n)",
         "float a = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\nn = close > open ? a : b\nx = ta.lowest(low, n)",
-        # Pine v6 has no numeric-to-bool coercion, and this bounded route only
-        # admits the direct comparison condition used by Wellman.
+        # Conditions that are no comparison: a number, a name, a call.
         "a = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\nn = close ? a : b\nx = ta.lowest(low, n)",
         "a = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\nflip = close > open\nn = flip ? a : b\nx = ta.lowest(low, n)",
         "a = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\nn = ta.crossover(close, open) ? a : b\nx = ta.lowest(low, n)",
-        # A comparison token alone is insufficient: both operands must belong
-        # to the bounded numeric expression subset.
+        # Comparisons with an operand that is no number, or a call, or a name
+        # declared with a type its value does not have.
         "a = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\nflag = close > open\nn = flag >= 1 ? a : b\nx = ta.lowest(low, n)",
         "a = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\nn = barstate.isconfirmed >= 1 ? a : b\nx = ta.lowest(low, n)",
         "a = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\nflag = input.bool(true, \"Flag\")\nn = flag >= close ? a : b\nx = ta.lowest(low, n)",
@@ -266,18 +209,13 @@ plot(x + pf_ta_length_choice_1_selected() + pf_ta_length_choice_1_true() + pf_ta
         "a = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\nunknown() => close\nn = unknown() >= 1 ? a : b\nx = ta.lowest(low, n)",
         "a = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\nfast = input.int(14, \"Fast\", minval=1)\nslow = input.int(20, \"Slow\", minval=1)\nint ratio = ta.atr(fast) / ta.atr(slow)\nn = ratio >= 1.0 ? a : b\nx = ta.lowest(low, n)",
         "a = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\nint threshold = input.float(1.2, \"Threshold\")\nn = close >= threshold ? a : b\nx = ta.lowest(low, n)",
-        # Any authored binder shadowing a native bar-series spelling disables
-        # this bounded pass, even when the shadow is otherwise unrelated or is
-        # the extrema result itself.
+        # A name of the script is spelled like a built-in series.
         "a = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\ntime = 1\nn = close > open ? a : b\nx = ta.lowest(low, n)",
         "a = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\nn = high > open ? a : b\nclose = ta.lowest(low, n)\nx = close",
-        # A direct top-level TupleAssign binder colliding with the extrema
-        # result is another duplicate target, regardless of source order.
+        # A tuple declares the result's name as well, before or after it.
         "a = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\nn = close > open ? a : b\n[x, z] = if true\n    [1.0, 2.0]\nelse\n    [2.0, 1.0]\nx = ta.lowest(low, n)",
         "a = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\nn = close > open ? a : b\nx = ta.lowest(low, n)\n[x, z] = if true\n    [1.0, 2.0]\nelse\n    [2.0, 1.0]",
-        # Extrema are float-valued; incompatible result annotations must retain
-        # the original constructor/type failure rather than being converted by
-        # a synthetic ternary assignment.
+        # The result is declared with a type other than float, or twice.
         "a = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\nn = close > open ? a : b\nint x = ta.lowest(low, n)",
         "a = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\nn = close > open ? a : b\nbool x = ta.lowest(low, n)",
         "a = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\nn = close > open ? a : b\nstring x = ta.lowest(low, n)",
@@ -285,39 +223,17 @@ plot(x + pf_ta_length_choice_1_selected() + pf_ta_length_choice_1_true() + pf_ta
         "a = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\nn = close > open ? a : b\nx = ta.lowest(low, n)\nx = 0.0",
     ],
 )
-def test_unsafe_or_ambiguous_finite_choices_stay_off_the_finite_route(
-    source: str,
-) -> None:
-    # These used to be refused by the constructor guard. A series length now
-    # lowers onto the series-length extrema (TradingView re-windows every
-    # call); the finite-choice rewrite still never gives them its
-    # fixed-history pair.
-    _declined_by_finite_route(
+def test_every_written_form_is_refused_or_takes_the_series_route(source: str) -> None:
+    _series_length_cpp(
         f'//@version=6\nstrategy("mutation guard")\n{source}\nplot(x)\n')
 
 
-def test_aliased_length_is_snapshotted_at_call_site() -> None:
-    src = """//@version=6
-strategy("finite choice authored snapshot")
-a = input.int(2, "A", minval=1)
-b = input.int(4, "B", minval=1)
-n = close > open ? a : b
-x = ta.lowest(low, n)
-plot(x)
-"""
-
-    cpp = transpile(src)
-    assert "pf_ta_length_choice_1_selected = n;" in cpp
-    compile_cpp(cpp, label="finite_choice_authored_snapshot")
-
-
 @pytest.mark.parametrize("shadowed", ["close", "time"])
-def test_shadowed_numeric_builtin_does_not_take_finite_choice_route(
+def test_shadowed_numeric_builtin_is_compared_with_its_declared_type(
     shadowed: str,
 ) -> None:
-    # The comparator is authored-invalid (bool against int).  The operator
-    # typing relation now refuses it at the comparison, so the finite-choice
-    # route is never reached; before it, this pass had to decline it.
+    # The comparison is invalid as written (bool against int): the operator
+    # typing relation refuses it there.
     src = f"""//@version=6
 strategy("finite choice builtin shadow")
 a = input.int(2, "A", minval=1)
@@ -333,9 +249,7 @@ plot(x)
 
 
 @pytest.mark.parametrize("qualifier", ["var", "varip"])
-def test_persistent_extrema_target_does_not_take_finite_choice_route(
-    qualifier: str,
-) -> None:
+def test_persistent_result_takes_the_series_route(qualifier: str) -> None:
     src = f"""//@version=6
 strategy("finite choice persistent result")
 a = input.int(2, "A", minval=1)
@@ -345,13 +259,12 @@ n = close > open ? a : b
 plot(x)
 """
 
-    # ``varip`` shares ``var``'s declaration lowering: both take the
-    # series-length route, not the finite-choice pair.
-    assert _declined_by_finite_route(src, check_support=False) is not None
+    # ``varip`` shares ``var``'s declaration lowering.
+    assert _series_length_cpp(src, check_support=False) is not None
 
 
 @pytest.mark.parametrize("shadowed", ["ta", "input"])
-def test_shadowed_builtin_namespace_stays_off_the_finite_route(
+def test_shadowed_namespace_is_refused_or_takes_the_series_route(
     shadowed: str,
 ) -> None:
     src = f"""//@version=6
@@ -364,7 +277,7 @@ x = ta.lowest(low, n)
 plot(x)
 """
 
-    _declined_by_finite_route(src)
+    _series_length_cpp(src)
 
 
 def test_positive_options_domains_are_admitted() -> None:
@@ -378,7 +291,8 @@ plot(x)
 """
 
     cpp = transpile(src)
-    assert sorted(_member_periods(cpp, "Lowest")) == [2, 4]
+    # pine_ta_length.hpp: "A series length re-windows every call".
+    assert "pineforge::source::ta_number(n)" in _series_call(cpp, "Lowest")
     compile_cpp(cpp, label="finite_choice_positive_options")
 
 
@@ -393,7 +307,8 @@ plot(x)
 """
 
     cpp = transpile(src)
-    assert sorted(_member_periods(cpp, "Lowest")) == [2, 4]
+    # pine_ta_length.hpp: "A series length re-windows every call".
+    assert "pineforge::source::ta_number(n)" in _series_call(cpp, "Lowest")
     compile_cpp(cpp, label="finite_choice_explicit_int")
 
 
@@ -408,7 +323,8 @@ plot(x)
 """
 
     cpp = transpile(src)
-    assert sorted(_member_periods(cpp, "Lowest")) == [2, 4]
+    # pine_ta_length.hpp: "A series length re-windows every call".
+    assert "pineforge::source::ta_number(n)" in _series_call(cpp, "Lowest")
     compile_cpp(cpp, label="finite_choice_explicit_float_result")
 
 
@@ -417,12 +333,12 @@ plot(x)
     [
         # Arbitrary, unbounded series length.
         "n = ta.barssince(close > open)\nx = ta.lowest(low, n)",
-        # One choice is itself series-valued rather than a fixed leaf.
+        # One arm is itself a value of the bar.
         "a = input.int(2, \"A\")\nn = close > open ? a : int(ta.atr(3))\nx = ta.lowest(low, n)",
-        # Non-identifier source expressions stay outside the bounded route.
+        # The source is an expression.
         "a = input.int(2, \"A\")\nb = input.int(4, \"B\")\nn = close > open ? a : b\nx = ta.lowest(low + 0.0, n)",
-        # The source must resolve to the native series. A reassigned alias
-        # or shadow does not establish that identity.
+        # The source is another series: a built-in one, a name written again,
+        # or a name of the script spelled like the default source.
         "a = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\nn = close > open ? a : b\nx = ta.lowest(close, n)",
         "a = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\nn = close > open ? a : b\nx = ta.highest(open, n)",
         "a = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\nsrc = low\nsrc := close\nn = close > open ? a : b\nx = ta.lowest(src, n)",
@@ -431,8 +347,8 @@ plot(x)
         "a = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\n[high, other] = if true\n    [close, open]\nelse\n    [open, close]\nn = close > open ? a : b\nx = ta.highest(high, n)",
     ],
 )
-def test_unbounded_or_out_of_scope_lengths_take_the_series_route(source: str) -> None:
-    cpp = _declined_by_finite_route(
+def test_unbounded_lengths_and_other_sources_take_the_series_route(source: str) -> None:
+    cpp = _series_length_cpp(
         f'//@version=6\nstrategy("negative")\n{source}\nplot(x)\n')
     assert cpp is not None
     compile_cpp(cpp, label="series_length_route")
@@ -441,7 +357,7 @@ def test_unbounded_or_out_of_scope_lengths_take_the_series_route(source: str) ->
 def test_other_families_keep_their_simple_length_contract() -> None:
     # TradingView refuses a series length for ta.ema at compile time (CE10123,
     # "a 'simple int' is expected"), so PineForge still refuses it.
-    with pytest.raises(CompileError, match="Unsupported TA constructor length"):
+    with pytest.raises(CompileError, match="simple parameter 'length'"):
         transpile('//@version=6\nstrategy("negative")\na = input.int(2, "A")\n'
                   'b = input.int(4, "B")\nn = close > open ? a : b\n'
                   'x = ta.ema(close, n)\nplot(x)\n')
@@ -504,7 +420,7 @@ int main() {
 """
 
 
-def test_runtime_switches_between_fully_advanced_fixed_histories() -> None:
+def test_runtime_alternating_lengths_read_one_history() -> None:
     cpp = transpile(_RUNTIME_PINE)
     stdout = _compile_and_run(cpp + _RUNTIME_DRIVER)
     observed = tuple(float(value) for value in stdout.strip().split("\t"))
@@ -567,12 +483,11 @@ int main() {
 """
 
 
-def test_runtime_keeps_long_inactive_bank_warm_before_late_flip() -> None:
+def test_runtime_longer_length_reads_older_bars_after_a_late_flip() -> None:
     cpp = transpile(_LONG_INACTIVE_PINE)
     stdout = _compile_and_run(cpp + _LONG_INACTIVE_DRIVER)
     observed = tuple(float(value) for value in stdout.strip().split("\t"))
     # Pin the engine's first-bar na warmup and first available value.  After six
-    # short-window bars, switching to the long bank immediately sees its
-    # preserved five-bar history.
+    # bars of the short length, the long one at once reads the last five bars.
     assert math.isnan(observed[0])
     assert observed[1:] == (8.0, 5.0, 1.0, 4.0, 4.0)

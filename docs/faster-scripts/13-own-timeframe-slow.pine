@@ -1,0 +1,12 @@
+//@version=6
+strategy("Own timeframe (slow)", overlay = true, default_qty_type = strategy.fixed, default_qty_value = 1)
+
+// Two averages, requested from the timeframe that the chart has anyway.
+float quick = request.security(syminfo.tickerid, timeframe.period, ta.sma(close, 50))
+float calm = request.security(syminfo.tickerid, timeframe.period, ta.sma(close, 200))
+
+// Hold while the short average is above the long one.
+if quick > calm
+    strategy.entry("Long", strategy.long)
+if quick < calm
+    strategy.close("Long")

@@ -8,9 +8,6 @@ import pytest
 from pineforge_codegen import transpile, transpile_full
 from pineforge_codegen.codegen.tables import COLOR_CONST_MAP
 from pineforge_codegen.errors import CompileError
-from pineforge_codegen.lexer import Lexer
-from pineforge_codegen.limits import iter_ast_nodes
-from pineforge_codegen.parser import Parser
 
 
 COLOR_CASES = [
@@ -38,6 +35,7 @@ BUILDER_CASES = [
      "color.rgb(seed, 20, 30, 40)", "color.rgb(10, 20, 30, 40)"),
     ("nested_builder", "const color seed = color.blue",
      "color.new(color.new(seed, 75), 50)", "color.new(color.new(color.blue, 75), 50)"),
+    ("written_selection", "", "true ? color.blue : color.red", "color.blue"),
 ]
 
 DEFAULT_CASES = [(label, declarations, "seed", direct)
@@ -148,26 +146,36 @@ def test_binding_names_do_not_select_the_constant_value(name, member):
                for value in getter_defaults(transpile(pine)))
 
 
-def test_reassigned_default_never_uses_its_initializer():
-    # TradingView accepts this and reads red. A located limitation is allowed
-    # until value flow is implemented; it is a compile gap, not a language rule.
-    pine = source("color seed = color.blue\nseed := color.red")
-    try:
-        full = transpile_full(pine)
-    except CompileError as exc:
-        errors = [d for d in exc.diagnostics if d.code == "PF-E1006"]
-        assert len(errors) == 1
-        assert errors[0].location == input_call_location(pine)
-    else:
-        assert all(value == direct_value("color.red")
-                   for value in getter_defaults(full["cpp"]))
-        assert full["inputs"][0]["default"] == direct_value("color.red")
+# TradingView recording: each form is taken, and the default is what the variable
+# holds where the call stands. Blue is (41, 98, 255), red is (242, 54, 69).
+BLUE, RED = 0xFF2962FF, 0xFFF23645
 
 
-def input_call_location(pine):
-    ast = Parser(Lexer(pine).tokenize()).parse()
-    return next(node.loc for node, _ in iter_ast_nodes(ast)
-                if getattr(getattr(node, "callee", None), "member", None) == "color")
+@pytest.mark.parametrize("declarations,expected", [
+    pytest.param("seed = color.blue", BLUE, id="untyped"),
+    pytest.param("color seed = color.blue", BLUE, id="typed"),
+    pytest.param("var color seed = color.blue", BLUE, id="var"),
+    pytest.param("color seed = color.blue\nseed := color.red", RED, id="written-before"),
+])
+def test_a_default_is_what_its_variable_holds_at_the_call(declarations, expected):
+    full = transpile_full(source(declarations))
+    actual = getter_defaults(full["cpp"])
+    assert actual == [expected] * len(actual)
+    assert full["inputs"] == [{
+        "title": "Tint", "type": "color", "default": expected, "supported": True,
+    }]
+
+
+# Only the run can tell what these variables hold at the call.
+@pytest.mark.parametrize("declarations,after", [
+    pytest.param("color seed = color.blue\nif close > open\n    seed := color.red", "",
+                 id="branch-write"),
+    pytest.param("var color seed = color.blue", "seed := color.red\n", id="var-written-later"),
+])
+def test_a_default_that_only_the_run_can_tell_keeps_its_refusal(declarations, after):
+    with pytest.raises(CompileError) as caught:
+        transpile(source(declarations) + after)
+    assert any(d.code == "PF-E1006" for d in caught.value.diagnostics)
 
 
 # These forms were refused by both TradingView and the public transpiler.

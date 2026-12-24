@@ -104,9 +104,10 @@ def test_computed_minval_bound_omitted():
 
 
 def test_non_constant_options_are_unsupported():
-    # A reassigned name or an array variable is no literal choice list: the
-    # input is unsupported with no choices, as the receipt has it.
-    for body in ("v = \"x\"\nv := \"y\"\nmode = input.string(\"a\", \"Mode\", options=[v, \"b\"])\n",
+    # A name whose text goes by the bar or an array variable is no list of fixed
+    # choices: the input is unsupported with no choices, as the receipt has it.
+    # (A name that is only written again with a fixed text has that text.)
+    for body in ("v = close > open ? \"x\" : \"y\"\nmode = input.string(\"a\", \"Mode\", options=[v, \"b\"])\n",
                  "opts = array.from(\"a\", \"b\")\nmode = input.string(\"a\", \"Mode\", options=opts)\n"):
         inp = next(i for i in _full(body)["inputs"] if i["title"] == "Mode")
         assert inp["supported"] is False

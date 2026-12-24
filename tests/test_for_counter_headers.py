@@ -14,10 +14,12 @@ from tests import _compile as compile_env
 from tests._checked_ta_cpp import without_nonfinite_float_forms, without_ordered_na_predicate
 from tests._e2e import build_strategy_library
 from tests._legacy_cpp import (
-    with_country_derivation, with_update_sums_in_parentheses, without_loop_watchdog,
+    with_country_derivation, with_order_forms, with_range_loops,
+    with_update_sums_in_parentheses, with_whole_loop_ends, without_loop_watchdog,
+    without_map_key_checks, without_open_sample_flags,
 )
 from tests._for_counter_header_cases import (
-    BASELINE_SOURCES, INT_START_SOURCES, MAIN_COMMIT,
+    BASELINE_SOURCES, INT_START_SOURCES, MAIN_COMMIT, prior_counter_widths,
 )
 
 
@@ -136,7 +138,7 @@ def test_counter_type_follows_start_type(
 
 @pytest.mark.parametrize("name,pine", sorted(INT_START_SOURCES.items()))
 def test_int_or_unresolved_start_keeps_int_header_slots(name, pine):
-    cpp = transpile(pine)
+    cpp = prior_counter_widths(transpile(pine), name)
     counter = _counter_pattern(name.split("_", 1)[0], "walkIndex")
     assert re.search(rf"\bfor \(int {counter} = ", cpp), cpp
     assert not re.search(rf"\bdouble {counter} = ", cpp), cpp
@@ -287,7 +289,8 @@ def test_float_step_is_checked_once_without_narrowing(
                   if "for (" in line and step_read["step"] in line)
     condition = header.split(";")[1]
     assert "is_na(" not in condition
-    assert condition.count("< ::kTvFloatStepEnd") == 2
+    # Recorded on TradingView: a counter exactly 1e-10 past the end still counts.
+    assert condition.count("<= ::kTvFloatStepEnd") == 2
     assert re.search(
         rf"\+= \(\w+ \? -{step_read['step']} : {step_read['step']}\)", header,
     )
@@ -350,7 +353,13 @@ def test_existing_loop_cpp_matches_reference_except_step_stop(
     assert hashlib.sha256(pine.encode("utf-8")).hexdigest() == baseline["source_sha256"], (
         f"{name}: the source inventory differs from its reference"
     )
-    cpp = transpile(pine)
+    # expectation corrected: an end with a fraction isn't cut any more. Recorded on
+    # TradingView: 4 / 2 to 0.5 counts 2 and 1.
+    cpp = prior_counter_widths(with_whole_loop_ends(transpile(pine)), name)
+    # expectation corrected: "is the requested bar new" -> "has the indicator no sample to
+    # replace", because an update of an open bar can leave the call out
+    # (test_requested_function_lines.py).
+    cpp = without_open_sample_flags(cpp)
     # Project away #440's watchdog and RE10021's nonpositive-step stop.
     cpp = without_loop_watchdog(cpp)
     cpp = re.sub(
@@ -363,8 +372,20 @@ def test_existing_loop_cpp_matches_reference_except_step_stop(
     # Project #607's float ==/!= and float na() before hashing the actual C++.
     cpp = without_nonfinite_float_forms(cpp)
     cpp = with_country_derivation(cpp)
+    # The stored checksums are of text whose receipt listed order forms: none here.
+    cpp = with_order_forms(cpp)
     # TradingView adds the parts of ``total += walkIndex + 1`` one by one.
     cpp = with_update_sums_in_parentheses(cpp, pine)
+    # A request makes the script's array ``a`` itself: one line, and a name of its own.
+    cpp, made = re.subn(
+        r"(?m)^ *const auto _pf_shared_0_0 = std::vector<\w+>\{.*\};\n", "", cpp)
+    if made:
+        cpp = cpp.replace("_pf_shared_0_0", "a")
+    # expectation corrected: unchecked -> checked map loop, because a change of
+    # keys must stop the loop before it takes another pair (test_map_changed_in_its_loop.py).
+    cpp = without_map_key_checks(cpp)
+    # A loop over an array asks for its size in each pass (issue #827).
+    cpp = with_range_loops(cpp)
     assert hashlib.sha256(cpp.encode("utf-8")).hexdigest() == baseline["cpp_sha256"], (
         f"{name}: the complete C++ changed from reference {MAIN_COMMIT}"
     )
@@ -394,6 +415,8 @@ def test_integer_bound_that_may_be_na_keeps_the_loop_guard(pine):
 @pytest.mark.parametrize("pine", [
     "int trips = 0\nfor i = 1 to 3\n    trips += 1\nplot(trips)",
     "int trips = 0\nfor i = 1 to 10 by 2\n    trips += 1\nplot(trips)",
-], ids=["literal-bounds", "literal-step"])
+    "kept = array.from(1, 2)\nint trips = 0\nfor i = 0 to kept.size() - 1\n    trips += 1\nplot(trips)",
+    "after(int n) => n + 1\nint trips = 0\nfor i = after(0) to after(4)\n    trips += 1\nplot(trips)",
+], ids=["literal-bounds", "literal-step", "array-size", "function-of-literals"])
 def test_integer_bounds_proven_present_stay_unguarded(pine):
     assert "is_na(" not in _counted_loop_header(pine)

@@ -116,6 +116,47 @@ _INVALID_LENGTH_HANDLER = (
 )
 
 
+def without_unread_ta_caches(cpp: str) -> str:
+    """Remove only the old replay of indicators stepped directly on the bar.
+
+    Work from the reference alone. Keep expression reads, requested copies
+    and every line of the live callback in the byte comparison.
+    """
+    if _PRECALCULATE not in cpp:
+        return cpp
+    before, start, tail = cpp.partition(_PRECALCULATE)
+    replay, end, after = tail.partition("\n    }\n\n")
+    assert end, "NOT COMPARED: expected a complete replay, got no closing brace"
+    caches = _CACHE_RESIZE.findall(replay)
+    assert caches, "NOT COMPARED: expected replay vectors, got none"
+    for cache in caches:
+        member = cache.removeprefix("_precalc_")
+        if f"{cache}[" in before or f" ? {member}.compute(" not in before:
+            continue
+        # These are the vector declaration and the cold reset emitted for it.
+        before, declarations = re.subn(
+            rf"^    std::vector<[^;\n]+> {cache};\n", "", before, flags=re.M
+        )
+        reset = f"        this->{cache} = decltype(this->{cache}){{}};\n"
+        counts = declarations, before.count(reset), replay.count(f"{cache}[i] = ")
+        assert counts == (1, 1, 1), f"NOT COMPARED: {cache} expected (1, 1, 1), got {counts}"
+        before = before.replace(reset, "")
+        # Keep other sites' writes and their surrounding loop verbatim.
+        replay = re.sub(rf"^ +(?:{cache}[.\[]|{member} = ).*\n", "", replay, flags=re.M)
+    if _CACHE_RESIZE.search(replay):
+        return before + start + replay + end + after
+    call = "        if (allow_precalculation) precalculate(bars, n);"
+    assert before.count(call) == 1, f"NOT COMPARED: expected one replay call, got {before.count(call)}"
+    before = before.replace(call, "        (void)bars; (void)n; (void)allow_precalculation;")
+    before = before.replace(_FAILURE_HEADERS + _MATH_HEADER, _MATH_HEADER)
+    # The loop used the host's input-source series even in scripts without
+    # source inputs. Remove only the reads that disappear with the loop.
+    for field in set(re.findall(r"\b_src_\w+_\b", replay)):
+        if not re.search(rf"\b{field}\b", before):
+            after = after.replace(rf'\"{field}\",', "")
+    return before + after
+
+
 def _with_checked_precalc(cpp: str) -> str:
     # Move publication into the successful replay. Use the historical loop
     # and cache inventory verbatim, including caches for other TA families.
@@ -152,8 +193,8 @@ def with_checked_ta(cpp: str, *, precalc: bool, kc: bool = False,
     neither ``kc`` nor ``supertrend`` is set, as before ``supertrend``
     existed.
 
-    Every other byte comes from the pinned reference, including initializer
-    arguments, reset getters, replay computations and requested state.
+    Keep the reference's initializer arguments, reset getters and requested
+    state. Only vectors with a reader still need a replay.
     """
     if ema is None:
         ema = not kc and not supertrend
@@ -176,7 +217,7 @@ def with_checked_ta(cpp: str, *, precalc: bool, kc: bool = False,
     if ema:
         cpp, changed = _EMA_TYPE.subn("pineforge::source::PineEma", cpp)
         assert changed
-    return _with_checked_precalc(cpp) if precalc else cpp
+    return without_unread_ta_caches(_with_checked_precalc(cpp) if precalc else cpp)
 
 
 _FLAT_RANGE_HEADER = "#include <pineforge/source/pine_ta_flat_range.hpp>\n"
@@ -229,10 +270,41 @@ _FIXED_LENGTH_GUARD = (
     ' adapters (PINEFORGE_HAS_PINE_FIXED_LENGTH)"\n'
     "#endif\n"
 )
+# The same for the calls whose checked type no feature macro stands for, so
+# that no guard is written. The reference built ta.alma from a class of its
+# own, which it wrote in two forms.
+_UNGUARDED_FIXED_LENGTH_TYPES = {
+    "ta::Linreg": "pineforge::source::PineFixedLinreg",
+    "ta::PercentRank": "pineforge::source::PineFixedPercentrank",
+    "math::Sum": "pineforge::source::PineFixedMathSum",
+    "_PFALMA": "pineforge::source::PineFixedAlma",
+    "ta::StdDev": "pineforge::source::PineFixedStdev",
+    "ta::Variance": "pineforge::source::PineFixedVariance",
+    "ta::PercentileNearestRank": "pineforge::source::PineFixedPercentileNearest",
+    "ta::PercentileLinearInterpolation":
+        "pineforge::source::PineFixedPercentileLinear",
+}
+_OLD_ALMA = "".join(
+    f"{question}\n"
+    "class _PFALMA {\n"
+    "    ta::ALMA impl_;\n"
+    "public:\n"
+    f"    _PFALMA(int length, double offset, double sigma, {constructor} {{}}\n"
+    "    double compute(double src) { return impl_.compute(src); }\n"
+    "    double recompute(double src) { return impl_.recompute(src); }\n"
+    "};\n"
+    for question, constructor in (
+        ("#ifdef PF_ALMA_HAS_FLOOR",
+         "bool floor = false) : impl_(length, offset, sigma, floor)"),
+        ("#else", "bool = false) : impl_(length, offset, sigma)"),
+    )
+) + "#endif\n\n"
 _FIXED_LENGTH_FUNCTIONS = (
-    "rma|sma|rsi|atr|hma|vwma|mfi|highest|lowest|highestbars|lowestbars|dmi"
+    "rma|sma|rsi|atr|hma|vwma|mfi|highest|lowest|highestbars|lowestbars|dmi|"
+    "linreg|percentrank|sum|alma|stdev|variance|"
+    "percentile_nearest_rank|percentile_linear_interpolation"
 )
-# A member of one of the twelve calls, whatever its type: the length header is
+# A member of one of these calls, whatever its type: the length header is
 # written for a script that has such a call, a call with a per-bar length
 # included. The guard is not: it is written for a script that declares one of
 # the twelve types, which is where the reference spells the kernel class.
@@ -243,10 +315,20 @@ _FIXED_LENGTH_MEMBER = re.compile(rf"_ta_(?:{_FIXED_LENGTH_FUNCTIONS})_\d")
 # declares stands.
 _FIXED_LENGTH_BEFORE_SAR = frozenset({"ta::VWMA"})
 _FIXED_LENGTH_BEFORE_RCI = frozenset({"ta::VWMA", "ta::DMI", "ta::MFI"})
-# The cache of a precalculated call of the twelve: its replay is checked.
+# The cache of a precalculated call among them: its replay is checked.
 _FIXED_LENGTH_CACHE = re.compile(
     rf"^    std::vector<[^;\n]*> _precalc__ta_(?:{_FIXED_LENGTH_FUNCTIONS})_\w+;$",
     re.M,
+)
+# The close before the bar, which the reference hands to ta.atr and ta.tr on
+# the chart: at a call and in the replay. Their classes read it themselves
+# (tests/test_sparse_atr_prev_close.py).
+_PREVIOUS_CLOSE_ARGUMENTS = (
+    ", prev_chart_close()",
+    ", (i > 0 ? bars[i - 1].close : na<double>())",
+    # expectation corrected: named in the receipt's list of what a script reads -> not named,
+    # because no script reads it any more.
+    '\\"prev_chart_close\\",',
 )
 
 
@@ -264,18 +346,25 @@ def with_pine_source_ta(cpp: str) -> str:
     spells its kernel class: the Pine source-layer type of ta.sar, ta.rci and
     ta.cci, and the checked fixed-length type of ta.rma, ta.sma, ta.rsi,
     ta.atr, ta.hma, ta.vwma, ta.mfi, ta.highest, ta.lowest, ta.highestbars,
-    ta.lowestbars and ta.dmi. With it, where the emitter writes them: the
-    type's header, the guard for the feature macro of ta.sar, ta.rci and
-    ta.cci and the one for the fixed-length feature macro, and, when a call
-    of the twelve is precalculated, the failure headers and the
-    invalid-length handler of the replay.
+    ta.lowestbars and ta.dmi, and of the calls whose type has no feature macro
+    (``_UNGUARDED_FIXED_LENGTH_TYPES``). With it, where the emitter writes
+    them: the type's header, the guard for the feature macro of ta.sar, ta.rci
+    and ta.cci and the one for the fixed-length feature macro, and, when a
+    call with a checked fixed-length type is precalculated, the failure
+    headers and the invalid-length handler of the replay. ta.atr and ta.tr get
+    the bar alone.
 
-    A result type (``ta::DMIResult``) keeps its spelling. Every other byte is
-    the reference's, and a script with none of these calls is returned
-    unchanged. Apply it after ``with_checked_ta``, which may already have
+    A result type (``ta::DMIResult``) keeps its spelling. Drop replay only
+    for a direct declaration that never read its vector. Apply this after
+    ``with_checked_ta``, which may already have
     written the length header and the handler. A script whose only call of
-    the twelve is one the emitter declares no member for is not recognised.
+    these is one the emitter declares no member for is not recognised.
     """
+    for argument in _PREVIOUS_CLOSE_ARGUMENTS:
+        cpp = cpp.replace(argument, "")
+    cpp = cpp.replace(_OLD_ALMA, "")
+    for kernel, selected in _UNGUARDED_FIXED_LENGTH_TYPES.items():
+        cpp = re.sub(rf"\b{re.escape(kernel)}\b", selected, cpp)
     needed = set()
     layered = set()
     for kernel, (selected, header) in _PINE_SOURCE_TYPES.items():
@@ -336,4 +425,4 @@ def with_pine_source_ta(cpp: str) -> str:
             assert cpp.count(_MATH_HEADER) == 1
             cpp = cpp.replace(_MATH_HEADER, _FAILURE_HEADERS + _MATH_HEADER, 1)
         cpp = _with_checked_precalc(cpp)
-    return cpp
+    return without_unread_ta_caches(cpp)

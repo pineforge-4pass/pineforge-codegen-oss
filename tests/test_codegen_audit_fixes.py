@@ -158,6 +158,13 @@ def test_timestamp_datestring_literal_parsed_at_transpile_time():
     assert "1582212600000LL" in cpp
 
 
+def test_timestamp_takes_the_date_text_that_a_variable_holds():
+    # The moment of the literal above: a constant is worked out, however it is
+    # written.
+    cpp = _gen('start = "2020-02-20" + "T15:30:00"\nt = timestamp(start)\nplot(close)\n')
+    assert "t = 1582212600000LL;" in cpp
+
+
 def test_timestamp_datestring_dd_mmm_yyyy_parsed():
     # Pine reference example form, no tz = GMT+0.
     cpp = _gen('t = timestamp("20 Jul 2021 00:00 +0300")\nplot(close)\n')
@@ -183,11 +190,11 @@ def test_timestamp_unparseable_datestring_rejected():
         _gen('t = timestamp("not a date")\nplot(close)\n')
 
 
-def test_timestamp_non_literal_datestring_rejected():
-    # Loud reject (either the literal-required or the arity message,
-    # depending on how the analyzer types the argument).
-    with pytest.raises(CompileError, match="timestamp"):
-        _gen('s = syminfo.ticker\nt = timestamp(s)\nplot(close)\n')
+def test_timestamp_of_a_text_from_the_run_is_read_on_the_bar():
+    # This was refused. TradingView takes a text of the run, as recorded there
+    # for the text of an input, and reads it on the bar.
+    cpp = _gen('s = syminfo.ticker\nt = timestamp(s)\nplot(close)\n')
+    assert "t = ::_pf_date_text(" in cpp
 
 
 def test_timestamp_tz_missing_day_rejected():
@@ -291,7 +298,7 @@ def test_array_stdev_no_arg_unchanged():
         "v = array.stdev(arr)\nplot(v)\n"
     )
     assert "_d=" not in cpp
-    assert "std::sqrt(__pf_s/_pf_n)" in cpp
+    assert "std::sqrt(__pf_s/_pf_n-" in cpp
 
 
 def test_array_variance_biased_arg():
@@ -320,7 +327,10 @@ def test_array_join_numeric_elements():
         "fa = array.new<float>(0)\narray.push(fa, close)\n"
         's = array.join(fa, ",")\nplot(close)\n'
     )
-    assert "std::to_string(fa[__pf_i])" in cpp
+    # expectation corrected: std::to_string -> _pf_tv_plain, because TradingView joins
+    # floats with all their digits, not with six places (recorded on 2026-12-23).
+    assert "::_pf_tv_plain(fa[__pf_i])" in cpp
+    assert cpp.count("std::string _pf_tv_plain(double value) {") == 1
 
 
 def test_array_copy_int_elements():

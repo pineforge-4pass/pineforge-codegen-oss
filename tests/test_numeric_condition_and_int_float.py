@@ -55,6 +55,25 @@ if bar_index % 20 == 15
         # var changes persistence, while its explicit int initializer remains a float literal.
         id="persistent_float_initializer",
     ),
+    # Recorded: TradingView refuses a float for an int variable (CE10173).
+    pytest.param(
+        '//@version=6\nstrategy("Computed initializer")\nint x = 1.0 * 2\nplot(x)\n',
+        "PF-E2107", (3, 1),
+        # A float times an int is a float.
+        id="computed_initializer",
+    ),
+    pytest.param(
+        '//@version=6\nstrategy("Bound initializer")\nsource = 1.5\nint x = source\nplot(x)\n',
+        "PF-E2107", (4, 1),
+        # source has the type of its literal.
+        id="bound_float_initializer",
+    ),
+    pytest.param(
+        '//@version=6\nstrategy("Signed initializer")\nint x = -1.5\nplot(x)\n',
+        "PF-E2107", (3, 1),
+        # The sign leaves the type of the literal.
+        id="signed_initializer",
+    ),
     pytest.param(
         '//@version=6\nstrategy("Integer if condition")\nif bar_index\n    strategy.entry("L", strategy.long)\n',
         "PF-E2046", (3, 4),
@@ -96,23 +115,8 @@ _ACCEPTED = [
     ),
     pytest.param(
         '//@version=6\nstrategy("Rounded initializer")\nint x = math.round(1.5)\nplot(x)\n',
-        # A call is outside the measured literal-initializer restriction.
+        # math.round() of one number gives an int.
         id="rounded_initializer",
-    ),
-    pytest.param(
-        '//@version=6\nstrategy("Computed initializer")\nint x = 1.0 * 2\nplot(x)\n',
-        # Computed float expressions remain outside the literal-only restriction.
-        id="computed_initializer",
-    ),
-    pytest.param(
-        '//@version=6\nstrategy("Bound initializer")\nsource = 1.5\nint x = source\nplot(x)\n',
-        # A named float expression is unmeasured and keeps its existing conversion.
-        id="bound_float_initializer",
-    ),
-    pytest.param(
-        '//@version=6\nstrategy("Signed initializer")\nint x = -1.5\nplot(x)\n',
-        # A unary expression is unmeasured and keeps its existing lowering.
-        id="signed_initializer",
     ),
     pytest.param(
         '//@version=6\nstrategy("Unavailable initializer")\nint x = na\nplot(x)\n',

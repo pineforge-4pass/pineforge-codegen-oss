@@ -4,8 +4,10 @@ TradingView works the arguments of a call out in the order of the function's
 parameter list, before the body and once each, also when the call names them
 in another order. The argument of a parameter that the body never mentions is
 not worked out (``docs/reference/known-codegen-quirks.md``, quirk 19). A
-request writes the function's body out in place, so an argument that changes
-something is worked out ahead of the text that reads it.
+request that changes an array runs the lines above it for itself, on its own
+bars and with an array of its own. Where it can't, it writes the function's
+body out in place, and an argument that changes something is worked out ahead
+of the text that reads it.
 
 Every expected value below follows from that rule. The prices and the array
 values are made up.
@@ -13,7 +15,6 @@ values are made up.
 
 from __future__ import annotations
 
-import functools
 import re
 
 import pytest
@@ -24,117 +25,105 @@ from tests._compile import run_emitted_tu
 
 _FUNCTIONS = '''//@version=6
 strategy("Arguments inside a request")
-q = array.from(1, 2, 3, 4)
-flags = array.from(true, false)
 f(x, y) => 10 * x + y + x
 pair(x, y) => 10 * x + y
-own(size_now, y) => 10 * size_now + y
 second(y, x) => x + x
 halves(x, y) => x / 2 + y / 2 + x
 keep(x, y) => x ? 10 : y ? 1 : 0
 twice(v) => v + v
 nested(x, y) => 100 * twice(x) + y
-taken() => q.pop()
-tail(x) => 10 * q.pop() + x
 steps(x, y) =>
     s = x + x
     s + y
-size_now = q.size()
-both = steps(q.pop(), q.pop())
+'''
+_ARRAYS = '''q = array.from(1, 2, 3, 4)
+flags = array.from(true, false)
 '''
 
 
-def _ask(payload: str) -> str:
-    return f'request.security(syminfo.tickerid, "60", {payload})'
+def _ask(payload: str, more: str = "") -> str:
+    return f'request.security(syminfo.tickerid, "60", {payload}{more})'
 
 
-# (name, request, its value, how many values q keeps). Before each request q
-# holds 1, 2, 3, 4 and flags holds true, false: the first pop gives 4, the
-# next one 3.
+def _asked(payload: str, more: str = "") -> str:
+    """The line that asks for ``payload``, and for the size of q after it."""
+    return f"[v, left] = {_ask(f'[{payload}, q.size()]', more)}\n"
+
+
+# (name, lines, v, left). q holds 1, 2, 3, 4 and flags holds true, false on each
+# requested bar, ahead of the lines: the first pop gives 4, the next one 3.
 _ROWS = (
     # x = 4 and y = 3: 40 + 3 + 4.
-    ("by-position", _ask("f(q.pop(), q.pop())"), 47, 2),
+    ("by-position", _asked("f(q.pop(), q.pop())"), 47, 2),
     # The call names them the other way round; x still comes first.
-    ("by-name", _ask("f(y = q.pop(), x = q.pop())"), 47, 2),
+    ("by-name", _asked("f(y = q.pop(), x = q.pop())"), 47, 2),
     # 47, then x = 2 and y = 1: 20 + 1 + 2 = 23.
-    ("two-calls", _ask("f(q.pop(), q.pop()) + f(q.pop(), q.pop())"), 70, 0),
+    ("two-calls", _asked("f(q.pop(), q.pop()) + f(q.pop(), q.pop())"), 70, 0),
     # The operand on the left first: 4, then x = 3 and y = 2: 30 + 2 + 3.
-    ("after-an-operand", _ask("q.pop() + f(q.pop(), q.pop())"), 39, 1),
+    ("after-an-operand", _asked("q.pop() + f(q.pop(), q.pop())"), 39, 1),
     # x = 4 and y = 3; the inner function gets x: 100 * (4 + 4) + 3.
-    ("passed-on", _ask("nested(q.pop(), q.pop())"), 803, 2),
+    ("passed-on", _asked("nested(q.pop(), q.pop())"), 803, 2),
     # The body never mentions y, so x takes the first pop: 4 + 4.
-    ("unread", _ask("second(q.pop(), q.pop())"), 8, 3),
+    ("unread", _asked("second(q.pop(), q.pop())"), 8, 3),
     # A function that pops, as an argument: x = 4 and y = 3.
-    ("through-a-function", _ask("f(taken(), taken())"), 47, 2),
+    ("through-a-function", "taken() => q.pop()\n" + _asked("f(taken(), taken())"), 47, 2),
     # x is the size before the pop: 40 + 4 + 4.
-    ("read-before-the-change", _ask("f(q.size(), q.pop())"), 48, 3),
+    ("read-before-the-change", _asked("f(q.size(), q.pop())"), 48, 3),
     # The same through a variable: 10 * 4 + 4.
-    ("variable-before-the-change", _ask("pair(size_now, q.pop())"), 44, 3),
+    ("variable-before-the-change",
+     "size_now = q.size()\n" + _asked("pair(size_now, q.pop())"), 44, 3),
     # And if the parameter has the name of that variable.
-    ("variable-of-the-same-name", _ask("own(size_now, q.pop())"), 44, 3),
+    ("variable-of-the-same-name", "own(size_now, y) => 10 * size_now + y\nsize_now = q.size()\n"
+     + _asked("own(size_now, q.pop())"), 44, 3),
     # The body itself pops, after x = 4 was read: 10 * 4 + 4.
-    ("change-in-the-body", _ask("tail(q.size())"), 44, 3),
+    ("change-in-the-body", "tail(x) => 10 * q.pop() + x\n" + _asked("tail(q.size())"), 44, 3),
     # From the other end, x = 1 and y = 2: 10 + 2 + 1.
-    ("shift", _ask("f(q.shift(), q.shift())"), 13, 2),
+    ("shift", _asked("f(q.shift(), q.shift())"), 13, 2),
     # x keeps the 1 that the shift takes away: 10 + 1 + 1.
-    ("first-then-shift", _ask("f(q.first(), q.shift())"), 12, 3),
+    ("first-then-shift", _asked("f(q.first(), q.shift())"), 12, 3),
     # The same for a bool: x is true, so 10.
-    ("bool-then-shift", _ask("keep(flags.first(), flags.shift())"), 10, 4),
+    ("bool-then-shift", _asked("keep(flags.first(), flags.shift())"), 10, 4),
     # A division of whole numbers keeps its fraction: 2 + 1.5 + 4.
-    ("division", _ask("halves(q.pop(), q.pop())"), 7.5, 2),
+    ("division", _asked("halves(q.pop(), q.pop())"), 7.5, 2),
     # Several statements: s = 4 + 4, then 8 + 3.
-    ("several-statements", _ask("steps(q.pop(), q.pop())"), 11, 2),
+    ("several-statements", _asked("steps(q.pop(), q.pop())"), 11, 2),
     # That value through a variable, read twice: 11 + 11.
-    ("read-twice", _ask("both + both"), 22, 2),
+    ("read-twice", "both = steps(q.pop(), q.pop())\n" + _asked("both + both"), 22, 2),
     # An arm that is not taken pops nothing.
-    ("arm-not-taken", _ask("q.size() > 9 ? f(q.pop(), q.pop()) : 0"), 0, 4),
-    ("statements-not-taken", _ask("q.size() > 9 ? steps(q.pop(), q.pop()) : 0"), 0, 4),
+    ("arm-not-taken", _asked("q.size() > 9 ? f(q.pop(), q.pop()) : 0"), 0, 4),
+    ("statements-not-taken", _asked("q.size() > 9 ? steps(q.pop(), q.pop()) : 0"), 0, 4),
     # The other two ways to ask: 47 again.
-    ("lookahead", 'request.security(syminfo.tickerid, "60", f(q.pop(), q.pop()), '
-     "lookahead = barmerge.lookahead_on)", 47, 2),
-    ("lower-timeframe",
-     'request.security_lower_tf(syminfo.tickerid, "1", f(q.pop(), q.pop()))', 47, 2),
+    ("lookahead", _asked("f(q.pop(), q.pop())", ", lookahead = barmerge.lookahead_on"), 47, 2),
+    ("lower-timeframe", '[values, sizes] = request.security_lower_tf(syminfo.tickerid, "1", '
+     "[f(q.pop(), q.pop()), q.size()])\nv = values.last()\nleft = sizes.last()\n", 47, 2),
 )
 
+# Eight hours of minutes on a chart of 15 minutes.
 _DRIVER = r'''
 #include <iostream>
-template <class Read> static void row(int index, Read read) {
-    GeneratedStrategy strategy;
-    strategy.configure_security_evaluators();
-    strategy.q = {1, 2, 3, 4};
-    strategy.flags = {true, false};
-    pineforge::Bar requested{100.0, 101.0, 99.0, 100.0, 1.0, 1704067200000LL};
-    try {
-        strategy.evaluate_security(index, requested, true);
-        std::cout << read(strategy) << ' ' << strategy.q.size() << '\n';
-    } catch (...) {
-        std::cout << "stopped\n";
-    }
-}
+#include <vector>
 int main() {
-ROWS}
+    std::vector<Bar> bars;
+    for (int i = 0; i < 480; ++i)
+        bars.push_back(Bar{100.0, 101.0, 99.0, 100.0, 1.0, 1704067200000LL + i * 60000LL});
+    GeneratedStrategy strategy;
+    strategy.run(bars.data(), static_cast<int>(bars.size()), "1", "15");
+    std::cout << strategy.last_error();
+    std::cout << strategy.v << ' ' << strategy.left << ' ' << strategy.rest;
+}
 '''
 
 
-@functools.lru_cache(maxsize=1)
-def _measured() -> list[str]:
-    source, rows = _FUNCTIONS, ""
-    for index, (_name, request, _value, _left) in enumerate(_ROWS):
-        lower = "lower_tf" in request
-        source += f"v{index} = {request}\nplot(v{index}{'.size()' if lower else ''})\n"
-        member = f"_req_sec_lower_tf_{index}.at(0)" if lower else f"_req_sec_{index}"
-        rows += (f"    row({index}, [](GeneratedStrategy& strategy) "
-                 f"{{ return static_cast<double>(strategy.{member}); }});\n")
-    return run_emitted_tu(
-        transpile(source), _DRIVER.replace("ROWS", rows), opt="-O0",
-        label="requested call arguments",
-    ).splitlines()
-
-
-@pytest.mark.parametrize("index", range(len(_ROWS)), ids=[row[0] for row in _ROWS])
-def test_each_argument_is_worked_out_once_ahead_of_the_body(index):
-    _name, _request, value, left = _ROWS[index]
-    assert _measured()[index] == f"{value} {left}"
+@pytest.mark.parametrize("name, lines, value, left", _ROWS, ids=[row[0] for row in _ROWS])
+def test_each_argument_is_worked_out_once_ahead_of_the_body(name, lines, value, left):
+    """Each row is a program of its own: a run that stops hides no other row.
+    The chart works the expression out as well, once a bar and on an array of
+    its own, so behind the request that one has as many values as the
+    request's."""
+    shown = run_emitted_tu(
+        transpile(_FUNCTIONS + _ARRAYS + lines + "rest = q.size()\nplot(v + left + rest)\n"),
+        _DRIVER, opt="-O0", label=f"requested call arguments, {name}")
+    assert shown == f"{value} {left} {left}"
 
 
 def _evaluators(cpp: str) -> list[str]:
@@ -147,14 +136,18 @@ def _locals(evaluator: str) -> list[str]:
     return re.findall(r"const auto (_pf_sec\d+_argument_\d+_value) = ", evaluator)
 
 
+# A request in a loop has no lines of its own, for a pass of the loop changes the array ahead of the
+# next one. Its evaluator writes the function's body out in place.
+_LOOP = "total = 0.0\nfor i = 0 to 1\n    total += {}\nplot(total)\n"
+
+
 @pytest.mark.parametrize("requests, count", (
-    ('ask(tf) => request.security(syminfo.tickerid, tf, f(q.pop(), q.pop()))\n'
-     'plot(ask("60") + ask("240"))\n', 2),
-    ("total = 0.0\nfor i = 0 to 1\n    total += " + _ask("f(q.pop(), q.pop())")
-     + "\nplot(total)\n", 1),
+    ("ask(tf) => request.security(syminfo.tickerid, tf, f(q.pop(), q.pop()))\n"
+     + _LOOP.format('ask("60") + ask("240")'), 2),
+    (_LOOP.format(_ask("f(q.pop(), q.pop())")), 1),
 ), ids=("function-called-from-two-places", "request-in-a-loop"))
 def test_each_evaluator_holds_its_own_arguments(requests, count):
-    evaluators = _evaluators(transpile(_FUNCTIONS + requests))
+    evaluators = _evaluators(transpile(_FUNCTIONS + _ARRAYS + requests))
     assert len(evaluators) == count
     for index, evaluator in enumerate(evaluators):
         held = _locals(evaluator)
@@ -167,8 +160,8 @@ def test_an_indicator_in_the_body_reads_the_held_argument():
     """A ``ta.*`` call of the body is computed where the evaluator opens, ahead
     of the text of the body. Both read the one value of the argument."""
     evaluator, = _evaluators(transpile(
-        _FUNCTIONS + "later(x, y) => 100 * ta.sma(y, 1) + x\nplot("
-        + _ask("later(q.pop(), q.pop())") + ")\n"))
+        _FUNCTIONS + _ARRAYS + "later(x, y) => 100 * ta.sma(y, 1) + x\n"
+        + _LOOP.format(_ask("later(q.pop(), q.pop())"))))
     x, y = _locals(evaluator)
     assert evaluator.count("pop_back()") == 2
     computed, = (line for line in evaluator.splitlines() if ".compute(" in line)
@@ -218,5 +211,5 @@ int main() {
     "f(q.size(), q.last())",
 ))
 def test_a_call_without_an_effect_keeps_its_arguments_in_place(payload):
-    evaluator, = _evaluators(transpile(_FUNCTIONS + f"plot({_ask(payload)})\n"))
+    evaluator, = _evaluators(transpile(_FUNCTIONS + _ARRAYS + f"plot({_ask(payload)})\n"))
     assert not _locals(evaluator)

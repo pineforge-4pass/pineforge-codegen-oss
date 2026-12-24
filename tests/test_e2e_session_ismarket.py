@@ -19,9 +19,7 @@ is pre-market and the 16:00 bar post-market, while a ``:23456`` day mask names
 trading dates, so an overnight session's Sunday-evening open is Monday's.
 Codegen reads the kernel's in-session fact, which reads a bar at its
 interval's first eligible instant (its open, or the reopen for a bar that
-opens in a session break), and asks the engine's session calendar about the
-bar's open only in a run without a timeframe, which gets no such fact
-(``codegen/session_market.py``); a bar in market is in neither extended
+opens in a session break); a bar in market is in neither extended
 session, and off it the engine's windows decide: pre-market from 04:00 to the
 session day's first open, post-market from its last close to 20:00, and
 neither for an overnight or 24-hour session (the session-window handling;
@@ -53,9 +51,8 @@ TradingView's weekday mask, and a 24-hour day spelled ``0000-2400`` and
 ``0000-0000``. The pre-lane build (``LEGACY``) is replayed beside it and
 misses exactly the pinned bars.
 
-A ``request.security`` payload is evaluated on its own bars, whose timeframe
-the chart's helper does not know: it keeps the time-of-day predicates at the
-security bar's time, so its values are the pre-lane build's.
+A ``request.security`` payload reads the same facts, which the host gives
+there for the requested bar.
 """
 
 from __future__ import annotations
@@ -446,7 +443,7 @@ def test_session_flags_are_tradingviews(case: Case, replays) -> None:
         sizes = {float(row["Size (qty)"]) for row in csv.DictReader(fh)}
     ours = csv.DictReader(replay.trades[case.key].decode().splitlines())
     assert {float(row["Qty"]) for row in ours} == sizes, case.key
-    assert "_pf_session_market_(" in replay.cpp
+    assert "session_ismarket_" in replay.cpp
     assert ("session_isfirstbar_regular_" in replay.cpp
             and "session_islastbar_regular_" in replay.cpp), case.key
     exact = "".join(letter for letter in misses if letter not in case.pinned)
@@ -459,12 +456,12 @@ def test_session_flags_are_tradingviews(case: Case, replays) -> None:
 @pytest.mark.parametrize("case", CASES, ids=lambda c: c.key)
 def test_legacy_predicates_missed_the_pinned_bars(case: Case, replays) -> None:
     """The pre-lane build reads session.ismarket, ispremarket and
-    ispostmarket through the time-of-day predicates a request.security
-    payload still reads, and misses exactly the pinned bars: on these tapes
+    ispostmarket through the time-of-day predicates, and misses exactly the
+    pinned bars: on these tapes
     only the extended-hours chart's _regular pair, which it read from the
     chart's day (see EXTENDED)."""
     replay = replays(case.slug, "legacy")
-    assert "_pf_session_market_(" not in replay.cpp
+    assert "session_ismarket_" not in replay.cpp
     misses = _misses(case, replay)
     assert {letter: len(bars) for letter, bars in misses.items() if bars} == case.legacy, case.key
     missed = {FLAGS[k]: v for k, v in case.legacy.items()}
@@ -472,26 +469,18 @@ def test_legacy_predicates_missed_the_pinned_bars(case: Case, replays) -> None:
           f"{len(read_tape(case.slug))} bars")
 
 
-@pytest.mark.needs_reference_engine
-def test_security_payload_keeps_its_own_bars_predicates(replays) -> None:
-    """A request.security payload reads the flags at the security bar's time,
-    exactly as the pre-lane build did, and each read warns that it can differ
-    from TradingView; the chart reads beside it are TradingView's flags."""
+def test_security_payload_reads_the_requested_bars_flags(replays) -> None:
+    """A request.security payload reads the requested bar's flags. This one
+    asks for the chart's own symbol and timeframe, so each requested bar is the
+    chart's bar, whose flags are TradingView's, the first bar's too."""
     case = SECURITY_CASE
     current = replays(case.slug, "current", security=True)
-    for name in ("ismarket", "ispremarket", "ispostmarket"):
-        assert (f"pine_session_{name}(syminfo_.session, syminfo_.timezone, bar.timestamp)"
-                in current.cpp), name
-    warned = sorted(d["message"].split()[0] for d in current.diagnostics
-                    if d["severity"] == "warning" and "inside request.security" in d["message"])
-    assert warned == ["session.ismarket", "session.ispostmarket", "session.ispremarket"]
     assert not any(_misses(case, current).values())
-    legacy = replays(case.slug, "legacy", security=True)
     for name in ("ismarket", "ispremarket", "ispostmarket"):
         payload = traced(current.traces[case.key], f"security_{name}")
-        assert payload and payload == traced(legacy.traces[case.key], f"security_{name}"), name
+        assert payload and payload == traced(current.traces[case.key], name), name
     print(f"request.security session flags {case.key}: "
-          f"{len(read_tape(case.slug)) + 1} bars == pre-lane build")
+          f"{len(read_tape(case.slug)) + 1} bars == the chart's")
 
 
 ONE_BAR_PROBE = ('//@version=6\nstrategy("session.ismarket one bar", overlay=true, '
@@ -503,7 +492,7 @@ SUNDAY_OPEN = 1740956400000  # 2025-03-02 17:00 America/Chicago: Monday's sessio
 @pytest.fixture(scope="session")
 def one_bar(tmp_path_factory):
     """The probe on a single bar given no timeframe, per build: the engine
-    detects none and presents no session-day facts for such a run."""
+    detects none for such a run."""
     tape_file("hm-g236-es1-60-dst-mar", "tv_trades.csv")
     engine = skip_unless_e2e_env()
     base = tmp_path_factory.mktemp("session_ismarket_one_bar")
@@ -531,21 +520,21 @@ def one_bar(tmp_path_factory):
 @pytest.mark.needs_reference_engine
 def test_one_bar_without_timeframe_reads_the_calendar(one_bar) -> None:
     """The calendar needs no timeframe: the Sunday-evening open of a ":23456"
-    session is in market on a one-bar run too (the ES1! tapes' first bar).
-    The kernel presents no session-day facts to such a run, so a run without a
-    timeframe keeps the calendar's answer; its isfirstbar reads false, where
-    TradingView's tapes flag that bar its day's first (a divergence of such a
-    run, pinned). The pre-lane build's predicate reads the bar in market too:
-    it tested the Sunday instant's own weekday against the mask, and read it
-    out of market, until the time/color handling."""
+    session is in market and its day's first bar on a one-bar run too (the
+    ES1! tapes' first bar). The pre-lane build's predicate reads the bar in
+    market too: it tested the Sunday instant's own weekday against the mask,
+    and read it out of market, until the time/color handling."""
     assert read_tape("hm-g236-es1-60-dst-mar")[0] == (SUNDAY_OPEN, {"M": True})
+    opening, flags = read_tape("cgim-flags-es1-60-dst-mar")[0]
+    assert opening == SUNDAY_OPEN and flags["M"] and flags["F"]
     trades, records, cpp = one_bar("current")
-    assert "_pf_session_market_(" in cpp
+    assert "session_ismarket_" in cpp
     assert traced(records, "ismarket") == [(SUNDAY_OPEN, True)]
-    assert traced(records, "isfirstbar") == [(SUNDAY_OPEN, False)]
+    # expectation corrected: False -> True, the flag of the recording's first bar.
+    assert traced(records, "isfirstbar") == [(SUNDAY_OPEN, True)]
     assert engine_entry_times(trades) == [SUNDAY_OPEN]
     legacy_trades, legacy_records, legacy_cpp = one_bar("legacy")
-    assert "_pf_session_market_(" not in legacy_cpp
+    assert "session_ismarket_" not in legacy_cpp
     assert traced(legacy_records, "ismarket") == [(SUNDAY_OPEN, True)]
     assert engine_entry_times(legacy_trades) == [SUNDAY_OPEN]
     print("session.ismarket on one Sunday-open bar without a timeframe: in market, "
@@ -553,16 +542,14 @@ def test_one_bar_without_timeframe_reads_the_calendar(one_bar) -> None:
 
 
 def test_pine_names_of_the_emitted_helpers_stay_distinct(tmp_path: Path) -> None:
-    """A script may name its own variables after the member the lowering calls
-    and the host member it reads: they are renamed, so the TU still compiles
-    and the input keeps its Pine name as its key."""
+    """A script may name its own variables after the host members the generated
+    code reads: they are renamed, so the TU still compiles and the input keeps
+    its Pine name as its key."""
     pine = tmp_path / "strategy.pine"
     pine.write_text('//@version=6\nstrategy("emitted names", overlay=true)\n'
-                    "_pf_session_market_ = close > open\n"
                     "session_ismarket_ = high > low\n"
                     "script_tf_ = input.int(2)\n"
-                    "if session.ismarket and _pf_session_market_ and session_ismarket_ "
-                    "and script_tf_ > 0\n"
+                    "if session.ismarket and session_ismarket_ and script_tf_ > 0\n"
                     '    strategy.entry("L", strategy.long)\n', encoding="utf-8")
     result = transpile_json(pine)
     assert result["ok"], result["diagnostics"]
@@ -580,28 +567,28 @@ def _transpiled(tmp_path: Path, body: str) -> dict:
     return result
 
 
-def test_session_market_is_emitted_once_when_read(tmp_path: Path) -> None:
-    """Needs no engine: a chart's session.ismarket reads the kernel's
-    in-session fact, and the session calendar only when the run has no
-    timeframe; the calendar type precedes the strategy class once, the
-    strategy holds one cache outside its checkpointed script state, and a
-    script that reads no chart session flag gets neither."""
-    cpp = _transpiled(tmp_path, "f() => session.ispremarket\n"
-                                "if session.ismarket or f()\n"
-                                '    strategy.entry("L", strategy.long)\n')["cpp"]
-    assert cpp.count("struct _PFSessionMarket {") == 1
-    assert cpp.index("struct _PFSessionMarket {") < cpp.index("class GeneratedStrategy")
-    assert cpp.count("mutable _PFSessionMarket _pf_session_market_;") == 1
-    assert cpp.index("class GeneratedStrategy") < cpp.index("_pf_session_market_;")
-    assert not any("_pf_session_market_" in line and "_pf_script_state_checkpoint_" in line
-                   for line in cpp.splitlines())
-    assert cpp.count("_pf_session_market_(syminfo_.session, syminfo_.timezone, "
-                     "script_tf_, current_bar_.timestamp)") == 2
-    assert cpp.count("(script_tf_.empty() ? _pf_session_market_(syminfo_.session, "
-                     "syminfo_.timezone, script_tf_, current_bar_.timestamp) "
-                     ": session_ismarket_)") == 2
-    plain = _transpiled(tmp_path, 'if session.isfirstbar\n    strategy.entry("L", strategy.long)\n')
-    assert "_PFSessionMarket" not in plain["cpp"]
+def test_market_flags_are_the_hosts_for_the_bar_that_is_read(tmp_path: Path) -> None:
+    """Needs no engine: the chart and a request read the same member of the
+    host, in the script's lines and in a function, and off the market the
+    engine's windows at the open of the bar that is read. A request's read is
+    the requested bar's, so nothing is left to warn about."""
+    result = _transpiled(tmp_path,
+                         "f() => session.ismarket\n"
+                         "a = session.ispremarket\n"
+                         'b = request.security(syminfo.tickerid, "240", f())\n'
+                         'c = request.security(syminfo.tickerid, "D", f())\n'
+                         'd = request.security(syminfo.tickerid, "60", session.ispostmarket)\n'
+                         "if a and b and c and d\n"
+                         '    strategy.entry("L", strategy.long)\n')
+    cpp = result["cpp"]
+    assert ("(!session_ismarket_ && pine_session_ispremarket(syminfo_.session, "
+            "syminfo_.timezone, current_bar_.timestamp))") in cpp
+    payloads = cpp[cpp.index("void _eval_security_0("):cpp.index("void evaluate_security(")]
+    assert ("(!session_ismarket_ && pine_session_ispostmarket(syminfo_.session, "
+            "syminfo_.timezone, bar.timestamp))") in payloads
+    assert len(re.findall(r"(?<![\w.])session_ismarket_(?!\w)", payloads)) == 3
+    assert "pine_session_ismarket(" not in cpp
+    assert not [d["message"] for d in result["diagnostics"] if "session.is" in d["message"]]
 
 
 def test_regular_flags_read_the_regular_day(tmp_path: Path) -> None:
@@ -621,46 +608,3 @@ def test_regular_flags_read_the_regular_day(tmp_path: Path) -> None:
     assert reads("session_isfirstbar_regular_") == 1
     assert reads("session_isfirstbar_") == 1 and reads("session_islastbar_") == 1
     assert "_pf_session_hist_islastbar_regular.update(session_islastbar_regular_)" in cpp
-
-
-def test_security_payload_session_read_warns_once_per_site(tmp_path: Path) -> None:
-    """Needs no engine: a payload keeps the time-of-day predicate at the
-    security bar's time and warns once for each session.* read, however many
-    payloads reach it."""
-    result = _transpiled(tmp_path,
-                         "f() => session.ismarket\n"
-                         'a = request.security(syminfo.tickerid, "240", f())\n'
-                         'b = request.security(syminfo.tickerid, "D", f())\n'
-                         "if a and b\n"
-                         '    strategy.entry("L", strategy.long)\n')
-    assert result["cpp"].count(
-        "pine_session_ismarket(syminfo_.session, syminfo_.timezone, bar.timestamp)") == 2
-    warned = [(d["line"], d["col"]) for d in result["diagnostics"]
-              if "inside request.security" in d["message"]]
-    assert warned == [(3, 16)]  # the `ismarket` of f's body, once for both payloads
-    # It names the bars the chart's reading holds and the predicate does not:
-    # one that opens in a session break (TradingView's TSE:7203 / CBOT:ZC1!
-    # 60-minute tapes, test_e2e_session_windows).
-    message = next(d["message"] for d in result["diagnostics"]
-                   if "inside request.security" in d["message"])
-    assert "a bar that opens in a session break" in message
-    assert "a D/W/M bar, always in market on TradingView, reads its open's time of day" in message
-    # The predicate reads a day mask by each window's session day and "2400"
-    # as the day's end (the time/color handling): neither is named.
-    assert "own weekday" not in message and "2400" not in message
-
-
-def test_security_payload_prepost_warning_names_no_break(tmp_path: Path) -> None:
-    """Needs no engine: the pre- and post-market predicates read a session
-    break as neither, as TradingView does, so their warning names only the
-    D/W/M bar."""
-    result = _transpiled(tmp_path,
-                         'p = request.security(syminfo.tickerid, "60", session.ispremarket)\n'
-                         "if p\n"
-                         '    strategy.entry("L", strategy.long)\n')
-    message = next(d["message"] for d in result["diagnostics"]
-                   if "inside request.security" in d["message"])
-    assert message.startswith("session.ispremarket inside request.security")
-    assert "session break" not in message
-    assert "a D/W/M bar, never pre-market on TradingView, reads its open's time of day" in message
-    assert "own weekday" not in message and "2400" not in message

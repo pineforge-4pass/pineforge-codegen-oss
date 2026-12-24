@@ -25,9 +25,11 @@ from __future__ import annotations
 import pytest
 
 from pineforge_codegen import transpile, transpile_full
+from pineforge_codegen.errors import CompileError
 from tests._compile import compile_cpp
 from tests._e2e import chart_feed_head, skip_unless_e2e_env
 from tests._requests import build, run, same, write_root
+from tests.test_request_chosen_candles import MIDNIGHT, _runs
 
 
 HEAD = '//@version=6\nstrategy("xe recorded", overlay = true)\n'
@@ -72,6 +74,127 @@ def test_spelling_no_key_names_keeps_the_deferred_refusal(call):
                                   "error where its value is read.")
                for d in result["diagnostics"]), [d.message for d in result["diagnostics"]]
     assert "_pf_recorded(" not in result["cpp"]
+
+
+# Twelve bars of 15 minutes: the k-th one closes at k, and the hour ends with the
+# fourth, the eighth and the twelfth. The request gave 10 * k on the k-th bar.
+QUARTERS = [(k, k, k, k) for k in range(1, 13)]
+PAID = 'paid = request.dividends("PF:A")\n'
+PAID_ON_EACH = (
+    "static const std::int64_t opens[] = {%s};\n"
+    "static const double amounts[] = {%s};\n"
+    'strategy.set_recorded_series("dividends|PF:A|gross|-|gaps_off|lookahead_off", '
+    "opens, amounts, 12);\n") % (
+        ", ".join(f"{MIDNIGHT + k * 900_000}LL" for k in range(12)),
+        ", ".join(f"{10 * k}.0" for k in range(1, 13)))
+
+
+def test_a_value_in_another_request_is_the_last_one_of_the_requested_bar():
+    # With gaps a value stands on one bar of the chart only, here on the second.
+    on_the_second = (
+        "static const std::int64_t when[] = {%dLL};\n"
+        "static const double amount[] = {5.0};\n"
+        'strategy.set_recorded_series("dividends|PF:A|gross|-|gaps_on|lookahead_off", '
+        "when, amount, 1);\n") % (MIDNIGHT + 900_000)
+    (read, stop), = _runs(PAID + '''once = request.dividends("PF:A", gaps = barmerge.gaps_on)
+hourly = request.security(syminfo.tickerid, "60", paid)
+hourlyOnce = request.security(syminfo.tickerid, "60", once)
+''', "hourly hourlyOnce", PAID_ON_EACH + on_the_second, bars=QUARTERS)
+    assert stop == ""
+    assert read == {
+        "hourly": "na na na 40 40 40 40 80 80 80 80 120",
+        "hourlyOnce": "na na na 5 5 5 5 na na na na na"}
+
+
+@pytest.mark.parametrize("symbol, owner", [
+    pytest.param('input.symbol("PF:A", "Symbol")', "PF:A", id="an input"),
+    pytest.param('input.string("PF", "Exchange") + ":A"', "PF:A", id="made of an input"),
+    pytest.param("syminfo.tickerid", "PF:CHART", id="the symbol of the chart"),
+    pytest.param('ticker.new("PF", "A")', "PF:A", id="a ticker id"),
+])
+def test_the_first_bar_of_a_request_knows_the_symbol_in_a_variable(symbol, owner):
+    # The first bar of each request is worked out before the script's own lines run.
+    (read, stop), = _runs(f'''symbol = {symbol}
+paid = request.dividends(symbol)
+same = request.security(syminfo.tickerid, "15", paid)
+ahead = request.security(syminfo.tickerid, "60", paid, lookahead = barmerge.lookahead_on)
+within = array.sum(request.security_lower_tf(syminfo.tickerid, "5", paid))
+''', "same ahead within", PAID_ON_EACH.replace("PF:A", owner), bars=[(1, 1, 1, 1)] * 36, minutes=5)
+    assert stop == ""
+    # Three bars of five minutes make one of the chart.
+    assert read == {
+        "same": "10 20 30 40 50 60 70 80 90 100 110 120",
+        "ahead": "40 40 40 40 80 80 80 80 120 120 120 120",
+        "within": "30 60 90 120 150 180 210 240 270 300 330 360"}
+
+
+@pytest.mark.parametrize("asked", [
+    pytest.param("inBlock", id="made in a block"),
+    pytest.param("byFunction", id="made by a function"),
+    pytest.param("pick()", id="a function called in the request"),
+])
+def test_a_request_has_no_value_before_the_script_knows_the_symbol(asked):
+    # Before the first bar ``wanted`` is empty, and a function would name the other share.
+    other_share = (
+        "static const double others[] = {%s};\n"
+        'strategy.set_recorded_series("dividends|PF:B|gross|-|gaps_off|lookahead_off", '
+        "opens, others, 12);\n") % ", ".join(["7.0"] * 12)
+    (read, stop), = _runs(f'''wanted = input.string("A", "Share")
+pick() => wanted == "A" ? "PF:A" : "PF:B"
+inBlock = switch wanted
+    "A" => "PF:A"
+    => "PF:B"
+byFunction = pick()
+paid = request.dividends({asked})
+same = request.security(syminfo.tickerid, "15", paid)
+ahead = request.security(syminfo.tickerid, "60", paid, lookahead = barmerge.lookahead_on)
+''', "same ahead", PAID_ON_EACH + other_share, bars=QUARTERS)
+    assert stop == ""
+    assert read == {
+        "same": "na 20 30 40 50 60 70 80 90 100 110 120",
+        "ahead": "na na na na 80 80 80 80 120 120 120 120"}
+
+
+def test_an_earlier_value_in_another_request_is_that_of_the_requested_bar_before():
+    # The hours have 40, 80 and 120, and each shows from its last bar on.
+    (read, stop), = _runs(PAID + '''before = request.security(syminfo.tickerid, "60", paid[1])
+filled = request.security(syminfo.tickerid, "60", nz(paid[1], 7))
+change = request.security(syminfo.tickerid, "60", paid - paid[1])
+later = request.security(syminfo.tickerid, "60", close > 5 ? paid[1] : 3.0)
+''', "before filled change later", PAID_ON_EACH, bars=QUARTERS)
+    assert stop == ""
+    assert read == {
+        "before": "na na na na na na na 40 40 40 40 80",
+        "filled": "na na na 7 7 7 7 40 40 40 40 80",
+        "change": "na na na na na na na 40 40 40 40 40",
+        "later": "na na na 3 3 3 3 40 40 40 40 80"}
+
+
+def test_an_earlier_value_without_a_recording_stops_the_run_only_where_it_is_read():
+    (unread, on), (read, stop) = _runs(
+        'limit = input.float(100, "Limit")\n' + PAID
+        + 'later = request.security(syminfo.tickerid, "60", close > limit ? paid[1] : 3.0)\n',
+        "later", "", 'strategy.set_input("Limit", "5");', bars=QUARTERS)
+    assert (unread, on) == ({"later": "na na na 3 3 3 3 3 3 3 3 3"}, "")
+    # The second hour closes at 8.
+    assert read == {"later": "na na na 3 3 3 3"}
+    assert "request.dividends" in stop and PINNED in stop
+
+
+@pytest.mark.parametrize("paid, asked", [
+    pytest.param(PAID, 'request.security(syminfo.tickerid, "60", paid[1], '
+                       "lookahead = barmerge.lookahead_on)", id="lookahead"),
+    pytest.param(PAID.replace(")", ", gaps = barmerge.gaps_on)"),
+                 'request.security(syminfo.tickerid, "60", paid[1])', id="gaps"),
+    pytest.param(PAID, 'array.sum(request.security_lower_tf(syminfo.tickerid, "5", paid[1]))',
+                 id="bars within one of the chart"),
+])
+def test_an_earlier_value_that_no_chart_bar_tells_is_refused(paid, asked):
+    # A value stands for each bar of the chart. The requested bar is worked out
+    # before its last one, the value stands on an earlier one, or none has it.
+    with pytest.raises(CompileError) as refused:
+        transpile(HEAD + paid + f"v = {asked}\n" + TRADE)
+    assert [(d.code, d.location.line) for d in refused.value.diagnostics] == [("PF-E3125", 4)]
 
 
 def test_display_only_request_stays_na():

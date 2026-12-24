@@ -99,18 +99,16 @@ def test_unsupported_length_reports_its_registered_call(body):
     source = HEADER + body
     line, call = next((i, text) for i, text in enumerate(source.splitlines(), 1)
                       if "ta.ema(" in text)
-    col = call.index("(", call.index("ta.ema")) + 1
+    # TradingView points to the series value where it expects a simple length.
+    col = call.rindex("p") + 1
     with pytest.raises(CompileError) as exc:
         transpile(source, filename=FILENAME)
     diagnostic, = exc.value.diagnostics
     assert (diagnostic.level, diagnostic.phase, diagnostic.code) == (
-        Level.ERROR, Phase.CODEGEN, "PF-E5009")
+        Level.ERROR, Phase.ANALYZER, "PF-E2080")
     assert diagnostic.message == (
-        "Unsupported TA constructor length 'p' for ta::EMA: it is neither a "
-        "compile-time constant nor derived from an input, so PineForge cannot "
-        "size the indicator buffer.")
-    assert diagnostic.hint == (
-        "Use a literal, an input.*() value, or arithmetic over those for TA lengths.")
+        "Cannot call 'ta.ema' with a series argument for simple parameter 'length'.")
+    assert diagnostic.hint is None
     loc = diagnostic.location
     assert (loc.file, loc.line, loc.col, loc.end_col) == (FILENAME, line, col, col + 1)
 
@@ -157,8 +155,8 @@ z = ta.ema(close, p)
     cpp = transpile(source)
     assert _ctor_periods(cpp, "ema") == ["5"]
     resets = _reset_lines(cpp, "ema", factory="pineforge::source::PineEma(")
-    # First-bar setup and both sides of standalone precalculation size this site.
-    assert len(resets) == 3
+    # This direct declaration needs only the first-bar setup.
+    assert len(resets) == 1
     assert all('get_input_int("EMA period", 5)' in reset for reset in resets)
 
 
@@ -184,8 +182,10 @@ plot(a - b)
     cpp = transpile(source, libraries={"pftest/Ribbon/1": library})
     assert _ctor_periods(cpp, "rma") == ["8", "18"]
     first, second = _reset_lines(cpp, "rma")
-    assert '(get_input_int("Narrow", 3) + 1) * 2' in first
-    assert '(get_input_int("Wide", 8) + 1) * 2' in second
+    # 32 bits may not hold a setting plus 1. Recorded on TradingView: a whole
+    # number has 64 bits.
+    assert '(static_cast<int64_t>(get_input_int("Narrow", 3)) + 1) * 2' in first
+    assert '(static_cast<int64_t>(get_input_int("Wide", 8)) + 1) * 2' in second
     # Independent fixed-window calls on exactly the same bars: overrides 2
     # and 4 give periods 6 and 10. Neither period occurs in the witness.
     reference = transpile(HEADER + "a = ta.rma(low, 6)\nb = ta.rma(high, 10)\n")

@@ -15,7 +15,9 @@ import pytest
 from pineforge_codegen import signatures, transpile
 from pineforge_codegen.errors import CompileError
 from pineforge_codegen.symbols import PineType
-from tests._checked_ta_cpp import with_pine_source_ta, without_ordered_na_predicate
+from tests._checked_ta_cpp import (
+    with_pine_source_ta, without_ordered_na_predicate, without_unread_ta_caches,
+)
 from tests._e2e import (
     build_strategy_library, reference_codegen, run_strategy,
     skip_unless_e2e_env, transpile_json,
@@ -23,7 +25,7 @@ from tests._e2e import (
 from tests._legacy_cpp import legacy_close_sites, legacy_tickerid_cpp
 from tests._number_format_cpp import NumberFormatCase, with_number_formatter
 from tests._pine_libraries import Layout
-from tests._reference_hunks import INCLUDES_A_1, with_hunk
+from tests._reference_hunks import INCLUDES_A_1, PRICE_TEXT, with_host_read, with_hunk
 
 
 HEADER = '//@version=6\nstrategy("Bool text", overlay=true)\n'
@@ -298,6 +300,11 @@ def test_every_registry_bool_has_bool_text_in_each_shape(
      "array.includes(a, 1)", 1),
     ('rb = request.security(syminfo.tickerid, "60", close > open)\n', "rb",
      'request.security(syminfo.tickerid, "60", close > open)', 0),
+    # An argument that every form of the function takes doesn't choose the form.
+    ('on = input.bool(true)\n'
+     'rb = request.security(syminfo.tickerid, "60", close > open, ignore_invalid_symbol = on)\n',
+     "rb", 'request.security(syminfo.tickerid, "60", close > open)', 0),
+    ("", "input(true)", "true", 0),
     ('flags = request.security_lower_tf(syminfo.tickerid, "1", close > open)\n',
      "array.get(flags, 0)", "close > open", 0),
     ("", "ta.change(close > open)", "ta.change(close > open)", 0),
@@ -480,6 +487,8 @@ def test_numeric_tostring_keeps_complete_reference_cpp(tmp_path, body, expressio
     assert current["ok"], current.get("diagnostics")
     assert previous["ok"], previous.get("diagnostics")
     expected = with_pine_source_ta(previous["cpp"])
+    if "format.mintick" in expression:
+        expected = with_host_read(with_hunk(expected, PRICE_TEXT, 1), "get_syminfo_metadata")
     actual = legacy_tickerid_cpp(current["cpp"])
     assert without_ordered_na_predicate(actual) == with_number_formatter(expected, reference)
 
@@ -641,7 +650,7 @@ def _assert_reference_cpp(tmp_path, source, *, uses_number_formatter=False, incl
     previous = transpile_json(pine, reference)
     assert current["ok"], current.get("diagnostics")
     assert previous["ok"], previous.get("diagnostics")
-    expected = previous["cpp"]
+    expected = without_unread_ta_caches(previous["cpp"])
     if uses_number_formatter:
         expected = with_number_formatter(expected, reference)
     if includes:

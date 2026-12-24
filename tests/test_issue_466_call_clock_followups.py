@@ -25,10 +25,7 @@ import warnings
 import pytest
 
 from pineforge_codegen import transpile
-from tests._compile import (
-    historical_security_lookahead_projection_setup,
-    run_emitted_tu,
-)
+from tests._compile import HISTORY_RUN, LIVE_RUN, run_emitted_tu
 
 
 _START = 1_743_465_600_000
@@ -46,7 +43,6 @@ _DRIVER = r"""
 #include <iomanip>
 #include <iostream>
 #include <vector>
-LOOKAHEAD_PROJECTION_DECLS
 struct Observer : GeneratedStrategy {
     void evaluate_security(int id, const Bar& bar, bool complete) override {
         GeneratedStrategy::evaluate_security(id, bar, complete);
@@ -57,11 +53,9 @@ struct Observer : GeneratedStrategy {
 };
 int main() {
     Observer strategy;
-    LOOKAHEAD_PROJECTION_SETUP
     std::cout << std::setprecision(17);
     std::vector<Bar> bars = {BARS};
-    strategy.run(bars.data(), bars.size(), "5", "5");
-    if (!strategy.last_error().empty()) {
+    if (!run_bars(strategy, bars.data(), bars.size(), "5", "5")) {
         std::cerr << strategy.last_error();
         return 1;
     }
@@ -70,15 +64,14 @@ int main() {
 """
 
 
-def _rows(source, highs, label, *, historical_security_lookahead_projection=None, taken=_TAKEN):
+def _rows(source, highs, label, *, unfinished=False, taken=_TAKEN):
     """Evaluator rows ``(requested bar, complete, close, high, value)``.
 
     The #466 feed: three five-minute children per requested bar, with the
     first child closing on the opposite side of open from the completed bar.
     On historical ``lookahead_on`` requests each completed bucket is evaluated
-    once with its final values unless ``historical_security_lookahead_projection``
-    is explicitly set to ``False``, in which case each in-progress child is
-    evaluated provisionally before the closing child confirms the bucket.
+    once with its final values. With ``unfinished`` the same request runs
+    live, so the first two children show the bucket before the third closes it.
     ``highs(i)`` gives the highs of the three children of requested bar ``i``.
     """
     bars = [
@@ -86,14 +79,8 @@ def _rows(source, highs, label, *, historical_security_lookahead_projection=None
         for i, timestamp in enumerate(_TIMES)
         for child, take in enumerate((i not in taken, i in taken, i in taken))
     ]
-    decls, setup = historical_security_lookahead_projection_setup(
-        historical_security_lookahead_projection
-    )
-    driver = (
-        _DRIVER.replace("LOOKAHEAD_PROJECTION_DECLS", decls)
-        .replace("LOOKAHEAD_PROJECTION_SETUP", setup)
-        .replace("BARS", ",\n".join(bars))
-    )
+    run = LIVE_RUN if unfinished else HISTORY_RUN
+    driver = run + _DRIVER.replace("BARS", ",\n".join(bars))
     output = run_emitted_tu(transpile(source), driver, opt="-O2", label=label)
     raw = [line.split() for line in output.splitlines()]
     assert all(len(row) == 5 and row[1] in ("0", "1") for row in raw), (
@@ -114,7 +101,7 @@ def _rows(source, highs, label, *, historical_security_lookahead_projection=None
     assert completed_takes == list(taken), (
         f"NOT COMPARED: completed calls {completed_takes}, expected {taken}"
     )
-    if historical_security_lookahead_projection is False:
+    if unfinished:
         provisional = [i for i, complete, *_ in rows if not complete]
         expected_provisional = [i for i in range(len(_TIMES)) for _ in range(2)]
         assert provisional == expected_provisional, (
@@ -246,8 +233,7 @@ def test_hoisted_ta_follows_the_call_clock(name):
 
 @pytest.mark.parametrize("name", sorted(_CALL_CLOCK_TA))
 def test_hoisted_ta_follows_the_call_clock_with_provisional_evaluations(name):
-    # Derivation under explicit historical_security_lookahead_projection=0 on
-    # three 5m children per 15m bucket (high 20 + i): provisional runs on
+    # Live, each 15m bucket has three 5m children (high 20 + i). Provisional runs on
     # untaken buckets' first child and taken buckets' second child read x[1]
     # and ta.sma(x[1], 2) from completed prior calls in _TAKEN only, never
     # advancing the call-clock SMA on an unconfirmed child.
@@ -256,7 +242,7 @@ def test_hoisted_ta_follows_the_call_clock_with_provisional_evaluations(name):
         source,
         lambda i: (20 + i,) * 3,
         f"ta.* on a conditional call's clock with provisional runs ({name})",
-        historical_security_lookahead_projection=False,
+        unfinished=True,
     )
     for i, complete, close, _high, value in rows:
         prior = [j for j in _TAKEN if j < i]
@@ -314,8 +300,7 @@ def test_var_seed_comes_from_the_confirmed_run():
 
 
 def test_var_seed_replaces_provisional_first_run_on_confirmed_bar():
-    # Derivation under explicit historical_security_lookahead_projection=0 on
-    # highs (20 + 10*i, 21 + 10*i, 22 + 10*i): on bucket 0 (the first taken
+    # The live highs are (20 + 10*i, 21 + 10*i, 22 + 10*i). On bucket 0 (the first taken
     # bucket), child 0 has close 9 (untaken -> -2), provisional child 1 has
     # close 11 and aggregated high 21 (initializes var seed provisionally to
     # 21), and confirmed child 2 has close 11 and aggregated high 22 (replaces
@@ -325,7 +310,7 @@ def test_var_seed_replaces_provisional_first_run_on_confirmed_bar():
         _VAR_SEED,
         lambda i: (20 + 10 * i, 21 + 10 * i, 22 + 10 * i),
         "var seed on a conditional call with provisional runs",
-        historical_security_lookahead_projection=False,
+        unfinished=True,
     )
     first = _TAKEN[0]
     provisional_first = [
@@ -421,8 +406,7 @@ def test_a_call_read_in_two_arms_keeps_one_state_across_alternating_final_highs(
 
 
 def test_a_call_read_in_two_arms_keeps_one_state_across_provisional_and_confirmed_arms():
-    # Derivation under explicit historical_security_lookahead_projection=0 on
-    # highs (20, 40, 40): untaken buckets' provisional child 0 has close 11 and
+    # With live highs (20, 40, 40), untaken buckets' provisional child 0 has close 11 and
     # high 20 <= 30, entering the v + 1000 arm with shared counter (prior + 1)
     # without committing (e.g. bucket 1 child 0 yields 1002); taken buckets'
     # provisional child 1 and completed child 2 both have close 11 and high 40
@@ -431,7 +415,7 @@ def test_a_call_read_in_two_arms_keeps_one_state_across_provisional_and_confirme
         _ONE_CALL_TWO_ARMS,
         lambda i: (20, 40, 40),
         "one call read in two arms with provisional runs",
-        historical_security_lookahead_projection=False,
+        unfinished=True,
     )
     arms = {(complete, high > 30) for _, complete, close, high, _ in rows if close > 10}
     assert arms == {(False, False), (False, True), (True, True)}, (

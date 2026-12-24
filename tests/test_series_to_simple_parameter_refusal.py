@@ -11,9 +11,11 @@ from pineforge_codegen import transpile
 from pineforge_codegen.diagnostic_codes import render_diagnostic
 from pineforge_codegen.errors import CompileError, Level, Phase
 from tests._checked_ta_cpp import without_ordered_na_predicate
+from tests._compile import run_emitted_tu
 from tests._e2e import reference_codegen, transpile_json
-from tests._legacy_cpp import legacy_tickerid_cpp, without_udt_namespace
-from tests._numeric_expected import prior_array_index_checks
+from tests._legacy_cpp import legacy_tickerid_cpp, without_order_forms, without_udt_namespace
+from tests._numeric_expected import prior_array_index_checks, require_numeric_hunk
+from tests._series_sma_oracle import per_bar_driver, per_bar_rows
 
 
 # Codegen main from before these refusals: it accepted every refused source.
@@ -25,6 +27,9 @@ _CONTROL_FIXTURES = {
     "loop_tail_qualifier": Path(__file__).parent / "fixtures" / "loop_tail_qualifier.cpp",
 }
 HEADER = '//@version=6\nstrategy("Parameter qualifiers")\n'
+# A whole number has 64 bits, and those generators worked in 32. A control that
+# reckons with a setting states its range: what is known to fit has 32 bits still.
+_SETTING = "input.int(7, minval = 0, maxval = 9)"
 
 
 def _pair(name, body, refused_text, accepted_text, token, *, at=None, code="PF-E2080"):
@@ -81,15 +86,15 @@ _CASES = [
         result = ledger.measure(ledger.values.get(0))
         """,
         "ledger.measure(ledger.values.get(0))",
-        "ledger.measure(input.int(7))", "ledger",
+        f"ledger.measure({_SETTING})", "ledger",
     ),
     _pair(
         "derived_series_to_simple_array_helper",
-        """
+        f"""
         first(simple int amount) =>
             values = array.from(amount)
             values.get(0)
-        base = input.int(7)
+        base = {_SETTING}
         int shifted = base + bar_index
         result = first(shifted)
         """,
@@ -101,7 +106,7 @@ _CASES = [
         keep(simple int amount, int offset = 0) => amount + offset
         result = keep(offset=1, amount=time)
         """,
-        "keep(offset=1, amount=time)", "keep(offset=1, amount=input.int(7))", "time",
+        "keep(offset=1, amount=time)", f"keep(offset=1, amount={_SETTING})", "time",
     ),
     _pair(
         "named_method_series_argument",
@@ -114,7 +119,7 @@ _CASES = [
         counter.record(offset=1, amount=time)
         """,
         "counter.record(offset=1, amount=time)",
-        "counter.record(offset=1, amount=input.int(7))", "time",
+        f"counter.record(offset=1, amount={_SETTING})", "time",
     ),
     _pair(
         "explicit_series_literal",
@@ -202,7 +207,7 @@ _CASES = [
         int anchor = 1
         result = anchor.offset(time)
         """,
-        "anchor.offset(time)", "anchor.offset(input.int(7))", "time",
+        "anchor.offset(time)", f"anchor.offset({_SETTING})", "time",
     ),
     _pair(
         "tuple_return_qualifier",
@@ -212,7 +217,7 @@ _CASES = [
         [first, second] = pair(time)
         result = keep(first)
         """,
-        "pair(time)", "pair(input.int(7))", "first", at="result = keep(first)",
+        "pair(time)", f"pair({_SETTING})", "first", at="result = keep(first)",
     ),
     _pair(
         "switch_result_qualifier",
@@ -224,7 +229,7 @@ _CASES = [
         keep(simple int amount) => amount
         result = keep(choose(time))
         """,
-        "keep(choose(time))", "keep(choose(input.int(7)))", "choose",
+        "keep(choose(time))", f"keep(choose({_SETTING}))", "choose",
     ),
     _pair(
         "loop_tail_qualifier",
@@ -235,7 +240,7 @@ _CASES = [
         keep(simple int amount) => amount
         result = keep(last(time))
         """,
-        "keep(last(time))", "keep(last(input.int(7)))", "last",
+        "keep(last(time))", f"keep(last({_SETTING}))", "last",
     ),
     _pair(
         "declaration_tail_qualifier",
@@ -259,7 +264,7 @@ _CASES = [
         keep(simple int amount) => amount
         result = keep(echo(time))
         """,
-        "keep(echo(time))", "keep(echo(input.int(7)))", "echo",
+        "keep(echo(time))", f"keep(echo({_SETTING}))", "echo",
     ),
     _pair(
         "request_payload_to_simple",
@@ -372,11 +377,23 @@ def _assert_unchanged(source, reference, tmp_path, *, fixture=None):
         assert before["ok"], before
         expected = before["cpp"]
     else:
-        expected = fixture.read_bytes().decode("utf-8")
+        expected = without_order_forms(fixture.read_bytes().decode("utf-8"))
     cpp = legacy_tickerid_cpp(transpile(source))
     # Derived, not measured: keep the complete qualifier control outside index checks.
     projected = without_udt_namespace(without_ordered_na_predicate(cpp))
-    assert prior_array_index_checks(projected) == expected
+    projected = prior_array_index_checks(projected)
+    if "Ledger.new(values=na)\n" in source:
+        # expectation corrected: the whole text -> the strategy's class, and in it the two
+        # places of the field, because a field that can be na is held as every other array
+        # that can be na. All of the support for it is another one, and stands before the class.
+        holder = "_PFArrayHistoryValue<std::vector<int>>"
+        assert f"    {holder} values = {holder}();\n" in projected
+        projected, expected = (text[text.index("class GeneratedStrategy : public "):]
+                               for text in (projected, expected))
+        field = "_pf_udt_Ledger.get(ledger).values"
+        projected = require_numeric_hunk(projected, "_PFArrayField<int>()", f"{holder}()")
+        projected = require_numeric_hunk(projected, f"(*{field})", f"_pf_array_id({field})")
+    assert projected == expected
 
 
 @pytest.mark.parametrize("source,control,code,position", _CASES)
@@ -423,14 +440,14 @@ def test_paired_controls_keep_complete_cpp(
     result = echo(input.int(7))
     """,
     """
-    method measure(array<int> receiver, simple int amount) => receiver.size() + amount
+    method measure(array<int> receiver, simple int amount) => receiver.size()
     method measure(array<float> receiver, int amount) => receiver.size() + amount
     values = array.from<float>(1)
     read() => values.measure(time)
     result = read()
     """,
     """
-    method measure(array<int> receiver, simple int amount) => receiver.size() + amount
+    method measure(array<int> receiver, simple int amount) => receiver.size()
     method measure(array<float> receiver, int amount) => receiver.size() + amount
     values = array.from(1, 2.0)
     read() => values.measure(time)
@@ -439,3 +456,25 @@ def test_paired_controls_keep_complete_cpp(
 ])
 def test_qualifier_controls_keep_complete_cpp(body, identity_reference, tmp_path):
     _assert_unchanged(HEADER + dedent(body).lstrip(), identity_reference, tmp_path)
+
+
+def test_an_arm_waits_only_for_the_conditions_up_to_its_own():
+    """A switch asks from the top, so what a later arm asks cannot make an
+    earlier arm's write differ from bar to bar."""
+    source = HEADER + dedent("""
+        keep(simple int value) => value
+        first = 0
+        later = 0
+        switch
+            true => first := 1
+            close > open => later := 2
+        result = keep(first) + later
+    """).lstrip()
+    output = run_emitted_tu(
+        transpile(source), per_bar_driver(("result",), closes=(11, 10, 12)),
+        opt="-O0", label="conditions of an arm")
+    # The first arm on every bar, rising or falling: recorded on TradingView.
+    assert per_bar_rows(output, 1, 3) == [(1.0,)] * 3
+    with pytest.raises(CompileError) as caught:
+        transpile(source.replace("keep(first)", "keep(later)"))
+    assert [diagnostic.code for diagnostic in caught.value.diagnostics] == ["PF-E2080"]

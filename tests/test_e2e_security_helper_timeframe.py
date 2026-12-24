@@ -87,7 +87,8 @@ CASES = (
         '[sc, sn] = request.security(syminfo.tickerid, "240", [close, bar_index])\n'
         '[dc, dn] = request.security(syminfo.tickerid, "1D", [close, bar_index])\n'
         'c = close > open ? sc : dc\n'
-        'n = close > open ? sn : dn\n'
+        # A trace prints the C++ number, and a missing int is a number there.
+        'float n = close > open ? sn : dn\n'
         'v = c + n\n',
         values=("v", "c", "n"),
         tuple_slots=2,

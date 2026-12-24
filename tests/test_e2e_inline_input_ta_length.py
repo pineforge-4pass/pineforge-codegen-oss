@@ -424,30 +424,19 @@ def test_inline_input_matches_bound_spelling(case_name: str, case_runs) -> None:
         f"inputs {json.dumps(inline_inputs)}")
 
 
-# A length that really is a series stays refused with the same diagnostic
-# when an inline input is one of its leaves: the input is a stable leaf, the
-# rest of the expression is not.
-#
-# TradingView refuses a series length for ta.ema, ta.rsi and ta.rma, so these
-# refusals keep the plain wording (the second element of a row is the name
-# the refusal gives the call). The ta.sma row that stood here is lowered on
-# the chart: its test follows this one. The last row was a ta.wma call until
-# a series ta.wma length was lowered to its engine series class as well
-# (tests/test_ta_series_length_classes.py).
+# TradingView requires a simple length for these calls. An inline input does
+# not make the whole expression simple, and input.source is itself a series.
 SERIES_LENGTHS = (
-    ('ta.ema(close, close > open ? input.int(2, "A") : input.int(4, "B"))',
-     "ta::EMA", '(close > open) ? input.int(2, "A") : input.int(4, "B")', ""),
-    ('ta.rsi(close, math.max(input.int(14, "Len"), int(volume)))',
-     "ta::RSI", 'math.max(input.int(14, "Len"), int(volume))', ""),
-    ('ta.rma(close, input.source(close, "Src"))',
-     "ta::RMA", 'input.source(close, "Src")', ""),
+    ("ta.ema", 'close > open ? input.int(2, "A") : input.int(4, "B")'),
+    ("ta.rsi", 'math.max(input.int(14, "Len"), int(volume))'),
+    ("ta.rma", 'input.source(close, "Src")'),
 )
 
 
-@pytest.mark.parametrize("expr,class_name,arg,tradingview", SERIES_LENGTHS)
+@pytest.mark.parametrize("function,length", SERIES_LENGTHS)
 def test_series_length_with_inline_input_is_still_refused(
-        expr: str, class_name: str, arg: str, tradingview: str,
-        tmp_path: Path) -> None:
+        function: str, length: str, tmp_path: Path) -> None:
+    expr = f"{function}(close, {length})"
     pine = tmp_path / "strategy.pine"
     pine.write_text('//@version=6\nstrategy("e2e-inline-refused")\n'
                     f"x = {expr}\n"
@@ -455,10 +444,7 @@ def test_series_length_with_inline_input_is_still_refused(
     result = transpile_json(pine)
     assert not result["ok"], f"{expr} transpiled; its length is a series"
     assert [d["message"] for d in result["diagnostics"]] == [
-        f"Unsupported TA constructor length '{arg}' for {class_name}: it is "
-        "neither a compile-time constant nor derived from an input, so "
-        f"PineForge cannot size the indicator buffer.{tradingview} — Use a "
-        "literal, an input.*() value, or arithmetic over those for TA lengths."]
+        f"Cannot call '{function}' with a series argument for simple parameter 'length'."]
 
 
 # The ta.sma row that was refused above: the same script bytes, written to the

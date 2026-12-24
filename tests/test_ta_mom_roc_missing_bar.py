@@ -20,9 +20,9 @@ missing bar is more than two bars back. Built from ``ta::Mom`` / ``ta::ROC``
 the same script answers 6 (8 - 2) and 12 (16 - 4), 300 and 300 on bars 3
 and 4.
 
-A call that runs only on some bars and reads the generator's held source
-history is another lowering with its own tests
-(``tests/test_lazy_source_clock.py``).
+A call that some bars skip is built from the same objects
+(``tests/test_indicator_places.py``); there a skipped bar shows the value given
+last (``tests/test_lazy_source_clock_runtime.py``).
 """
 
 import re
@@ -120,7 +120,7 @@ def test_mom_and_roc_read_the_bar_length_bars_back_across_a_missing_bar():
 
 # One call of each kind the object is built for: a literal length, keyword
 # arguments, an input length (rebuilt per run, precalculated), a simple
-# length (built on the first call) and a request.security copy.
+# length (worked out when the run is set up) and a request.security copy.
 _CONSUMERS = (
     '//@version=6\nstrategy("momentum and rate of change consumers")\n'
     'lengthInput = input.int(5, "Length")\n'
@@ -128,7 +128,7 @@ _CONSUMERS = (
     "gappedSource = bar_index % 11 == 4 ? float(na) : close\n"
     "fixedValue = ta.FAMILY(gappedSource, 2)\n"
     "namedValue = ta.FAMILY(source = gappedSource, length = 3)\n"
-    "inputValue = ta.FAMILY(close, lengthInput)\n"
+    "inputValue = ta.FAMILY(close, lengthInput) + 0\n"
     "simpleValue = ta.FAMILY(close, simpleLength)\n"
     'requestedValue = request.security(syminfo.tickerid, "60", ta.FAMILY(close, 2))\n'
     "plot(fixedValue + namedValue + inputValue + simpleValue + requestedValue)\n"
@@ -158,10 +158,13 @@ def test_every_object_of_the_call_is_the_pine_layer_type(family):
     assert {kind for kind, _name in members} == {
         expected, f"pineforge::source::FirstCallBound<{expected}>",
     }, members
-    # The input length's per-run reset and the simple length's first-call
-    # factory build the declared type.
+    # The input length's per-run reset and the simple length's first call
+    # build the declared type. The object takes any length, so the first call
+    # checks the simple one, which was worked out when the run was set up.
     assert re.search(rf"= {re.escape(expected)}\(.*get_input_int", cpp)
-    assert f"return {expected}(" in cpp
+    assert re.search(
+        rf"return {re.escape(expected)}\(pineforge::source::simple_ta_length\("
+        rf'_pf_ta_arg0_ta_{family}_\w+, "{family}", "length"\)\);', cpp)
     # No declaration, reset or factory names the engine class any more.
     assert _KERNEL[family] not in cpp_code_only(cpp)
 
@@ -177,7 +180,7 @@ def test_consumers_compile_against_the_paired_engine(family):
 def test_precalculation_builds_the_pine_layer_type_without_a_length_handler(family):
     cpp = transpile(
         '//@version=6\nstrategy("precalculated momentum")\n'
-        f"value = ta.{family}(close, 3)\nplot(value)\n"
+        f"value = ta.{family}(close, 3) + 0\nplot(value)\n"
     )
     precalc = cpp.split("void precalculate(const Bar* bars, int n)", 1)[1].split("\n    }", 1)[0]
     # Built for the replay and rebuilt for the run.

@@ -1,15 +1,11 @@
 """A function's last statement is its value, whatever statement it is.
 
-TradingView returns the value of a function's last statement. The codegen
-returned it only for an expression, an ``if`` or a ``switch``; any other
-last statement fell through to the default ``return 0.0``. The Gaussian
-channel of cs-lev-tradleware-gaussian-channel-stochrsi-eth ends its filter in
-``_f := ...``, so the filter was identically 0 and the script never traded
-(9 population probes, 0 trades against TradingView's 2 to 551).
-The same held for an ``if`` / ``switch`` arm whose last statement was one.
+For example, a filter ending in ``_f := ...`` returns the new value of
+``_f``. Returning zero would hide the filter's output. The same rule
+applies to the last statement of an ``if`` or ``switch`` arm.
 
-TradingView's own tapes (``fixtures/w2_trio_tv/tail_*``)
-pin every shape, and the functions now return them:
+The TradingView recordings in ``fixtures/w2_trio_tv/tail_*`` show what
+each kind of statement returns:
 
 - ``x := e`` and each compound ``x op= e``: x's new value, typed as x;
 - ``obj.f := e`` / ``obj.f += e``: the field's new value;
@@ -26,10 +22,9 @@ collection when a call reads it (``test_declared_function_values.py``); a loop
 that leaves one still returns the default.
 
 A tuple reassignment ``[p, q] := f()`` is a TradingView syntax error
-(CE10156), refused here too. Each tape is replayed on the corpus ETH 15m
-feed from TradingView's first bar (2025-04-01 00:00 UTC), and the cs-lev
-filter shape runs beside the same function with its variable spelled out as
-the last line.
+(CE10156), refused here too. Each replay starts at TradingView's first bar.
+The filter test compares a final reassignment with the same function
+followed by an explicit read of ``_f``.
 """
 
 from __future__ import annotations
@@ -135,7 +130,7 @@ def filter_runs(tmp_path_factory):
 
 
 def test_a_filter_ending_in_its_reassignment_returns_it(filter_runs):
-    """cs-lev's shape: the filter's history (``_f[1]``) is its own output."""
+    """The filter uses its previous output, ``_f[1]``, to compute the next one."""
     shape = ok(filter_runs, "shape")
     summary = assert_same_runs(shape, ok(filter_runs, "reference"))
     assert any(rec["value"] != 0 for rec in shape.traces["default"])
@@ -150,8 +145,8 @@ def test_a_tuple_reassignment_is_refused_like_tradingview():
 
 
 # A drawing, UDT or collection handle as a function's (or arm's, or loop's)
-# last value must compile: returned into a double slot, it did not. No call here
-# reads an object or a collection, and a loop, which has no such type, runs as a
+# last value must compile. No call here
+# reads an object or a collection, and a loop that leaves one runs as a
 # statement.
 HANDLE_TAILS = HEAD + """type Obj
     float v = 1.5
@@ -211,7 +206,7 @@ def test_handle_tails_keep_compiling():
 
 # The value is typed as the assignment's target: a float field or local
 # updated by an int right side stays a float, in a function, a method and an
-# if arm (review of c8bb777: they compiled as int functions).
+# if arm.
 TYPED = HEAD + """type Obj
     float v = 1.5
 bump(Obj o) =>

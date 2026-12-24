@@ -31,18 +31,23 @@ def test_stored_index_checks_range_before_cast(operation, value):
     read, = (line for line in cpp.splitlines() if "__pf_raw_index_value" in line)
     assert store.count("rawValue") == 1
     assert read.count("storedIndex") == 1
-    # Round loses infinity at the store. Other producers keep it until the read.
+    # Round loses infinity at the store. The other producers keep it until the
+    # read, when the value can be infinite: a number that never can is an
+    # ordinary whole number (docs/reference/known-codegen-quirks.md, 9).
     rounded = operation == "math.round"
+    infinite = "/" in value and not rounded
     assert ("std::isinf(_pf_round_v) ? na<double>()" in store) == rounded
-    assert ("storedIndex = ([](auto _pf_v) -> double" in store) != rounded
-    assert ("== -9223372036854775808.0 ? na<double>() : std::trunc(_pf_v)" in store) != rounded
-    assert ("(int64_t)" in store) == rounded
+    assert ("storedIndex = ([](auto _pf_v) -> double" in store) == infinite
+    assert ("== -9223372036854775808.0 ? na<double>() : std::trunc(_pf_v)" in store) == infinite
+    assert ("(int64_t)" in store) != infinite
     assert "static_cast<int" not in store
     conversion = store + read
-    assert ("std::isinf(_pf_v)" in read) != rounded
+    assert ("std::isinf(_pf_v)" in read) == infinite
+    range_check = "_pf_v < -9223372036854775808.0 ? -std::numeric_limits<int64_t>::max()"
+    if rounded or infinite:
+        assert conversion.index("std::isinf(_pf_") < conversion.index(range_check)
     assert (
-        conversion.index("std::isinf(_pf_")
-        < conversion.index("_pf_v < -9223372036854775808.0 ? -std::numeric_limits<int64_t>::max()")
+        conversion.index(range_check)
         < conversion.index("_pf_v >= 9223372036854775808.0 ? std::numeric_limits<int64_t>::max()")
         < conversion.index("!std::isnan(_pf_v)")
         < conversion.index("(int64_t)_pf_v")
@@ -81,7 +86,11 @@ int main() {
 }
 """
     missing = "1 missing"
-    low = "0 Index -9223372036854775807 is out of bounds. Array size is 2"
+    # expectation corrected: int() of -1e300 is -9223372036854775807 -> -9223372036854774784,
+    # because a whole number past 2 to the 53rd is a double there, and this is the lowest one:
+    # the next one down stands for na.
+    lowest = "9223372036854774784" if operation == "int" else "9223372036854775807"
+    low = f"0 Index -{lowest} is out of bounds. Array size is 2"
     high = "0 Index 9223372036854775807 is out of bounds. Array size is 2"
     rows = run_emitted_tu(cpp, driver, opt="-O2", label=operation).splitlines()
     infinity = missing if operation == "math.round" else "0 " + INDEX_ERROR

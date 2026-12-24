@@ -97,15 +97,13 @@ FALLBACKS = [
     (HEADER + SEED + "a.get(0) := 9\n" + HISTORY, OLD_MEMBER),
     # A live bare alias escapes the owner proof.
     (HEADER + SEED + "alias = a\nalias.push(7)\n" + HISTORY, OLD_MEMBER),
-    # A literal-zero history argument follows the existing live-vector shortcut.
-    (HEADER + SEED + "observe(array<int> xs) => xs.size()\nr = observe(a[0])\n" + HISTORY, OLD_MEMBER),
     # A transitive requested read places the owner outside the chart-only domain.
     (HEADER + SEED + 'readSize() => a.size()\nr = request.security(syminfo.tickerid, "60", readSize())\n'
      + HISTORY, OLD_MEMBER),
     # A requested global also reaches the owner through its definition.
     (HEADER + SEED + 's = a.size()\nr = request.security(syminfo.tickerid, "60", s)\n'
      + HISTORY, OLD_MEMBER),
-    # A map keeps the existing handle-aware policy; map history itself is unsupported.
+    # A map keeps the existing handle-aware policy.
     (HEADER + SEED + "var m = map.new<string, int>()\nm.put(\"x\", 1)\n" + HISTORY, OLD_MEMBER),
     # Matrix payloads are outside primitive-array ownership.
     (HEADER + "var a = matrix.new<int>(1, 1, 2)\nr = na(a[3]) ? -1 : (a[3]).rows()\n", OLD_MEMBER),
@@ -137,6 +135,15 @@ def test_eligible_twin_changes_while_unproved_owners_keep_all_bytes(source, old_
     assert old_fragment in cpp
     assert "class _PFCachedCollectionHistory" not in cpp
     assert cpp == _eager_cpp(source, monkeypatch)
+
+
+def test_an_owner_whose_present_array_a_function_reads_stays_shared():
+    cpp = transpile(HEADER + SEED + "observe(array<int> xs) => xs.size()\nr = observe(a[0])\n" + HISTORY)
+    # expectation corrected: a copy on every bar -> shared, because the function is given
+    # an array of its own, which can be missing, and no longer the live one. A function
+    # that changes what it is given this way is refused.
+    _shared(cpp)
+    assert "_PFArrayHistoryValue<std::vector<int>>(a)" in cpp
 
 
 def test_one_uncovered_mutator_disables_the_entire_owner(monkeypatch):
@@ -208,14 +215,15 @@ alias = a
     def check_registration(self):
         arrays = self._array_vars.copy()
         types = self._collection_types.copy()
-        # History excludes a from the journal, and no earlier emitter has registered wrappers.
-        assert getattr(self, "_array_history_value_specs", None) is None
+        # History excludes a from the journal, and no array of the script can be missing,
+        # so none is held in a wrapper.
+        assert self._array_ids.members == {}
         prepare(self)
         # The live alias excludes a from sharing, so planning must register no new bindings.
         assert self._history_sharing.members == {}
         assert self._array_vars == arrays
         assert self._collection_types == types
-        assert getattr(self, "_array_history_value_specs", None) is None
+        assert self._array_ids.members == {}
         checked.append(True)
 
     monkeypatch.setattr(CodeGen, "_prepare_history_sharing", check_registration)
@@ -779,8 +787,9 @@ def test_dynamic_changed_zero_writes_live_array_and_nonzero_keeps_error_order(op
 if bar_index == 2
     {operation}
 ''' + HISTORY)
-    # Four slots retain offsets 0..3; at bar 2, slot 3 has not been populated.
-    _shared(cpp)
+    # The offset comes from the settings, so the list keeps TradingView's limit of
+    # 5000 bars back; at bar 2, slot 3 has not been populated.
+    _shared(cpp, capacity=5001)
     # One authored set has one dirty site in either receiver spelling.
     assert cpp.count(WRITER + ".save_set(__pf_array, (size_t)__pf_array_index)") == 1
     # Offset 0 writes [2,9]; offset 1 is immutable; offset 3 is missing before any write.
@@ -1012,6 +1021,8 @@ if armed
     _shared(cpp)
     assert cpp.count(WRITER + ".push(a,") == 2  # Both callable instances share the one global owner.
     # Independent counters add 1: [3,6] on one branch and [10,8] on the restored branch.
+    # The sum value + count may not fit in 32 bits, so the array holds 64. Recorded on
+    # TradingView: a whole number has 64 bits, in an array too.
     _native(cpp, r'''
     GeneratedStrategy strategy;
     auto feed = bars(3);
@@ -1023,7 +1034,7 @@ if armed
     open_history(strategy, true, 0);
     close_history(strategy, 0);
     open_history(strategy, true, 0);
-    assert((strategy._pf_collection_hist_a.at(1) == std::vector<int>{3, 6}));
+    assert((strategy._pf_collection_hist_a.at(1) == std::vector<int64_t>{3, 6}));
     close_history(strategy, 0);
     strategy.restore_script_state();
     strategy.step_cs1(9);
@@ -1031,7 +1042,7 @@ if armed
     open_history(strategy, true, 0);
     close_history(strategy, 0);
     open_history(strategy, true, 0);
-    assert((strategy._pf_collection_hist_a.at(1) == std::vector<int>{10, 8}));
+    assert((strategy._pf_collection_hist_a.at(1) == std::vector<int64_t>{10, 8}));
     close_history(strategy, 0);
     assert(pf_test_freezes == 3);
     assert(pf_test_copied_elements == 4);

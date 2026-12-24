@@ -1,6 +1,7 @@
 """Assign input override keys before the compiler copies or spells calls."""
 
 from .ast_nodes import ArgOrder, BinOp, Identifier, StringLiteral
+from .binding_memo import BindingMemo
 from .errors import Phase
 from .pine_spelling import global_input_calls
 
@@ -21,26 +22,26 @@ def assign_input_keys(program, budget=None) -> None:
     if (program.annotations or {}).get(_ASSIGNED):
         return
     index = None
+    titles = BindingMemo()
 
-    def title_value(node, seen=frozenset()):
+    def title_value(node):
         nonlocal index
         if isinstance(node, StringLiteral):
             return node.value
         if isinstance(node, BinOp) and node.op == "+":
-            left = title_value(node.left, seen)
-            right = title_value(node.right, seen)
+            left = title_value(node.left)
+            right = title_value(node.right)
             return None if left is None or right is None else left + right
         if isinstance(node, Identifier):
             if index is None:
                 from .security_contexts import ScriptIndex
                 index = ScriptIndex(program)
             binding = index.refs.get(id(node))
-            if (binding is None or binding[0] != "global"
-                    or binding in seen or binding in index.unstable):
+            if binding is None or binding[0] != "global" or binding in index.unstable:
                 return None
             declaration = index.decls.get(binding)
             if declaration is not None:
-                return title_value(declaration.value, seen | {binding})
+                return titles.read(binding, lambda: title_value(declaration.value))
         return None
 
     titled_calls = []

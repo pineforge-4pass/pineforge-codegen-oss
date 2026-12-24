@@ -47,6 +47,89 @@ def _observe(body: str) -> str:
     ).strip()
 
 
+@pytest.mark.parametrize("body, expected", [
+    # TradingView accepts the typed declaration and reads a missing table
+    # in each spelling, including across a function call.
+    pytest.param("table value = table(na)\nobserved = na(value)\n", "1", id="typed"),
+    pytest.param("value = table(x = na)\nobserved = na(value)\n", "1", id="named"),
+    pytest.param("observe(table value) => na(value) ? 11 : 12\n"
+                 "observed = observe(table(na))\n", "11", id="argument"),
+    pytest.param("make() => table(na)\nvalue = make()\nobserved = na(value)\n",
+                 "1", id="result"),
+])
+def test_a_missing_table_stays_missing(body, expected):
+    assert _observe(body) == expected
+
+
+def test_a_table_is_missing_until_it_is_created():
+    # One digit per bar: missing on the first, made on the second, kept on the third.
+    assert _observe("""var table t = na
+if bar_index == 1
+    t := table.new(position.top_right, 1, 1)
+var observed = 0
+observed := observed * 10 + (na(t) ? 1 : 0)
+""") == "100"
+
+
+def test_a_deleted_table_is_missing_again():
+    # Recorded on TradingView: missing, then made, then missing on the bar that deletes it.
+    assert _observe("""var table t = na
+if bar_index == 1
+    t := table.new(position.top_right, 1, 1)
+if bar_index == 2
+    table.delete(t)
+var observed = 0
+observed := observed * 10 + (na(t) ? 1 : 0)
+""") == "101"
+
+
+def test_a_table_deleted_through_its_past_is_missing():
+    # Derived from the row above: on the bar after the table is made, t[1] names the same table.
+    assert _observe("""var table t = na
+if bar_index == 1
+    t := table.new(position.top_right, 1, 1)
+if bar_index == 2
+    table.delete(t[1])
+var observed = 0
+observed := observed * 10 + (na(t) ? 1 : 0)
+""") == "101"
+
+
+def test_na_of_a_numeric_namesake_leaves_the_table_inert():
+    source = HEADER + """missing(float panel) => na(panel)
+var table panel = na
+observed = missing(close)
+"""
+    # The helper tests a price. A purely visual assignment emits no C++.
+    assignment = "panel := table.new(position.top_right, 1, 1)\n"
+    assert transpile(source + assignment) == transpile(source)
+
+
+def test_a_table_constructor_supplies_the_selected_value():
+    # The first bar selects the missing table. Each later bar makes one.
+    assert _observe("""choose(bool create) =>
+    if create
+        table.new(position.top_right, 1, 1)
+    else
+        table(na)
+value = choose(bar_index > 0)
+var observed = 0
+observed := observed * 10 + (na(value) ? 1 : 0)
+""") == "100"
+
+
+def test_a_missing_table_survives_storage():
+    # Both slots start missing. Filling just the field leaves the array missing.
+    assert _observe("""type Board
+    table panel
+board = Board.new()
+panels = array.new<table>(1)
+empty = na(board.panel) and na(panels.get(0))
+board.panel := table.new(position.top_right, 1, 1)
+observed = empty and not na(board.panel) and na(panels.get(0))
+""") == "1"
+
+
 @pytest.mark.parametrize("use, expected", [
     pytest.param("t.push(close)\nobserved = t.size() + 0\n", "5", id="statement"),
     pytest.param("observed = t.size()\n", "2", id="declaration"),
@@ -85,6 +168,22 @@ observed = rows.sum()
 ''') == "21"
 
 
+def test_two_methods_of_one_name_on_a_table_run():
+    # Each of the three bars notes the number 7 and the two characters of the text.
+    assert _observe('''var rows = array.new<int>()
+method row(table this, int r) =>
+    rows.push(r)
+    this.cell(0, r, "x")
+method row(table this, string words) =>
+    rows.push(str.length(words))
+    this.cell(0, 0, words)
+var panel = table.new(position.top_right, 1, 1)
+panel.row(7)
+panel.row("ab")
+observed = rows.sum()
+''') == "27"
+
+
 def test_arrays_named_like_a_namespace_keep_their_methods():
     assert _observe(NAMESAKES) == "18"
 
@@ -104,6 +203,50 @@ observed = book.fills.size() * 1000 + book.last
 ''') == "3103"
 
 
+@pytest.mark.parametrize("body, expected", [
+    pytest.param("type Holder\n    map<string, int> items\n"
+                 "wipe(Holder holder) => holder.items.clear()\n"
+                 'counts = map.new<string, int>()\ncounts.put("k", 4)\n'
+                 "wipe(Holder.new(counts))\nobserved = counts.size()\n", "0",
+                 id="map in a field"),
+    pytest.param("type Holder\n    map<string, int> items\n"
+                 "fill(Holder holder, map<string, int> more) =>\n"
+                 "    holder.items.put_all(id2 = more)\n"
+                 'source = map.new<string, int>()\nsource.put("k", 7)\n'
+                 "target = map.new<string, int>()\nfill(Holder.new(target), source)\n"
+                 'observed = target.get("k")\n', "7", id="map in a field by name"),
+    pytest.param("wipe(int cache, map<string, int> items) =>\n"
+                 "    if cache > 0\n        cache = items\n        cache.clear()\n"
+                 'counts = map.new<string, int>()\ncounts.put("k", 4)\n'
+                 "wipe(1, counts)\nobserved = counts.size()\n", "0",
+                 id="local that hides a parameter"),
+    pytest.param("type Frame\n    box area\n"
+                 "move(Frame label) => label.area.set_left(bar_index - 2)\n"
+                 "area = box.new(bar_index, high, bar_index + 1, low)\n"
+                 "move(Frame.new(area))\nobserved = bar_index - box.get_left(area)\n", "2",
+                 id="setter of a field"),
+    pytest.param("move(label polyline) => polyline.set_y(7)\n"
+                 'note = label.new(bar_index, 1, "v")\n'
+                 "move(note)\nobserved = label.get_y(note)\n", "7", id="setter"),
+    pytest.param("type Tag\n    label note\n"
+                 "read(Tag line) =>\n    caption = line.note.get_text()\n    str.length(caption)\n"
+                 'observed = read(Tag.new(label.new(bar_index, high, "yes")))\n', "3",
+                 id="getter of a field"),
+    pytest.param("read(label polyline) =>\n    caption = polyline.get_text()\n"
+                 "    str.length(caption)\n"
+                 'observed = read(label.new(bar_index, high, "yes"))\n', "3", id="getter"),
+    # Recorded with the fill in a field of an object.
+    pytest.param("first(linefill band) => band.get_line1()\n"
+                 "lower = line.new(bar_index, 7, bar_index + 1, 7)\n"
+                 "upper = line.new(bar_index, 8, bar_index + 1, 8)\n"
+                 "observed = line.get_y1(first(linefill.new(lower, upper, color.red)))\n", "7",
+                 id="line of a fill"),
+])
+def test_the_type_of_a_receiver_tells_what_its_call_gives(body, expected):
+    # The values are recorded on TradingView.
+    assert _observe(body) == expected
+
+
 def test_an_array_named_like_a_namespace_draws_nothing():
     notes = transpile_full(HEADER + NAMESAKES)["diagnostics"]
     assert not [note.message for note in notes if note.code == "PF-W1508"]
@@ -114,6 +257,15 @@ def test_an_array_named_like_a_namespace_draws_nothing():
                  "var board = Board.new(rows = 2)\nboard.grid := panel\n"
                  'board.grid.cell(0, 0, "x")\nobserved = board.rows\n', id="field"),
     pytest.param('other = panel\nother.cell(0, 0, "x")\nobserved = 2\n', id="alias"),
+    pytest.param('table other = table(na)\nother := panel\nother.cell(0, 0, "x")\n'
+                 "observed = 2\n", id="cast of na"),
+    # Each place of the call keeps a table of its own.
+    pytest.param("var panels = array.new<table>(2, table.new(position.top_left, 1, 1))\n"
+                 "show(array<table> held, int place) =>\n"
+                 "    var table kept = held.get(place)\n"
+                 '    kept.cell(0, 0, "x")\n'
+                 "show(panels, 0)\nshow(panels, 1)\nobserved = 2\n",
+                 id="variable of a function"),
 ])
 def test_a_table_is_known_by_its_type_not_by_its_declaration(use):
     panel = "var table panel = table.new(position.top_right, 1, 1)\n"

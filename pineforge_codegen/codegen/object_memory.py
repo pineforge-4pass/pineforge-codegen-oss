@@ -6,6 +6,10 @@ meets, and empties the slots it did not come by. It runs before a calculation
 starts, and never while a checkpoint can still be gone back to, so neither a
 local nor a checkpoint holds a number that it frees.
 
+A request whose lines run on its own bars has objects of its own
+(codegen/requested_run.py). It frees them the same way as its next bar opens,
+while its members and its stores stand in the place of the chart's.
+
 Which holders a script has is read from the C++ types of its members and of its
 objects' fields. A type that names an object in a form that is not listed here
 gives the script no collection: its program loses every line between the marks,
@@ -173,6 +177,11 @@ def object_lines(*lines: str) -> list[str]:
     return [pad + OBJECT_MEMORY_BEGIN, *lines, pad + OBJECT_MEMORY_END]
 
 
+def requested_collector(sec_id: int) -> str:
+    """The function that frees the objects of a request's own lines."""
+    return f"_pf_requested_collect_{sec_id}_"
+
+
 def without_object_memory(cpp: str) -> str:
     """The same program with nothing about the memory of its objects."""
     return _BLOCK.sub("", cpp)
@@ -222,6 +231,69 @@ def _member_types(cg, declarations: list[str]) -> dict[str, str]:
     return types
 
 
+def _for_each_object(cpp: str, value: str, statement: str) -> list[str]:
+    """The C++ that runs ``statement`` for each ``_pf_item`` of a collection."""
+    if cpp.startswith("PineMap<"):
+        loop = [
+            f"    {value}.visit_values([&](std::size_t, const auto& _pf_item) {{",
+            f"        {statement}",
+            "    });",
+        ]
+    elif cpp.startswith("PineGenericMatrix<"):
+        loop = [
+            f"    for (int _pf_row = 0; _pf_row < {value}.rows(); ++_pf_row) {{",
+            f"        for (int _pf_column = 0; _pf_column < {value}.columns(); ++_pf_column) {{",
+            f"            const auto _pf_item = {value}.get(_pf_row, _pf_column);",
+            f"            {statement}",
+            "        }",
+            "    }",
+        ]
+    elif cpp.startswith("std::vector<"):
+        return [f"for (const auto& _pf_item : {value}) {statement}"]
+    else:
+        # A list that can be na, or one that an object's field may share.
+        items = f"{value}.get()" if cpp.startswith("_PFArrayHistoryValue<") else f"*{value}"
+        loop = [f"    for (const auto& _pf_item : {items}) {statement}"]
+    return [f"if (!{value}.is_na()) {{", *loop, "}"]
+
+
+def varip_object_marks(cg, declarations: list[str]) -> list[str]:
+    """The C++ that names the objects which stay when a calculation is taken back.
+
+    An object in a ``varip`` array, map or matrix stays as the calculation left
+    it, with the lists in its fields. Only a ``var`` or ``varip`` variable that
+    holds the object itself takes it back all the same; a ``var`` collection or a
+    field of another object does not. What they hold at the end of the calculation
+    decides, so this stands before everything that goes back.
+    """
+    persistent = {name: decl.is_varip for _, decl, names in cg._persistent_storages()
+                  for name in names}
+    stores = {handle: cg._udt_arena_member_name(name)
+              for handle, name in cg._udt_names_by_cpp_type.items()}
+    stay: list[str] = []
+    go_back: list[str] = []
+    for name, cpp in _member_types(cg, declarations).items():
+        handle = _HANDLE.search(cpp) if name in persistent else None
+        if handle is None:
+            continue
+        value = f"this->{name}"
+        mark = f"this->{stores[handle[0]]}.mark_stays"
+        if cpp.startswith(_OBJECT):
+            go_back.append(f"{mark}({value}, false);")
+        elif cpp.startswith("Series<"):
+            # The object it holds now, not one of an earlier bar.
+            go_back.append(f"if ({value}.size()) {mark}({value}[0], false);")
+        elif persistent[name]:
+            stay.extend(_for_each_object(cpp, value, f"{mark}(_pf_item, true);"))
+    if not stay:
+        return []
+    return [
+        f"        if (!this->{cg._udt_undo_coordinator_member_name}.empty()) {{",
+        *(f"            {line}" for line in (*stay, *go_back)),
+        "        }",
+    ]
+
+
 def object_memory(cg, declarations: list[str]) -> str | None:
     """The C++ that frees a script's objects, to stand behind its class.
 
@@ -240,10 +312,16 @@ def object_memory(cg, declarations: list[str]) -> str | None:
         return None
     # The engine keeps the copies of a request whose timeframe only the run
     # knows, so the class does not reach what they hold.
-    if any(item.get("runtime_context")
-           and not holders.keys().isdisjoint(cg._runtime_security_member_names(item["sec_id"]))
+    if any(item.get("runtime_context") and not holders.keys().isdisjoint(
+               cg._runtime_security_member_names(item["sec_id"]))
            for item in cg._security_calls):
         return None
+    # Each collection, and the members it starts from.
+    collections = {cg._object_collect_cpp_name: list(holders)}
+    for sec_id, run in cg._requested_runs.items():
+        if run.objects:
+            collections[requested_collector(sec_id)] = [
+                name for name in run.members if name in holders]
 
     reach = cg._object_walk_cpp_name
     undo = f"this->{cg._udt_undo_coordinator_member_name}"
@@ -272,30 +350,31 @@ def object_memory(cg, declarations: list[str]) -> str | None:
         lines.append(one_type(record, *(
             f"{reach}<decltype({record}::{field})>::walk(value.{field}, script);"
             for field, _ in held)))
-    lines.extend([
-        f"inline void GeneratedStrategy::{cg._object_collect_cpp_name}() {{",
-        f"    if (!{undo}.collection_due({every_store('used')})) return;",
-        *(f"    {reach}<decltype(GeneratedStrategy::{name})>::walk(this->{name}, *this);"
-          for name in holders),
-    ])
-    if fields:
+    for function, members in collections.items():
         lines.extend([
-            "    // An object keeps what its fields hold. Each one is looked into once,",
-            "    // so objects that point at each other come to an end.",
-            "    for (bool more = true; more;) {",
-            "        more = false;",
+            f"inline void GeneratedStrategy::{function}() {{",
+            f"    if (!{undo}.collection_due({every_store('used')})) return;",
+            *(f"    {reach}<decltype(GeneratedStrategy::{name})>::walk(this->{name}, *this);"
+              for name in members),
         ])
-        for name in fields:
+        if fields:
             lines.extend([
-                f"        while (const auto* record = this->{stores[name]}.next_reached()) {{",
-                f"            {reach}<{cg._udt_record_cpp_type(name)}>::walk(*record, *this);",
-                "            more = true;",
-                "        }",
+                "    // An object keeps what its fields hold. Each one is looked into once,",
+                "    // so objects that point at each other come to an end.",
+                "    for (bool more = true; more;) {",
+                "        more = false;",
             ])
-        lines.append("    }")
-    lines.extend([
-        f"    {undo}.collected({every_store('free_unreached')});",
-        "}",
-        OBJECT_MEMORY_END,
-    ])
+            for name in fields:
+                lines.extend([
+                    f"        while (const auto* record = this->{stores[name]}.next_reached()) {{",
+                    f"            {reach}<{cg._udt_record_cpp_type(name)}>::walk(*record, *this);",
+                    "            more = true;",
+                    "        }",
+                ])
+            lines.append("    }")
+        lines.extend([
+            f"    {undo}.collected({every_store('free_unreached')});",
+            "}",
+        ])
+    lines.append(OBJECT_MEMORY_END)
     return "\n".join(lines)

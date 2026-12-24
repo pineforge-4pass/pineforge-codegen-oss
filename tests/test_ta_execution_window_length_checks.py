@@ -1,28 +1,24 @@
-"""``ta.lowest`` / ``ta.highest`` in the execution-window form stop on their
-first call when the length is zero or less.
+"""``ta.lowest`` / ``ta.highest`` / ``ta.highestbars`` in an ``if`` block stop
+on their first call when the length is zero or less.
 
 A direct ``x := ta.lowest(source, length)`` in the then-body of a top-level
-``if`` counts the last ``length`` executions of the call
-(``analyzer/call_handlers.py::_mark_execution_window_sites``). Such a site is
-declared with the window class written into the translation unit
-(``_PFExecutedExtreme``), not with the engine's checked fixed-length type the
-same call gets as a top-level declaration
-(tests/test_ta_fixed_length_checks.py, whose rows are not changed here).
+``if`` is declared with the engine's checked fixed-length type, like the same
+call as a top-level declaration (tests/test_ta_fixed_length_checks.py, whose
+rows are not changed here): the type goes by the function and its length, not
+by the place.
 
-TradingView stops both forms at run time, on the bar where the call first
-executes: "Invalid value of the 'length' argument (0) in the 'lowest'
-function. It must be > 0.", with the value the script passed and the function
-it called. It refuses neither at compile time, a constant length included.
+TradingView stops the run on the bar where the call first executes: "Invalid
+value of the 'length' argument (0) in the 'lowest' function. It must be > 0.",
+with the value the script passed and the function it called. It refuses no such
+call at compile time, a constant length included. The engine's
+``pineforge/source/pine_ta_length.hpp`` states it for ta.highest, ta.lowest,
+ta.highestbars and ta.lowestbars alike: "TradingView compiles each of these
+calls with a constant or an input length of 0 and stops the run on the bar
+where the call first executes; no call computes".
 
-The window class makes that check on a length it receives on the call (the
-series-length form) and has none for the length its constructor holds: for a
-constructor length of zero or less it answers na on every call. So the call
-of a constant or an input length passes its length too, as the series-length
-form does, and the check the class already makes stops the run.
-
-The rows are the four execution-window cases of the measured table: a
-constant 0, a constant -1, an input whose default is 0, and ``ta.highest``
-with a constant 0. The first test is the emitter's shape. The hosted tests
+The rows are the four cases of the measured table in this place (a constant 0,
+a constant -1, an input whose default is 0, and ``ta.highest`` with a constant
+0) and ``ta.highestbars`` with a constant 0 behind a ``simple`` name. The tests
 run the emitted translation unit on eight invented bars, with the call first
 reached on the third one, so that a stop on the first call is told apart from
 a stop on the first bar. No row is a value recorded on TradingView: a stop is
@@ -49,31 +45,35 @@ class Case(NamedTuple):
     function: str  # the Pine function, without its namespace
     source: str    # the bar value the call reads
     length: str    # the length as the call spells it
-    inputs: str    # the script lines that declare the length, or ""
-    window: str    # the type the site is declared with
+    declared: str  # the script lines that declare the length, or ""
+    fixed: str     # the type the site is declared with
     shown: str     # the value the stop's text shows
 
 
 _LENGTH_INPUT = 'lengthInput = input.int(0, "Length")\n'
 _CASES = (
     Case("lowest-constant-zero", "lowest", "low", "0", "",
-         "_PFExecutedExtreme<false>", "0"),
+         "pineforge::source::PineFixedLowest", "0"),
     Case("lowest-constant-negative", "lowest", "low", "-1", "",
-         "_PFExecutedExtreme<false>", "-1"),
+         "pineforge::source::PineFixedLowest", "-1"),
     Case("lowest-input-zero", "lowest", "low", "lengthInput", _LENGTH_INPUT,
-         "_PFExecutedExtreme<false>", "0"),
+         "pineforge::source::PineFixedLowest", "0"),
     Case("highest-constant-zero", "highest", "high", "0", "",
-         "_PFExecutedExtreme<true>", "0"),
+         "pineforge::source::PineFixedHighest", "0"),
+    # The engine's header, quoted above, names this function too.
+    Case("highestbars-simple-zero", "highestbars", "high", "lengthSimple",
+         "simple int lengthSimple = 0\n",
+         "pineforge::source::PineFixedHighestBars", "0"),
 )
 _CASE_ROWS = tuple(pytest.param(case, id=case.name) for case in _CASES)
 
 
 def _script(case):
-    """The call in the execution-window form, first reached on the third bar,
-    between two counters; ``present`` counts the bars on which it answered."""
+    """The call in an ``if`` block, first reached on the third bar, between
+    two counters; ``present`` counts the bars on which it answered."""
     return (
         '//@version=6\nstrategy("execution-window length checks")\n'
-        + case.inputs
+        + case.declared
         + "var int visited = 0\nvar int completed = 0\nvar int present = 0\n"
         + "visited += 1\n"
         + "float winValue = na\n"
@@ -86,79 +86,20 @@ def _script(case):
     )
 
 
-def _window_member(cpp, case):
-    """The one object of the call, which must be the execution-window class:
-    the precondition of every row, on any emitter."""
-    members = re.findall(
-        rf"^\s*(\S.*?)\s+(_ta_{case.function}_\w+);$", cpp, re.M
+def _assert_declared_type(cpp, case):
+    """The one object of the call has the function's checked fixed-length
+    type: the precondition of every row."""
+    kinds = re.findall(rf"^\s*(\S.*?)\s+_ta_{case.function}_\w+;$", cpp, re.M)
+    assert kinds == [case.fixed], (
+        f"NOT COMPARED: ta.{case.function} members;"
+        f" expected={[case.fixed]}, actual={kinds}"
     )
-    assert len(members) == 1, (
-        f"NOT COMPARED: ta.{case.function} members; expected=1,"
-        f" actual={len(members)} {members}"
-    )
-    kind, name = members[0]
-    assert kind == case.window, (
-        f"NOT COMPARED: the site is not the execution-window form;"
-        f" expected={case.window}, actual={kind}"
-    )
-    return name
-
-
-def _call_arguments(cpp, member):
-    """The arguments of every ``compute`` / ``recompute`` call of ``member``,
-    each call split at its top-level commas."""
-    calls = []
-    for match in re.finditer(rf"\b{re.escape(member)}\.(?:re)?compute\(", cpp):
-        arguments, depth, start = [], 0, match.end()
-        for index in range(match.end(), len(cpp)):
-            char = cpp[index]
-            if char == "(":
-                depth += 1
-            elif char == ")":
-                if depth == 0:
-                    arguments.append(cpp[start:index].strip())
-                    break
-                depth -= 1
-            elif char == "," and depth == 0:
-                arguments.append(cpp[start:index].strip())
-                start = index + 1
-        calls.append(arguments)
-    return calls
-
-
-@pytest.mark.parametrize("case", _CASE_ROWS)
-def test_the_call_passes_its_length_to_the_window(case):
-    # Emitter shape only. What the generated code does is the hosted tests'.
-    cpp = transpile(_script(case))
-    member = _window_member(cpp, case)
-    # Every way the call steps the window (a new bar, and the same bar again)
-    # passes the bar, the source and then the call's own length.
-    calls = _call_arguments(cpp, member)
-    assert len(calls) >= 2, f"NOT COMPARED: calls of {member}; actual={calls}"
-    for arguments in calls:
-        assert len(arguments) == 3 and arguments[0] == "bar_index_", calls
-        passed = re.fullmatch(
-            r"pineforge::source::ta_number\((.*)\)", arguments[2]
-        )
-        assert passed, calls
-        length = passed.group(1)
-        if case.inputs:
-            # The input, as the script's variable or as its live read.
-            assert re.search(r"\blengthInput\b|\bget_input_int\(", length), calls
-        else:
-            digits = re.sub(r"[()\s]", "", length)
-            assert re.fullmatch(r"-?\d+", digits), calls
-            assert int(digits) == int(case.length), calls
-    # The class, and the header that declares its check, are written for the
-    # site.
-    assert "class _PFExecutedExtreme" in cpp
-    assert "#include <pineforge/source/pine_ta_length.hpp>\n" in cpp
 
 
 # The host owns the lifecycle: run() admits the bars, prepares the script
 # once and dispatches every bar to on_source_bar. Both of its overloads are
 # run: the bare one, which offers a precalculated route (this script has none:
-# an execution-window site is never precalculated), and the one with a
+# a call that a bar can skip is never precalculated), and the one with a
 # timeframe. The host records a stop the script raises instead of rethrowing
 # it, so the driver prints the failure record of every run; one handle runs
 # once.
@@ -291,9 +232,10 @@ def _assert_stopped(row, case):
 @pytest.mark.parametrize("case", _CASE_ROWS)
 def test_a_length_of_zero_or_less_stops_on_the_first_call(case):
     cpp = transpile(_script(case))
-    _window_member(cpp, case)
+    _assert_declared_type(cpp, case)
     runs = [("script", None)]
-    if case.inputs:
+    has_input = case.declared == _LENGTH_INPUT
+    if has_input:
         # The control: the same script with the input set to a valid length
         # runs every bar, and the call answers on bars that reach it.
         runs.append(("valid", "2"))
@@ -302,7 +244,7 @@ def test_a_length_of_zero_or_less_stops_on_the_first_call(case):
     )
     for route in _ROUTES:
         _assert_stopped(rows[f"script {route}"], case)
-    if case.inputs:
+    if has_input:
         for route in _ROUTES:
             row = rows[f"valid {route}"]
             expected = {
@@ -312,34 +254,3 @@ def test_a_length_of_zero_or_less_stops_on_the_first_call(case):
             }
             assert {key: row[key] for key in expected} == expected, row
             assert int(row["PRESENT"]) >= 1, row
-
-
-# ta.highestbars reaches the same window class with a length declared
-# `simple` (tests/test_issue_458_narrow_reach.py), but TradingView's answer for
-# its length of zero or less in this form is not measured. So its call keeps
-# the base form: it passes no length, and a length of zero or less answers na
-# on every call without stopping the run.
-_HIGHESTBARS = Case("highestbars-simple-zero", "highestbars", "high",
-                    "lengthSimple", "simple int lengthSimple = 0\n",
-                    "_PFExecutedExtreme<true, true>", "0")
-
-
-def test_highestbars_keeps_the_base_form_for_a_length_of_zero_or_less():
-    case = _HIGHESTBARS
-    cpp = transpile(_script(case))
-    member = _window_member(cpp, case)
-    calls = _call_arguments(cpp, member)
-    assert len(calls) >= 2, f"NOT COMPARED: calls of {member}; actual={calls}"
-    for arguments in calls:
-        assert len(arguments) == 2 and arguments[0] == "bar_index_", calls
-    rows = _hosted_rows(
-        cpp, [("script", None)], label="window_length_highestbars_simple_zero",
-    )
-    for route in _ROUTES:
-        row = rows[f"script {route}"]
-        expected = {
-            "STATUS": "0", "NAME": "", "CALLBACK": "0",
-            "VISITED": str(BARS), "COMPLETED": str(BARS),
-            "RECORDED": str(BARS), "PRESENT": "0", "TEXT": "",
-        }
-        assert {key: row[key] for key in expected} == expected, row

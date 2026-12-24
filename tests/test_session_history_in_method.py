@@ -1,11 +1,14 @@
 """Native order-quantity regressions for GAP-SESSION-METHOD.
 
 The first source is the exact accepted TradingView probe. Sparse method calls
-follow the owner's explicit default: the measured plain-function call-site
-rule, pending TradingView's odd-bar method capture (QUESTION FOR TV).
+follow the rule of a plain function's call site. TradingView showed the same
+for both on 23 December 2026, with a method's own variable on 77 bars that it
+is called on with gaps of three and four bars.
 """
 
 from __future__ import annotations
+
+import re
 
 import pytest
 
@@ -286,8 +289,49 @@ b = bar_index % 2 == 1 ? clock.previous() : false
 a = close.previous()
 b = bar_index % 2 == 1 ? (close + open).previous() : false
 ''',
+    # The calls of ``read`` give its parameter one type, so its call means one method.
+    SPARSE_METHOD + '''read(untyped) => untyped.previous()
+a = read(clock)
+b = bar_index % 2 == 1 ? read(clock) : false
+''',
+    SPARSE_METHOD + '''read(untyped) => untyped.previous()
+clocks = array.from(clock)
+a = false
+for activeClock in clocks
+    a := read(activeClock)
+b = bar_index % 2 == 1 ? read(clock) : false
+''',
+    '''post() => session.ispostmarket[1]
+type Relay
+    float enabled = 1.0
+method previous(Relay self) => post() and self.enabled > 0
+read(untyped) => untyped.previous()
+relay = Relay.new()
+a = read(relay)
+b = bar_index % 2 == 1 ? read(relay) : false
+''',
+    # expectation corrected: refused with PF-E5048 -> translated, because a function
+    # that is given objects of two types now has a body, and a method, for each.
+    '''type Relay
+    float enabled = 1.0
+type Lamp
+    float lit = 1.0
+method previous(Relay self) => session.ispostmarket[1] and self.enabled > 0
+method previous(Lamp self) => session.ispostmarket[1] and self.lit > 0
+read(untyped) => untyped.previous()
+relay = Relay.new()
+lamp = Lamp.new()
+a = read(relay)
+b = bar_index % 2 == 1 ? read(lamp) : false
+''',
+    SPARSE_METHOD + '''a = clock.previous()
+b = bar_index % 2 == 1 ? clock.previous() : false
+// @pf-trace traced=clock.previous()
+''',
 ], ids=["function-through-method-and-wrapper", "method-through-method-with-keyword",
-        "function-result-receiver", "typed-loop-receiver", "scalar-expression-receiver"])
+        "function-result-receiver", "typed-loop-receiver", "scalar-expression-receiver",
+        "untyped-receiver", "untyped-receiver-in-a-loop", "function-behind-an-untyped-receiver",
+        "untyped-receiver-of-two-types", "a-trace-calls-it-too"])
 def test_resolved_method_call_paths_keep_independent_histories(body: str) -> None:
     current, got = _native_session_rows(body)
     assert got["a"] == function_rule(current)["a"]
@@ -295,8 +339,10 @@ def test_resolved_method_call_paths_keep_independent_histories(body: str) -> Non
 
 
 @pytest.mark.parametrize("payload", ["previous()", "wrapped()"])
-def test_requested_clock_helper_keeps_pf_e5048(payload: str) -> None:
-    source = f'''//@version=6
+def test_a_request_leaves_the_charts_call_of_a_helper_alone(payload: str) -> None:
+    """The answers of a request are in test_e2e_session_history.py. Here the
+    chart calls the same function: its call keeps a history of its own."""
+    cpp = transpile(f'''//@version=6
 strategy("requested helper session history")
 previous() => session.isfirstbar[1]
 wrapped() => previous()
@@ -304,58 +350,11 @@ onChart = previous()
 onRequested = request.security(syminfo.tickerid, "60", {payload})
 if onRequested or onChart
     strategy.entry("L", strategy.long)
-'''
-    with pytest.raises(CompileError) as caught:
-        transpile(source)
-    errors = [diagnostic for diagnostic in caught.value.diagnostics
-              if diagnostic.code == "PF-E5048"]
-    assert errors, caught.value.diagnostics
-    assert all("which a request.security expression evaluates on the requested clock"
-               in diagnostic.message for diagnostic in errors)
-
-
-@pytest.mark.parametrize("body, reason", [
-    ('''type Clock
-    float enabled = 1.0
-method previous(Clock self) => session.ispostmarket[1] and self.enabled > 0
-read(untyped) => untyped.previous()
-clock = Clock.new()
-x = read(clock)
-''', "a method, whose calls PineForge cannot always tell apart"),
-    ('''type PostClock
-    float enabled = 1.0
-type MarketClock
-    float enabled = 1.0
-method previous(PostClock self) => session.ispostmarket[1] and self.enabled > 0
-method previous(MarketClock self) => session.ismarket[1] and self.enabled > 0
-read(untyped) => untyped.previous()
-postClock = PostClock.new()
-marketClock = MarketClock.new()
-x = read(postClock) or read(marketClock)
-''', "a method, whose calls PineForge cannot always tell apart"),
-    ('''type Clock
-    float enabled = 1.0
-method previous(Clock self) => session.ispostmarket[1] and self.enabled > 0
-clock = Clock.new()
-x = clock.previous()
-// @pf-trace unbound=clock.previous()
-''', "a method, whose calls PineForge cannot always tell apart"),
-    ('''type Clock
-    float enabled = 1.0
-method previous(Clock self) => session.ispostmarket[1] and self.enabled > 0
-clock = Clock.new()
-onChart = clock.previous()
-x = request.security(syminfo.tickerid, "60", clock.previous()) or onChart
-''', "a method, whose calls PineForge cannot always tell apart"),
-], ids=["unresolved-receiver", "unresolved-same-name-owners", "unbound-trace-call",
-        "requested-method-and-chart"])
-def test_unsafe_method_paths_keep_pf_e5048(body: str, reason: str) -> None:
-    with pytest.raises(CompileError) as caught:
-        transpile('//@version=6\nstrategy("unsafe history")\n' + body
-                  + 'if x\n    strategy.entry("L", strategy.long)\n')
-    errors = [d for d in caught.value.diagnostics if d.code == "PF-E5048"]
-    assert errors, caught.value.diagnostics
-    assert all(reason in d.message for d in errors), errors
+''')
+    [on_chart] = re.findall(r"\bonChart = .*?\b(previous_cs\d+)\(", cpp)
+    start = cpp.index("void _eval_security_0(")
+    assert f"{on_chart}(" not in cpp[start:cpp.index("\n    }\n", start)]
+    compile_cpp(cpp, label="requested helper session history")
 
 
 def test_type_field_default_call_is_refused_before_pf_e5048() -> None:
@@ -379,13 +378,14 @@ method positive(Counter self) => self.value > 0
 counter = Counter.new()
 x = counter.positive()
 ''',
+    # A flag that the reference reads by the same name of the engine.
     '''type Counter
     float value = 1.0
 method positive(Counter self) => self.value > 0
-post() => session.ispostmarket[1]
+opened() => session.isfirstbar[1]
 counter = Counter.new()
-x = counter.positive() and post()
-y = bar_index % 2 == 1 ? post() : false
+x = counter.positive() and opened()
+y = bar_index % 2 == 1 ? opened() : false
 ''',
     '''type Counter
     float value = 1.0
@@ -425,15 +425,55 @@ def test_scripts_without_emitted_method_session_history_keep_exact_cpp(body, tmp
         assert now["cpp"].count("_sec0_expr_hist_0.push(") == 1
     else:
         projected = without_udt_namespace(actual, body)
-        assert without_nonfinite_float_forms(projected) == before["cpp"]
+        expected = _todays_flag_function(before["cpp"]) if "opened()" in body else before["cpp"]
+        assert without_nonfinite_float_forms(projected) == expected
     compile_cpp(now["cpp"], label="unchanged method emission")
+
+
+def _todays_flag_function(cpp: str) -> str:
+    """The reference's C++ of the script with ``opened``, as it is written today.
+
+    expectation corrected: ``int`` -> ``bool``, because a function that gives a
+    session flag gives a bool; and a push in the call -> one at the head of the
+    bar, because a bar that skips the call has its place in the past, too."""
+    def once(old: str, new: str) -> None:
+        nonlocal cpp
+        assert cpp.count(old) == 1, f"NOT COMPARED: {cpp.count(old)} earlier fragments: {old}"
+        cpp = cpp.replace(old, new)
+
+    as_int = ("[&](){ auto _pf_v = (%s); if constexpr (std::is_floating_point_v<decltype(_pf_v)>) "
+              "return (_pf_v >= -2147483648.0 && _pf_v < 2147483648.0) ? (int)_pf_v : na<int>(); "
+              "else return is_na(_pf_v) ? na<int>() : (int)_pf_v; }()")
+    as_bool = ("[&](){ auto _pf_bool_v = (%s); using _pf_bool_t = std::decay_t<decltype(_pf_bool_v)>; "
+               "if constexpr (std::is_same_v<_pf_bool_t, bool>) { return _pf_bool_v; } "
+               "else if constexpr (std::is_floating_point_v<_pf_bool_t> || std::is_integral_v<_pf_bool_t>) "
+               "{ return is_na(_pf_bool_v) ? false : (_pf_bool_v != 0); } "
+               "else { return static_cast<bool>(_pf_bool_v); } }()")
+    once("    int y = 0;\n", "    bool y = false;\n")
+    once("this->y = 0;\n", "this->y = false;\n")
+    once("&& " + as_bool % "opened_cs0()", "&& opened_cs0()")
+    pushes = ""
+    for call, site in (("_session_call_1", "opened_cs0"), ("_session_call_2", "opened_cs1")):
+        once(f"    int {site}() {{\n", f"    bool {site}() {{\n")
+        once(f"        if (history_advances_new_bar()) {call}.push(session_isfirstbar_);\n"
+             f"        else {call}.update(session_isfirstbar_);\n",
+             f"        {call}.update(session_isfirstbar_);\n")
+        once(as_int % f"{call}[1]", as_bool % f"{call}[1]")
+        pushes += f"        if (history_advances_new_bar()) {call}.push({call}.current());\n"
+    first_bar = ("        if (history_advances_new_bar() && bar_index_ == 0) _session_call_2.clear();\n",
+                 "        counter = ")
+    once("".join(first_bar), pushes.join(first_bar))
+    return cpp
 
 
 def _without_security_evaluators(cpp: str) -> str:
     """The emitted C++ with each request.security evaluator method removed.
 
     An evaluator opens at a class-level line `    void _eval_security_<n>(` and
-    closes at the next line that is exactly the class-level `    }`."""
+    closes at the next line that is exactly the class-level `    }`. The list
+    of the engine's names that the program reads counts the evaluators' too,
+    so it goes with them."""
+    cpp = re.sub(r'\\"host_reads\\":\[[^\]]*\]', "", cpp)
     kept, skipping = [], False
     for line in cpp.splitlines():
         if skipping:

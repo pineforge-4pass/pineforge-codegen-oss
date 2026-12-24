@@ -84,8 +84,9 @@ def test_a_missing_daily_order_count_is_one_order_a_day():
 
 
 def test_a_daily_order_count_with_a_fraction_drops_it():
-    # close / 40 is 100 / 40 = 2.5, which is 2 orders a day: entry and exit.
-    two = _trades("close / 40")
+    # 2.5 is 2 orders a day: entry and exit. TradingView takes a quotient
+    # of two whole numbers for a whole number.
+    two = _trades("5 / 2")
     assert len(two) == 1
     assert two == _trades("2")
 

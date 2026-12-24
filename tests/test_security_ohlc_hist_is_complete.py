@@ -2,11 +2,11 @@
 ``is_complete``.
 
 ``request.security(tickerid, "D", [high[1], low[1], ...], ...)`` reads HTF OHLC
-at past-bar offsets backed by per-field Series. ``_eval_security_N`` fires on
-every (partial) chart bar; only the bar completing the HTF aggregate has
-``is_complete == true``. The OHLC-history pushes were emitted unconditionally,
-so the offset history advanced every chart bar instead of per completed HTF bar
-— ``high[1]`` resolved to a recent partial bar, not the prior completed HTF bar.
+at past-bar offsets backed by per-field Series. In a live run with lookahead
+on, ``_eval_security_N`` runs on every chart bar; only the bar completing the
+HTF aggregate has ``is_complete == true``. Unconditional OHLC-history pushes
+advanced the history on every chart bar, so ``high[1]`` read a recent partial
+bar instead of the prior completed HTF bar.
 The pushes must be wrapped in a single ``if (is_complete) { ... }`` block.
 """
 

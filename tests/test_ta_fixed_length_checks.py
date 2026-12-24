@@ -5,12 +5,20 @@ TradingView compiles ``ta.sma(close, 0)``, and the same call with an input set
 to 0, and stops the run on the bar where the call first executes: "Invalid
 value of the 'length' argument (0) in the 'sma' function. It must be > 0.". It
 does so for ta.rma, ta.sma, ta.rsi, ta.atr, ta.hma, ta.vwma, ta.mfi,
-ta.highest, ta.lowest, ta.highestbars, ta.lowestbars and both lengths of
-ta.dmi. Its text names the argument of ta.rsi ``y``, the function of ta.atr
-``'atr'->'rma'`` and of ta.vwma ``'vwma'->'sma'``, and the two lengths of
-ta.dmi ``DI Length`` and ``ADX Smoothing``. The classes these calls were built
-from hold no such rule: with a length of zero most answer na on every bar,
-ta.mfi answers 100, and ta.sma and ta.vwma read a window they do not have.
+ta.highest, ta.lowest, ta.highestbars, ta.lowestbars, both lengths of ta.dmi,
+ta.alma, ta.stdev, ta.variance, both percentiles and math.sum. ta.linreg and
+ta.percentrank were asked with a length below zero and stop too. Its text names
+the argument of ta.rsi ``y``, the function of ta.atr ``'atr'->'rma'``, of
+ta.vwma ``'vwma'->'sma'`` and of ta.stdev ``'stdev'->'variance'``, and the two
+lengths of ta.dmi ``DI Length`` and ``ADX Smoothing``. The classes these calls
+were built from hold no such rule: with a length of zero most answer na on every
+bar, ta.mfi answers 100, and ta.sma and ta.vwma read a window they do not have.
+ta.range, ta.stoch and ta.wpr follow the same rule, which the engine's length
+header states for all of them; their own texts were not observed.
+
+A percentage outside 0 to 100 stops both percentiles on that bar as well: "It
+must be in the range [0..100].". How the sentence begins was not noted down;
+the engine's follows the one on a length.
 
 The generator declares each of these calls with the engine's checked
 fixed-length type (``codegen/ta.py::_TA_PINE_LAYER_CLASSES``), which makes the
@@ -18,8 +26,8 @@ check on the call's first execution and then is the type it wraps: the kernel
 class, or the Pine-layer type of ta.vwma, ta.mfi and ta.dmi.
 
 The routing and table tests are the emitter's shape. The hosted tests run the
-emitted translation unit on ten invented bars, on the precalculated route and
-on the live one. No row is a value recorded on TradingView: a stop is compared
+emitted translation unit on ten invented bars, with and without timeframes.
+No row is a value recorded on TradingView: a stop is compared
 with the engine's text for the call, and the values of a valid length with the
 wrapped type, built in the driver from the same length. What ta.vwma, ta.mfi
 and ta.dmi answer where their Pine-layer type differs from the kernel class is
@@ -36,21 +44,13 @@ import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.analyzer import TA_CLASS_MAP
 from pineforge_codegen.codegen import CodeGen
-from pineforge_codegen.codegen.helpers import CPP_STANDARD_MACROS, cpp_code_only
+from pineforge_codegen.codegen.helpers import cpp_code_only
 from tests._compile import compile_cpp, run_emitted_tu
 from tests._legacy_cpp import _EMITTER_SOURCE_SPELLINGS
 
 
-_MACRO = "PINEFORGE_HAS_PINE_FIXED_LENGTH"
-# The header of the checked types, then the guard for the feature macro that
-# header defines beside them.
-_HEADER_AND_GUARD = (
-    "#include <pineforge/source/pine_ta_length.hpp>\n"
-    f"#ifndef {_MACRO}\n"
-    '#error "generated code requires the paired pineforge-engine fixed-length'
-    f' adapters ({_MACRO})"\n'
-    "#endif\n"
-)
+# The header of the checked types.
+_HEADER = "#include <pineforge/source/pine_ta_length.hpp>\n"
 _PRECALCULATE = "void precalculate(const Bar* bars, int n)"
 BARS = 10
 
@@ -62,6 +62,7 @@ class Family(NamedTuple):
     step: str      # the wrapped type's values of one bar, in the hosted driver
     argument: str  # the argument TradingView's text names for the length
     function: str  # the function part of TradingView's text, with its quotes
+    settings: tuple[str, ...] = ()  # the wrapped type's arguments behind the length
 
 
 _FAMILIES = {
@@ -104,6 +105,48 @@ _FAMILIES = {
         "ta.lowestbars(low, {length})", "pineforge::source::PineFixedLowestBars",
         "ta::LowestBars", "return {wrapped.compute(bar.low)};",
         "length", "'lowestbars'"),
+    "range": Family(
+        "ta.range(close, {length})", "pineforge::source::PineFixedRange", "ta::Range",
+        "return {wrapped.compute(bar.close)};", "length", "'range'"),
+    "stoch": Family(
+        "ta.stoch(close, high, low, {length})", "pineforge::source::PineFixedStoch",
+        "ta::Stoch", "return {wrapped.compute(bar.close, bar.high, bar.low)};",
+        "length", "'stoch'"),
+    "wpr": Family(
+        "ta.wpr({length})", "pineforge::source::PineFixedWpr", "ta::WPR",
+        "return {wrapped.compute(bar.close, bar.high, bar.low)};",
+        "length", "'wpr'"),
+    "alma": Family(
+        "ta.alma(close, {length}, 0.85, 6)", "pineforge::source::PineFixedAlma",
+        "ta::ALMA", "return {wrapped.compute(bar.close)};", "length", "'alma'",
+        ("0.85", "6")),
+    "linreg": Family(
+        "ta.linreg(close, {length}, 0)", "pineforge::source::PineFixedLinreg",
+        "ta::Linreg", "return {wrapped.compute(bar.close, 0)};", "length", "'linreg'"),
+    "stdev": Family(
+        "ta.stdev(close, {length})", "pineforge::source::PineFixedStdev", "ta::StdDev",
+        "return {wrapped.compute(bar.close)};", "length", "'stdev'->'variance'"),
+    "variance": Family(
+        "ta.variance(close, {length})", "pineforge::source::PineFixedVariance",
+        "ta::Variance", "return {wrapped.compute(bar.close)};", "length", "'variance'"),
+    "percentrank": Family(
+        "ta.percentrank(close, {length})", "pineforge::source::PineFixedPercentrank",
+        "ta::PercentRank", "return {wrapped.compute(bar.close)};",
+        "length", "'percentrank'"),
+    "percentile_nearest_rank": Family(
+        "ta.percentile_nearest_rank(close, {length}, 50)",
+        "pineforge::source::PineFixedPercentileNearest", "ta::PercentileNearestRank",
+        "return {wrapped.compute(bar.close, 50)};",
+        "length", "'percentile_nearest_rank'"),
+    "percentile_linear_interpolation": Family(
+        "ta.percentile_linear_interpolation(close, {length}, 50)",
+        "pineforge::source::PineFixedPercentileLinear",
+        "ta::PercentileLinearInterpolation",
+        "return {wrapped.compute(bar.close, 50)};",
+        "length", "'percentile_linear_interpolation'"),
+    "sum": Family(
+        "math.sum(close, {length})", "pineforge::source::PineFixedMathSum", "math::Sum",
+        "return {wrapped.compute(bar.close)};", "length", "'sum'"),
     # Two lengths. The argument column is not used: each length has a name of
     # its own in ``_STOPS``.
     "dmi": Family(
@@ -156,7 +199,9 @@ def _assignment(family, name, length, second):
     call = _FAMILIES[family].call.format(length=length, second=second)
     if family == "dmi":
         return f"[{name}Plus, {name}Minus, {name}Value] = {call}\n"
-    return f"{name}Value = {call}\n"
+    # Keep the literal stop at a plain declaration. The input exercises
+    # the checked replay as well as the live call.
+    return f"{name}Value = {call}" + (" + 0" if length == "lengthInput" else "") + "\n"
 
 
 def _hosted_script(family, length, second, *, inputs=""):
@@ -173,8 +218,8 @@ def _hosted_script(family, length, second, *, inputs=""):
 
 def _routing_source(family):
     """One site of each kind the type is spelled for: a constant length, an
-    input length (rebuilt per run), a simple length (built on the first call)
-    and a request.security copy."""
+    input length (rebuilt per run), a simple length (worked out when the run
+    is set up) and a request.security copy."""
     requested = _FAMILIES[family].call.format(length="5", second="5")
     if family == "dmi":
         # The tuple form; the requested copy is read through a helper.
@@ -215,23 +260,26 @@ def test_every_fixed_site_is_declared_with_the_checked_type(family):
     requested = [name for _kind, name in members if name.startswith("_sec")]
     assert len(chart) >= 3, members
     assert requested, members
-    assert {kind for kind, _name in members} == {
-        spec.checked, f"pineforge::source::FirstCallBound<{spec.checked}>",
-    }, members
-    # The input length's per-run reset and the simple length's first-call
-    # factory build the declared type.
+    assert {kind for kind, _name in members} == {spec.checked}, members
+    # The per-run reset builds the declared type from the input's length and
+    # from the simple one. The simple one's text moved with the rule, no value
+    # did: its number is worked out when the run is set up, no longer by a
+    # factory on the first call.
     assert re.search(rf"= {re.escape(spec.checked)}\(.*get_input_int", cpp)
-    assert f"return {spec.checked}(" in cpp
+    assert re.search(rf"= {re.escape(spec.checked)}\(_pf_ta_arg0_ta_{family}_", cpp)
     # No declaration, reset or factory is left on a type that does not check:
     # the kernel class of the call, or the Pine-layer type the checked one
     # wraps. A tuple result type (ta::DMIResult) is not a site's type.
     code = cpp_code_only(cpp)
     for unchecked in {TA_CLASS_MAP[family], spec.wrapped}:
         assert not re.search(rf"(?<![\w:]){re.escape(unchecked)}\b", code), unchecked
-    # The types' header is included once, before the math header, with the
-    # guard of their feature macro right behind it.
-    assert cpp.count(_HEADER_AND_GUARD) == 1
-    assert cpp.index(_HEADER_AND_GUARD) < cpp.index("#include <pineforge/math.hpp>\n")
+    # The types' header is included once, before the math header.
+    assert cpp.count(_HEADER) == 1
+    assert cpp.index(_HEADER) < cpp.index("#include <pineforge/math.hpp>\n")
+    if family == "dmi":
+        # The tuple declaration steps the object directly.
+        assert all(f"_precalc_{name}" not in cpp for name in chart)
+        return
     # The replay that fills a call's cache leaves an invalid length to the
     # bar on which the call executes.
     assert _PRECALCULATE in cpp, "the top-level calls have no precalculated route"
@@ -245,29 +293,22 @@ def test_every_fixed_site_is_declared_with_the_checked_type(family):
 @pytest.mark.parametrize("family", sorted(_FAMILIES))
 def test_every_fixed_site_compiles_against_the_paired_engine(family):
     # The engine header must declare the type with the constructor and the
-    # members generated code uses, as a member, in a first-call factory and
-    # in a request.security copy: an engine without it fails here, at the
-    # guard.
+    # members generated code uses, as a member, in a per-run reset and in a
+    # request.security copy.
     compile_cpp(transpile(_routing_source(family)), label=f"fixed_length_{family}")
 
 
-def test_the_twelve_calls_select_their_checked_types_in_the_class_table():
+def test_the_calls_select_their_checked_types_in_the_class_table():
     table = CodeGen._TA_PINE_LAYER_CLASSES
-    assert len(_FAMILIES) == 12
+    assert len(_FAMILIES) == 23
     for family, spec in _FAMILIES.items():
-        # One row per call: the checked type, the length header, the one
-        # feature macro, and the mark that keeps the replay's handler.
+        # One row per call: the checked type, the length header, and the mark
+        # that keeps the replay's handler.
         assert table.get(TA_CLASS_MAP[family]) == (
-            spec.checked, CodeGen._TA_LENGTH_HEADER, _MACRO, True,
+            spec.checked, CodeGen._TA_LENGTH_HEADER, True,
         ), family
         # A historical comparison must know the spelling as the emitter's.
         assert spec.checked in _EMITTER_SOURCE_SPELLINGS, family
-    # The macro is required by name after the include, and a script name with
-    # its spelling is escaped.
-    assert CodeGen._TA_PINE_LAYER_GUARDS.get(_MACRO) == tuple(
-        _HEADER_AND_GUARD.splitlines()[1:]
-    )
-    assert _MACRO in CPP_STANDARD_MACROS
 
 
 # The host owns the lifecycle: run() admits the bars, prepares the script
@@ -411,16 +452,14 @@ def _hosted_rows(family, source, cases, *, label):
                  ", ".join(f"fixed_len_value({name})" for name in observed))
         .replace("CASE_ROWS\n", rows_cpp)
         .replace("WRAPPED_TYPE", spec.wrapped)
-        .replace("WRAPPED_ARGS", ", ".join(_VALID.get(family, ("3",))))
+        .replace("WRAPPED_ARGS", ", ".join(_VALID.get(family, ("3",)) + spec.settings))
         .replace("WRAPPED_STEP", spec.step)
     )
     cpp = transpile(source)
-    # Precondition of the cached rows, on any emitter: the script has one
-    # call of the function, and the replay that runs before the first bar
-    # steps it.
+    # Both overloads must reach the same checked call on the real bar.
     members = _members(cpp, family)
     assert len(members) == 1, members
-    assert f"_precalc_{members[0][1]}[i] =" in cpp
+    assert f"{members[0][1]}.compute(" in cpp
     output = run_emitted_tu(cpp, driver, opt="-O0", label=label)
     print(output, end="")
     lines = output.splitlines()
@@ -440,7 +479,7 @@ def _hosted_rows(family, source, cases, *, label):
     return rows
 
 
-def _assert_stopped(row, family, stop):
+def _assert_stopped_with(row, text, coded):
     """The run stopped inside the script callback of bar 0, at the call: the
     statement before the call ran, the one after it did not, and no bar was
     recorded. The text is the engine's for the call; the coded failure names
@@ -453,16 +492,19 @@ def _assert_stopped(row, family, stop):
         "COMPLETED": "0",
         "RECORDED": "0",
         "PUBLISHED": "0",
-        "TEXT": (
-            f"Error on bar 0: Invalid value of the '{stop.argument}' argument (0)"
-            f" in the {_FAMILIES[family].function} function."
-            f" It must be {stop.relation} 0."
-        ),
+        "TEXT": f"Error on bar 0: Invalid value of the {text}",
     }
     assert {key: row[key] for key in expected} == expected, row
-    assert json.loads(row["ARGS"]) == {
-        "argument": stop.coded, "function": family, "rule": "must_be_positive",
-    }, row
+    assert json.loads(row["ARGS"]) == coded, row
+
+
+def _assert_stopped(row, family, stop):
+    _assert_stopped_with(
+        row,
+        f"'{stop.argument}' argument (0) in the {_FAMILIES[family].function}"
+        f" function. It must be {stop.relation} 0.",
+        {"argument": stop.coded, "function": family, "rule": "must_be_positive"},
+    )
 
 
 def _assert_completed(row):
@@ -516,4 +558,26 @@ def test_an_input_length_of_zero_stops_on_the_first_bar(family):
         assert row["RECORDED"] == str(BARS), row
         assert row["KERNEL"] == str(BARS), row
         assert int(row["PRESENT"]) >= 3, row
-        assert row["PUBLISHED"] == ("1" if route == "cached" else "0"), row
+        # The scalar input is an expression; the DMI tuple has no cache reader.
+        assert row["PUBLISHED"] == ("1" if route == "cached" and family != "dmi" else "0"), row
+
+
+@pytest.mark.parametrize("percentage,rule", [
+    ("101", "must_not_exceed_100"), ("-1", "must_be_positive"),
+])
+@pytest.mark.parametrize("family", [
+    "percentile_linear_interpolation", "percentile_nearest_rank",
+])
+def test_a_percentage_outside_its_range_stops_on_the_first_bar(family, percentage, rule):
+    source = _hosted_script(family, "3", None).replace(", 50)", f", {percentage})")
+    rows = _hosted_rows(
+        family, source, (("literal", None, None, False),),
+        label=f"percentage_{family}_{rule}",
+    )
+    for route in ("cached", "live"):
+        _assert_stopped_with(
+            rows[f"literal {route}"],
+            f"'percentage' argument ({percentage}) in the {_FAMILIES[family].function}"
+            " function. It must be in the range [0..100].",
+            {"argument": "percentage", "function": family, "rule": rule},
+        )

@@ -1,0 +1,19 @@
+//@version=6
+strategy("Look back (fast)", overlay = true, default_qty_type = strategy.fixed, default_qty_value = 1)
+
+period = input.timeframe("D", "Period")
+bool begins = timeframe.change(period)
+
+// Keep the open of the period when it begins.
+var float periodOpen = open
+var int firstBar = bar_index
+if begins
+    periodOpen := open
+    firstBar := bar_index
+int age = bar_index - firstBar
+
+// Buy half a percent above the open of the period, leave below it.
+if age >= 15 and close > periodOpen * 1.005
+    strategy.entry("Long", strategy.long)
+if close < periodOpen
+    strategy.close("Long")

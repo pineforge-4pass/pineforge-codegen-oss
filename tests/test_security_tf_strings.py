@@ -1,14 +1,16 @@
-"""A request's timeframe string is a Pine timeframe wherever the transpiler
-resolves it from the script, and is emitted as an escaped C++ string literal.
+"""A request's fixed timeframe string is a Pine timeframe wherever the
+transpiler resolves it from the script, and every timeframe is emitted as an
+escaped C++ string literal.
 
 ``request.security`` / ``request.security_lower_tf`` register their
 timeframe before the first bar. A timeframe written in the call is checked
 by the support checker (``tests/test_security_tf_literal.py``); one the
 codegen resolves -- a never-reassigned constant or its alias, a helper
 parameter fed a literal (directly or through the request contexts of
-``security_contexts``), a switch or ternary arm -- is refused with the
-diagnostic the literal written in the call gets, and every timeframe the
-C++ spells goes through the codegen's string escape.
+``security_contexts``) -- is refused with the diagnostic the literal written
+in the call gets, and every timeframe the C++ spells goes through the
+codegen's string escape. A text in a switch or ternary arm, or a request
+there, is the run's to refuse: it can choose the other arm.
 """
 
 from __future__ import annotations
@@ -71,14 +73,13 @@ def _shapes(fn: str) -> dict[str, str]:
     }
 
 
-# The payload reads the requested timeframe: tf_multiplier, time_close and
-# the timeframe.* members spell it again inside the evaluator.
+# The payload reads the requested timeframe: tf_multiplier and the
+# timeframe.* members spell it again inside the evaluator.
 PAYLOAD_READS = {
     "timeframe_multiplier": "timeframe.multiplier",
     "timeframe_period": "str.length(timeframe.period)",
     "timeframe_isintraday": "timeframe.isintraday ? 1 : 0",
     "timeframe_in_seconds": "timeframe.in_seconds()",
-    "time_close": "time_close",
 }
 
 
@@ -90,6 +91,8 @@ def _reach_source(expression: str, tf: str) -> str:
 def _cases():
     for fn in (SECURITY, LOWER_TF):
         for shape, template in _shapes(fn).items():
+            if shape in ("switch_arm_request", "switch_value", "ternary_value"):
+                continue  # the run chooses there
             for name, sample in SAMPLES.items():
                 yield pytest.param(fn, template, sample, id=f"{fn}-{shape}-{name}")
 
@@ -114,7 +117,9 @@ def test_resolved_timeframe_string_is_refused_as_the_literal_is(fn, template, sa
     errors = [d for d in caught.value.diagnostics if d.level.name == "ERROR"]
     assert [(d.code, d.message, d.hint) for d in errors] == [
         (expected.code, expected.message, expected.hint)]
-    assert expected.code in {f"PF-E109{k}" for k in range(8)}
+    # expectation corrected: PF-E1090 to PF-E1097 -> PF-E1098, because the refusal has the
+    # words TradingView stops the run with, and new words are a new code.
+    assert expected.code == "PF-E1098"
     assert "PFTF" in expected.message
 
 
@@ -170,7 +175,9 @@ def test_every_lower_timeframe_paste_is_escaped(unchecked_timeframes, shape, sam
     assert "\0" not in cpp
 
 
-VALID = ["1", "5", "15", "60", "240", "1440", "1S", "30S", "2H", "1D", "D",
+# expectation corrected: "2H" registered -> refused, because TradingView stops the run at an
+# hour letter; two hours are "120".
+VALID = ["1", "5", "15", "60", "120", "240", "1440", "1S", "30S", "1D", "D",
          "1W", "W", "1M", "M", "3M", "12M"]
 
 
@@ -187,8 +194,6 @@ def test_valid_timeframe_registers_as_before(shape, tf):
 def test_valid_timeframe_reads_in_the_payload_as_before(tf):
     cpp = transpile(_reach_source("timeframe.multiplier", f'"{tf}"'))
     assert f'tf_multiplier("{tf}")' in cpp
-    cpp = transpile(_reach_source("time_close", f'"{tf}"'))
-    assert f'pine_time_close(bar.timestamp, "{tf}", ' in cpp
 
 
 @pytest.mark.parametrize("shape", ["switch_value", "ternary_value"])
@@ -202,11 +207,35 @@ def test_valid_timeframe_arms_reach_registration(shape):
     assert registration.endswith(", input_tf_, false, false);")
 
 
+@pytest.mark.parametrize("sample", [*SAMPLES.values(), "4H"], ids=[*SAMPLES, "hour"])
+@pytest.mark.parametrize("fn", [SECURITY, LOWER_TF])
+@pytest.mark.parametrize(("shape", "strings"), [
+    ("switch_value", ["m", "{tf}", "240"]),
+    ("ternary_value", ["useA", "{tf}", "240"]),
+    # Only the other arm's request is registered: this text names no bars.
+    ("switch_arm_request", ["240"]),
+], ids=["switch_value", "ternary_value", "switch_arm_request"])
+def test_text_in_an_arm_is_left_to_the_run(shape, strings, fn, sample):
+    # expectation corrected: PF-E1098 -> translated, because its words are the ones TradingView
+    # stops the run with (docs/PUBLIC_CONTRACT.md), and a run can choose the other arm. The
+    # registration refuses the text a run chooses.
+    cpp = transpile(PRELUDE + _shapes(fn)[shape].format(tf=pine_string_literal(sample)))
+    assert_inert(cpp, "PFTF")
+    (registration,) = [line.strip() for line in cpp.split("\n")
+                       if line.lstrip().startswith("register_security_")]
+    assert string_values(registration) == [text.replace("{tf}", sample) for text in strings]
+    if shape == "switch_arm_request":
+        # Making the other request stops the run there.
+        assert _literal_diagnostic(fn, sample).message in string_values(cpp)
+
+
 def test_empty_constant_timeframe_still_reads_the_chart():
-    # An empty string is the chart's timeframe: it registers input_tf_ as
-    # before, and never reaches the C++ as a literal.
+    # An empty string is the chart's timeframe: it registers what
+    # timeframe.period does, and never reaches the C++ as a literal.
+    # expectation corrected: input_tf_ -> script_tf_, because input_tf_ is the timeframe
+    # of the bars the chart is made from (test_empty_timeframe_is_the_chart.py).
     cpp = transpile(PRELUDE + _shapes(SECURITY)["constant"].format(tf='""'))
-    assert "register_security_eval(0, input_tf_, input_tf_, false, false);" in cpp
+    assert "register_security_eval(0, script_tf_, input_tf_, false, false);" in cpp
 
 
 @pytest.mark.parametrize("tf", ["²", "1²", "①"])
@@ -221,4 +250,5 @@ def test_non_decimal_digit_timeframe_is_refused(shape, tf):
     with pytest.raises(CompileError) as caught:
         transpile(src)
     errors = [d for d in caught.value.diagnostics if d.level.name == "ERROR"]
-    assert [d.code for d in errors] == ["PF-E1091"]
+    # expectation corrected: PF-E1091 -> PF-E1098, the refusal in TradingView's words.
+    assert [d.code for d in errors] == ["PF-E1098"]

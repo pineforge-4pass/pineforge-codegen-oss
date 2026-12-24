@@ -52,7 +52,6 @@ def test_time_and_time_close_thread_symbol_clock():
 
 def test_time_prelude_shim_gated_on_usage():
     cpp = transpile(_pine('t = time("D")'))
-    assert "#ifdef PF_PINE_TIME_HAS_SESSION_DAY" in cpp
     assert "#define PF_PINE_TIME_SESSION_DAY_ARGS(tz, sess) , tz, sess" in cpp
     cpp = transpile(_pine("x = time\ny = hour(time)"))
     assert "PF_PINE_TIME" not in cpp

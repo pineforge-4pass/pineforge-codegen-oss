@@ -1,16 +1,11 @@
-"""Empty selection arms name the chart; invalid tokens retain their location."""
+"""Empty selection arms name the chart; an invalid text there is the run's to refuse."""
 
 import json
 from pathlib import Path
 
 import pytest
 
-from pineforge_codegen import transpile, transpile_full
-from pineforge_codegen.ast_nodes import StringLiteral
-from pineforge_codegen.errors import CompileError, Level, Phase
-from pineforge_codegen.lexer import Lexer
-from pineforge_codegen.limits import iter_ast_nodes
-from pineforge_codegen.parser import Parser
+from pineforge_codegen import transpile
 
 
 SOURCES = (
@@ -21,7 +16,7 @@ SOURCES = (
      'else\n'
      '    "240"\n'
      'value = request.security(syminfo.tickerid, tf, ta.sma(close, 3))\n'
-     'plot(value)\n', 5, 5),
+     'plot(value)\n'),
     ('//@version=6\nstrategy("Block switch request target")\n'
      'empty = input.bool(true, "Empty")\n'
      'tf = switch empty\n'
@@ -32,7 +27,7 @@ SOURCES = (
      '        selectedTarget = "240"\n'
      '        selectedTarget\n'
      'value = request.security(syminfo.tickerid, tf, ta.sma(close, 3))\n'
-     'plot(value)\n', 6, 26),
+     'plot(value)\n'),
     ('//@version=6\nstrategy("String selector block request target")\n'
      'routeChoice = input.string("chart", "Route", options = ["chart", "explicit"])\n'
      'chosenInterval = switch routeChoice\n'
@@ -43,7 +38,7 @@ SOURCES = (
      '        armInterval = "240"\n'
      '        armInterval\n'
      'observedMean = request.security(syminfo.tickerid, chosenInterval, ta.sma(close, 3))\n'
-     'plot(observedMean)\n', 6, 23),
+     'plot(observedMean)\n'),
 )
 
 
@@ -57,37 +52,20 @@ def protocol():
     return lambda source: json.loads(namespace["transpile_json"](source))
 
 
-@pytest.mark.parametrize("pine,line,col", SOURCES)
-def test_timeframe_selection_arm_preserves_the_literal_location(protocol, pine, line, col):
-    assert protocol(pine)["ok"]
-    pine = pine.replace('""', '"1Q"')
-    # Columns count indentation plus the local declaration prefix, if present.
-    ast = Parser(Lexer(pine).tokenize(), source=pine,
-                 filename="empty_timeframe.pine").parse()
-    literal, = (node for node, _ in iter_ast_nodes(ast)
-                if isinstance(node, StringLiteral) and node.value == "1Q")
-    assert (literal.loc.line, literal.loc.col) == (line, col)
-    for translate in (transpile, transpile_full):
-        with pytest.raises(CompileError) as caught:
-            translate(pine, filename="empty_timeframe.pine")
-        diagnostic, = caught.value.diagnostics
-        assert "invalid timeframe literal '1Q'" in diagnostic.message
-        assert diagnostic.code == "PF-E1093"
-        assert diagnostic.level is Level.ERROR
-        assert diagnostic.phase is Phase.CODEGEN
-        assert diagnostic.location.file == "empty_timeframe.pine"
-        assert (diagnostic.location.line, diagnostic.location.col) == (line, col)
-        assert diagnostic.location == literal.loc
-    envelope = protocol(pine)
-    assert not envelope["ok"] and "cpp" not in envelope
-    diagnostic, = envelope["diagnostics"]
-    assert (diagnostic["code"], diagnostic["line"], diagnostic["col"]) == (
-        "PF-E1093", line, col,
-    )
+@pytest.mark.parametrize("text", ["", "1Q"])
+@pytest.mark.parametrize("pine", SOURCES)
+def test_timeframe_selection_arm_reaches_registration(protocol, pine, text):
+    # expectation corrected: "1Q" refused with PF-E1098 -> translated, because its words are
+    # the ones TradingView stops the run with (docs/PUBLIC_CONTRACT.md), and a run can choose
+    # the other arm. The registration refuses the text a run chooses.
+    envelope = protocol(pine.replace('""', f'"{text}"'))
+    assert envelope["ok"]
+    registration = envelope["cpp"].split("register_security_eval(0, ", 1)[1]
+    assert f'std::string("{text}")' in registration.split(", input_tf_", 1)[0]
 
 
-@pytest.mark.parametrize("pine,line,col", SOURCES)
-def test_nonempty_timeframe_selection_arm_keeps_translating(pine, line, col):
+@pytest.mark.parametrize("pine", SOURCES)
+def test_nonempty_timeframe_selection_arm_keeps_translating(pine):
     # A nonempty literal takes the same registration path.
     assert isinstance(transpile(pine.replace('""', '"60"')), str)
 

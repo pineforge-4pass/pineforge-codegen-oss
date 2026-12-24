@@ -1,41 +1,30 @@
 """A request timeframe the first bar computes with ``:=`` is registered with
 the value the first bar computes.
 
-The engine registers every request in ``configure_security_evaluators()``,
-before any bar. Registration expands the globals a timeframe reads into their
-declaration expressions, down to inputs and ``timeframe.*``, but a global the
-script reassigns (``lowerSeconds := math.max(60, lowerSeconds)``) rendered as
-its member, which holds its initial value then: iamalala's five
-``request.security_lower_tf`` sites registered "1" instead of "72" on a 1D
-chart and booked no trade. TradingView computes the simple timeframe on the
-first bar, reassignments included.
+Before the first bar, a member still holds its initial value. Reading it
+instead of replaying ``lowerSeconds := math.max(60, lowerSeconds)`` registered
+one minute instead of 72 on a daily chart. A dynamic request can also read
+the value on its own line when registration cannot compute it.
 
-TradingView's tape of ``w9sec_ltf_computed_tf`` (``fixtures/security_ltf_tv``,
-BINANCE:ETHUSDT.P 15) reads a "5" timeframe with three intrabars per chart
-bar through a declaration expression and through ``:=`` reassignments on all
-265 closes. The replay runs on the corpus 15m chart feed with the corpus 1m
-feed as the auxiliary lower-timeframe feed.
+On a 15-minute chart the five-minute timeframe gives three intrabars per
+chart bar, through a declaration or through reassignments. The replay uses
+the one-minute feed for those intrabars.
 """
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
 
-from tests._e2e import (
-    build_strategy_library, reference_codegen, skip_unless_e2e_env, transpile_json,
-)
+from tests._e2e import build_strategy_library, skip_unless_e2e_env, transpile_json
 from tests._security_tapes import (
     END_MS, START_MS, engine_exits, mismatches, source, tape_exits, tape_feed,
-)
-from tests._numeric_expected import (
-    integer_arithmetic, integer_store, integer_to_double, require_numeric_hunk,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures" / "security_ltf_tv"
 NAME = "w9sec_ltf_computed_tf"
-PRE_CHANGE = "fdcdcbb"  # pre-change baseline (PR #145, including payload helper lowering, originally commit 4e5d482)
 
 
 def _aux_1m_feed(engine: Path, base: Path) -> Path:
@@ -113,51 +102,33 @@ def test_registration_replays_the_first_bar_in_source_order():
     assert not any("reassigns" in d.message for d in result["diagnostics"])
 
 
-def test_a_timeframe_registration_cannot_replay_keeps_its_lowering_and_warns(tmp_path):
-    from pineforge_codegen import transpile_full
-
-    helper = '''//@version=6
-strategy("replay fallback")
-f(x) => x * 2
-int sec = 150
-sec := f(sec)
+# expectation corrected: with dynamic requests off the value before the first bar, and a
+# warning -> the value at the call, because TradingView gives each request the timeframe at
+# its own line there, too (recorded; tests/test_request_timeframe_set_again.py has values).
+@pytest.mark.parametrize("setting", ("", ", dynamic_requests = false"), ids=("dynamic", "static"))
+@pytest.mark.parametrize("lines", (
+    # Registration would miss both steps of the loop. The request needs the 300
+    # seconds held after it.
+    """int sec = 150
+for i = 0 to 1
+    sec := sec + 75
 string ltf = str.tostring(sec / 60)
 a = request.security_lower_tf(syminfo.tickerid, ltf, close)
-plot(array.size(a))
-'''
-    after = '''//@version=6
-strategy("replay after the request")
-int sec = 300
+""",
+    # The request runs before the write, while sec holds 300.
+    """int sec = 300
 a = request.security_lower_tf(syminfo.tickerid, str.tostring(sec / 60), close)
 sec := 60
-plot(array.size(a))
-'''
-    legacy = reference_codegen(PRE_CHANGE)
-    cases = (
-        (helper, (("((double)(sec) / (double)(60))",
-                   integer_arithmetic("sec", "/", "60")),)),
-        # The request runs before the write, while sec holds 300: registration
-        # uses 300 / 60, where earlier builds used the final value 60.
-        (after, (("((double)(60) / (double)(60))", "((double)(300) / (double)(60))"),)),
-    )
-    for i, (pine, replacements) in enumerate(cases):
-        result = transpile_full(pine)
-        configure = _configure(result["cpp"])
-        assert "decltype(this->sec)" not in configure
-        warnings = [d.message for d in result["diagnostics"] if "reassigns" in d.message]
-        assert len(warnings) == 1 and "'sec'" in warnings[0], result["diagnostics"]
-        assert ("is assigned a value it cannot compute there" in warnings[0]
-                or "is assigned after the first request" in warnings[0]), warnings
-        assert legacy is not None, f"NOT COMPARED: codegen {PRE_CHANGE} is not in this checkout's history"
-        path = tmp_path / f"s{i}.pine"
-        path.write_text(pine, encoding="utf-8")
-        # Registered as every earlier build registered it.
-        # The helper leaves an integer member read; the request before the
-        # later literal write reads the initializer.
-        pinned = configure
-        for previous, expected in replacements:
-            pinned = require_numeric_hunk(pinned, previous, expected)
-        assert pinned == _configure(transpile_json(path, legacy)["cpp"])
+"""), ids=("in-a-loop", "after-the-request"))
+def test_a_lower_timeframe_that_setup_cannot_compute_is_read_at_the_call(lines, setting):
+    from pineforge_codegen import transpile_full
+
+    result = transpile_full(f'//@version=6\nstrategy("read at the call"{setting})\n{lines}'
+                            "plot(array.size(a))\n")
+    configure = _configure(result["cpp"])
+    assert "runtime_contexts().enable_history();" in configure
+    assert "register_security_lower_tf_eval(" not in configure
+    assert not any("reassigns" in d.message for d in result["diagnostics"])
 
 
 def test_a_global_built_from_a_reassigned_one_is_computed_at_its_declaration():
@@ -174,10 +145,10 @@ v = request.security(syminfo.tickerid, str.tostring(snap), close)
 plot(v)
 ''')
     configure = _configure(result["cpp"])
-    # The inferred snapshot member is double; the reassigned member is int.
-    snap = integer_to_double(integer_arithmetic("mins", "*", "2"))
-    later = integer_store(integer_arithmetic("mins", "*", "4"))
-    assert configure.index(f"snap = {snap};") < configure.index(f"mins = {later};")
+    # Nothing bounds a variable that multiplies itself, so both members are
+    # doubles. Recorded on TradingView: a whole number has 53 bits, and its
+    # products have no end.
+    assert configure.index("snap = (mins * 2);") < configure.index("mins = (mins * 4);")
     assert "pine_str_tostring_tv(snap," in configure
 
 
@@ -196,12 +167,13 @@ plot(v + w + close.htf())
 ''')
     configure = _configure(result["cpp"])
     assert 'tf = std::string("240");' in configure
-    assert 'mins = get_input_int("Minutes", 60);' in configure
-    assert f"mins = {integer_store(integer_arithmetic('mins', '*', '2'))};" in configure
+    # The member is a double, as in the test above.
+    assert re.search(r'(?m)^ *mins = .*\(get_input_int\("Minutes", 60\)\);$', configure)
+    assert "mins = (mins * 2);" in configure
     assert not any("reassigns" in d.message for d in result["diagnostics"])
 
 
-def test_a_helper_parameter_named_like_a_reassigned_global_is_not_replayed(tmp_path):
+def test_a_helper_parameter_named_like_a_reassigned_global_is_not_replayed():
     from pineforge_codegen import transpile_full
 
     pine = '''//@version=6
@@ -215,8 +187,6 @@ plot(v)
 '''
     configure = _configure(transpile_full(pine)["cpp"])
     assert "decltype(this->tf)" not in configure
-    legacy = reference_codegen(PRE_CHANGE)
-    assert legacy is not None, f"NOT COMPARED: codegen {PRE_CHANGE} is not in this checkout's history"
-    path = tmp_path / "shadow.pine"
-    path.write_text(pine, encoding="utf-8")
-    assert configure == _configure(transpile_json(path, legacy)["cpp"])
+    # The parameter shadows the global: the sole call supplies the literal "D".
+    assert configure.count("register_security_eval(") == 1
+    assert 'register_security_eval(0, "D", input_tf_, false, false);' in configure

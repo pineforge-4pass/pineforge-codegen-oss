@@ -1,0 +1,1 @@
+sma ema rma wma swma hma alma linreg rsi cmo cog stdev variance dev median mode range percentrank percentile_linear percentile_nearest tsi rci mom change3 cci

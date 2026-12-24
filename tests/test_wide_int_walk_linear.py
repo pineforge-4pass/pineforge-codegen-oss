@@ -30,6 +30,32 @@ def _doubled_callables(size):
             + f"observed = value{size}()\nreference = bar_index * {1 << size}\n")
 
 
+# The values of the next two are known to fit in 32 bits, so that no walk for
+# a wider one ends early. The last value is asked first: a question goes on
+# from what the ones before it have walked.
+def _doubled_remainders(size):
+    return ("".join(f"var int value{i} = bar_index\n" for i in range(size, -1, -1))
+            + "".join(f"value{i} := value{i - 1} % 1000 + value{i - 1} % 1000\n"
+                      for i in range(size, 0, -1))
+            + f"observed = value{size} + 0\n")
+
+
+def _doubled_callable_remainders(size):
+    return ("value0() => bar_index\n"
+            + "".join(f"value{i}() => value{i - 1}() % 1000 + value{i - 1}() % 1000\n"
+                      for i in range(1, size + 1))
+            + f"observed = value{size}()\n")
+
+
+def _sums_of_the_two_before(size):
+    # The last one is asked first and reads itself, too: what is worked out of
+    # the others on the way must be kept, or the work grows like the numbers.
+    return ("".join(f"var int value{i} = 1\n" for i in range(size, -1, -1))
+            + "".join(f"value{i} := value{i} + value{i - 1} + value{i - 2}\n"
+                      for i in range(size, 1, -1))
+            + f"observed = value{size} + 0\n")
+
+
 LARGE_GRAPHS = [
     pytest.param(_self_reassignments, 16, id="self-reassignments-16"),
     pytest.param(_doubled_declarations, 20, id="doubled-declarations-20"),
@@ -87,14 +113,13 @@ def _max_query_calls(monkeypatch, method_name, source, limit=None):
 
 
 @pytest.mark.parametrize("method_name, body", [
-    pytest.param("_crosses_wide_int_boundary", _self_reassignments,
-                 id="boundary-self-reassignments"),
-    pytest.param("_crosses_wide_int_boundary", _doubled_declarations,
-                 id="boundary-doubled-declarations"),
-    pytest.param("_expr_returns_wide_int", _doubled_declarations,
+    pytest.param("_int_range", _self_reassignments, id="range-self-reassignments"),
+    pytest.param("_int_range", _doubled_declarations, id="range-doubled-declarations"),
+    pytest.param("_expr_returns_wide_int", _doubled_remainders,
                  id="provenance-doubled-declarations"),
-    pytest.param("_func_int_return_uses_wide_history", _doubled_callables,
+    pytest.param("_func_int_return_uses_wide_history", _doubled_callable_remainders,
                  id="return-doubled-callables"),
+    pytest.param("_int_range", _sums_of_the_two_before, id="range-sums-of-the-two-before"),
 ])
 def test_width_query_call_count_is_linear(monkeypatch, method_name, body):
     # Translation issues many independent queries. Compare the largest walk,

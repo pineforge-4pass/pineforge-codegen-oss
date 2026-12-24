@@ -58,5 +58,7 @@ def test_timeframe_period_stays_string_in_string_functions():
     # Preservation pin: STRING storage, and str.length reads that string
     # through its unit-counting helper.
     assert re.search(r"\bstd::string periodName\s*=", cpp)
-    assert "periodName = script_tf_;" in cpp
+    # expectation corrected: script_tf_ -> its text in version 6, because TradingView,
+    # recorded, gives a single day, week or month its number.
+    assert "periodName = ::_pf_period_text(script_tf_);" in cpp
     assert "_pf_u16_length(periodName)" in cpp

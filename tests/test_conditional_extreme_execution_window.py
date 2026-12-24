@@ -12,11 +12,11 @@ an arm of ``?:`` in such a block: only the chosen arm runs, so a bar on which
 the block runs and chooses the other arm is no execution of the call either
 (the ``if-ternary-arm`` rows).
 
-The engine's fixed-length class, which every other site is declared with, is a
-ring of ``length + 1`` slots addressed by ``bar_index``. When the call next
-runs a multiple of ``length + 1`` bars after its previous execution, its write
-lands on the slot that held that execution's sample and erases it, and the
-window reads the samples of four older executions instead.
+A window kept in a ring of ``length + 1`` slots addressed by ``bar_index``
+answers it wrong. When the call next runs a multiple of ``length + 1`` bars
+after its previous execution, its write lands on the slot that held that
+execution's sample and erases it, and the window reads the samples of four
+older executions instead.
 
 Each row runs one script on forty-five invented bars. The script is long on
 bars 10 to 15 and on bars 32 to 37, and its block runs on the first five bars
@@ -28,13 +28,12 @@ under the ring. Outside the block's bars the source holds a value beyond
 every other, which a window that advanced on every bar would answer.
 
 Every execution places an entry whose id spells the bar and the value the
-script derived from the call, as #458's script does. The class is the
-execution window of a conditional extreme, measured on TradingView with owned
-scripts (2026-12-07): the ``nested-operand`` rows in twin form, the same
-statement over a seeded source, and the ``if-ternary-arm`` rows verbatim. The
-``direct-store`` rows are the control: the form #458 already lowers to the
-execution window, on the same bars, with the same expected ids. The expected
-ids are the last five executions of the invented source.
+script derived from the call, as #458's script does. The window was measured
+on TradingView with owned scripts (2026-12-07): the ``nested-operand`` rows in
+twin form, the same statement over a seeded source, and the ``if-ternary-arm``
+rows verbatim. The ``direct-store`` rows are the form #458 measured, on the
+same bars, with the same expected ids: a call has one window, wherever it is
+written. The expected ids are the last five executions of the invented source.
 """
 
 from datetime import datetime, timezone

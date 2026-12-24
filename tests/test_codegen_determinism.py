@@ -36,7 +36,6 @@ on the fixed tree and >1 on pre-fix ``origin/main``.)
 from __future__ import annotations
 
 import ast
-import json
 import os
 import subprocess
 import sys
@@ -318,9 +317,9 @@ def test_security_history_envelopes_ignore_memory_layout(fixture: str) -> None:
 
 
 # A parameter's history keeps the written name, so a persistent map of that
-# name in another function is still refused.
+# name in another function takes a private one (docs/PUBLIC_CONTRACT.md).
 _COLLISION_FIXTURE = """//@version=6
-strategy("Deterministic refusal")
+strategy("Deterministic names")
 scalar_history(alpha, beta) => alpha[1] + beta[1]
 persistent_maps() =>
     var map<string, float> alpha = map.new<string, float>()
@@ -330,31 +329,11 @@ plot(scalar_history(close, open) + persistent_maps())
 """
 
 
-def test_collision_error_envelope_byte_identical_across_hash_seeds() -> None:
-    child = """
-import sys
-sys.path.insert(0, sys.argv[1])
-sys.path.insert(0, sys.argv[1] + "/gate")
-from glue import transpile_json
-sys.stdout.write(transpile_json(sys.stdin.read()))
-"""
-    outputs = []
-    for seed in _SEEDS:
-        process = subprocess.run(
-            [sys.executable, "-s", "-P", "-c", child, str(_REPO_ROOT)],
-            input=_COLLISION_FIXTURE,
-            env={**os.environ, "PYTHONHASHSEED": str(seed)},
-            capture_output=True,
-            text=True,
-        )
-        assert process.returncode == 0, process.stderr
-        envelope = json.loads(process.stdout)
-        assert envelope["ok"] is False
-        assert (
-            "History references on a scalar callable local named 'alpha'"
-            in envelope["error"]
-        )
-        outputs.append(process.stdout)
+def test_private_names_beside_a_parameters_history_are_identical_across_hash_seeds() -> None:
+    outputs = [_transpile_under_seed(seed, _COLLISION_FIXTURE) for seed in _SEEDS]
+    # The maps are named in the order the script declares them.
+    for name in ("alpha__pfhist1", "beta__pfhist2"):
+        assert f"PineMap<std::string, double> {name};" in outputs[0]
     assert len(set(outputs)) == 1
 
 

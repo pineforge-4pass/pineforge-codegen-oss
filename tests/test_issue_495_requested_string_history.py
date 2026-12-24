@@ -3,6 +3,7 @@
 import pytest
 
 from pineforge_codegen import transpile
+from tests._compile import HISTORY_RUN, LIVE_RUN
 from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import legacy_request_clears, legacy_tickerid_cpp
 from tests.test_security_helper_arg_history import _run_requested
@@ -30,7 +31,7 @@ def _requested_values(source, *, provisional=False, sec_id=0, minutes=60, text_r
     rows = _run_requested(
         transpile(source), {"chart15": (15, feed)}, sec_id=sec_id,
         group_minutes=minutes, text_result=text_result,
-        historical_security_lookahead_projection=(False if provisional else None),
+        run=LIVE_RUN if provisional else HISTORY_RUN,
     )["chart15"]
     completed = [row for row in rows if row.complete]
     actual = [(row.timestamp, row.close) for row in completed]

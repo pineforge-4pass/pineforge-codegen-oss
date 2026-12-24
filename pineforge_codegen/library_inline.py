@@ -39,60 +39,36 @@ from collections.abc import Mapping
 from copy import copy
 
 from .ast_nodes import (
-    ASTNode, ArgOrder, Assignment, BinOp, BoolLiteral, BreakStmt, ColorLiteral,
-    ContinueStmt, EnumDecl, ExprStmt, ForInStmt, ForStmt, FuncCall, FuncDef,
-    Identifier, IfStmt, ImportStmt, MemberAccess, MethodDef, NaLiteral,
-    NumberLiteral, Program, StrategyDecl, StringLiteral, Subscript, SwitchStmt,
-    Ternary, TupleAssign, TupleLiteral, TypeAnnotation, TypeDecl, TypeField,
-    UnaryOp, VarDecl, WhileStmt,
+    ASTNode, ArgOrder, Assignment, BinOp, BreakStmt, ContinueStmt, EnumDecl,
+    ExprStmt, ForInStmt, ForStmt, FuncCall, FuncDef, Identifier, IfStmt,
+    ImportStmt, MemberAccess, MethodDef, Program, StrategyDecl, Subscript,
+    SwitchStmt, Ternary, TupleAssign, TupleLiteral, TypeAnnotation, TypeDecl,
+    TypeField, UnaryOp, VarDecl, WhileStmt,
 )
 from .errors import (
     CompileError, Diagnostic, Level, Phase, SourceLocation, _reduce_exception,
 )
 from .cpp_names import cpp_identifier_fragment
+from .lexer import Tokens
 from .library_modules import LibraryModule, parse_library_module
 from .limits import TimeBudget
 from .pine_libraries import LibraryResolveError, LibraryResolver, library_resolver
 from .signatures import IntrinsicFunc
 from .source_dialect import SourceDialect
 
-# Built-in namespaces. An import alias equal to ``ta``, ``math`` or ``str``
-# reads the namespace's built-in members as built-ins; an alias equal to any
-# other built-in namespace is refused (the member split is unknown there).
-_BUILTIN_NAMESPACES = frozenset({
-    "ta", "math", "str", "array", "map", "matrix", "color", "input",
-    "request", "strategy", "syminfo", "timeframe", "barstate", "session",
-    "chart", "label", "line", "box", "table", "linefill", "polyline", "log",
-    "runtime", "ticker", "dividends", "earnings", "splits", "currency",
-    "display", "extend", "format", "hline", "location", "order", "plot",
-    "position", "scale", "shape", "size", "text", "xloc", "yloc", "alert",
-    "barmerge", "font", "adjustment", "backadjustment", "settlement_as_close",
-    "dayofweek", "footprint", "volume_row", "timenow", "time",
-})
-
 _TYPE_TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
 
 # Statement nodes that open a block scope.
 _BLOCK_STATEMENTS = (IfStmt, ForStmt, ForInStmt, WhileStmt, SwitchStmt)
 
-# Pine's qualifiers, weakest first: an argument fits a parameter whose
-# qualifier is at least its own. An unqualified library parameter takes a
-# series argument.
-_CONST, _SIMPLE, _SERIES = 0, 1, 2
-_QUALIFIER_RANKS = {"const": _CONST, "simple": _SIMPLE, "series": _SERIES}
-_LITERALS = (NumberLiteral, StringLiteral, BoolLiteral, NaLiteral, ColorLiteral)
-# Members fixed for the run (``syminfo.*``, ``timeframe.period``), and
-# namespaces of constants.
-_SIMPLE_MEMBER_NAMESPACES = frozenset({"syminfo", "timeframe"})
-_CONST_MEMBER_NAMESPACES = frozenset({
-    "barmerge", "color", "currency", "display", "extend", "font", "format",
-    "location", "order", "position", "scale", "shape", "size", "text", "xloc",
-    "yloc", "adjustment", "backadjustment", "settlement_as_close",
-})
-# Calls whose result is as fixed as their arguments.
-_PURE_CALL_NAMESPACES = frozenset({"str", "ticker"})
-_PURE_CALLS = frozenset({"int", "float", "bool", "string", "color", "na", "nz"})
-_PURE_TIMEFRAME_CALLS = frozenset({"in_seconds", "from_seconds"})
+# On a definition of a function that a library defines several times: the name
+# by which every call of the function spells it.
+CALLED_NAME = "called_name"
+# On an inlined function or method: its parameters as the library names them.
+WRITTEN_PARAMETERS = "written_parameters"
+# On an inlined definition that PineForge does not take, with its refusal: one
+# that no call turns out to mean refuses nothing.
+LIBRARY_REFUSAL = "library_refusal"
 
 
 def _error(message: str, loc: SourceLocation | None, filename: str,
@@ -130,9 +106,8 @@ class _Module:
         self.targets: dict[str, str] = {}        # own alias -> module path
         self.included: dict[int, object] = {}    # reachable top-level nodes
         self.deps: list[str] = []                # modules its code references
-        # An overload after the first of an overloaded function: its
-        # callable name (its locals' prefix) and new name, by id().
-        self.overloads: dict[int, tuple[str, str]] = {}
+        # The new name of each later definition of one function, by id().
+        self.overloads: dict[int, str] = {}
         # Each function's and method's parameters as the library spells them,
         # by id(): processing renames ``params`` in place, and a keyword
         # argument binds by the spelled name.
@@ -146,6 +121,8 @@ class _Module:
 class _Linker:
     def __init__(self, program: Program, resolver: LibraryResolver, filename: str,
                  budget: TimeBudget | None) -> None:
+        from .support_checker import BUILTIN_NAMESPACE_MEMBERS
+        self._builtin = BUILTIN_NAMESPACE_MEMBERS
         self._program = program
         self._resolver = resolver
         self._filename = filename
@@ -159,11 +136,8 @@ class _Linker:
         self._main_targets: dict[str, str] = {}   # main alias -> module path
         self._main_deps: list[str] = []
         self._main_methods: set[str] = set()
-        # The overload each call of an overloaded function binds to, by id().
-        self._overload_of: dict[int, FuncDef] = {}
-        # Qualifier ranks of inlined parameters, by new name.
-        self._param_ranks: dict[str, int] = {}
-        self._main_fixed: dict[str, object] | None = None
+        # Whether a function that a library defines several times is inlined.
+        self._several = False
 
     # ------------------------------------------------------------------
     # Names
@@ -302,171 +276,48 @@ class _Linker:
             self._queue.append((mod, node))
 
     def _include_function(self, mod: _Module, name: str, at: ASTNode,
-                          site: tuple | None = None) -> str:
-        """The new name of ``name`` as the call ``at`` reaches it; ``site``
-        is the call's ``(module, scope)`` (module None: the script)."""
+                          exported_only: bool) -> str:
+        """The new name of ``name`` for the call ``at``. Of a function that the
+        library defines several times every definition is inlined that takes as
+        many arguments, and these keywords: which of them the call means shows
+        when the types of the whole script are known (``function_overloads``)."""
         defs = mod.lib.functions[name]
-        if len(defs) == 1:
-            self._include(mod, defs[0])
-            return mod.names[name]
-        chosen = self._overload(mod, name, defs, at, site)
-        self._overload_of[id(at)] = chosen
-        self._include(mod, chosen)
-        return self._overload_names(mod, name, chosen)[1]
+        if len(defs) > 1 and isinstance(at, FuncCall):
+            self._several = True
+            defs = [fdef for fdef in defs if self._takes(mod, fdef, at)
+                    and (not exported_only or mod.lib.exported(fdef))]
+            if not defs:
+                raise _LinkError(_error(
+                    f"no overload of '{name}' of library '{mod.path}' takes the "
+                    "arguments of this call", at.loc, self._filename))
+        for fdef in defs:
+            self._include(mod, fdef)
+        return mod.names[name]
 
-    def _overload_names(self, mod: _Module, name: str, fdef: FuncDef) -> tuple[str, str]:
-        """(callable name, new name) of one of ``name``'s overloads: the first
-        keeps the function's, each later one gets its own."""
-        index = next(i for i, d in enumerate(mod.lib.functions[name]) if d is fdef)
+    def _function_name(self, mod: _Module, fdef: FuncDef) -> str:
+        """The new name of a definition: the first one of a function keeps the
+        function's, each later one gets its own."""
+        index = next(i for i, d in enumerate(mod.lib.functions[fdef.name]) if d is fdef)
         if index == 0:
-            return name, mod.names[name]
+            return mod.names[fdef.name]
         if id(fdef) not in mod.overloads:
-            callable_name = f"{name}_{index + 1}"
-            mod.overloads[id(fdef)] = (callable_name,
-                                       self._alloc(mod.prefix + callable_name))
+            mod.overloads[id(fdef)] = self._alloc(f"{mod.prefix}{fdef.name}_{index + 1}")
         return mod.overloads[id(fdef)]
 
-    def _callable_of(self, mod: _Module, name: str, call: ASTNode) -> tuple[str, set[str]]:
-        """The callable name and parameters a call's keywords bind to."""
-        chosen = self._overload_of.get(id(call))
-        if chosen is None:
-            return name, self._function_params(mod, name)
-        return (self._overload_names(mod, name, chosen)[0],
-                set(mod.params.get(id(chosen), chosen.params)))
-
-    def _overload(self, mod: _Module, name: str, defs: list, at: ASTNode,
-                  site: tuple | None) -> FuncDef:
-        """The overload a call binds to, as TradingView picks it: the
-        overloads its arguments bind to by count and keyword; of those that
-        differ by their parameters' qualifiers alone, the one whose
-        qualifiers are the weakest its arguments fit (TradingView/Request/3
-        overloads ``simple string`` parameters with ``series string`` ones:
-        an input's or a literal's call binds to the ``simple`` one, a series
-        argument to the ``series`` one). Overloads that differ by type are
-        refused by name, as every overload was."""
-        refusal = _error(
-            f"library '{mod.path}' defines '{name}' {len(defs)} times "
-            "(overloads); PineForge does not inline an overloaded library "
-            "function", at.loc, self._filename)
-        if not isinstance(at, FuncCall) or site is None:
-            raise _LinkError(refusal)
-        bound = {d_id: args for d_id, args in
-                 ((id(d), self._bind_arguments(mod, d, at)) for d in defs) if args is not None}
-        fits = [d for d in defs if id(d) in bound]
-        if len(fits) == 1:
-            return fits[0]
-        if not fits:
-            raise _LinkError(_error(
-                f"no overload of '{name}' of library '{mod.path}' takes the "
-                "arguments of this call", at.loc, self._filename))
-        hints = {tuple((d.annotations or {}).get("param_type_hints") or ()) for d in fits}
-        if len(hints) > 1:
-            raise _LinkError(refusal)
-        best: list[tuple[int, FuncDef]] = []
-        for fdef in fits:
-            qualifiers = list((fdef.annotations or {}).get("param_qualifiers") or ())
-            ranks = [_QUALIFIER_RANKS.get(q, _SERIES) for q in qualifiers]
-            ranks += [_SERIES] * (len(fdef.params) - len(ranks))
-            if all(self._arg_rank(arg, site) <= ranks[i] for i, arg in bound[id(fdef)].items()):
-                best.append((sum(ranks), fdef))
-        best.sort(key=lambda item: item[0])
-        if not best or (len(best) > 1 and best[0][0] == best[1][0]):
-            raise _LinkError(refusal)
-        return best[0][1]
-
     @staticmethod
-    def _bind_arguments(mod: _Module, fdef: FuncDef, call: FuncCall) -> dict[int, ASTNode] | None:
-        """``call``'s arguments by ``fdef``'s parameter index, or None when
-        they do not bind (too many, an unknown keyword, one given twice, a
-        parameter without a default left out)."""
+    def _takes(mod: _Module, fdef: FuncDef, call: FuncCall) -> bool:
+        """Whether ``call``'s arguments go to the parameters: not too many, no
+        unknown keyword, none given twice and none without a default left out."""
         params = list(mod.params.get(id(fdef), fdef.params))
         defaults = list((fdef.annotations or {}).get("param_defaults") or ())
-        if len(call.args) > len(params):
-            return None
-        bound = dict(enumerate(call.args))
-        for key, arg in call.kwargs.items():
-            if key not in params or params.index(key) in bound:
-                return None
-            bound[params.index(key)] = arg
-        for index in range(len(params)):
-            has_default = index < len(defaults) and defaults[index] is not None
-            if index not in bound and not has_default:
-                return None
-        return bound
-
-    def _arg_rank(self, node, site: tuple, seen: frozenset = frozenset()) -> int:
-        """The weakest qualifier ``node`` is known to have: const for a
-        literal or a constant, simple for an input, ``syminfo.*`` /
-        ``timeframe.*`` and a script's declaration of one (never reassigned,
-        not ``var``), their operators and pure calls; series otherwise. A
-        library's parameter has its declared qualifier."""
-        owner, _scope = site
-        if isinstance(node, _LITERALS):
-            return _CONST
-        if isinstance(node, Identifier):
-            if owner is not None:
-                return self._param_ranks.get(node.name, _SERIES)
-            decl = self._main_fixed_decls().get(node.name)
-            if decl is None or node.name in seen:
-                return _SERIES
-            return max(_SIMPLE, self._arg_rank(decl.value, site, seen | {node.name}))
-        if isinstance(node, MemberAccess):
-            if isinstance(node.object, Identifier):
-                if node.object.name in _SIMPLE_MEMBER_NAMESPACES:
-                    return _SIMPLE
-                if node.object.name in _CONST_MEMBER_NAMESPACES:
-                    return _CONST
-            return _SERIES
-        if isinstance(node, BinOp):
-            return max(self._arg_rank(node.left, site, seen),
-                       self._arg_rank(node.right, site, seen))
-        if isinstance(node, UnaryOp):
-            return self._arg_rank(node.operand, site, seen)
-        if isinstance(node, Ternary):
-            return max(self._arg_rank(part, site, seen)
-                       for part in (node.condition, node.true_val, node.false_val))
-        if isinstance(node, FuncCall):
-            callee = node.callee
-            parts = _callee_alias(callee)
-            if parts is not None and parts[0] == "input" or (
-                    isinstance(callee, Identifier) and callee.name == "input"):
-                return _SIMPLE
-            pure = (
-                (parts is not None and (
-                    parts[0] in _PURE_CALL_NAMESPACES
-                    or (parts[0] == "math" and parts[1] != "random")
-                    or (parts[0] == "timeframe" and parts[1] in _PURE_TIMEFRAME_CALLS)))
-                or (isinstance(callee, Identifier) and callee.name in _PURE_CALLS))
-            if not pure:
-                return _SERIES
-            return max((self._arg_rank(arg, site, seen)
-                        for arg in [*node.args, *node.kwargs.values()]), default=_SIMPLE)
-        return _SERIES
-
-    def _main_fixed_decls(self) -> dict[str, object]:
-        """The script's top-level declarations a value is read from once:
-        declared once, never reassigned, neither ``var`` nor ``series``."""
-        if self._main_fixed is None:
-            counts: dict[str, int] = {}
-            decls: dict[str, VarDecl] = {}
-            reassigned: set[str] = set()
-            for node in self._walk(self._program):
-                if isinstance(node, VarDecl):
-                    counts[node.name] = counts.get(node.name, 0) + 1
-                    decls[node.name] = node
-                elif isinstance(node, TupleAssign):
-                    for bound in node.names:
-                        counts[bound] = counts.get(bound, 0) + 2
-                elif isinstance(node, Assignment) and isinstance(node.target, Identifier):
-                    reassigned.add(node.target.name)
-            top = {id(stmt) for stmt in self._program.body}
-            self._main_fixed = {
-                name: decl for name, decl in decls.items()
-                if counts.get(name) == 1 and id(decl) in top and name not in reassigned
-                and not decl.is_var and not decl.is_varip and decl.value is not None
-                and (decl.annotations or {}).get("qualifier") != "series"
-            }
-        return self._main_fixed
+        given = set(range(len(call.args)))
+        for key in call.kwargs:
+            if key not in params or params.index(key) in given:
+                return False
+            given.add(params.index(key))
+        return len(call.args) <= len(params) and all(
+            index in given or index < len(defaults) and defaults[index] is not None
+            for index in range(len(params)))
 
     def _include_methods(self, mod: _Module, name: str, exported_only: bool) -> bool:
         found = False
@@ -486,19 +337,20 @@ class _Linker:
         self._include(mod, node)
         return mod.names[name]
 
-    def _export(self, owner: _Module | None, alias: str, member: str, at: ASTNode,
-                site: tuple | None = None):
+    def _is_builtin(self, name: str, member: str) -> bool:
+        """Whether Pine itself has ``name.member``: that comes before the
+        member of a library imported as ``name``."""
+        return member in self._builtin.get(name, ())
+
+    def _export(self, owner: _Module | None, alias: str, member: str, at: ASTNode):
         """(kind, module, new name) of ``alias.member`` read from ``owner``,
-        or None when it is the built-in namespace's member; ``site`` is a
-        call's ``(module, scope)``."""
-        from .support_checker import BUILTIN_NAMESPACE_IMPORT_MEMBERS
-        builtin = BUILTIN_NAMESPACE_IMPORT_MEMBERS.get(alias)
-        if builtin is not None and member in builtin:
+        or None when it is the built-in namespace's member."""
+        if self._is_builtin(alias, member):
             return None
         mod = self._module_of(owner, alias, at)
         lib = mod.lib
         if member in lib.functions and any(lib.exported(f) for f in lib.functions[member]):
-            return "function", mod, self._include_function(mod, member, at, site)
+            return "function", mod, self._include_function(mod, member, at, exported_only=True)
         if member in lib.methods and any(lib.exported(m) for m in lib.methods[member]):
             self._include_methods(mod, member, exported_only=True)
             return "method", mod, mod.method_names[member]
@@ -521,6 +373,7 @@ class _Linker:
 
     def _rewrite_type(self, hint: str | None, owner: _Module | None,
                       at: ASTNode | None) -> str | None:
+        from .analyzer.operators import reference_value_type
         if not isinstance(hint, str) or not hint:
             return hint
         targets = self._main_targets if owner is None else owner.targets
@@ -530,6 +383,8 @@ class _Linker:
             head, _, rest = token.partition(".")
             if rest and head in targets and "." not in rest:
                 found = self._export(owner, head, rest, at or self._program)
+                if found is None and reference_value_type(token) is not None:
+                    return token  # Pine's own type.
                 if found is None or found[0] != "type":
                     raise _LinkError(_error(
                         f"'{token}' is not a type of library '{targets[head]}'",
@@ -551,14 +406,15 @@ class _Linker:
                                 pine_version=mod.lib.pine_version,
                                 source_dialect=mod.lib.program.dialect)
         if isinstance(node, FuncDef):
-            callable_name, new_name = mod.overloads.get(
-                id(node), (node.name, mod.names[node.name]))
-            self._process_callable(mod, node, callable_name)
-            node.name = new_name
+            name = node.name
+            if len(mod.lib.functions[name]) > 1:
+                node.annotations[CALLED_NAME] = mod.names[name]
+            node.name = self._function_name(mod, node)
+            self._process_callable(mod, node, name)
         elif isinstance(node, MethodDef):
-            self._process_callable(mod, node, node.name)
+            name, node.name = node.name, mod.method_names[node.name]
             node.type_name = self._rewrite_type(node.type_name, mod, node)
-            node.name = mod.method_names[node.name]
+            self._process_callable(mod, node, name)
         elif isinstance(node, TypeDecl):
             node.name = mod.names[node.name]
             for fld in node.fields:
@@ -584,12 +440,11 @@ class _Linker:
         defaults = list(notes.get("param_defaults") or ())
         notes["param_defaults"] = [None if d is None else self._expr(mod, d, None)
                                    for d in defaults]
+        notes[WRITTEN_PARAMETERS] = tuple(node.params)
         node.annotations = notes
         scope = _Scope(self, mod, callable_name)
         node.params = [scope.declare(p, hints[i] if i < len(hints) else None)
                        for i, p in enumerate(node.params)]
-        for param, qualifier in zip(node.params, notes.get("param_qualifiers") or ()):
-            self._param_ranks[param] = _QUALIFIER_RANKS.get(qualifier, _SERIES)
         self._stmts(mod, node.body, scope)
 
     def _stmts(self, mod: _Module, stmts: list, scope: "_Scope") -> None:
@@ -680,19 +535,17 @@ class _Linker:
             return node
         if isinstance(node, MemberAccess):
             parts = _callee_alias(node)
-            if parts is not None and not self._is_object(scope, parts[0]):
+            if parts is not None and not self._is_object(scope, *parts):
                 alias, member = parts
-                if alias in mod.targets:
-                    found = self._export(mod, alias, member, node)
-                    if found is None:
-                        return node
+                found = self._export(mod, alias, member, node) if alias in mod.targets else None
+                if found is not None:
                     kind, _target, name = found
                     if kind in ("type", "const"):
                         return self._named(name, node)
                     raise _LinkError(_error(
                         f"'{alias}.{member}' of library '{mod.targets[alias]}' is "
                         f"a {kind}, not a value", node.loc, self._filename))
-                if alias in _BUILTIN_NAMESPACES and alias not in mod.lib.globals:
+                if self._is_builtin(alias, member) and alias not in mod.lib.globals:
                     # The built-in namespace's member, even beside a
                     # primitive local of the namespace's name.
                     self._rewrite_template_args(node, mod)
@@ -722,12 +575,11 @@ class _Linker:
     def _is_local(scope: "_Scope | None", name: str) -> bool:
         return scope is not None and scope.lookup(name) is not None
 
-    @staticmethod
-    def _is_object(scope: "_Scope | None", name: str) -> bool:
+    def _is_object(self, scope: "_Scope | None", name: str, member: str) -> bool:
         """``name.member`` reads a local object, not a namespace or alias."""
         if scope is None or scope.lookup(name) is None:
             return False
-        return name not in _BUILTIN_NAMESPACES or scope.shadows_namespace(name)
+        return not self._is_builtin(name, member) or scope.shadows_namespace(name)
 
     @staticmethod
     def _named(name: str, like: ASTNode) -> Identifier:
@@ -809,9 +661,8 @@ class _Linker:
         if isinstance(callee, Identifier) and not self._is_local(scope, callee.name):
             name = callee.name
             if name in mod.lib.functions:
-                new_name = self._include_function(mod, name, node, (mod, scope))
-                self._remap_kwargs(mod, node, *self._callable_of(mod, name, node))
-                callee.name = new_name
+                callee.name = self._include_function(mod, name, node, exported_only=False)
+                self._remap_kwargs(mod, node, name, self._function_params(mod, name))
                 return node
             if name in mod.lib.methods:
                 # A method called as a function: ``m(recv, ...)``.
@@ -820,15 +671,14 @@ class _Linker:
                 return self._as_method_call(node, mod.method_names[name], node)
             return node
         parts = _callee_alias(callee)
-        if parts is not None and not self._is_object(scope, parts[0]):
+        if parts is not None and not self._is_object(scope, *parts):
             alias, member = parts
-            if alias in mod.targets:
-                found = self._export(mod, alias, member, node, (mod, scope))
-                if found is None:
-                    return node
+            found = self._export(mod, alias, member, node) if alias in mod.targets else None
+            if found is not None:
                 kind, target, name = found
                 if kind == "function":
-                    self._remap_kwargs(target, node, *self._callable_of(target, member, node))
+                    self._remap_kwargs(target, node, member,
+                                       self._function_params(target, member))
                     node.callee = self._named(name, callee)
                     return node
                 if kind == "method":
@@ -841,7 +691,7 @@ class _Linker:
                 callee.object = self._named(self._include_type(mod, alias), callee.object)
                 self._rewrite_template_args(callee, mod)
                 return node
-            if alias in _BUILTIN_NAMESPACES:
+            if self._is_builtin(alias, member):
                 self._rewrite_template_args(callee, mod)
                 return node
         if isinstance(callee, MemberAccess):
@@ -911,13 +761,14 @@ class _Linker:
             parts = _callee_alias(callee)
             if parts is not None and parts[0] in self._main_targets:
                 alias, member = parts
-                found = self._export(None, alias, member, node, (None, None))
+                found = self._export(None, alias, member, node)
                 if found is None:
                     self._rewrite_template_args(callee, None)
                     return node
                 kind, target, name = found
                 if kind == "function":
-                    self._remap_kwargs(target, node, *self._callable_of(target, member, node))
+                    self._remap_kwargs(target, node, member,
+                                       self._function_params(target, member))
                     node.callee = self._named(name, callee)
                     return node
                 if kind == "method":
@@ -929,8 +780,7 @@ class _Linker:
             if isinstance(callee, MemberAccess):
                 callee.object = self._main_expr(callee.object)
                 self._rewrite_template_args(callee, None)
-                if not (isinstance(callee.object, Identifier)
-                        and callee.object.name in _BUILTIN_NAMESPACES):
+                if parts is None or not self._is_builtin(*parts):
                     self._method_call(None, node, callee.member)
             else:
                 node.callee = self._main_expr(callee)
@@ -987,8 +837,9 @@ class _Linker:
     # Entry
     # ------------------------------------------------------------------
 
-    def link(self, handled: list[ImportStmt]) -> Program:
-        from .support_checker import BUILTIN_NAMESPACE_IMPORT_MEMBERS, import_spelling
+    def link(self, handled: list[ImportStmt], unnamed: list[ImportStmt]) -> Program:
+        """``unnamed``: the imports under a built-in name with which the script
+        names Pine's own members alone."""
         self._collect_names(self._program)
         declared = self._declared_main_names()
         for stmt in handled:
@@ -997,11 +848,6 @@ class _Linker:
                 raise _LinkError(_error(
                     f"import alias '{alias}' is used by two imports", stmt.loc,
                     self._filename))
-            if alias in _BUILTIN_NAMESPACES and alias not in BUILTIN_NAMESPACE_IMPORT_MEMBERS:
-                raise _LinkError(_error(
-                    f"Import is not supported: '{import_spelling(stmt)}': its alias "
-                    f"'{alias}' is a built-in namespace other than ta, math or str",
-                    stmt.loc, self._filename))
             if alias in declared:
                 raise _LinkError(_error(
                     f"import alias '{alias}' is also declared as a variable, "
@@ -1015,13 +861,25 @@ class _Linker:
             alias = stmt.alias or stmt.name
             if alias in referenced or self._resolver.pinned(stmt.path):
                 self._module_of(None, alias, stmt)
+        for stmt in unnamed:
+            alias = stmt.alias or stmt.name
+            self._main_targets[alias] = stmt.path
+            try:
+                self._module_of(None, alias, stmt)
+            except (_LinkError, CompileError):
+                pass  # A library that nothing names refuses nothing.
         body = [self._main_expr(s) if not isinstance(s, ImportStmt) else s
                 for s in self._program.body]
         while self._queue:
             mod, node = self._queue.pop(0)
-            self._process(mod, node)
+            try:
+                self._process(mod, node)
+            except _LinkError as exc:
+                if not self._several:
+                    raise
+                node.annotations[LIBRARY_REFUSAL] = exc.diagnostic
         self._finish()
-        handled_ids = {id(s) for s in handled}
+        handled_ids = {id(s) for s in (*handled, *unnamed)}
         definitions = self._definitions()
         merged: list = []
         inserted = False
@@ -1040,30 +898,13 @@ class _Linker:
         return program
 
     def _finish(self) -> None:
-        """Checks that need every reachable definition."""
-        # Methods bind by receiver type and name: two with one key would
-        # leave one of them silently unreachable.
-        owners: dict[str, str] = {}
-        for stmt in self._program.body:
-            if isinstance(stmt, MethodDef):
-                owners.setdefault(f"{stmt.type_name}.{stmt.name}", "the script")
-        for path in self._load_order:
-            for stmt in self._ordered_included(self._modules[path]):
-                if not isinstance(stmt, MethodDef):
-                    continue
-                key = f"{stmt.type_name}.{stmt.name}"
-                other = owners.setdefault(key, f"library '{path}'")
-                if other != f"library '{path}'":
-                    raise _LinkError(_error(
-                        f"method '{stmt.name}' of library '{path}' has the same "
-                        f"receiver type as a method of {other}", stmt.loc,
-                        self._filename))
+        """What needs every reachable definition."""
         from .library_v5 import lower_v5_modules
 
         modules = [(self._modules[p].lib, self._ordered_included(self._modules[p]),
                     self._modules[p].names)
                    for p in self._load_order if self._modules[p].included]
-        lower_v5_modules(modules, self._filename)
+        lower_v5_modules(modules, self._filename, defer_refusals=self._several)
 
     def _ordered_included(self, mod: _Module) -> list:
         return [stmt for stmt in mod.lib.program.body if id(stmt) in mod.included]
@@ -1145,21 +986,18 @@ class _Linker:
 
     def _referenced_aliases(self) -> set[str]:
         """Main aliases the script names with a library member."""
-        from .support_checker import BUILTIN_NAMESPACE_IMPORT_MEMBERS
-        found: set[str] = set()
+        named: set[tuple[str, str]] = set()
         for node in self._walk(self._program):
             parts = _callee_alias(node)
-            if parts is not None and parts[0] in self._main_targets:
-                alias, member = parts
-                builtin = BUILTIN_NAMESPACE_IMPORT_MEMBERS.get(alias)
-                if builtin is None or member not in builtin:
-                    found.add(alias)
+            if parts is not None:
+                named.add(parts)
             for hint in self._type_strings(node):
                 for token in _TYPE_TOKEN_RE.findall(hint):
                     head, _, rest = token.partition(".")
-                    if rest and head in self._main_targets:
-                        found.add(head)
-        return found
+                    if rest:
+                        named.add((head, rest))
+        return {alias for alias, member in named
+                if alias in self._main_targets and not self._is_builtin(alias, member)}
 
     @staticmethod
     def _type_strings(node) -> list[str]:
@@ -1202,6 +1040,37 @@ class _Linker:
                 stack.append(value)
 
 
+def drop_unmeant_definitions(program: Program) -> None:
+    """Take out the inlined definitions that nothing names once every call has
+    the definition it means, and refuse what one that stays holds."""
+    declared: dict[str, list] = {}
+    pending, kept = [], set()
+    for stmt in program.body:
+        if "library" not in (stmt.annotations or {}):
+            pending.append(stmt)
+            kept.add(id(stmt))
+            continue
+        for name in stmt.names if isinstance(stmt, TupleAssign) else [stmt.name]:
+            declared.setdefault(name, []).append(stmt)
+    while pending:
+        for node in _Linker._walk(pending.pop()):
+            named = [token for text in _Linker._type_strings(node)
+                     for token in _TYPE_TOKEN_RE.findall(text)]
+            if isinstance(node, Identifier):
+                named.append(node.name)
+            elif isinstance(node, MemberAccess):
+                named.append(node.member)
+            for stmt in (stmt for name in named for stmt in declared.pop(name, ())):
+                if id(stmt) not in kept:
+                    kept.add(id(stmt))
+                    pending.append(stmt)
+    program.body = [stmt for stmt in program.body if id(stmt) in kept]
+    for stmt in program.body:
+        refusal = (stmt.annotations or {}).get(LIBRARY_REFUSAL)
+        if refusal is not None:
+            raise CompileError([refusal])
+
+
 class _Scope:
     """The locals and parameters visible at one point of an inlined body."""
 
@@ -1234,7 +1103,7 @@ class _Scope:
     def shadows_namespace(self, name: str) -> bool:
         """``name`` is a local that ``name.member`` reads as an object: not
         one of a primitive type, which has no members, so that a parameter
-        named ``timeframe`` (TradingView/RelativeValue/2) leaves
+        named ``timeframe`` (a string) leaves
         ``timeframe.change(...)`` the built-in."""
         scope: _Scope | None = self
         while scope is not None:
@@ -1264,17 +1133,9 @@ class SourceForms:
 
     _is_source_form = staticmethod(is_source_form)
 
-    @property
-    def _pine_version(self) -> SourceDialect:
-        return definition_dialect(self._ast, self._current_top_level_stmt)
 
-    def _in_v5_library_definition(self, node: ASTNode | None = None) -> bool:
-        owner = node if node is not None else self._current_top_level_stmt
-        return owner is not None and not self._is_source_form(owner)
-
-
-def require_main_script(program: Program, filename: str) -> None:
-    """An entry script must already use the target language of the linker."""
+def require_main_script(program: Tokens | Program, filename: str) -> None:
+    """Check the entry dialect before lexing or when analyzing a parsed script."""
     refusal = program.dialect.main_error
     if refusal is None:
         return
@@ -1303,12 +1164,13 @@ def inline_libraries(program: Program, source: str, *,
                      budget: TimeBudget | None = None) -> Program:
     """``program`` with the libraries it imports inlined (see module doc)."""
     from .support_checker import import_is_builtin_namespace_no_op
-    handled = [
-        stmt for stmt in program.body
-        if isinstance(stmt, ImportStmt) and stmt.version is not None
-        and not import_is_builtin_namespace_no_op(program, stmt)
-    ]
-    if not handled:
+    handled: list[ImportStmt] = []
+    unnamed: list[ImportStmt] = []
+    for stmt in program.body:
+        if isinstance(stmt, ImportStmt) and stmt.version is not None:
+            named = not import_is_builtin_namespace_no_op(program, stmt)
+            (handled if named else unnamed).append(stmt)
+    if not handled and not unnamed:
         return program
     resolver = library_resolver(source, libraries)
     if not resolver.configured:
@@ -1317,8 +1179,12 @@ def inline_libraries(program: Program, source: str, *,
                 stmt.annotations = {**(stmt.annotations or {}),
                                     "unresolved_reason": resolver.reason}
         return program
+    # The script may still call their methods, which bind by receiver type.
+    unnamed = [stmt for stmt in unnamed if resolver.pinned(stmt.path)]
+    if not handled and not unnamed:
+        return program
     linker = _Linker(program, resolver, filename, budget)
     try:
-        return linker.link(handled)
+        return linker.link(handled, unnamed)
     except _LinkError as exc:
         raise CompileError([exc.diagnostic]) from None

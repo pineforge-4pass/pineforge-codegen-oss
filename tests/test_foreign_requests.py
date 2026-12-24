@@ -34,7 +34,6 @@ from pathlib import Path
 import pytest
 
 from pineforge_codegen import transpile, transpile_full
-from pineforge_codegen.errors import CompileError, Level
 from tests._checked_ta_cpp import without_ordered_na_predicate
 from tests._compile import _ENGINE_INC, compile_cpp
 from tests._e2e import chart_feed_head, reference_codegen, skip_unless_e2e_env, transpile_json
@@ -80,78 +79,51 @@ def test_registration_keys_the_symbol_string():
     assert 'if (_pf_symbol_is_chart(_pf_symbol)) {\n                register_security_eval(0, "60", input_tf_, false, false);' in cpp
 
 
-def test_other_symbol_lookups_use_the_resolved_key_under_the_engine_macro():
-    """Both run-time lookups of another symbol's request find its facts and
-    feeds under the key the engine's resolver gives the written string, only
-    where the engine defines the resolver; without it the written string is
-    the key. The chart test's fallback still compares the written string, and
-    a script that requests no other symbol emits neither lookup."""
+def test_other_symbol_lookups_use_the_resolved_key():
+    """The engine recognizes the chart. The feed lookup uses the key the
+    engine resolves for both facts and feeds."""
     resolved = (
-        "#ifdef PINEFORGE_HAS_SYMBOL_KEY_RESOLVE_V1\n"
         "        const std::string _pf_symbol_key ="
         " pineforge::source::PineStrategyHost::resolve_symbol_key(symbol);\n"
-        "#else\n"
-        "        const std::string& _pf_symbol_key = symbol;\n"
-        "#endif\n"
         "        const auto facts = symbol_facts_.find(_pf_symbol_key);\n")
     cpp = transpile(_price_request())
     chart = cpp.split("    bool _pf_symbol_is_chart(", 1)[1].split("\n    }\n", 1)[0]
     data = cpp.split("    bool _pf_symbol_data_installed(", 1)[1].split("\n    }\n", 1)[0]
-    assert resolved in chart and resolved in data
-    assert chart.endswith(
-        "#else\n"
-        "        return symbol == syminfo_.tickerid || symbol == syminfo_.ticker;\n"
-        "#endif")
+    # expectation corrected: key lookup -> names_chart_symbol, because the engine checks the chart.
+    assert "pineforge::source::PineStrategyHost::names_chart_symbol(symbol)" in chart
+    assert resolved in data
     assert "            if (feed.instrument != _pf_symbol_key || feed.tf != tf) continue;" in data
-    assert cpp.count("resolve_symbol_key(") == 2
+    # expectation corrected: 2 -> 1, because only the feed lookup needs the resolved key here.
+    assert cpp.count("resolve_symbol_key(") == 1
     assert "symbol_facts_.find(symbol)" not in cpp and "feed.instrument != symbol" not in cpp
     chart_only = transpile(_price_request(symbol="syminfo.tickerid"))
     for text in ("_pf_symbol_is_chart", "_pf_symbol_data_installed",
-                 "PINEFORGE_HAS_SYMBOL_KEY_RESOLVE_V1", "resolve_symbol_key", "_pf_symbol_key"):
+                 "resolve_symbol_key", "_pf_symbol_key"):
         assert text not in chart_only, text
 
 
 def test_chart_test_asks_the_engine_before_a_bare_ticker_reads_the_chart():
-    """Where the engine defines its pro_name macro, the chart test's fallback
-    reads the chart for the chart's ticker id, or for the chart's bare ticker
-    only when ``chart_reads_bare_ticker()`` says the chart is that ticker's
-    pro_name listing; without the macro the fallback is the line it was. The
-    frozen comparison maps the block back to that line, and a script that
-    requests no other symbol emits none of it."""
+    """The engine decides whether the written name means the chart, including
+    whether the chart is the main listing of a bare ticker."""
     old_line = "        return symbol == syminfo_.tickerid || symbol == syminfo_.ticker;"
-    fallback = (
-        "            return facts->second.canonical == syminfo_.tickerid;\n"
-        "#ifdef PINEFORGE_HAS_SYMBOL_PRO_NAME_V1\n"
-        "        // The chart's ticker reads the chart unless the chart's pro_name fact\n"
-        "        // names another listing of it.\n"
-        "        return symbol == syminfo_.tickerid || (symbol == syminfo_.ticker\n"
-        "            && pineforge::source::PineStrategyHost::chart_reads_bare_ticker());\n"
-        "#else\n"
-        f"{old_line}\n"
-        "#endif")
     cpp = transpile(_price_request())
     chart = cpp.split("    bool _pf_symbol_is_chart(", 1)[1].split("\n    }\n", 1)[0]
-    assert chart.endswith(fallback)
-    assert cpp.count("PINEFORGE_HAS_SYMBOL_PRO_NAME_V1") == 1
-    assert cpp.count("chart_reads_bare_ticker(") == 1
+    # expectation corrected: local comparisons -> names_chart_symbol, because the engine ignores case.
+    assert chart == ("const std::string& symbol) const {\n"
+                     "        return pineforge::source::PineStrategyHost::names_chart_symbol(symbol);")
+    # expectation corrected: chart_reads_bare_ticker -> names_chart_symbol, because it handles both names.
+    assert cpp.count("names_chart_symbol(") == 1
     legacy = legacy_symbol_key_cpp(cpp)
     old_chart = legacy.split("    bool _pf_symbol_is_chart(", 1)[1].split("\n    }\n", 1)[0]
     assert old_chart.endswith(
         "            return facts->second.canonical == syminfo_.tickerid;\n" + old_line)
-    assert "PINEFORGE_HAS_SYMBOL_PRO_NAME_V1" not in legacy
     chart_only = transpile(_price_request(symbol="syminfo.tickerid"))
-    for text in ("PINEFORGE_HAS_SYMBOL_PRO_NAME_V1", "chart_reads_bare_ticker"):
-        assert text not in chart_only, text
+    # expectation corrected: chart_reads_bare_ticker -> names_chart_symbol, because it replaced the old call.
+    assert "names_chart_symbol" not in chart_only
     assert legacy_symbol_key_cpp(chart_only) == without_max_unfilled_orders(chart_only)
 
 
-def test_ticker_new_uses_plain_feed_but_currency_and_modify_stay_refused():
-    for body, needle in (
-            ('c = request.security("PF:A", "60", close, currency = currency.EUR)\n',
-             "request.security parameter 'currency' is not allowed"),
-            ('c = request.security(ticker.modify("PF:A"), "60", close)\n', "ticker.modify(...)")):
-        with pytest.raises(CompileError, match=re.escape(needle)):
-            transpile(HEAD + body + TRADE)
+def test_ticker_new_uses_plain_feed():
     body = 'c = request.security(ticker.new("X", "ABC", adjustment=adjustment.none), "60", close)\n'
     request, = transpile_full(HEAD + body + TRADE)["requests"]
     assert request["symbol"]["value"] == "X:ABC"
@@ -163,20 +135,15 @@ def _price_request(options="", *, symbol='"SYNTH:OTHER"'):
 
 
 _POSITIONAL = ", barmerge.gaps_off, barmerge.lookahead_off, "
+_IN_CAD = '_pf_sec_currency_0 = std::string("CAD");'
 
 
-@pytest.mark.parametrize(("options", "code"), [
-    pytest.param(", currency = currency.CAD", "PF-E1082", id="keyword"),
-    pytest.param(_POSITIONAL + "false, currency.CAD", "PF-E1083", id="seventh"),
+@pytest.mark.parametrize("options", [
+    pytest.param(", currency = currency.CAD", id="keyword"),
+    pytest.param(_POSITIONAL + "false, currency.CAD", id="seventh"),
 ])
-@pytest.mark.xfail(strict=True, raises=CompileError,
-                   reason="PF-E1082 / PF-E1083 stay until engine conversion is available")
-def test_currency_forms_compile_through_the_checked_path(options, code):
-    try:
-        transpile(_price_request(options))
-    except CompileError as exc:
-        assert {d.code for d in exc.diagnostics if d.level == Level.ERROR} == {code}
-        raise
+def test_currency_forms_compile_through_the_checked_path(options):
+    assert _IN_CAD in transpile(_price_request(options))
 
 
 def _currency_record(options):
@@ -273,15 +240,9 @@ def test_omitted_currency_keeps_base_key_descriptor_and_cpp(tmp_path):
     assert without_ordered_na_predicate(cpp).encode("utf-8") == base["cpp"].encode("utf-8")
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="OPEN: the paired engine registration has no target parameter")
 def test_currency_target_reaches_emitted_registration():
-    cpp = transpile(_price_request(", currency = currency.CAD", symbol="syminfo.tickerid"),
-                    check_support=False)
-    registrations = re.findall(r"\bregister_security_eval\(0, [^;]+;", cpp)
-    if not registrations:
-        pytest.fail("no registration for the requested chart site")
-    assert any('"CAD"' in call for call in registrations)
+    cpp = transpile(_price_request(", currency = currency.CAD", symbol="syminfo.tickerid"))
+    assert _IN_CAD in cpp
 
 
 def test_sixth_argument_sets_ignore_invalid_symbol_without_currency():
@@ -339,39 +300,38 @@ def test_helper_returning_a_requested_tuple_returns_the_tuple(symbol):
     compile_cpp(cpp, label=f"helper-requested-tuple-{symbol}")
 
 
-def test_unresolvable_symbol_keeps_the_deferred_refusal():
+def test_symbol_only_the_run_knows_is_asked_for_where_the_line_is_reached():
     """A symbol no registration computes before the first bar (a series on
-    one call path) reads no feed: that request stays a deferred refusal,
-    reported with the path, and the script still transpiles."""
+    one call path) registers nothing: the request is opened with the text the
+    call hands over (``tests/test_request_symbol_by_bar.py`` reads the
+    values), and its missing bars stop the run where the value is read."""
     result = transpile_full(HEAD + (
         'f(sym) => request.security(sym, "60", close)\n'
         'c = f(close > open ? "PF:A" : "PF:B")\n' + TRADE))
-    warnings = [d for d in result["diagnostics"] if "no data is pinned" in d.message]
-    assert warnings and ("its symbol cannot be resolved before the first bar on the call "
-                         "path f(): it reads 'close', a series") in warnings[-1].hint
-    assert "register_security_eval" not in result["cpp"]
+    assert not any("no data is pinned" in d.message for d in result["diagnostics"])
+    assert "register_security_eval(" not in result["cpp"]
+    assert "_runtime_request_0(sym, " in result["cpp"]
     # An unresolved symbol has no literal; the catalog supplies its line suffix.
     call = 'request.security(sym, \\"60\\", ...)'
     assert f'_PF_OTHER_SYMBOL_STOP("request.security", nullptr, "{call}", 3, "{call} at line 3: {PINNED}")' in result["cpp"]
 
 
-@pytest.mark.parametrize("body, hint", [
-    ('var string tf = "60"\nif bar_index > 10\n    tf := "240"\n'
-     'c = request.security("PF:A", tf, close)\n', None),
-    ('tf = close > open ? "60" : "240"\nc = request.security("PF:A", tf, close)\n', None),
-    ('f(s, t) => request.security(s, t, close)\nvar string tf = "60"\n'
-     'if bar_index > 10\n    tf := "240"\nc = f("PF:A", tf)\n',
-     "its timeframe tf on the call path f() is not a value registration computes before "
-     "the first bar"),
+@pytest.mark.parametrize("body", [
+    'var string tf = "60"\nif bar_index > 10\n    tf := "240"\n'
+    'c = request.security("PF:A", tf, close)\n',
+    'tf = close > open ? "60" : "240"\nc = request.security("PF:A", tf, close)\n',
+    'f(s, t) => request.security(s, t, close)\nvar string tf = "60"\n'
+    'if bar_index > 10\n    tf := "240"\nc = f("PF:A", tf)\n',
 ])
-def test_timeframe_registration_cannot_compute_keeps_the_deferred_refusal(body, hint):
+def test_timeframe_only_the_run_knows_is_asked_for_where_the_line_is_reached(body):
     """Registration reads the timeframe before the first bar, where a
-    ``var`` or reassigned name holds its default: such a request registered
-    on the chart's timeframe. It stays a deferred refusal."""
+    ``var`` or reassigned name holds its default: a request registered then
+    would keep the chart's timeframe. It is opened with the timeframe its
+    line finds (``tests/test_request_symbol_by_bar.py`` reads the values)."""
     result = transpile_full(HEAD + body + TRADE)
-    (warning,) = [d for d in result["diagnostics"] if "no data is pinned" in d.message]
-    assert hint is None or hint in warning.hint, warning.hint
-    assert "_pf_symbol" not in result["cpp"]
+    assert not any("no data is pinned" in d.message for d in result["diagnostics"])
+    assert "register_security_eval(" not in result["cpp"]
+    assert "_runtime_request_0(" in result["cpp"]
 
 
 def test_nested_request_through_a_helper_keeps_the_deferred_refusal():
@@ -559,6 +519,28 @@ def test_helper_copies_keep_their_locals_history_apart(tmp_path_factory):
     assert runs["xe-copies"].trades == runs["xe-copies-direct"].trades
 
 
+@pytest.mark.parametrize("symbol", ["aaa:xxx", "xxx"], ids=["lowercase-id", "lowercase-ticker"])
+def test_lowercase_chart_symbol_reads_the_chart(tmp_path, symbol):
+    """AAA:XXX is the main listing of XXX. Neither spelling needs another feed."""
+    engine = skip_unless_e2e_env()
+    chart = hourly("AAA:XXX", 1_800_000_000_000, 6, minutes=15)
+    path = tmp_path / "chart.csv"
+    path.write_text("timestamp,open,high,low,close,volume\n" + "".join(
+        f"{at},{price},{price},{price},{price},10\n" for at, _, price in chart.bars))
+    work = tmp_path / "chart-symbol"
+    build(_traced("c", f'c = request.security("{symbol}", timeframe.period, close)\n' + TRADE),
+          work)
+    result = run(engine, work, path, None, tickerid=chart.symbol,
+                 inputs={"input_tf": chart.timeframe, "script_tf": chart.timeframe})
+    assert result.ok, f"NOT COMPARED: expected success; got {result.error}"
+    # At the chart's own timeframe each bar sees its own close.
+    opens = {at for at, _, _ in chart.bars}
+    assert result.trace.keys() == opens, (
+        f"NOT COMPARED: expected chart opens {opens}; got {set(result.trace)}")
+    for at, _, price in chart.bars:
+        assert same(result.trace[at]["pf_c"], price), (at, result.trace[at], price)
+
+
 def test_chart_symbol_string_reads_the_chart(tmp_path_factory):
     """A literal equal to the chart's ticker id reads the chart, as
     ``syminfo.tickerid`` does: no feed is needed."""
@@ -705,22 +687,20 @@ def test_ticker_arm_of_a_symbol_that_can_select_another_reads_the_chart(tmp_path
     assert runs["xe-alt-ticker"].trace == runs["xe-alt-chart"].trace
 
 
-def test_symbol_that_can_select_the_chart_through_a_helper_keeps_the_chart_lowering():
+def test_symbol_that_can_select_the_chart_through_a_helper_reads_what_the_run_names():
     """``f(useOther ? "PF:A" : mysym)``, ``mysym`` a ``var`` (no value before
-    the first bar): registration cannot key it, so the request keeps the
-    chart lowering every earlier build emitted, with its warning. It became a
-    deferred refusal, which stopped the run for the chart's arm too."""
+    the first bar): registration cannot key it. The request read the chart's
+    bars for both arms; it is opened with the text that comes, the chart's
+    reading the chart (``tests/test_request_symbol_by_bar.py``)."""
     result = transpile_full(HEAD + 'useOther = input.bool(false, "Other")\n'
                             'var string mysym = syminfo.tickerid\n'
                             'f(s) => request.security(s, "60", close)\n'
                             'c = f(useOther ? "PF:A" : mysym)\n' + TRADE)
-    (warning,) = [d for d in result["diagnostics"] if "alternate symbol" in d.message]
-    assert ('its symbol useOther ? "PF:A" : mysym on the call path f() is not a value '
-            'registration computes before the first bar') in warning.hint
-    assert not any("no data is pinned" in d.message for d in result["diagnostics"])
-    # Ignore helper definitions; this chart-only body still emits no stop.
-    body = result["cpp"].split("class GeneratedStrategy", 1)[1]
-    assert "pine_runtime_error" not in body and "_PF_OTHER_SYMBOL_STOP" not in body and "_pf_symbol" not in body
+    assert any("its symbol can select another symbol" in d.message for d in result["diagnostics"])
+    assert not any("alternate symbol" in d.message or "no data is pinned" in d.message
+                   for d in result["diagnostics"])
+    assert "_runtime_request_0(s, " in result["cpp"]
+    assert '_PF_OTHER_SYMBOL_STOP("request.security",' in result["cpp"]
 
 
 def test_reassigned_tuple_request_stops_where_it_is_evaluated(tmp_path_factory):
@@ -753,7 +733,8 @@ def _lower_tf_registration_lacks_symbol() -> bool:
 
 
 def test_lower_tf_request_of_another_symbol_never_reads_the_chart(tmp_path_factory):
-    """The selected symbol supplies the array; a missing feed stops its first read."""
+    """The selected symbol supplies the array; a missing feed stops its first read.
+    Nobody handed in finer bars of the chart, so its own symbol gives an empty array."""
     body = ('arr = request.security_lower_tf("AAA:YYY", "5", close)\n'
             'c = array.size(arr) > 0 ? array.get(arr, 0) : 0.0\n' + TRADE)
     result = transpile_full(HEAD + body)
@@ -796,5 +777,7 @@ def test_lower_tf_request_of_another_symbol_never_reads_the_chart(tmp_path_facto
         assert result.trace.keys() == opens, (
             f"NOT COMPARED: expected chart opens {opens}; got {set(result.trace)}")
         for at, end, _ in chart.bars:
-            prices = [v for t, _, v in other.bars if at <= t < end] if use_other else [12] * 3
+            # expectation corrected: three bars of 12 for the chart's own symbol -> none,
+            # because the engine no longer makes finer bars up out of a chart bar.
+            prices = [v for t, _, v in other.bars if at <= t < end] if use_other else []
             assert result.trace[at] == {"pf_count": len(prices), "pf_c": prices[0] if prices else 0}

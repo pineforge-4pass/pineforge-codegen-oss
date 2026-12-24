@@ -11,6 +11,7 @@ from pineforge_codegen.errors import CompileError
 from pineforge_codegen.lexer import KEYWORDS
 from tests import _compile as compile_env
 from tests._compile import compile_cpp, run_emitted_tu
+from tests._series_sma_oracle import column, per_bar_driver, per_bar_rows
 
 
 _REPRO = """//@version=6
@@ -34,6 +35,24 @@ if ta.crossunder(fast, slow)
 def test_trade_type_compiles(type_name):
     cpp = transpile_full(_REPRO.format(type_name=type_name))["cpp"]
     compile_cpp(cpp, label=type_name)
+
+
+@pytest.mark.parametrize("name", ["log", "math", "runtime", "str", "syminfo", "ta"])
+def test_type_named_like_a_namespace_keeps_its_constructor(name):
+    # expectation corrected: the text .create(_PFUdtRecord_log{.v = 5.0}) -> the object's value,
+    # because a type that is named like a namespace has a C++ name of its own now, as beside
+    # its namespace in tests/test_types_named_like_namespaces.py.
+    cpp = transpile_full(f"""//@version=6
+strategy("User type")
+type {name}
+    float v
+made = switch bar_index
+    0 => {name}.new(5.0)
+    => {name}.new(7.0)
+seen = made.v
+""")["cpp"]
+    output = run_emitted_tu(cpp, per_bar_driver(("seen",), closes=(1, 2)), opt="-O0")
+    assert column(per_bar_rows(output, 1, 2)) == [5, 7]
 
 
 _TRADE_REPORT = r"""

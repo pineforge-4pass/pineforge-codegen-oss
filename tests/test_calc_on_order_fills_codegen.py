@@ -62,7 +62,7 @@ map.put(mp, "x", scalar)
 matrix.set(mx, 0, 0, scalar)
 point.x := scalar
 ln := line.new(bar_index, close, bar_index + 1, close)
-e = ta.ema(close, 3)
+e = ta.ema(close, 3) + 0
 f = fixnan(close)
 a = bump(close)
 b = bump(open)

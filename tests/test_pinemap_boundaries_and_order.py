@@ -13,35 +13,28 @@ import pytest
 
 from tests._legacy_cpp import legacy_cpp, with_country_derivation
 from pineforge_codegen import transpile, transpile_full
-from pineforge_codegen.errors import CompileError
 from tests import _compile as compile_env
 from tests.test_pinemap_semantics import _compile_and_run
 from tests._numeric_expected import integer_arithmetic, integer_store, require_numeric_hunk
 
 
 @pytest.mark.parametrize(
-    ("source", "message"),
+    "source",
     [
-        (
-            '''//@version=6
+        # TradingView accepts int keys (measured on TradingView with owned scripts, 2026-12-03).
+        '''//@version=6
 strategy("typed map key boundary")
 var map<int, float> values = na
 ''',
-            # TradingView accepts int keys (measured on TradingView with owned scripts, 2026-12-03).
-            None,
-        ),
-        (
-            '''//@version=6
+        # Not measured on TradingView.
+        '''//@version=6
 strategy("typed map value boundary")
 type Payload
     int value
 var map<string, Payload> values = na
 ''',
-            # Not measured on TradingView.
-            None,
-        ),
-        (
-            '''//@version=6
+        # Not measured on TradingView.
+        '''//@version=6
 strategy("UDT field map boundary")
 type Payload
     int value
@@ -49,64 +42,44 @@ type Holder
     map<string, Payload> values
 var Holder holder = Holder.new(na)
 ''',
-            # Not measured on TradingView.
-            None,
-        ),
-        (
-            '''//@version=6
+        # Not measured on TradingView.
+        '''//@version=6
 strategy("UDF map parameter boundary")
 type Payload
     int value
 unused(map<string, Payload> values) => 0
 observed = 0
 ''',
-            # Not measured on TradingView.
-            None,
-        ),
-        (
-            '''//@version=6
+        # TradingView accepts int keys (measured on TradingView with owned scripts, 2026-12-03).
+        '''//@version=6
 strategy("method map parameter boundary")
 type Payload
     int value
 method unused(Payload self, map<int, float> values) => self, 0
 observed = 0
 ''',
-            # TradingView accepts int keys (measured on TradingView with owned scripts, 2026-12-03).
-            None,
-        ),
-        (
-            '''//@version=6
+        # Not measured on TradingView.
+        '''//@version=6
 strategy("UDF matrix map-bearing boundary")
 type Holder
     map<string, int> values
 unused(matrix<Holder> values) => 0
 observed = 0
 ''',
-            "matrix<Holder> is not supported when the UDT contains a map field",
-        ),
-        (
-            '''//@version=6
+        # Not measured on TradingView.
+        '''//@version=6
 strategy("method matrix map-bearing boundary")
 type Holder
     map<string, int> values
 method unused(Holder self, matrix<Holder> values) => self, 0
 observed = 0
 ''',
-            "matrix<Holder> is not supported when the UDT contains a map field",
-        ),
     ],
 )
-def test_declared_map_and_matrix_boundaries_fail_closed(
-    source: str, message: str | None
-) -> None:
-    # TradingView accepts int keys (measured on TradingView with owned scripts, 2026-12-03).
-    if message is None:
-        result = transpile_full(source)
-        assert result["cpp"]
-        assert not any("map keys must" in d.message for d in result["diagnostics"])
-        return
-    with pytest.raises(CompileError, match=message):
-        transpile(source)
+def test_declared_maps_and_matrices_are_taken(source: str) -> None:
+    result = transpile_full(source)
+    assert result["cpp"]
+    assert not any("map keys must" in d.message for d in result["diagnostics"])
 
 
 def test_valid_declared_primitive_maps_remain_supported() -> None:
@@ -122,7 +95,8 @@ var map<string, int> alias = identity(holder.values)
 observed = holder.read(map.new<string, bool>())
 '''
     cpp = transpile(source)
-    assert "PineMap<std::string, int>" in cpp
+    # Recorded on TradingView: a whole number has 64 bits, in a map too.
+    assert "PineMap<std::string, int64_t>" in cpp
     assert "PineMap<std::string, bool>" in cpp
 
 

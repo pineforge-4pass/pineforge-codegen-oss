@@ -370,7 +370,7 @@ plot(a + b + _udt_Holder_sample_cs1)
     for output, method in (("a", first), ("b", second)):
         _method_body(cpp, method)
         assert re.search(rf"\b{output} = {re.escape(method)}\(", cpp)
-    assert any(info["kind"] == "series_arg"
+    assert any(info["kind"] == "udf_series_arg"
                for info in generator._inline_history_members)
     compile_cpp(cpp, label="occupied-typed-method-clone")
 

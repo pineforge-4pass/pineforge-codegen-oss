@@ -11,11 +11,17 @@ from pineforge_codegen.diagnostic_codes import render_diagnostic
 from pineforge_codegen.errors import CompileError, Level, Phase
 from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import legacy_tickerid_cpp, without_udt_namespace
+from tests._numeric_expected import prior_held_widths, require_numeric_hunk
 from tests._older_codegen import with_utf16_units
 
 
 CPP_REFERENCE = "7d7681dcef6918f0cb304831320e5d8e5b545285"
 HEADER = '//@version=6\nstrategy("Field defaults")\n'
+# How the older text stores a whole number: its type, and the first number beyond it.
+_STORE = (
+    "return (_pf_v >= -{1}.0 && _pf_v < {1}.0) ? ({0})_pf_v : na<{0}>(); "
+    "else return is_na(_pf_v) ? na<{0}>() : ({0})_pf_v; }}()"
+)
 
 
 def _pair(name, field, default, accepted_default, *, prelude=""):
@@ -115,7 +121,35 @@ def _assert_unchanged(source, reference, tmp_path):
     assert before["ok"], before
     # The reference counted str.length in bytes, through no unit helper.
     cpp = legacy_tickerid_cpp(transpile(source))
-    assert without_udt_namespace(cpp) == with_utf16_units(before["cpp"])
+    if "    float omitted\n" in source:
+        # Pine starts the field left out of Book.new() at na. Require that
+        # exact change before comparing the rest to the older converter.
+        cpp = require_numeric_hunk(
+            cpp, "    double omitted = 0.0;", "    double omitted = na<double>();",
+        )
+    if "map<string, int> stamps" in source or "matrix<int> stamps" in source:
+        # expectation corrected: int -> int64_t for what a map or a matrix holds. Recorded on
+        # TradingView: 5000000000 in a map is exact.
+        cpp = prior_held_widths(cpp)
+    if "=> receiver + 1\n" in source:
+        # expectation corrected: int -> int64_t for the method's result, because a sum may not
+        # fit in 32 bits. Recorded on TradingView: a whole number has 64 bits.
+        cpp = require_numeric_hunk(
+            cpp, "    int _udt_int_successor(", "    int64_t _udt_int_successor(")
+        cpp = require_numeric_hunk(
+            cpp, _STORE.format("int", 2147483648), _STORE.format("int64_t", 9223372036854775808))
+    cpp, expected = without_udt_namespace(cpp), with_utf16_units(before["cpp"])
+    if "array<int> stamps = na\n" in source:
+        # expectation corrected: the whole text -> the strategy's class, and in it
+        # _PFArrayField<int>() -> _PFArrayHistoryValue<std::vector<int>>(), because a field
+        # that can be na is held as every other array that can be na. All of the support for
+        # it is another one, and stands before the class.
+        holder = "_PFArrayHistoryValue<std::vector<int>>"
+        assert f"    {holder} stamps = {holder}();\n" in cpp
+        cpp, expected = (text[text.index("class GeneratedStrategy : public "):]
+                         for text in (cpp, expected))
+        cpp = require_numeric_hunk(cpp, "_PFArrayField<int>()", f"{holder}()")
+    assert cpp == expected
 
 
 @pytest.mark.parametrize("source,control,position", _CASES)

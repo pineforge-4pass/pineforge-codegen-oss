@@ -1,10 +1,9 @@
-"""Optional coded run stops, with the original throws on older engines."""
+"""Coded run stops."""
 
 from .helpers import NamingHelper
 
 
 RUN_STOP_SHIMS_CPP = r"""
-#ifdef PINEFORGE_HAS_RUN_FAILURE_CODES_V1
 #define _PF_NO_DATA_STOP(function, call, line, english) ::pineforge::pine_no_data_stop(function, call, line, english)
 #define _PF_OTHER_SYMBOL_STOP(function, symbol, call, line, english) ::pineforge::pine_other_symbol_stop(function, symbol, call, line, english)
 #define _PF_ARRAY_STOP(reason, method, english) ::pineforge::pine_array_stop(reason, method, std::string(english).c_str())
@@ -21,34 +20,14 @@ decltype(auto) _pf_invariant_at(Container& container, Index index) {
     try { return container.at(index); }
     catch (const std::out_of_range& error) { ::pineforge::pine_engine_invariant(error.what()); }
 }
-#else
-#define _PF_NO_DATA_STOP(function, call, line, english) pine_runtime_error(std::string(english))
-#define _PF_OTHER_SYMBOL_STOP(function, symbol, call, line, english) pine_runtime_error(std::string(english))
-#define _PF_ARRAY_STOP(reason, method, english) pine_runtime_error(english)
-#define _PF_COLLECTION_STOP(reason, object, english) pine_runtime_error(english)
-#define _PF_NA_STOP(object, english) throw std::runtime_error(english)
-#define _PF_LIMIT_STOP(limit, max, english) throw std::length_error(english)
-#define _PF_UNSUPPORTED_STOP(reason, line, english) pine_runtime_error(std::string(english))
-#define _PF_STRING_STOP(reason, english) pine_runtime_error(std::string(english))
-#define _PF_ENGINE_INVARIANT(english, legacy_type) throw legacy_type(english)
-#define _PF_INVARIANT_AT(container, index) (container).at(index)
-#define _PF_SETTING_FAILURE(strategy, entrypoint, message, reason) (strategy)->_pf_record_setting_failure(entrypoint, message)
-#endif
 """
 
 
 # Emitted only for scripts that call timestamp() with a calendar
 # or a zone; other scripts retain the original run-stop shim.
-TIMEZONE_STOP_SHIM_CPP = r"""#ifdef PINEFORGE_HAS_TIMEZONE_STOP_V1
-#define _PF_TIMEZONE_STOP(function, zone, english) ::pineforge::pine_timezone_stop(function, zone, english)
-#else
-#define _PF_TIMEZONE_STOP(function, zone, english) pine_runtime_error(std::string(english))
-#endif
+TIMEZONE_STOP_SHIM_CPP = r"""#define _PF_TIMEZONE_STOP(function, zone, english) ::pineforge::pine_timezone_stop(function, zone, english)
 """
 
-
-# The most entries a list may have on an engine that has no setting for it.
-ARRAY_ELEMENT_LIMIT = 100_000
 
 # The lines around everything the program says about the memory of its lists.
 LIST_MEMORY_BEGIN = "// list memory: begin"
@@ -62,7 +41,6 @@ LIST_MEMORY_END = "// list memory: end"
 # The words of the stop are TradingView's.
 LIST_ROOM_CPP = f"""{LIST_MEMORY_BEGIN}
 struct _PFListRoom {{
-    static constexpr std::size_t usual = {ARRAY_ELEMENT_LIMIT};
     std::size_t size;
     std::size_t more;
     std::size_t most;
@@ -78,11 +56,7 @@ struct _PFListRoom {{
                        ("Array is too large. Maximum size is " + std::to_string(limit) + ".").c_str());
     }}
 }};
-#ifdef PINEFORGE_HAS_LIST_LIMITS_V1
 #define _PF_LIST_MOST this->pineforge::source::PineStrategyHost::array_elements_limit()
-#else
-#define _PF_LIST_MOST ::_PFListRoom::usual
-#endif
 #define _PF_LIST_ROOM(...) ::_PFListRoom(__VA_ARGS__, _PF_LIST_MOST) =
 {LIST_MEMORY_END}
 """
@@ -238,6 +212,22 @@ def define_text_end(cpp: str, joins_texts: bool) -> str:
         for without_end, with_end in FORMAT_TEXT_END:
             cpp = cpp.replace(without_end, with_end, 1)
     return cpp.replace(RUN_STOP_SHIMS_CPP, RUN_STOP_SHIMS_CPP + TEXT_END_CPP, 1)
+
+
+def history_index_literal(offset: int) -> int:
+    """TradingView caps the bar count at the largest signed 32-bit index."""
+    return min(offset, 2**31 - 1)
+
+
+def constant_history_stop(offset: int) -> str:
+    """TradingView reports a constant before bar execution."""
+    shown = history_index_literal(offset)
+    return (
+        'pine_runtime_error(std::string("The script attempts to reference historical '
+        f'data that is too far from the current bar ({shown} bars back). The '
+        'history-referencing length for the expression must be a value between '
+        '0 and 10000."));'
+    )
 
 
 def history_offset_guard(offset: str, line: int) -> str:

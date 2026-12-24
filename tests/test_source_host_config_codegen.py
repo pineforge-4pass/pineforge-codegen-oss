@@ -33,7 +33,7 @@ def _constructor(cpp: str) -> str:
 
 def _override(cpp: str) -> str:
     start = cpp.index("    void set_strategy_override")
-    end = cpp.index("\n#ifndef PINEFORGE_HAS_SCRIPT_RUN_PREPARE_V1", start)
+    end = cpp.index("\n    void prepare_script_run(", start)
     return cpp[start:end]
 
 
@@ -226,17 +226,10 @@ def test_a_function_in_the_setup_reads_the_script_variable_only_until_the_rules_
 
 
 @pytest.mark.parametrize("declarations,value", [
-    ("", "close"),
-    ("", "strategy.equity / close"),
-    ("", "ta.sma(close, 5)"),
-    ("", "bar_index + 1"),
+    ("", "strategy.equity"),
     ("lots = 10\nlots := 20\n", "lots"),
     ("calls() =>\n    var n = 0\n    n += 1\n    n\n", "calls()"),
-    ("half(v) => v / 2\n", "half(close)"),
-    ("cap = switch\n    bar_index > 0 => 2\n    => 1\n", "cap"),
-    ("", 'request.security(syminfo.tickerid, "1D", 10)'),
-], ids=("price", "equity", "series-call", "bar-index", "reassigned", "function-state",
-        "function-of-the-price", "switch-on-the-bar", "request"))
+], ids=("equity", "reassigned", "function-state"))
 def test_a_limit_read_while_the_script_runs_starts_at_its_line(declarations, value):
     setup, callback = _risk_setters(transpile(
         _DIRECTION_HEADER + declarations + _FIRST_ENTRY.format(side="long")
@@ -244,6 +237,30 @@ def test_a_limit_read_while_the_script_runs_starts_at_its_line(declarations, val
     ))
     assert setup == []
     assert len(callback) == 1
+
+
+# TradingView: 'An argument of "series int" type was used but a "simple float"
+# is expected.'
+# expectation corrected: a request of the number 10 -> of a price, because a request of a
+# constant counts as that constant on TradingView (tests/test_allow_entry_in_request_const.py).
+@pytest.mark.parametrize("declarations,value", [
+    ("", "close"),
+    ("", "strategy.equity / close"),
+    ("", "ta.sma(close, 5)"),
+    ("", "bar_index + 1"),
+    ("half(v) => v / 2\n", "half(close)"),
+    ("cap = switch\n    bar_index > 0 => 2\n    => 1\n", "cap"),
+    ("", 'request.security(syminfo.tickerid, "1D", close)'),
+], ids=("price", "equity", "series-call", "bar-index", "function-of-the-price",
+        "switch-on-the-bar", "request"))
+def test_a_limit_that_changes_from_bar_to_bar_is_refused(declarations, value):
+    with pytest.raises(CompileError) as refused:
+        transpile(
+            _DIRECTION_HEADER + declarations + _FIRST_ENTRY.format(side="long")
+            + f"strategy.risk.max_position_size({value})\n"
+        )
+    assert ("Cannot call 'strategy.risk.max_position_size' with a series argument "
+            "for simple parameter 'contracts'.") in str(refused.value)
 
 
 def test_setup_selects_each_direction_separately_through_input_aliases():
@@ -363,15 +380,6 @@ def test_risk_type_argument_uses_the_supplied_enum(
 
 
 @pytest.mark.parametrize("risk_func", ("max_drawdown", "max_intraday_loss"))
-def test_risk_omitted_type_preserves_the_cash_flag(risk_func):
-    cpp = transpile(
-        '//@version=6\nstrategy("omitted risk type")\n'
-        f"strategy.risk.{risk_func}(21)\n"
-    )
-    assert f"set_pine_risk_{risk_func}((double)(21), false);" in cpp
-
-
-@pytest.mark.parametrize("risk_func", ("max_drawdown", "max_intraday_loss"))
 @pytest.mark.parametrize("type_argument", ("t", "type = t"))
 @pytest.mark.parametrize(
     ("initial", "assigned", "assigned_text", "assigned_value"),
@@ -388,40 +396,29 @@ def test_risk_reassigned_type_reads_the_current_value(
         f"t := strategy.{assigned}\n"
         f"strategy.risk.{risk_func}(14, {type_argument})\n"
     )
-    calls = [
-        line.strip() for line in cpp.splitlines()
-        if line.lstrip().startswith(f"set_pine_risk_{risk_func}(")
-    ]
-    assert len(calls) == 1
-    # The flag must read t after its write, rather than use its initializer.
-    conversion = (
-        r"\(\[&\]\(\) -> int \{ const std::string _pf_qty_type = "
-        r"\(t(?:\[0\])?\); "
-        r'if \(_pf_qty_type == std::string\("fixed"\)\) return 0; '
-        r'if \(_pf_qty_type == std::string\("percent_of_equity"\)\) return 1; '
-        r'if \(_pf_qty_type == std::string\("cash_per_order"\)\) return 2; '
-        # An unknown text stops the run with TradingView's sentence.
-        + re.escape(
-            r'throw std::invalid_argument("Invalid value \"" + _pf_qty_type + '
-            rf'"\" for \"type\" parameter of the \"strategy.risk.{risk_func}()\" function. '
-            r'Possible values: [\"fixed\", \"cash_per_order\", \"percent_of_equity\"]"); }())'
-        )
-    )
+    condition, call = [line.strip() for line in cpp.splitlines() if "_pf_unit" in line]
+    # The unit must read t after its write, rather than use its initializer.
     assert re.fullmatch(
-        rf"set_pine_risk_{risk_func}\(\(double\)\(14\), "
-        rf"\(\({conversion}\) == static_cast<int>\(QtyType::PERCENT_OF_EQUITY\)\)\);",
-        calls[0],
+        r"if \(const int _pf_unit = \(\[&\]\(\) -> int \{ const std::string _pf_word = "
+        r"\(t(?:\[0\])?\); "
+        r'if \(_pf_word == std::string\("fixed"\)\) return 0; '
+        r'if \(_pf_word == std::string\("percent_of_equity"\)\) return 1; '
+        r'if \(_pf_word == std::string\("cash_per_order"\)\) return 2; '
+        # TradingView runs a script whose limit has another text for its type,
+        # and the limit has no effect.
+        r"return -1; \}\(\)\); _pf_unit >= 0\)",
+        condition,
     )
+    assert call == f"set_pine_risk_{risk_func}((double)(14), _pf_unit == 1);"
     assert (
-        f'if (_pf_qty_type == std::string("{assigned_text}")) return {assigned_value};'
-        in calls[0]
+        f'if (_pf_word == std::string("{assigned_text}")) return {assigned_value};' in condition
     )
     write = re.search(
         rf'\bt(?:\.update\(std::string\("{assigned_text}"\)\)'
         rf'| = std::string\("{assigned_text}"\));', cpp,
     )
     assert write is not None
-    assert write.start() < cpp.index(calls[0])
+    assert write.start() < cpp.index(condition)
 
 
 @pytest.mark.parametrize("risk_func", ("max_drawdown", "max_intraday_loss"))
@@ -433,13 +430,11 @@ def test_risk_computed_type_emits_the_selection(risk_func, keyword):
         f"strategy.risk.{risk_func}(15, {keyword}"
         "use_percent ? strategy.percent_of_equity : strategy.cash)\n"
     )
-    (setup,), (call,) = _risk_setters(cpp)
+    setters = [f"set_pine_risk_{risk_func}((double)(15), _pf_unit == 1);"]
+    assert _risk_setters(cpp) == (setters, setters)
+    setup, call = [line.strip() for line in cpp.splitlines() if "const int _pf_unit" in line]
     for line in (setup, call):
-        assert line.startswith(f"set_pine_risk_{risk_func}((double)(15), ")
-        assert "? (1) : (2)" in line
-        assert line.endswith(
-            " == static_cast<int>(QtyType::PERCENT_OF_EQUITY)));"
-        )
+        assert line.endswith("? (1) : (2)); _pf_unit >= 0)")
     assert "use_percent" in call
     # Before the first bar the input is read, not the script's own variable.
     assert "use_percent" not in setup
@@ -603,21 +598,19 @@ def test_an_earlier_constant_enables_the_bar_magnifier_export():
     assert not any("not a literal bool" in m and "without one" in m for m in messages), messages
 
 
-# A host that records which run(...) the exported functions call. Number is the
-# type of its magnifier switch: int in an engine with the mark, otherwise bool.
-_MAGNIFIER_MARK = "PINEFORGE_HAS_BAR_MAGNIFIER_NOT_GIVEN_V1"
+# A host that records which run(...) the exported functions call. Its magnifier
+# switch is a number.
 _RECORDING_HOST = '''#include <exception>
 #include <iostream>
 #include <string>
 struct Bar {};
 struct ReportC {};
 enum class MagnifierDistribution { UNIFORM, COSINE, TRIANGLE, ENDPOINTS };
-template <class Number>
 struct RecordingHost {
     std::string call;
     void run(const Bar*, int) { call = "run(bars, n)"; }
     void run(const Bar*, int, const std::string& input_tf, const std::string& script_tf,
-             Number bar_magnifier, int samples, MagnifierDistribution distribution) {
+             int bar_magnifier, int samples, MagnifierDistribution distribution) {
         call = input_tf + "|" + script_tf + "|" + std::to_string(bar_magnifier) + "|"
              + std::to_string(samples) + "|" + std::to_string(static_cast<int>(distribution));
     }
@@ -641,38 +634,38 @@ def _full_call(timeframes, number, samples=7, distribution=1):
     return "|".join(map(str, (*timeframes, number, samples, distribution)))
 
 
-def _run_exports(declared: bool, has_request: bool) -> str:
-    """run_backtest and run_backtest_full of one script, as emitted."""
+def _run_exports(declared: bool, has_request: bool, earlier=None) -> str:
+    """run_backtest and run_backtest_full of one script, as emitted, or in the
+    text that ``earlier`` makes of the whole program."""
     pine = _MAGNIFIER_SOURCE.format(declaration=", use_bar_magnifier=true" if declared else "")
     if has_request:
         pine = pine.replace(
             "if close > open",
             'daily = request.security(syminfo.tickerid, "D", close)\nif close > daily')
     cpp = transpile(pine)
+    if earlier is not None:
+        cpp = earlier(cpp)
     return cpp[cpp.index("    void run_backtest(void* s,"):
                cpp.index("    void strategy_free(void* s)")]
 
 
 @pytest.fixture(scope="module")
 def recorded_calls(tmp_path_factory):
-    """The run(...) that each export makes, for every script, engine and number."""
+    """The run(...) that each export makes, for every script, text and number."""
     if compile_env._COMPILER is None:
         pytest.skip("C++ compiler unavailable")
     program = [_RECORDING_HOST]
     main = []
     keys = []
     for declared, has_request in itertools.product((False, True), repeat=2):
-        emitted = _run_exports(declared, has_request)
-        for engine, directive, number_type, exports in (
-            ("with mark", "define", "int", emitted),
-            ("without mark", "undef", "bool", emitted),
-            ("with mark, earlier text", "define", "int", without_magnifier_number(emitted)),
+        for text, exports in (
+            ("as emitted", _run_exports(declared, has_request)),
+            ("earlier text", _run_exports(declared, has_request, without_magnifier_number)),
         ):
             scope = f"exports_{len(program)}"
             program.append(
-                f"#{directive} {_MAGNIFIER_MARK}\n"
                 f"namespace {scope} {{\n"
-                f"struct GeneratedStrategy : RecordingHost<{number_type}> {{}};\n"
+                f"struct GeneratedStrategy : RecordingHost {{}};\n"
                 f"{exports}}}\n")
             calls = {"run_backtest": "run_backtest(&host, nullptr, 0, nullptr)"}
             for timeframes, number in itertools.product(_TIMEFRAMES, (0, 1, -1)):
@@ -681,7 +674,7 @@ def recorded_calls(tmp_path_factory):
                     f'run_backtest_full(&host, nullptr, 0, "{input_tf}", "{script_tf}", '
                     f"{number}, 7, 1, nullptr)")
             for key, call in calls.items():
-                keys.append((engine, declared, has_request, key))
+                keys.append((text, declared, has_request, key))
                 main.append(f"    {{ {scope}::GeneratedStrategy host; {scope}::{call}; "
                             "std::cout << host.call << '\\n'; }\n")
     directory = tmp_path_factory.mktemp("magnifier_number")
@@ -700,7 +693,7 @@ def recorded_calls(tmp_path_factory):
 @_each_timeframe
 @_each_request
 @_each_declaration
-def test_an_engine_with_the_mark_gets_the_magnifier_number_itself(
+def test_the_engine_gets_the_magnifier_number_itself(
     recorded_calls, declared, has_request, timeframes,
 ):
     # pineforge.h: "0: off. Positive: on. Negative: as the script declares, else off."
@@ -711,29 +704,14 @@ def test_an_engine_with_the_mark_gets_the_magnifier_number_itself(
             expected[0] = _full_call(timeframes, 0, samples=4, distribution=3)
         else:
             expected[0] = expected[-1] = _SHORT_CALL
-    assert {number: recorded_calls["with mark", declared, has_request, (timeframes, number)]
+    assert {number: recorded_calls["as emitted", declared, has_request, (timeframes, number)]
             for number in expected} == expected
 
 
 @_each_timeframe
 @_each_request
 @_each_declaration
-def test_an_engine_without_the_mark_never_gets_a_negative_magnifier_number(
-    recorded_calls, declared, has_request, timeframes,
-):
-    # Its switch is a bool, which would take a negative number as on.
-    expected = {0: _full_call(timeframes, 0), 1: _full_call(timeframes, 1),
-                -1: _full_call(timeframes, 0)}
-    if timeframes == ("", "") and not has_request:
-        expected[0] = expected[-1] = _SHORT_CALL
-    assert {number: recorded_calls["without mark", declared, has_request, (timeframes, number)]
-            for number in expected} == expected
-
-
-@_each_timeframe
-@_each_request
-@_each_declaration
-def test_earlier_exports_hand_their_switch_to_an_engine_with_the_mark(
+def test_earlier_exports_hand_their_switch_to_the_engine(
     recorded_calls, declared, has_request, timeframes,
 ):
     # Such text still compiles there, and its false and true arrive as 0 and 1.
@@ -742,18 +720,16 @@ def test_earlier_exports_hand_their_switch_to_an_engine_with_the_mark(
         # No number is given here. That is off, unless the script declares the
         # magnifier; such a script has to be generated again for this engine.
         expected[0] = _SHORT_CALL
-    assert {number: recorded_calls[
-                "with mark, earlier text", declared, has_request, (timeframes, number)]
+    assert {number: recorded_calls["earlier text", declared, has_request, (timeframes, number)]
             for number in expected} == expected
 
 
 @_each_declaration
-@pytest.mark.parametrize(("engine", "number"), (("with mark", -1), ("without mark", 0)))
-def test_run_backtest_gives_no_magnifier_number(recorded_calls, engine, number, declared):
-    # It has no such argument. A full run says so with -1, or with an older engine's default.
-    assert recorded_calls[engine, declared, False, "run_backtest"] == _SHORT_CALL
-    assert recorded_calls[engine, declared, True, "run_backtest"] == _full_call(
-        ("", ""), number, samples=4, distribution=3)
+def test_run_backtest_gives_no_magnifier_number(recorded_calls, declared):
+    # It has no such argument. A full run says so with -1.
+    assert recorded_calls["as emitted", declared, False, "run_backtest"] == _SHORT_CALL
+    assert recorded_calls["as emitted", declared, True, "run_backtest"] == _full_call(
+        ("", ""), -1, samples=4, distribution=3)
 
 
 @_each_request
@@ -762,7 +738,6 @@ def test_the_declaration_changes_only_the_added_magnifier_lines(has_request):
     undeclared, declared = (without_magnifier_number(_run_exports(flag, has_request))
                             for flag in (False, True))
     assert declared == undeclared
-    assert _MAGNIFIER_MARK not in undeclared
 
 
 def test_the_checked_run_hands_the_same_magnifier_number_on():

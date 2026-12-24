@@ -1,4 +1,4 @@
-"""KI-71/KI-73: Pine-compatible relational lowering.
+"""Numeric comparisons with ``na`` in Pine.
 
 Pine Script relational comparisons (``==`` ``!=`` ``<`` ``>`` ``<=`` ``>=``)
 with an ``na`` operand evaluate *falsy*. The engine's na sentinels are
@@ -14,22 +14,18 @@ The codegen wraps every numeric relational involving a float in a single-
 evaluation lambda. It rejects ``na`` operands and derives all six operators
 from one magnitude-independent equality predicate:
 ``left == right or abs(left - right) <= 1e-10``. Pure integer comparisons keep
-the smaller KI-71 wrapper only when an operand can carry the integer ``na``
+the smaller wrapper only when an operand can carry the integer ``na``
 sentinel. Boolean, string, and keyed-switch equality remain native C++.
 
-Exemplar mechanism (pf-probe-concord-lockedregime-composed, event-level
-792/792 vs TV): ``trend[1] == na`` on bar 0 makes ``raw_regime`` na; the
-``barstate.isfirst`` latch ``raw_regime == 0 ? 1 : raw_regime`` takes the
-false branch (na ``==`` is falsy) and stores na into ``var int
-locked_regime`` — permanently, since every downstream ``lr == +/-1`` is
-falsy. Naive C++ ``INT_MIN != x`` is true, so the pre-fix engine *heals* the
-latch; the na-aware lowering keeps it na, matching TV.
-
-REDs contract: every assertion that pins the wrapped form fails against the
-pre-fix (aa774ff) lowering, which emits naive relationals with no ``is_na``.
+For example, if ``raw`` is ``na`` on the first bar, ``raw == 0`` is false.
+The assignment ``lr := raw == 0 ? 1 : raw`` saves ``na`` in the persistent
+``var int lr``. While ``lr`` is missing, ``lr == 1``, ``lr == -1`` and
+``raw != lr`` are all false, even if ``raw`` later has a value.
 """
 
 from __future__ import annotations
+
+import pytest
 
 from pineforge_codegen import transpile
 
@@ -112,6 +108,76 @@ def test_int_compared_to_literal_wraps():
     int — still wraps (the int var can be INT_MIN)."""
     cpp = _gen("var int lr = na\nx = lr == 0 ? 1 : 0\nplot(x)")
     assert _wrapped(cpp, "=="), cpp
+
+
+@pytest.mark.parametrize("op", ["<", ">", "<=", ">=", "==", "!="])
+def test_comparison_before_a_fixed_write(op):
+    # The declaration gives na at this read. The last write can supply a
+    # length later in the script, but it cannot make this comparison true.
+    order = f'if level {op} 5\n    strategy.entry("L", strategy.long)\n'
+    cpp = _gen("int level = na\n" + order + "level := 3")
+    assert _wrapped(cpp, op), cpp
+    assert "auto _pna_l = (level); auto _pna_r = (5);" in cpp
+
+    # A number set just once needs only the same operator as the literal.
+    fixed = _gen("const int level = 3\n" + order)
+    assert f"if ((3 {op} 5)) {{" in fixed
+
+
+@pytest.mark.parametrize("declaration, op, limit, literal", [
+    ("int", "<", "5", "3"),
+    ("var int", "!=", "5", "3"),
+    ("float", "!=", "5", "3.0"),
+    ("int", ">=", "-1", "3"),
+])
+def test_comparison_before_a_conditional_write(declaration, op, limit, literal):
+    order = f'if level {op} {limit}\n    strategy.entry("L", strategy.long)\n'
+    cpp = _gen(f"{declaration} level = na\n" + order + "if bar_index == 10\n    level := 3")
+    # A skipped write can leave the number missing. The float comparator
+    # also handles a signed expression such as -1.
+    if declaration == "float" or limit == "-1":
+        assert _float_cmp(cpp, op), cpp
+    else:
+        assert _wrapped(cpp, op), cpp
+
+    kind = "float" if declaration == "float" else "int"
+    fixed = _gen(f"const {kind} level = {literal}\n" + order)
+    if kind == "float" or limit == "-1":
+        # The literal and the constant use the same full float comparison.
+        direct = _gen(order.replace("level", literal))
+        condition, = (line for line in direct.splitlines() if f"_pna_l = ({literal});" in line)
+        assert condition in fixed.splitlines()
+    else:
+        assert f"if (({literal} {op} {limit})) {{" in fixed
+
+
+@pytest.mark.parametrize("body", [
+    "int level = na\nbelow() => level < 5\nanswer = below()\nlevel := 3",
+    "below() =>\n    int level = na\n    result = level < 5\n"
+    "    level := 3\n    result\nanswer = below()",
+], ids=["global", "local"])
+def test_function_reads_a_missing_number_before_its_last_write(body):
+    # Both the global at the call and the local at the comparison are missing.
+    cpp = _gen(body + '\nif answer\n    strategy.entry("L", strategy.long)')
+    assert _wrapped(cpp, "<"), cpp
+    fixed = _gen("const int level = 3\nbelow() => level < 5\nplot(below() ? 1 : 0)")
+    assert "(3 < 5)" in fixed
+
+
+def test_float_read_before_a_whole_number_write_keeps_its_equality_band():
+    # The number is a float at the comparison, even if its final value is 3.
+    order = 'if level != 5\n    strategy.entry("L", strategy.long)\n'
+    cpp = _gen("float level = na\n" + order + "level := 3")
+    assert _float_cmp(cpp, "!="), cpp
+    fixed = _gen("const float level = 3.0\n" + order)
+    assert _float_cmp(fixed, "!=") and "auto _pna_l = (3.0);" in fixed
+
+
+def test_missing_integer_in_arithmetic_before_a_fixed_write():
+    # Adding one to the integer sentinel must still give na.
+    cpp = _gen("int level = na\nnextLevel = level + 1\nlevel := 3\nplot(nextLevel)")
+    assert "auto _pna_l = (level); auto _pna_r = (1);" in cpp
+    assert "? na<_pf_val_t>()" in cpp
 
 
 def test_int_compared_to_na_literal_wraps():
@@ -326,8 +392,7 @@ def test_security_double_ordered_uses_float_band():
 
 
 # ---------------------------------------------------------------------------
-# Concord latch shape, end-to-end: var int latched na at bar 0 via isfirst +
-# ternary, stays na, and every downstream lr comparison is falsy.
+# The first bar sets lr to na, so every later comparison with lr is false.
 # ---------------------------------------------------------------------------
 def test_concord_latch_shape_end_to_end():
     src = (

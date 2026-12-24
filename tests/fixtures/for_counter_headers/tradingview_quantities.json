@@ -15,9 +15,9 @@
     "ta.valuewhen": "no receipt, kept as on main"
   },
   "float_step_end_rule": {
-    "rule": "Accumulate the counter by repeated double addition. Continue while its excess beyond the end, computed as one double subtraction in the loop's direction, is strictly below 1e-10.",
-    "measurement": "TradingView counted shortfalls up to 9.999e-11 at the 0.3 scale and did not count them from 1.0e-10. Also measured at counter magnitudes of about 1, 1e3, 1e6 and 1e9; no magnitude-independent constant is claimed; not a constant TradingView publishes.",
-    "provenance": "The 72 recorded counts are read from c2_end_rule_tapes.json. Its inputs block preserves the sealed count TSV and measurement record SHA-256 digests. The older entry quantities and evidence below remain unchanged."
+    "rule": "Accumulate the counter by repeated double addition. Continue while its excess beyond the end, computed as one double subtraction in the loop's direction, is at most 1e-10.",
+    "measurement": "TradingView counted an excess of exactly 1e-10 and did not count one of 1.0001e-10. At the 0.3 scale it counted shortfalls up to 9.999e-11 and not one written as 1.0e-10, where the rounding of the counter adds a little to the excess. Also measured at counter magnitudes of about 1, 1e3, 1e6 and 1e9; no magnitude-independent constant is claimed; not a constant TradingView publishes.",
+    "provenance": "The 76 recorded counts are read from c2_end_rule_tapes.json. Its inputs block preserves the SHA-256 digests of the recordings. The older entry quantities and evidence below remain unchanged."
   },
   "entries_per_probe": 205,
   "entry_counts": {
@@ -202,12 +202,6 @@
     }
   },
   "known_gaps": {
-    "helper_parameter_fraction": {
-      "probe": "helper_param",
-      "reason": "The source value query has no call-argument environment for an untyped parameter. The default-step helper counter stays int and loses the quotient before summation.",
-      "current_entry_quantity": 9,
-      "tradingview_entry_quantity": 10.5
-    },
     "untyped_parameter_start": "For f(x) containing for v = x to 1.0 by 0.25, TradingView refuses f(0) with CE10106 (helper_int_argument_float_step) and accepts f(0.0). PineForge accepts and runs both with a float counter because this inference cannot distinguish their call-argument types; refusing the unknown start would also refuse the valid float-argument call."
   },
   "runtime_errors": {

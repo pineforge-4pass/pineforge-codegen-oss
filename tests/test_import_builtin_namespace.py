@@ -59,40 +59,46 @@ if ta.crossunder(fast, slow)
 """
 
 
-@pytest.mark.parametrize("line", [
-    "import TradingView/ta/7",
-    "import TradingView/ta/7 as ta",
+@pytest.mark.parametrize("line, body", [
+    ("import TradingView/ta/7", BODY),
+    ("import TradingView/ta/7 as ta", BODY),
     # The rule is the alias's: any library imported as ``ta`` whose members
     # the script never names is not linked either.
-    "import someone/Helpers/3 as ta",
+    ("import someone/Helpers/3 as ta", BODY),
+    # Every built-in name has it: ``log.info`` is Pine's own.
+    ("import someone/Logger/1 as log", 'log.info("x")\n'),
 ])
-def test_builtin_namespace_import_is_a_no_op(line):
-    with_import = transpile(HEAD + line + "\n" + BODY)
+def test_builtin_namespace_import_is_a_no_op(line, body):
+    with_import = transpile(HEAD + line + "\n" + body)
     # A blank line keeps every later source line where it was.
-    without = transpile(HEAD + "\n" + BODY)
+    without = transpile(HEAD + "\n" + body)
     assert with_import == without
 
 
-@pytest.mark.parametrize("line, body, spelled", [
+# The library name stays ta even when a script calls it through an alias.
+TA_REFUSAL = (
+    "This script uses TradingView's own library 'ta' ({}), "
+    "which PineForge does not include yet."
+)
+
+
+@pytest.mark.parametrize("line, body, message", [
     # A library-only member links the library.
     ("import TradingView/ta/7", "x = ta.dema(close, 9)\nplot(x)\n",
-     "TradingView/ta/7"),
+     TA_REFUSAL.format("TradingView/ta/7")),
     # A library type links it too.
-    ("import TradingView/ta/7", "ta.Pivot p = na\n", "TradingView/ta/7"),
+    ("import TradingView/ta/7", "ta.Pivot p = na\n", TA_REFUSAL.format("TradingView/ta/7")),
     # An alias that is no built-in namespace.
     ("import TradingView/ta/7 as t", "x = t.ema(close, 9)\nplot(x)\n",
-     "TradingView/ta/7 as t"),
+     TA_REFUSAL.format("TradingView/ta/7 as t")),
     ("import jdehorty/MLExtensions/2 as ml", "x = ml.n_rsi(close, 14, 1)\nplot(x)\n",
-     "jdehorty/MLExtensions/2 as ml"),
-    # ``log`` is a built-in namespace whose members PineForge does not list
-    # for this rule: the import keeps its refusal.
-    ("import someone/Logger/1 as log", 'log.info("x")\n', "someone/Logger/1 as log"),
+     "Import is not supported: 'jdehorty/MLExtensions/2 as ml'"),
 ])
-def test_other_imports_stay_refused(line, body, spelled):
+def test_other_imports_stay_refused(line, body, message):
     with pytest.raises(CompileError) as err:
         transpile(HEAD + line + "\n" + body)
     messages = [d.message for d in err.value.diagnostics]
-    assert f"Import is not supported: '{spelled}'" in messages, messages
+    assert message in messages, messages
 
 
 def test_imported_ta_replays_tradingview_tape(tmp_path_factory):

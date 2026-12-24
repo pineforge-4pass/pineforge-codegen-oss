@@ -191,9 +191,8 @@ def test_array_index_finite_selection_keeps_checked_get_set(
     setter = tables.ARRAY_METHODS["set"]("values", [index, "next_value()"])
     # Recorded on TradingView (2026-12-13): a missing get index returns na.
     assert ("return na<__pf_array_value_type>();" in getter) is (not proven_finite)
-    assert (
-        "if(is_na(__pf_raw_index_value)) return;" in setter
-    ) is (not proven_finite)
+    # Recorded on TradingView (2026-12-22): set writes nothing at a missing index.
+    assert ("}()) { return; }" in setter) is (not proven_finite)
     for emitted in (getter, setter):
         # Derived, not measured: a finite proof keeps classification and bounds checks.
         assert "else return is_na(__pf_raw_index_value)" in emitted
@@ -505,6 +504,7 @@ _PERCENTRANK_BOUNDS_ERROR_SOURCE = """//@version=6
 strategy("PercentRank bounds errors")
 selector = close
 values = array.from(1.0, 2.0, 3.0)
+singleton = array.from(7.0)
 int missing = na
 rank = 0.0
 
@@ -516,6 +516,8 @@ else if selector == 3
     rank := array.percentrank(values, missing)
 else if selector == 4
     rank := array.percentrank(values, math.pow(10, 400))
+else if selector == 5
+    rank := array.percentrank(singleton, -999)
 """
 
 
@@ -533,7 +535,7 @@ empty_index() =>
 
 singleton_index() =>
     array.push(calls, 2)
-    -999
+    0
 
 keyword_receiver() =>
     array.push(keyword_order, 1)
@@ -844,7 +846,7 @@ def test_percentrank_oob_indices_surface_deterministic_last_error():
     driver = r"""
 #include <iostream>
 int main() {
-    for (int selector = 1; selector <= 4; ++selector) {
+    for (int selector = 1; selector <= 5; ++selector) {
         GeneratedStrategy strategy;
         double value = static_cast<double>(selector);
         Bar bar{value, value, value, value, 1.0, selector};
@@ -857,10 +859,12 @@ int main() {
     assert output.splitlines() == [
         "1\tIndex -1 is out of bounds. Array size is 3",
         "2\tIndex 3 is out of bounds. Array size is 3",
-        # Derived, not measured: percentrank retains its missing-index error.
-        "3\tIndex na is out of bounds. Array size is 3",
-        # Derived, not measured: an infinite index names percentrank in the same error.
-        "4\tDivision by zero encountered in the 'index' parameter of the 'array.percentrank' function.",
+        # Recorded on TradingView (2026-12-23): a missing index reads the first element, an infinite one is
+        # the greatest whole number.
+        "3\t",
+        "4\tIn 'array.percentrank()' function. Index 2147483647 is out of bounds, array size is 3.",
+        # Derived from the infinite index of a list with one element, which stops there, too.
+        "5\tIndex -999 is out of bounds. Array size is 1",
     ]
 
 

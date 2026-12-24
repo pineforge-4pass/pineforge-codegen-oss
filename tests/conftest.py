@@ -39,6 +39,11 @@ WORKER_INPUT_KEY = "pf_test_shard"
 REFERENCE_ENGINE_COUNT = pytest.StashKey()
 REFERENCE_ENGINE_COUNT_KEY = "pf_reference_engine_count"
 
+# The engine's scripts/run_strategy.py can hand a run to the engine's own program and
+# says so in the run's log. These tests are about the C++ that the converter writes, so
+# each run stays in the script's own process unless the variable asks for the program.
+os.environ.setdefault("PINEFORGE_STRATEGY_RUNNER", "ctypes")
+
 
 def parse_shard(value):
     """Return (I, N) for the value I/N, None for an unset or empty value, else refuse."""

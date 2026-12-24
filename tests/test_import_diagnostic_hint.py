@@ -5,14 +5,14 @@ import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.analyzer import Analyzer
 from pineforge_codegen.diagnostic_codes import classify, render_diagnostic
-from pineforge_codegen.errors import CompileError
+from pineforge_codegen.errors import CompileError, SourceLocation
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from tests._pine_libraries import Layout, library_sources
 
 
 PRELUDE = '//@version=6\nstrategy("T")\n'
-# This exact sentence is the guidance shown for every unresolved import.
+# Other publishers and imports with a resolver reason keep this guidance.
 HINT = (
     "Libraries are supported only when the library source is supplied: "
     "remove the import, or paste the library code into the script."
@@ -48,6 +48,47 @@ def test_import_hint_uses_new_codes_and_keeps_legacy_rendering(
 
 
 @pytest.mark.parametrize(
+    ("spelling", "body", "library_name", "prefix"),
+    [
+        ("TradingView/ta/7", "x = ta.dema(close, 5)\n", "ta", "ta"),
+        ("TradingView/ta/7 as lib", "x = lib.dema(close, 5)\n", "ta", "lib"),
+        # A type of the library, under the name that the script gives it.
+        ("TradingView/ZigZag/7 as zz", "zz.Settings s = na\n", "ZigZag", "zz"),
+        ("TradingView/RelativeValue/2", "", "RelativeValue", "RelativeValue"),
+    ],
+)
+@pytest.mark.parametrize("check_support", [True, False])
+def test_tradingview_import_names_the_library_and_the_prefix_to_remove(
+    spelling, body, library_name, prefix, check_support
+):
+    source = PRELUDE + f"import {spelling}\n" + body
+    with pytest.raises(CompileError) as caught:
+        transpile(source, filename="library.pine", check_support=check_support)
+
+    # The import keyword spans columns 1 through 6 after the two-line prelude.
+    location = SourceLocation("library.pine", 3, 1, 7)
+    diagnostic, = [d for d in caught.value.diagnostics if d.location == location]
+    # The path names the published library; the alias changes only how it is called.
+    message = (
+        f"This script uses TradingView's own library '{library_name}' ({spelling}), "
+        "which PineForge does not include yet."
+    )
+    hint = (
+        "Open the library's page on TradingView and copy the functions and types that "
+        "your script uses, and whatever those use themselves, into the script without "
+        "the word export. Then delete the import line and write the copied names "
+        f"without '{prefix}.' in front."
+    )
+    assert diagnostic.message == message
+    assert diagnostic.hint == hint
+    assert diagnostic.code == "PF-E2108"
+    assert diagnostic.args == {
+        "library_name": library_name, "import_path": spelling, "prefix": prefix,
+    }
+    assert render_diagnostic(diagnostic.code, diagnostic.args) == (message, hint)
+
+
+@pytest.mark.parametrize(
     ("line", "body", "message"),
     [
         (
@@ -64,9 +105,15 @@ def test_import_hint_uses_new_codes_and_keeps_legacy_rendering(
         ),
         (
             "import someone/Logger/1 as log",
-            'log.info("x")\n',
-            # Existing refusal text preserves a non-no-op built-in alias.
+            'log.print("x")\n',
+            # Existing refusal text preserves a built-in alias; only the library has log.print.
             "Import is not supported: 'someone/Logger/1 as log'",
+        ),
+        (
+            "import tradingview/RelativeValue/2",
+            "",
+            # Publisher names are case sensitive.
+            "Import is not supported: 'tradingview/RelativeValue/2'",
         ),
     ],
 )
@@ -89,11 +136,12 @@ def test_unresolved_imports_keep_message_and_add_hint(
     assert (diagnostic.location.line, diagnostic.location.col) == (3, 1)
 
 
+@pytest.mark.parametrize("spelling", ["pftest/Signals/1 as S", "TradingView/ta/7 as lib"])
 @pytest.mark.parametrize("check_support", [True, False])
 def test_configured_but_unpinned_import_keeps_reason_and_hint(
-    tmp_path, monkeypatch, check_support: bool
+    tmp_path, monkeypatch, spelling: str, check_support: bool
 ):
-    source = PRELUDE + "import pftest/Signals/1 as S\n"
+    source = PRELUDE + f"import {spelling}\n"
     layout = Layout(tmp_path)
     digest = layout.add_library("pftest/Signals/1")
     layout.add_probe(
@@ -104,11 +152,9 @@ def test_configured_but_unpinned_import_keeps_reason_and_hint(
     for key, value in layout.env.items():
         monkeypatch.setenv(key, value)
 
-    # The resolver appends this existing reason when no manifest matches.
-    expected = (
-        "Import is not supported: 'pftest/Signals/1 as S': no requests "
-        "manifest under $PINEFORGE_REQUESTS_ROOT pins this script's source"
-    )
+    # The missing manifest takes precedence even for TradingView's own libraries.
+    reason = "no requests manifest under $PINEFORGE_REQUESTS_ROOT pins this script's source"
+    expected = f"Import is not supported: '{spelling}': {reason}"
     with pytest.raises(CompileError) as caught:
         transpile(source, check_support=check_support)
 
@@ -119,6 +165,7 @@ def test_configured_but_unpinned_import_keeps_reason_and_hint(
     assert diagnostic.hint == HINT
     # A resolver reason selects the hinted template with two arguments.
     assert diagnostic.code == "PF-E2041"
+    assert diagnostic.args == {"import_path": spelling, "reason": reason}
     # The import is the third source line and starts at column 1.
     assert (diagnostic.location.line, diagnostic.location.col) == (3, 1)
 
@@ -134,14 +181,14 @@ def test_resolved_library_import_is_still_accepted():
     transpile(source, libraries=library_sources("pftest/Signals/1", "pftest/Base/1"))
 
 
-def test_builtin_namespace_noop_import_is_still_accepted():
-    source = (
-        PRELUDE
-        + "import TradingView/ta/7 as ta\n"
-        + "x = ta.sma(close, 2)\n"
-        + "plot(x)\n"
-    )
-    transpile(source)
+@pytest.mark.parametrize("line, body", [
+    ("import TradingView/ta/7 as ta", "x = ta.sma(close, 2)\nplot(x)\n"),
+    ("import TradingView/ta/7", "x = ta.ema(close, 5)\n"),
+])
+@pytest.mark.parametrize("check_support", [True, False])
+def test_builtin_namespace_noop_import_is_still_accepted(line, body, check_support):
+    # Calling only built-ins needs no library, with or without the support check.
+    transpile(PRELUDE + line + "\n" + body, check_support=check_support)
 
 
 def test_analyzer_import_visitor_keeps_the_hint():

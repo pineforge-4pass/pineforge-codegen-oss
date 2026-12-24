@@ -24,12 +24,13 @@ extended-hours bars differ from the previous bar's flag), a second call site
 of one function reads its own previous call, and a read on a lazy operand or
 in a block inside a function called on every bar is the previous call's flag
 too, not the previous time the read ran. Codegen gives each flag read at the
-top level one Series pushed on every chart bar; a function that reads a flag
-at an offset is emitted once per call site and pushes the flag at its entry,
-once per call; in a ``request.security`` expression the read runs on the
-requested clock, one value per requested bar. This includes a flag bound to
-a global, read directly or through a helper parameter. A read left on the
-chart's terms or inside an unsupported function or method is refused at the read.
+top level one Series pushed on every chart bar; a function or a method that
+reads a flag at an offset is emitted once per call site and keeps the flag it
+saw at its entry, over the bars without a call too; in a ``request.security``
+expression the read runs on the requested clock, one value per requested bar.
+This includes a flag bound to a global, read directly or through a helper
+parameter, and a read in a function or a method that the expression calls. A
+read in a method that a call can mean among several is refused at the read.
 
 The legacy codegen (``LEGACY``) emitted ``<flag>[k]`` on a C++ bool and did not compile.
 Each tape is replayed end to end -- ``transpile_json``, the built runtime,
@@ -397,8 +398,7 @@ def test_top_level_reads_share_one_series_per_flag(tmp_path: Path) -> None:
     assert "_pf_session_hist_ismarket" not in cpp
     pushes = [line.strip() for line in cpp.splitlines()
               if "_pf_session_hist_" in line and (".push(" in line or ".update(" in line)]
-    premarket = ("(!(script_tf_.empty() ? _pf_session_market_(syminfo_.session, "
-                 "syminfo_.timezone, script_tf_, current_bar_.timestamp) : session_ismarket_) "
+    premarket = ("(!session_ismarket_ "
                  "&& pine_session_ispremarket(syminfo_.session, syminfo_.timezone, "
                  "current_bar_.timestamp))")
     assert pushes == [
@@ -416,8 +416,10 @@ def test_top_level_reads_share_one_series_per_flag(tmp_path: Path) -> None:
 
 def test_function_reads_its_call_sites_calls(tmp_path: Path) -> None:
     """Needs no engine: a function that reads a flag at an offset is emitted
-    once per call site, and each body pushes the flag into its own Series at
-    entry, once per call, before any read of it can be skipped."""
+    once per call site, and each body gives the flag to its own Series at
+    entry, before any read of it can be skipped. The body that every bar runs
+    opens the bar's slot itself. Where a bar can skip the call, every bar opens
+    the slot with the flag of the call before."""
     cpp = _transpiled(tmp_path, "post1() => bar_index % 2 == 0 and session.ispostmarket[1]\n"
                                 "a = post1()\n"
                                 "b = bar_index % 2 == 1 ? post1() : false\n"
@@ -427,10 +429,14 @@ def test_function_reads_its_call_sites_calls(tmp_path: Path) -> None:
     assert len(members) == 2
     bodies = re.findall(r"bool post1_cs(\d)\(\) \{\n(.*?)\n    \}", cpp, flags=re.S)
     assert [index for index, _ in bodies] == ["0", "1"]
-    for (_, body), member in zip(bodies, members):
+    for (index, body), member in zip(bodies, members):
         lines = body.strip().splitlines()
-        assert lines[0].strip().startswith(f"if (history_advances_new_bar()) {member}.push(")
-        assert lines[1].strip().startswith(f"else {member}.update(")
+        if index == "0":
+            assert lines[0].strip().startswith(f"if (history_advances_new_bar()) {member}.push(")
+            assert lines[1].strip().startswith(f"else {member}.update(")
+        else:
+            assert lines[0].strip().startswith(f"{member}.update(")
+            assert f"if (history_advances_new_bar()) {member}.push({member}.current());" in cpp
         assert f"{member}[1]" in body
 
 
@@ -497,6 +503,10 @@ def test_function_reads_are_tradingviews(replays) -> None:
 
 _MARKET = "m = session.ismarket\n"
 _MARKET_HELPER = _MARKET + "f(x) => x[1]\n"
+_MARKET_READ = "f() => session.ismarket[1]\n"
+_MARKET_METHOD = ("type Foo\n    float v = 1\n"
+                  "method m(Foo self) => session.ismarket[1] and self.v > 0\n"
+                  "foo = Foo.new()\n")
 
 
 @pytest.mark.parametrize("definitions,payload,session,expected", [
@@ -508,9 +518,32 @@ _MARKET_HELPER = _MARKET + "f(x) => x[1]\n"
     pytest.param("", "session.ismarket[1]", "0000-0500", [0, 1, 1, 1, 1], id="ga2c"),
     # TradingView reading 6dfc474e, recorded 12-14: ga2d equals the current hour's flag. Excludes chart history.
     pytest.param(_MARKET, "m", "0000-0500", [1, 1, 1, 1, 1], id="ga2d"),
-    # Two out-of-session cases return with the engine fix for requested-bar closes
-    # (pineforge-engine issue #1616), in the same PR as the ENGINE_SHA bump that
-    # carries that fix.
+    # What the request calls, and the line that writes a variable it reads, are worked out
+    # on its own bars: the same answers as ga2c, the read in the request itself. The
+    # chart's history would be true from the first hour on.
+    pytest.param(_MARKET_READ, "f()", "0000-0500", [0, 1, 1, 1, 1], id="function"),
+    pytest.param(_MARKET_READ, "f() and f()", "0000-0500", [0, 1, 1, 1, 1], id="two-calls"),
+    pytest.param(_MARKET_READ + "g() => nz(f() ? 1.0 : na) > 0\n", "g()", "0000-0500",
+                 [0, 1, 1, 1, 1], id="function-in-nz"),
+    pytest.param("method f(float self) => session.ismarket[1] and self > 0\n", "close.f()",
+                 "0000-0500", [0, 1, 1, 1, 1], id="method"),
+    pytest.param(_MARKET_READ + "var float g = 0.0\ng := nz(f() ? 1.0 : na)\n", "g > 0",
+                 "0000-0500", [0, 1, 1, 1, 1], id="written-variable"),
+    # The chart makes the same call. Each of the two keeps a history of its own.
+    pytest.param(_MARKET_METHOD + "w() => foo.m()\na = w()\n", "w()", "0000-0500",
+                 [0, 1, 1, 1, 1], id="method-of-an-object"),
+    pytest.param(_MARKET_METHOD + "a = foo.m()\n", "a", "0000-0500",
+                 [0, 1, 1, 1, 1], id="method-of-an-object-in-a-variable"),
+    # A question for the first bar stands beside the read. Hour 0 has no past anyway.
+    pytest.param("", "nz(session.ismarket[1] and not barstate.isfirst ? 1.0 : na) > 0",
+                 "0000-0500", [0, 1, 1, 1, 1], id="beside-the-chart"),
+    # The past counts the hours, read or not: hour 2 reads it first, and has that of hour 1.
+    pytest.param("", "hour >= 2 and session.ismarket[1]", "0000-0500", [0, 0, 1, 1, 1],
+                 id="behind-and"),
+    # Recorded on TradingView (2026-12-14): the previous hour's flag, also where that hour or
+    # the current one lies outside the session. Excludes chart history.
+    pytest.param(_MARKET, "m[1]", "0100-0300", [0, 0, 1, 1, 0], id="ga2e"),
+    pytest.param(_MARKET_HELPER, "f(m)", "0100-0300", [0, 0, 1, 1, 0], id="ga2f"),
 ])
 def test_requested_session_flag(tmp_path, definitions, payload, session, expected):
     """Four 15-minute children per hour, starting at midnight UTC.
@@ -555,55 +588,19 @@ def test_requested_global_history_by_name(tmp_path, definitions, expected):
         _assert_completed(_run_requested(cpp)["chart15"], expected)
 
 
+def test_a_variable_the_request_does_not_read_refuses_nothing(tmp_path: Path) -> None:
+    """Needs no engine: the request's own ``g`` is a parameter. The script's
+    ``g``, whose line reads a flag's history in a function, stays the chart's."""
+    cpp = _transpiled(tmp_path, "f() => session.ismarket[3] ? 1.0 : 0.0\n"
+                                "var float g = 0.0\n"
+                                "g := nz(f())\n"
+                                "h(float g) => g > open\n"
+                                'x = request.security(syminfo.tickerid, "60", h(close)) or g > 0\n'
+                                'if x\n    strategy.entry("L", strategy.long)\n')["cpp"]
+    compile_cpp(cpp, label="a variable's name taken by a parameter")
+
+
 REFUSED = {
-    "a function a request.security expression calls": (
-        "pre1() => session.ispremarket[1]\n"
-        'x = request.security(syminfo.tickerid, "60", pre1())\n', (3, 30), "request.security"),
-    "a function called inside nz() in the expression": (
-        "f() => session.ispostmarket[1]\n"
-        "g() => nz(f() ? 1.0 : na)\n"
-        "a = g()\n"
-        'x = request.security(syminfo.tickerid, "60", g()) > 0\n', (3, 28), "request.security"),
-    "a method of a float": (
-        "method post1(float self) => session.ispostmarket[1] and self > 0\n"
-        'x = request.security(syminfo.tickerid, "60", close.post1())\n', (3, 49), "a method"),
-    "a method a wrapper calls on the chart too": (
-        "type Foo\n    float v = 1\n"
-        "method m(Foo self) => session.ismarket[1] and self.v > 0\n"
-        "foo = Foo.new()\n"
-        "w() => foo.m()\n"
-        "a = w()\n"
-        'x = request.security(syminfo.tickerid, "60", w()) or a\n', (5, 39), "a method"),
-    # A builtin call's argument (``nz(session.ismarket[1] ? 1.0 : na)``) is no
-    # longer here: the payload builder lowers the history under a
-    # builtin on the requested clock, the Series given to a direct read
-    # (tests/test_e2e_lane_compositions.py pins it against that read).
-    "a method called on a receiver PineForge cannot type": (
-        "type Foo\n    float v = 1\n"
-        "method m(Foo self) => session.ismarket[1] and self.v > 0\n"
-        "read(receiver) => receiver.m()\n"
-        "foo = Foo.new()\n"
-        "x = read(foo)\n", (5, 39), "a method"),
-    "a method called through an untyped loop wrapper": (
-        "type Foo\n    float v = 1\n"
-        "method m(Foo self) => session.ismarket[1] and self.v > 0\n"
-        "read(receiver) => receiver.m()\n"
-        "foos = array.from(Foo.new())\n"
-        "x = false\n"
-        "for f in foos\n    x := read(f)\n", (5, 39), "a method"),
-    "a function a mutable global's statements call, the global's name shadowed": (
-        "f() => session.ismarket[3] ? 1.0 : 0.0\n"
-        "var float g = 0.0\n"
-        "g := nz(f())\n"
-        "h(float g) => g > open\n"
-        'x = request.security(syminfo.tickerid, "60", h(close)) or g > 0\n', (3, 24), "request.security"),
-    "a function an unresolved method calls": (
-        "type Foo\n    float v = 1\n"
-        "f() => session.ismarket[1]\n"
-        "method m(Foo self) => f() and self.v > 0\n"
-        "read(receiver) => receiver.m()\n"
-        "foo = Foo.new()\n"
-        "x = read(foo)\n", (5, 24), "which a method calls"),
     # TradingView refuses a function call as a record field default (compile error CE10133),
     # so the script stops at the default, before the session read in the function is reached.
     "a function a UDT field default calls": (
@@ -619,12 +616,8 @@ REFUSED = {
 
 @pytest.mark.parametrize("place", REFUSED)
 def test_unsupported_places_are_refused_at_the_read(place: str, tmp_path: Path) -> None:
-    """Needs no engine: a read that a request.security expression reaches
-    through a function, a method or a call's argument it keeps on
-    the chart's terms has no history on the requested clock in PineForge; it
-    is refused at the read,
-    whichever way the evaluator would reach the function (the C++ did not
-    compile before)."""
+    """Needs no engine: a call that TradingView refuses is refused where it
+    stands, and the flag's history in the function is never reached."""
     body, (line, col), reason = REFUSED[place]
     pine = tmp_path / "strategy.pine"
     pine.write_text('//@version=6\nstrategy("session history", overlay=true)\n' + body

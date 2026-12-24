@@ -1,12 +1,9 @@
 """Pine ``int`` is 64-bit: epoch-millisecond arrays and int-literal products.
 
-Round 8 family U (latibonit15 execution-signals-confluence, six cases; TradingView
-probe vs the engine, 2026-09-05): the script keeps its level
-creation times in ``array.new_int()`` and expires a level when
-``(time - existingTime) > 90 * 24 * 60 * 60 * 1000``. Emitted as
-``std::vector<int>`` the stamp truncated and the literal product wrapped to
--813 934 592 in C++ ``int`` arithmetic, so every nearby level "expired" one
-day after creation where TradingView blocks the duplicate for three months.
+The script stores each level's creation time in ``array.new_int()`` and
+expires the level when ``time - existingTime > 90 * 24 * 60 * 60 * 1000``.
+Both the timestamp and the 90-day interval in milliseconds exceed the
+range of a 32-bit ``int``. Narrowing either can expire a level too soon.
 """
 import pytest
 

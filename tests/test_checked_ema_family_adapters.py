@@ -44,7 +44,8 @@ def _assignment(family, name, call):
         return f"[{name}, {name}Upper, {name}Lower] = {call}\n"
     if family == "macd":
         return f"[{name}Line, {name}Signal, {name}] = {call}\n"
-    return f"{name} = {call}\n"
+    # Make the scalar call an operand so the cache has a reader.
+    return f"{name} = {call} + 0\n"
 
 
 def _source(family, qualifier):
@@ -129,13 +130,20 @@ def test_every_consumer_uses_the_checked_type_and_matching_factory(family, quali
     assert len(set(chart)) == len(chart), members
     assert requested, members
     for kind, name in members:
-        assert kind in (expected, f"pineforge::source::FirstCallBound<{expected}>"), (kind, name)
+        # In a request the symbol is the requested one
+        # (docs/reference/support-contracts.md, "Requests of other symbols"),
+        # so a copy's length made of it is taken by the copy's first call.
+        first_call = qualifier == "simple" and name in requested
+        assert kind == (f"pineforge::source::FirstCallBound<{expected}>"
+                        if first_call else expected), (kind, name)
     if qualifier == "simple":
-        assert any("FirstCallBound<" in kind for kind, _name in members)
-        assert f"return {expected}(" in cpp
-    else:
-        # Input-stable sites retain their constructor, resets and precalc.
-        assert any(f"_precalc_{name}" in cpp for name in chart)
+        # The text moved with the rule, no value did: on the chart a length
+        # from the symbol is worked out when the run is set up, no longer on
+        # the first call.
+        assert re.search(rf"= {re.escape(expected)}\(_pf_ta_arg0_ta_{family}_", cpp)
+    # Every length that is fixed for the run keeps its constructor and resets.
+    # Only the scalar operand reads a vector. Tuple declarations run live.
+    assert any(f"_precalc_{name}" in cpp for name in chart) == (family not in _OBSERVED)
     if family in ("kc", "kcw"):
         adapter = "PineKc" if family == "kc" else "PineKcw"
         assert f"pineforge::source::{adapter} impl_;" in cpp
@@ -177,7 +185,7 @@ def _hosted_script(family, named, sample="sourceValue[1]"):
         "var int visited = 0\nvar int completed = 0\n"
         "visited += 1\n"
         "sourceLag = sourceValue[1]\n"
-        "beforeValue = ta.sma(open, 2)\n"
+        "beforeValue = ta.sma(open, 2) + 0\n"
         + _assignment(family, "observed", call)
         + f"completed += 1\nplot({' + '.join(observed)} + beforeValue + visited + completed + sourceLag)\n"
     )
@@ -342,11 +350,11 @@ def test_checked_precalculation_emits_checked_type_and_cache(family, named):
     assert _HEADER in cpp
     assert "void precalculate(const Bar* bars, int n)" in cpp
     cache = f"_precalc_{_members(cpp, family)[0][1]}"
-    assert f"{cache}[i] =" in cpp
+    # The SMA is an operand. Only the scalar family calls are operands too.
+    assert (f"{cache}[i] =" in cpp) == (family not in _OBSERVED)
     caches = re.findall(r"^\s+std::vector<.+> (_precalc_\w+);$", cpp, re.M)
-    assert len(caches) >= 2
-    # Both resets around precalculation and the live input reset construct the
-    # same checked type. The first source below is NA in either route.
+    assert len(caches) == (1 if family in _OBSERVED else 2)
+    # The live input reset constructs the checked type in both cases.
     assert re.search(rf"= {re.escape(expected)}\(.*get_input_int", cpp)
 
 
@@ -361,14 +369,12 @@ def test_checked_precalculation_defers_length_stop_to_reached_call(family, named
     caches = re.findall(r"^\s+std::vector<.+> (_precalc_\w+);$", cpp, re.M)
     # The driver observes these caches; a script with none has no cached route.
     assert caches, "the script has no precalculated route"
-    # The family call's own cached route. Its member is found by the name the
-    # analyzer gives the site, whatever type declares it, so the unchecked
-    # emitter's member binds too, and the assignment checked is that member's
-    # own: the ta.sma cache alone is not evidence. The script has these two
-    # sites, hence two caches.
+    # A bad length abandons replay only for a call that replay actually
+    # steps. For a tuple the earlier, valid SMA is the only cached value.
     cache = f"_precalc_{_members(cpp, family)[0][1]}"
-    assert f"{cache}[i] =" in cpp
-    assert len(caches) >= 2
+    replayed = len(observed) == 1
+    assert (f"{cache}[i] =" in cpp) == replayed
+    assert len(caches) == 1 + replayed
     keys = _length_keys(family)
     driver = _hosted_driver(r"""
 // The typed invalid-length stop as the host recorded it: the code from the
@@ -426,17 +432,17 @@ int main() {
                 strategy.set_input(key, std::to_string(length));
                 strategy.set_input("Source", "high");
                 run_route(strategy, bars, count, precalculate);
-                require_preparation(strategy, 1, precalculate, precalculate && length > 0);
+                const bool publishes = precalculate && (!REPLAYED || length > 0);
+                require_preparation(strategy, 1, precalculate, publishes);
                 if (length > 0) {
                     require_completed(strategy, count, precalculate);
                     require_selected_source(strategy, bars, count, "high");
                 } else {
-                    if (!strategy.caches_empty)
-                        throw std::runtime_error("abandoned replay retained a partial cache");
+                    if (strategy.caches_empty == publishes)
+                        throw std::runtime_error("wrong cache contents at the length stop");
                     require_length_stop(strategy, bars[0]);
                     if (precalculate) {
-                        // The abandoned replay leaves what the live route
-                        // leaves, on a handle of its own.
+                        // Compare the script state at the same stop on a fresh handle.
                         RecordingStrategy control;
                         control.set_input(key, std::to_string(length));
                         control.set_input("Source", "high");
@@ -478,7 +484,7 @@ int main() {
     }
     std::printf("%d\n", checked);
 }
-""", keys, caches, observed)
+""", keys, caches, observed).replace("REPLAYED", str(replayed).lower())
     out = run_emitted_tu(
         cpp, driver, opt="-O0", label=f"checked_na_{family}_{named}"
     )
@@ -541,15 +547,25 @@ int main() {
 @pytest.mark.parametrize(
     ("body", "guarded"),
     (
-        ("value = ta.ema(close, 3)\n", True),
+        ("value = ta.ema(close, 3) + 0\n", True),
         # ta.wma stands for a precalculated call whose type checks nothing
         # (ta.sma's does: tests/test_ta_fixed_length_checks.py).
-        ("value = ta.wma(close, 3)\n", False),
-        ("unused(float sample) => ta.ema(sample, 3)\nvalue = ta.wma(close, 3)\n", False),
+        ("value = ta.wma(close, 3) + 0\n", False),
+        ("unused(float sample) => ta.ema(sample, 3)\nvalue = ta.wma(close, 3) + 0\n", False),
+        # A length read between two writes of its name, on the first call.
+        (
+            "int span = 5\nspan := 3\nearly = ta.ema(close, span)\nspan := 4\n"
+            "value = early + ta.wma(close, 3)\n",
+            False,
+        ),
+        # The checked declaration runs on the bar. Only the unchecked expression replays.
+        ("plain = ta.ema(close, 3)\nvalue = plain + ta.wma(close, 3)\n", False),
+        # The text moved with the rule, no value did: a length from the symbol
+        # is worked out when the run is set up, so its call is replayed too.
         (
             'simple int span = syminfo.type == "crypto" ? 3 : 5\n'
             "value = ta.ema(close, span) + ta.wma(close, 3)\n",
-            False,
+            True,
         ),
     ),
 )

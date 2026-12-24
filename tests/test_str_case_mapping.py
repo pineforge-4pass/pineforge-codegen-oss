@@ -132,14 +132,16 @@ def test_case_helper_is_absent_when_unused():
 
 
 def test_case_argument_is_evaluated_once_in_a_loop_and_outside():
-    cpp = transpile(HEADER + """var int counter = 0
+    cpp = transpile(HEADER + """type Count
+    int calls = 0
+var counter = Count.new()
 bump() =>
-    counter += 1
+    counter.calls += 1
     "a"
 text = str.upper(bump())
 for i = 0 to 2
     text := str.lower(bump())
-out = counter
+out = counter.calls
 """)
     driver = r'''
 #include <iostream>

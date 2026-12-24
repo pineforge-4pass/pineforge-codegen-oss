@@ -1,16 +1,18 @@
 """An argument of an order call written by position is TradingView's parameter there.
 
-TradingView's compiler was given a color at each place of each call, and its
-refusal names the parameter that stands there. A strategy that writes its exits
-by position and one that writes them by name also fill alike there. The order is
-spelled out below and not read from the converter's table, which it checks.
+The names are TradingView's own, as its refusals name them. A strategy that
+writes its exits by position and one that writes them by name also fill alike
+there. The order is spelled out below and not read from the converter's table,
+which it checks.
 """
 
 from __future__ import annotations
 
 import pytest
 
+from pineforge_codegen import signatures as sigs
 from pineforge_codegen import transpile
+from pineforge_codegen.symbols import PineType
 
 
 _HEADER = '//@version=6\nstrategy("Order calls by position", overlay = true)\n'
@@ -88,3 +90,21 @@ def test_every_place_is_the_parameter_tradingview_has_there(function):
 def test_an_exit_written_by_position_keeps_its_prices(by_place, by_name):
     """A limit is a price and a loss is a number of ticks; they changed places."""
     assert _cpp("exit", by_place) == _cpp("exit", by_name)
+
+
+# The signatures give these numbers a default of na. Keep a price or tick
+# level on each exit even when the argument under test is profit itself.
+_OPTIONAL_NUMBERS = [
+    (function, parameter.name)
+    for function in ("exit", "close")
+    for parameter in sigs.STRATEGY_FUNCTIONS[function].primary.params
+    if parameter.pine_type is PineType.FLOAT and parameter.default is PineType.NA
+]
+
+
+@pytest.mark.parametrize("function, name", _OPTIONAL_NUMBERS)
+def test_an_optional_number_left_out_is_na(function, name):
+    """No number of our own stands in for one that the script leaves out."""
+    call = '"L"' if function == "close" else (
+        '"x", "L", loss = 20' if name == "profit" else '"x", "L", profit = 10')
+    assert _cpp(function, call) == _cpp(function, f"{call}, {name} = na")

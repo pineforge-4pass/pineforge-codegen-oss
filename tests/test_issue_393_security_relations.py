@@ -38,25 +38,38 @@ plot(nowV + priorV + raisedV)
 
 def test_p3_2a_skipped_update_holds_the_last_requested_index():
     """Relation recorded on TradingView (requested-context reading): a skipped update preserves the last stored requested bar index."""
-    body = _requested("""\
+    cpp = transpile("""\
+//@version=6
+strategy("Requested relations")
 var int heldIndex = na
 if close > open
     heldIndex := bar_index
 [currentV, heldV] = request.security(syminfo.tickerid, "60", [bar_index, heldIndex], lookahead=barmerge.lookahead_on)
 plot(currentV + heldV)
 """)
+    body = _eval_body(cpp, 0, None)
     assert "if (security_series_slot_is_new(0)) ++_sec0_bar_index_;" in body
     assert "pine_bar_index()" not in body
-    # Only the first evaluation can initialize the cell. A skipped update
-    # leaves the previous requested index there for the second tuple slot.
-    assert re.search(r"if \(!_sec0_heldIndex_initialized\) \{\s*_sec0_heldIndex = na<", body)
+    # A skipped update keeps the last closed index, or na before the first
+    # close. An update made while this bar is open cannot replace that index.
+    restore = "if (_pf_closed_sec0_heldIndex) _sec0_heldIndex = *_pf_closed_sec0_heldIndex;"
+    commit = "if (is_complete) _pf_closed_sec0_heldIndex.emplace(_sec0_heldIndex);"
+    assert "else _sec0_heldIndex = na<" in body
+    assert body.index(restore) < body.index("_sec0_heldIndex = _sec0_bar_index_;") < body.index(commit)
     assert re.search(
         r"if \([^\n]*bar\.close[^\n]*bar\.open[^\n]*\) \{\s*"
         r"_sec0_heldIndex = _sec0_bar_index_;\s*}", body
     )
-    assert body.count("_sec0_heldIndex = ") == 2
+    # The restore, the first value and the one conditional assignment.
+    assert body.count("_sec0_heldIndex = ") == 3
     assert "_req_sec_0_0 = _sec0_bar_index_;" in body
+    # The request stores the integer. The chart checks the second part for
+    # na before converting to double (_request_parts_in_doubles).
+    # expectation corrected: a double that the request checks for na -> the whole number,
+    # because each part of a requested tuple keeps its own type until the chart reads it.
     assert "_req_sec_0_1 = _sec0_heldIndex;" in body
+    assert re.search(r"\b(int|int64_t) _req_sec_0_1 = na<\1>\(\);", cpp)
+    assert re.search(r"std::get<1>\(_pf_raw\).*?is_na\(_pf_w\) \? na<double>\(\)", cpp)
 
 
 def test_p3_2b_selected_and_later_reads_share_each_compound_write():
@@ -165,13 +178,14 @@ for i = 0 to 2
         break
     totalV += smooth(open)
 var float heldV = 0.0
+heldV := totalV
 [priorV, sideV] = request.security(syminfo.tickerid, "60",
      [heldV, close > open ? ta.ema(high, 3) : -1.0])
-heldV := totalV
 plot(priorV + sideV)
 """)
-    # The later store brings the loop into the requested replay. The first
-    # call exits the loop; the other can run again and must reuse one sample.
+    # The store reads what the loop writes, so the request repeats the loop.
+    # The first call exits the loop; the other can run again and must reuse
+    # one sample.
     before, loop = body.split("for (", 1)
     eager = re.findall(r"auto (_secval_\w+) = [^;]*\.compute\(bar\.open\)", before)
     assert len(eager) == 1, body
@@ -194,8 +208,8 @@ for i = 4 to 3 by 2
     if close > open
         pickedV := smooth(low)
 var float heldV = 0.0
-priorV = request.security(syminfo.tickerid, "60", heldV)
 heldV := pickedV
+priorV = request.security(syminfo.tickerid, "60", heldV)
 plot(priorV)
 """)
     assert "auto _secval_" not in body
@@ -273,8 +287,8 @@ for i = 0 to (close > open ? 3 : 0)
     if i > 0
         totalV += smooth(high)
 var float heldV = 0.0
-priorV = request.security(syminfo.tickerid, "60", heldV)
 heldV := totalV
+priorV = request.security(syminfo.tickerid, "60", heldV)
 plot(priorV)
 """)
     # The branch can be skipped on every iteration. Storage lives outside

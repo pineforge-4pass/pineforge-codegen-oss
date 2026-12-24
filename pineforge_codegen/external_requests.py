@@ -8,7 +8,11 @@ engine does not load itself: a probe's requests manifest pins it
 lowers onto that symbol's pinned feed (``FEED_LOWERING``), and a fundamentals
 request lowered onto the series recorded under its key (``RECORDED_LOWERING``,
 ``recorded_key``), stay; their reads are marked like a deferred refusal's
-below, and stop the run only when the run began with no data for them.
+below, and stop the run only when the run began with no data for them. Where a
+symbol can be the chart's or another one and no other symbol's bars can serve
+the request, it stays for the chart's alone (``CHART_LOWERING``,
+``DRAWN_LOWERING``). A request of the chart's own symbol in a currency needs
+the run's rates the same way (``CURRENCY_LOWERING``).
 ``TradeSlice`` follows such a request's value forward
 through the script: when it reaches display and alert sinks only -- the
 backward slice of every trade sink holds no part of it -- the request is
@@ -16,26 +20,28 @@ lowered to ``na`` with a warning (``lower_no_data_requests``). Every other one
 is a deferred refusal: it lowers to a value whose first READ stops the run
 with an error naming the request, since no data is pinned for it. Binding it
 is no read: ``e = request.earnings(...)`` stops the run only where ``e`` is
-read, so a script reading it only in a branch it never takes runs.
+read, so a script reading it only in a branch it never takes runs. The
+requests that ask for a symbol of their own (``ABSENT_REQUEST_FUNCS``) and the
+ids of another type of chart (``ticker.renko``) are lowered the same way.
 
 The slice is conservative. Trade sinks are the order calls (``strategy.*``
 that places, closes or cancels, ``strategy.risk.*``) and ``runtime.error``. A
 value the request taints, and every statement under a condition it taints,
-may reach operators, built-ins that return ``na`` for an ``na`` argument
-(``math.*``, ``color.*``, ``ta.*``, ``nz``, ``str.tostring``, ...), user
-functions (followed through their parameters and results), bindings (a
-``var`` too: bindings are flow-insensitive, so a value that feeds a later
-bar's state is followed), and the display and alert sinks (``alert``,
-``plot*``, ``table.*``, ``log.*``). Anything else -- an order, a collection
-or drawing, a method, ``break``, a field write, a built-in this module does
-not list -- keeps the refusal: the lowered ``na`` could change it where
-TradingView's value would not.
+may reach operators, built-in results, user functions, drawings and alerts.
+A write to a named collection carries the value to its readers. Like a
+``var`` binding this includes reads on later bars. An index or length can
+stop the run even when the result is only drawn. Those uses, writes we
+cannot follow, and changes to loop control keep the refusal. So do a table's
+creation, deletion and movement where the script sees them: through its
+handle or the list of tables they can reach an order.
 """
 
 from __future__ import annotations
 
 import json
+from functools import cached_property
 
+from .analyzer.tables import TA_TUPLE_ELEMENT_COUNTS
 from .analyzer.types import OperatorTypeQuery
 from .analyzer.value_bindings import ValueBindings
 from .ast_nodes import (
@@ -44,39 +50,50 @@ from .ast_nodes import (
     MemberAccess, MethodDef, NaLiteral, NumberLiteral, Program, StringLiteral, Subscript,
     SwitchStmt, Ternary, TupleAssign, TupleLiteral, TypeDecl, VarDecl, WhileStmt,
 )
-from .errors import SourceLocation
+from .builtin_constants import constant_value
+from .drawing_all import TABLE_CHANGES, observed_table_types
+from .errors import CompileError, Phase
 from .parser import short_circuits
-from .security_contexts import ScriptIndex, context_key, replace_nodes
-from .signatures import get_intrinsic, resolve_overload
+from .security_contexts import (
+    OPENED_ANNOTATION, ScriptIndex, context_key, copied_function, replace_nodes, taken_names,
+)
+from .signatures import UNSERVED_REQUESTS, get_intrinsic, resolve_overload
 from .symbols import TypeSpec
+from .written_types import WrittenTypes, compact_type
 
 
 LOWERING_ANNOTATION = "pf_request_lowering"
-# The lowering of a request of another symbol that reads the feed a requests
-# manifest pins for it (``request.security``; the engine's instrument feeds).
+# The lowering of a request whose symbol is not the chart's on every path. It
+# reads the feed a requests manifest pins for the symbol the run gives it
+# (``request.security``; the engine's instrument feeds), or the chart's bars
+# for the chart's own symbol.
 FEED_LOWERING = "feed"
+# The lowerings of a request whose symbol can be the chart's or another one,
+# and that no other symbol's bars can serve. The chart's symbol reads the
+# chart. Another one stops the run where the value is read (``CHART_LOWERING``),
+# or gives na where the value is only drawn (``DRAWN_LOWERING``).
+CHART_LOWERING = "chart"
+DRAWN_LOWERING = "drawn"
+# What a request with one of these reads depends on the symbol the run gives.
+SYMBOL_LOWERINGS = frozenset({FEED_LOWERING, CHART_LOWERING, DRAWN_LOWERING})
 # The lowering of ``request.earnings`` / ``dividends`` / ``splits`` /
 # ``financial``: the series TradingView returned per chart bar, recorded under
 # its key (``recorded_key``) by the requests manifest.
 RECORDED_LOWERING = "recorded"
+# The lowering of a request of the chart's own symbol in a currency whose value
+# can reach a trade: a bar has no price in it where the run has no rate.
+CURRENCY_LOWERING = "currency"
 # Lowerings whose data is looked up at run time: the request stays, and its
 # reads stop the run only where the data is missing.
-DATA_LOWERINGS = frozenset({FEED_LOWERING, RECORDED_LOWERING})
-# The lowering of a ``request.security_lower_tf`` of another symbol whose
-# value can reach a trade: the engine reads no other symbol's intrabars, and
-# the request read the chart's. It stays (its array type flows on), and
-# evaluating it stops the run with the request named.
-ABSENT_LOWERING = "absent"
+DATA_LOWERINGS = frozenset({FEED_LOWERING, CHART_LOWERING, RECORDED_LOWERING, CURRENCY_LOWERING})
 # On a recorded request once lowered: its key's parts but the symbol, which
 # stays the call's only argument (``lower_no_data_requests``).
 RECORDED_KEY_ANNOTATION = "pf_recorded_key"
-# Pine's field constants per recorded function, and each default; the
-# financial periods (the requests manifest's key grammar, workflow
-# campaign/src/probe-requests.mjs formatRecordedKey).
-RECORDED_FIELDS = {
-    "earnings": (("actual", "estimate", "standardized"), "actual"),
-    "dividends": (("gross", "net"), "gross"),
-    "splits": (("denominator", "numerator"), "denominator"),
+# The field each recorded function reads where the script names none; the
+# financial periods. The keys of the requests manifest are spelled with them
+# (``recorded_key``).
+RECORDED_DEFAULT_FIELDS = {
+    "earnings": "actual", "dividends": "gross", "splits": "denominator",
 }
 FINANCIAL_PERIODS = ("FQ", "FY", "FH", "TTM")
 # Each recorded function's parameters, in order.
@@ -90,7 +107,8 @@ _RECORDED_PARAMS = {
 # On a node whose evaluation stops the run: the message it stops with, or,
 # for a request lowered onto pinned data, ``{"message": ..., "ref":
 # RequestRef}``: the run stops there only when no data is installed for the
-# request that carries the same ref (``REQUEST_REF_ANNOTATION``).
+# request that carries the same ref (``REQUEST_REF_ANNOTATION``), or when a
+# requested bar has no price in the currency the request asks for.
 UNPINNED_ANNOTATION = "pf_request_unpinned"
 CAPABILITY_UNPINNED_ANNOTATION = "pf_capability_unpinned_requests"
 
@@ -106,15 +124,8 @@ def _record_unpinned_capability(program, request):
         "gaps_node": request.kwargs.get("gaps"),
     })
 REQUEST_REF_ANNOTATION = "pf_request_ref"
-# On a request whose symbol can select the chart's or another symbol's: it
-# read the chart before it read a feed, and keeps that lowering where no feed
-# can be keyed (``unpin_requests``).
+# On a request that reads a feed and whose symbol can also be the chart's.
 CHART_FALLBACK_ANNOTATION = "pf_request_chart_fallback"
-# On a request of another symbol whose symbol or timeframe reaches it through
-# a helper's parameters: the support checker's warning, which
-# ``security_contexts`` reports once every call path keys a feed (else it
-# reports why the request keeps its earlier lowering).
-FEED_WARNING_ANNOTATION = "pf_request_feed_warning"
 # On a ``request.footprint`` that is the whole expression of a request of
 # another symbol reading its feed: the feed column its delta is read from.
 FOOTPRINT_COLUMN_ANNOTATION = "pf_footprint_column"
@@ -126,22 +137,12 @@ class RequestRef:
     (``security_contexts``) copies it once for the request and its reads."""
 # request.* calls whose data PineForge never has.
 NO_DATA_REQUEST_FUNCS = frozenset({"financial", "earnings", "dividends", "splits", "footprint"})
-
-_ORDER_CALLS = frozenset({
-    "entry", "order", "exit", "close", "close_all", "cancel", "cancel_all",
-})
-_DISPLAY_CALLS = frozenset({
-    "alert", "alertcondition", "plot", "plotshape", "plotchar", "plotarrow",
-    "plotcandle", "plotbar", "bgcolor", "barcolor", "fill", "hline",
-})
-_DISPLAY_NAMESPACES = frozenset({"table", "log"})
-# Built-ins that return na (or a value) for an na argument, never stop the
-# script, and change nothing but their own result.
-_NA_SAFE_CALLS = frozenset({"na", "nz", "fixnan", "int", "float", "bool", "string"})
-_NA_SAFE_NAMESPACES = frozenset({"math", "color", "ta"})
-_NA_SAFE_STR = frozenset({
-    "tostring", "format", "length", "upper", "lower", "contains", "startswith",
-    "endswith", "trim", "replace", "replace_all",
+# Pine's other request.* calls. Each asks for a symbol of its own, and a
+# requests manifest records none of them.
+ABSENT_REQUEST_FUNCS = frozenset({"economic", "quandl", "seed"})
+# The calls that take a ticker id their lowering never reads (``unread_id``).
+_ID_READERS = frozenset({
+    ("request", "security"), ("request", "security_lower_tf"), ("ticker", "inherit"),
 })
 
 
@@ -230,12 +231,12 @@ def recorded_key(request: FuncCall) -> tuple[dict | None, str | None]:
             return None, f"its period is one of the literals {', '.join(FINANCIAL_PERIODS)}"
         field_text, period_text = fid.value, period.value
     else:
-        fields, default = RECORDED_FIELDS[fn]
         value = args.get("field")
         if value is None:
-            field_text = default
+            field_text = RECORDED_DEFAULT_FIELDS[fn]
         elif (isinstance(value, MemberAccess) and isinstance(value.object, Identifier)
-                and value.object.name == fn and value.member in fields):
+                and value.object.name == fn
+                and constant_value(fn, value.member) is not None):
             field_text = value.member
         else:
             return None, f"its field is one of the {fn}.* constants"
@@ -244,10 +245,10 @@ def recorded_key(request: FuncCall) -> tuple[dict | None, str | None]:
             "gaps": gaps, "lookahead": lookahead}, None
 
 
-def security_request_key(entry: dict, expression, gaps, lookahead, ignore_invalid, *,
-                         identifier_binding_nodes: dict[int, ASTNode | None]) -> str:
+def security_request_key(function: str, entry: dict, expression, gaps, lookahead, ignore_invalid,
+                         *, identifier_binding_nodes: dict[int, ASTNode | None]) -> str:
     """Identity of a currency request, separate from the raw instrument feed key."""
-    parts = {"fn": "request.security", "symbol": entry["symbol"],
+    parts = {"fn": f"request.{function}", "symbol": entry["symbol"],
              "timeframe": entry["timeframe"], "expression": context_key(expression),
              "currency": entry["currency"]}
     for name, node in (("gaps", gaps), ("lookahead", lookahead),
@@ -298,18 +299,28 @@ def _footprint_payload(request) -> FuncCall | None:
 
 class FootprintValues:
     """The script's footprint values, as ``ScriptIndex`` bindings:
-    declarations and helper parameters typed ``footprint``, declarations
-    holding a ``request.footprint`` (inside a ``request.security`` or not) or
-    a helper's call returning one, and the parameters a helper's calls pass
-    one to. PineForge reads a footprint's ``delta()`` only, so a footprint
-    value is its delta."""
+    declarations and parameters of helpers and methods typed ``footprint``,
+    declarations holding a ``request.footprint`` (inside a
+    ``request.security`` or not) or a helper's call returning one, and the
+    parameters a helper's or a method's calls pass one to. PineForge reads a
+    footprint's ``delta()`` only, so a footprint value is its delta."""
 
     def __init__(self, index: ScriptIndex) -> None:
         self.index = index
+        # Beside a ``delta`` method of the script's own, ``x.delta()`` in a
+        # method can be that method: no method's parameters are followed then.
+        self.methods = [stmt for stmt in index.program.body if isinstance(stmt, MethodDef)]
+        if any(method.name == "delta" for method in self.methods):
+            self.methods = []
+        # ``fp.f()`` of a method written for footprints is no footprint member.
+        self.own_members = {method.name for method in self.methods
+                            if method.type_name.strip() == "footprint"}
+        callables = [*index.funcs.items(), *((method.name, method) for method in self.methods)]
         self.bindings: set[tuple] = {
-            ("param", name, param) for name, fdef in index.funcs.items()
+            ("param", name, param) for name, fdef in callables
             for param, hint in zip(fdef.params, _param_type_hints(fdef))
             if str(hint or "").strip() == "footprint"}
+        passed = list(self._method_arguments())
         self.returns: set[str] = set()  # helpers returning a footprint
         decls = [(binding, decl) for binding, decl in index.decls.items()
                  if isinstance(decl, VarDecl)]
@@ -334,6 +345,31 @@ class FootprintValues:
                             for call in index.calls.get(name, ())):
                         self.bindings.add(("param", name, param))
                         changed = True
+            for binding, arg in passed:
+                if binding not in self.bindings and self.holds(arg):
+                    self.bindings.add(binding)
+                    changed = True
+
+    def _method_arguments(self):
+        """``(parameter, argument)`` of every call that can be of a method:
+        the index lists functions only, so a method's calls go by its name."""
+        methods: dict[str, list[MethodDef]] = {}
+        for method in self.methods:
+            methods.setdefault(method.name, []).append(method)
+        if not methods:
+            return
+        for call in _nodes(self.index.program):
+            if not isinstance(call, FuncCall):
+                continue
+            callee = call.callee
+            # ``x.f(a)`` hands ``x`` to the first parameter, ``f(x, a)`` too.
+            receiver = [callee.object] if isinstance(callee, MemberAccess) else []
+            name = getattr(callee, "member", getattr(callee, "name", None))
+            for method in methods.get(name, ()):
+                given = [*zip(method.params, [*receiver, *call.args]), *call.kwargs.items()]
+                for param, arg in given:
+                    if param in method.params:
+                        yield ("param", name, param), arg
 
     @staticmethod
     def is_request(expr) -> bool:
@@ -363,7 +399,7 @@ class FootprintValues:
             if first is None or not self.holds(first):
                 return None
             return callee.member, first, arity == 1
-        if self.holds(callee.object):
+        if self.holds(callee.object) and callee.member not in self.own_members:
             return callee.member, callee.object, arity == 0
         return None
 
@@ -372,7 +408,53 @@ def _param_type_hints(fdef: FuncDef) -> list:
     return list((fdef.annotations or {}).get("param_type_hints") or ())
 
 
-def read_footprint_deltas(program: Program) -> None:
+def _separate_objects(program: Program, bindings: ValueBindings | None) -> FootprintValues:
+    """The footprint values, once no parameter takes a footprint from one
+    call and an object with a ``delta`` of the script's own from another. A
+    parameter has the type each call passes: the calls with such objects get
+    a copy of the function, where ``delta()`` stays the object's method."""
+    owners = {compact_type(stmt.type_name) for stmt in program.body
+              if isinstance(stmt, MethodDef) and stmt.name == "delta"}
+    copies: dict[tuple, str] = {}
+    while True:
+        index = ScriptIndex(program)
+        values = FootprintValues(index)
+        if bindings is None or not owners:
+            return values
+        types = WrittenTypes(program, bindings.ctor_binding)
+        for name, calls in index.calls.items():
+            if bindings.budget is not None:
+                bindings.budget.check(phase=Phase.ANALYZER)
+            shared = [param for param in index.funcs[name].params
+                      if ("param", name, param) in values.bindings]
+            # The calls by the shared parameters they pass an object to.
+            passed: dict[tuple, list[FuncCall]] = {}
+            for call in calls:
+                args = {param: index.param_arg(name, call, param) for param in shared}
+                passed.setdefault(tuple(
+                    param for param, arg in args.items()
+                    if not values.holds(arg) and types.type_of(arg) in owners), []).append(call)
+            if len(passed) > 1 and name not in index.overloaded:
+                break
+        else:
+            return values
+        objects = next(filter(None, passed))
+        if (name, objects) not in copies:
+            original = index.funcs[name]
+            copies[name, objects], clone, memo = copied_function(index, name, taken_names(index))
+            place = next(i for i, stmt in enumerate(program.body) if stmt is original)
+            program.body.insert(place + 1, clone)
+            for node in _nodes(original.body):
+                if isinstance(node, Identifier):
+                    read, key = memo[id(node)], bindings.declaration_bindings.get(id(node))
+                    declared = memo.get(key[0]) if key is not None else None
+                    bindings.declaration_bindings[id(read)] = (
+                        key if declared is None else (id(declared), read.name))
+        for call in passed[objects]:
+            index.retarget_call(call, copies[name, objects])
+
+
+def read_footprint_deltas(program: Program, bindings: ValueBindings | None = None) -> None:
     """``fp.delta()`` and ``footprint.delta(fp)`` read the footprint's
     delta, which is the value a footprint lowers to: each becomes ``fp``, and
     a declaration typed ``footprint`` a float. The support checker refuses
@@ -382,7 +464,7 @@ def read_footprint_deltas(program: Program) -> None:
                or (isinstance(n, VarDecl) and str(n.type_hint or "").strip() == "footprint")
                for n in _nodes(program)):
         return  # most scripts name no footprint: index none for them
-    values = FootprintValues(ScriptIndex(program))
+    values = _separate_objects(program, bindings)
     swaps: dict[int, ASTNode] = {}
     for node in _nodes(program):
         if isinstance(node, FuncCall):
@@ -391,11 +473,13 @@ def read_footprint_deltas(program: Program) -> None:
                 swaps[id(node)] = read[1]
         elif isinstance(node, VarDecl) and str(node.type_hint or "").strip() == "footprint":
             node.type_hint = "float"
-        elif isinstance(node, FuncDef) and any(
+        elif isinstance(node, (FuncDef, MethodDef) if values.methods else FuncDef) and any(
                 str(hint or "").strip() == "footprint" for hint in _param_type_hints(node)):
             node.annotations = {**node.annotations, "param_type_hints": [
                 "float" if str(hint or "").strip() == "footprint" else hint
                 for hint in _param_type_hints(node)]}
+            if isinstance(node, MethodDef) and node.type_name.strip() == "footprint":
+                node.type_name = "float"
     if swaps:
         replace_nodes(program, swaps)
 
@@ -450,10 +534,51 @@ class TradeSlice:
             if isinstance(stmt, MethodDef):
                 self.methods.setdefault(stmt.name, []).append(stmt)
 
+    @cached_property
+    def observes_tables(self) -> bool:
+        """Use the same handle observations as codegen, before value binding."""
+        declarations = {binding: key for key, binding in self.index.decl_binding.items()}
+        # The request index keys parameters by function name. Use the actual
+        # definition for each read, also in overloaded functions and methods.
+        parameters = {}
+        for function in self.program.body:
+            if isinstance(function, (FuncDef, MethodDef)):
+                for read in _nodes(function.body):
+                    if (isinstance(read, Identifier)
+                            and self.index.refs.get(id(read), (None,))[0] == "param"):
+                        parameters[id(read)] = (id(function), read.name)
+
+        def declaration_of(read):
+            binding = self.index.refs.get(id(read))
+            if binding and binding[0] == "bound":
+                return binding[1], binding[2]
+            return parameters.get(id(read)) or declarations.get(binding)
+
+        return observed_table_types(self.program, _nodes(self.program), declaration_of) is not None
+
     def reason(self, request: FuncCall) -> str | None:
         """None when ``request``'s value reaches no trade sink, else the use
         that may."""
         return _Taint(self, request).run()
+
+    @cached_property
+    def written_types(self) -> WrittenTypes:
+        """Resolve methods when support checking runs before value binding."""
+        declarations = {binding: key for key, binding in self.index.decl_binding.items()}
+        for name, definition in self.index.funcs.items():
+            for param in definition.params:
+                declarations["param", name, param] = (id(definition), param)
+        return WrittenTypes(self.program, lambda read: declarations.get(self.index.refs.get(id(read))))
+
+    def lowered_symbols(self) -> frozenset[int]:
+        """The nodes of each symbol whose request the support checker lowered
+        without data: that request stops the run itself. Any other request
+        reads the chart's bars, or those of the symbol the run gives it."""
+        return frozenset(
+            id(node) for requests in self.index.requests.values() for request in requests
+            if (request.annotations or {}).get(LOWERING_ANNOTATION, FEED_LOWERING)
+            not in SYMBOL_LOWERINGS | DATA_LOWERINGS
+            for node in _nodes(unread_id(request)))
 
 
 class _Unsafe(Exception):
@@ -466,8 +591,12 @@ class _Taint:
         self.idx = slice_.index
         self.request = request
         self.tainted: set[tuple] = set()
+        self.written: set[tuple] = set()  # collection writes already followed to their owners
         self.returns: set[str] = set()      # user functions / methods returning taint
         self.guarded: set[str] = set()      # functions called under tainted control
+        # A ticker id only names what a request reads.
+        self.is_id = _call_name(request)[0] == "ticker"
+        self.unread = slice_.lowered_symbols() if self.is_id else frozenset()
         self.changed = True
 
     def run(self) -> str | None:
@@ -494,6 +623,8 @@ class _Taint:
 
     def _reads_taint(self, expr) -> bool:
         for node in _nodes(expr):
+            if id(node) in self.unread:
+                continue
             if node is self.request:
                 return True
             if isinstance(node, Identifier) and self.idx.refs.get(id(node)) in self.tainted:
@@ -510,21 +641,24 @@ class _Taint:
     def _payload_is_pure(self) -> None:
         """A dropped request runs nothing: its arguments, the payload's too,
         may only compute."""
+        from .codegen.tables import CallEffect
+
         seen: set[str] = set()
         stack = [list(self.request.args) + list(self.request.kwargs.values())]
         while stack:
             for node in _nodes(stack.pop()):
                 if not isinstance(node, FuncCall):
                     continue
-                ns, name, _ = _resolved_call(node, self.idx.refs)
+                ns, name, receiver = _resolved_call(node, self.idx.refs)
                 if ns is None and name in self.idx.funcs:
                     if name not in seen:
                         seen.add(name)
                         stack.append(self.idx.funcs[name].body)
                     continue
-                if self._is_order(ns, name):
+                _, _, effect = self._effect(node, ns, name, receiver)
+                if effect is CallEffect.STOP:
                     raise _Unsafe(f"its expression calls {ns}.{name}")
-                if not (self._is_display(node, ns, name) or self._is_pure(ns, name)):
+                if effect not in (CallEffect.RESULT, CallEffect.DISPLAY):
                     raise _Unsafe(f"its expression calls {_label(*_call_name(node))}")
 
     # -- statements -------------------------------------------------------------
@@ -613,8 +747,9 @@ class _Taint:
         lazy operands' own conditions."""
         if expr is None or expr is self.request:
             return
-        if isinstance(expr, (list, tuple)):
-            for item in expr:
+        if isinstance(expr, (list, tuple, dict)):
+            items = expr.values() if isinstance(expr, dict) else expr
+            for item in items:
                 self._expr(item, guarded)
             return
         if isinstance(expr, (IfStmt, SwitchStmt)):
@@ -643,13 +778,14 @@ class _Taint:
                 self._expr(value, guarded)
 
     def _call(self, call: FuncCall, guarded: bool) -> None:
+        from .codegen.tables import CallEffect, effect_arguments
+
         ns, name, receiver = _resolved_call(call, self.idx.refs)
         args = list(call.args) + list(call.kwargs.values())
         if receiver is not None:
             # A method call's receiver is an argument (``arr.push(x)``).
             args.append(receiver)
             self._expr(receiver, guarded)
-        tainted_args = [a for a in args if self._reads_taint(a)]
         if ns is None and name in self.idx.funcs:
             fdef = self.idx.funcs[name]
             for param in fdef.params:
@@ -660,59 +796,100 @@ class _Taint:
                 self.guarded.add(name)
                 self.changed = True
             return
-        if not (guarded or tainted_args):
+        tainted = {id(arg) for arg in args if self._reads_taint(arg)}
+        if not (guarded or tainted):
             return
-        if self._is_order(ns, name):
-            raise _Unsafe(f"it reaches {_label(ns, name)}")
-        if self._is_display(call, ns, name):
+        if self.is_id and ns in ("ticker", "request"):
+            return  # what the call makes of the id is followed
+        ns, name, effect = self._effect(call, ns, name, receiver)
+        if effect is CallEffect.DISPLAY:
             return
-        if tainted_args and self._is_na_safe(ns, name):
-            return
-        if not tainted_args and self._is_pure(ns, name):
-            return
+        if effect in (CallEffect.RESULT, CallEffect.WRITE):
+            target, places = effect_arguments(ns, name, call, receiver)
+            if not any(id(value) in tainted for value in places):
+                if effect is CallEffect.WRITE:
+                    self._write_collection(target, call)
+                return
         raise _Unsafe(f"it reaches {_label(*_call_name(call))}")
 
-    # -- call families ------------------------------------------------------------
+    def _write_collection(self, target, call) -> None:
+        """A write through an alias or parameter also changes the original."""
+        from .codegen.tables import effect_arguments, shares_collection
 
-    @staticmethod
-    def _is_order(ns, name) -> bool:
-        return ((ns == "strategy" and name in _ORDER_CALLS) or ns == "strategy.risk"
-                or (ns, name) == ("runtime", "error"))
+        pending = [target]
+        while pending:
+            value = pending.pop()
+            binding = self.idx.refs.get(id(value)) if isinstance(value, Identifier) else None
+            if binding is None:
+                raise _Unsafe(f"it reaches {_label(*_call_name(call))}")
+            if binding in self.written:
+                continue
+            self.written.add(binding)
+            self._add(binding)
+            if binding[0] == "param":
+                _, function, param = binding
+                pending.extend(self.idx.param_arg(function, site, param)
+                               for site in self.idx.calls.get(function, ()))
+            decl = self.idx.decls.get(binding)
+            sources = [decl.value] if decl else []
+            sources.extend(write.value for write in self.idx.writes.get(binding, ()))
+            for source in sources:
+                if isinstance(source, FuncCall):
+                    ns, name, receiver = _resolved_call(source, self.idx.refs)
+                    if ns is None and name in self.idx.funcs:
+                        raise _Unsafe(f"it reaches {_label(*_call_name(call))}")
+                    ns, name, effect = self._effect(source, ns, name, receiver)
+                    if effect is None:
+                        raise _Unsafe(f"it reaches {_label(*_call_name(call))}")
+                    if shares_collection(ns, name):
+                        owner, _ = effect_arguments(ns, name, source, receiver)
+                        pending.append(owner)
+                elif source is not None and not isinstance(source, NaLiteral):
+                    pending.append(source)  # An alias, or a value with no name to follow.
 
-    def _is_display(self, call: FuncCall, ns, name) -> bool:
-        if ns is None and name in _DISPLAY_CALLS:
-            return True
-        if ns in _DISPLAY_NAMESPACES:
-            return True
-        # A method on a table: ``board.cell(...)``.
-        receiver = call.callee.object if isinstance(call.callee, MemberAccess) else None
-        if isinstance(receiver, Identifier):
+    def _effect(self, call, ns, name, receiver):
+        """Look up a method by its receiver's type, never its variable name."""
+        from .codegen.tables import BUILTIN_EFFECTS
+
+        if receiver is not None:
+            ns, name = self._receiver_kind(receiver), call.callee.member
+            if ns is None or any((compact_type(method.type_name) or "").partition("<")[0] == ns
+                                 for method in self.s.methods.get(name, ())):
+                return None, None, None  # Not known to be a built-in.
+        full = f"{ns}.{name}" if ns else name
+        if ns == "table" and name in TABLE_CHANGES and self.s.observes_tables:
+            # It can reach an order through the handle or the list of tables.
+            return ns, name, None
+        return ns, name, BUILTIN_EFFECTS.get(full)
+
+    def _receiver_kind(self, receiver):
+        hint = ValueBindings.receiver_type(receiver) or self.s.written_types.type_of(receiver)
+        if hint:
+            return hint.partition("<")[0]
+        # A constructor can tell us the collection even when we don't yet
+        # know its element type, as in array.from(price).
+        seen = set()
+        while isinstance(receiver, Identifier):
             binding = self.idx.refs.get(id(receiver))
-            decl = self.idx.decls.get(binding) if binding is not None else None
-            if decl is not None and (str(decl.type_hint or "").strip() == "table" or (
-                    isinstance(decl.value, FuncCall)
-                    and _call_name(decl.value) == ("table", "new"))):
-                return True
-        return False
-
-    @staticmethod
-    def _is_na_safe(ns, name) -> bool:
-        return ((ns is None and name in _NA_SAFE_CALLS) or ns in _NA_SAFE_NAMESPACES
-                or (ns == "str" and name in _NA_SAFE_STR))
+            decl = self.idx.decls.get(binding)
+            if decl is None or binding in seen:
+                return None
+            seen.add(binding)
+            receiver = decl.value
+        if isinstance(receiver, FuncCall):
+            ns, name, _ = _resolved_call(receiver, self.idx.refs)
+            intrinsic = get_intrinsic(ns, name)
+            if intrinsic and intrinsic.primary.result:
+                return intrinsic.primary.result.kind
+            return ns
+        return None
 
     @staticmethod
     def _is_pure(ns, name) -> bool:
         """A built-in that changes nothing but its own result."""
-        if _Taint._is_na_safe(ns, name):
-            return True
-        if ns in ("str", "timeframe", "syminfo", "ticker", "input", "chart.point"):
-            return True
-        if ns == "request" and name in ("security", "security_lower_tf"):
-            return True
-        return ns is None and name in (
-            "time", "time_close", "timestamp", "hour", "minute", "second",
-            "dayofmonth", "dayofweek", "month", "year", "weekofyear",
-        )
+        from .codegen.tables import BUILTIN_EFFECTS, CallEffect
+
+        return BUILTIN_EFFECTS.get(f"{ns}.{name}" if ns else name) is CallEffect.RESULT
 
 
 def _label(ns, name) -> str:
@@ -767,6 +944,14 @@ class _RequestTypes(OperatorTypeQuery):
     def _value_spec_uncached(self, expr):
         if isinstance(expr, TupleLiteral):
             return tuple(self._value_spec(element) for element in expr.elements)
+        if isinstance(expr, FuncCall):
+            # An indicator that gives several values gives that many numbers.
+            ns, name, _ = _resolved_call(expr)
+            if name == "vwap" and (len(expr.args) > 2 or "stdev_mult" in expr.kwargs):
+                name = "vwap_bands"
+            count = TA_TUPLE_ELEMENT_COUNTS.get(name, 0) if ns == "ta" else 0
+            if count:
+                return (TypeSpec.primitive("float"),) * count
         return super()._value_spec_uncached(expr)
 
     def _operand_type(self, value):
@@ -819,10 +1004,17 @@ class _RequestTypes(OperatorTypeQuery):
         return super()._type_spec_from_expr_uncached(value, **kwargs)
 
 
+def _missing(loc) -> NaLiteral:
+    """The missing value of a request without data, not a written ``na``."""
+    return NaLiteral(loc=loc, annotations={"lowered_from": "request"})
+
+
 def _na_like(spec: TypeSpec | tuple | None, loc):
     """Use the missing value of each result slot, including array elements' type."""
     if isinstance(spec, tuple):
-        return TupleLiteral(elements=[_na_like(item, loc) for item in spec], loc=loc)
+        # Each name that takes an element gets its type, a list's included.
+        return TupleLiteral(elements=[_na_like(item, loc) for item in spec], loc=loc,
+                            annotations={"tuple_element_specs": spec})
     if spec is not None and spec.kind == "array" and spec.element is not None:
         ctor = MemberAccess(object=Identifier(name="array", loc=loc), member="new", loc=loc,
                             annotations={"template_args": [str(spec.element)]})
@@ -830,8 +1022,8 @@ def _na_like(spec: TypeSpec | tuple | None, loc):
     kind = spec.name if spec is not None and spec.kind == "primitive" else None
     if kind in ("int", "color"):
         return FuncCall(callee=Identifier(name=kind, loc=loc), args=[NaLiteral(loc=loc)], loc=loc)
-    literal = {"bool": BoolLiteral, "string": StringLiteral}.get(kind, NaLiteral)
-    return literal(loc=loc)
+    literal = {"bool": BoolLiteral, "string": StringLiteral}.get(kind)
+    return literal(loc=loc) if literal else _missing(loc)
 
 
 def unpinned_message(node: FuncCall) -> str:
@@ -858,6 +1050,19 @@ def _na_of(request: FuncCall, types: _RequestTypes) -> ASTNode:
     """The ``na`` a request lowers to when no data is read for it."""
     payload = None if no_data_request(request) else (
         request.args[2] if len(request.args) > 2 else request.kwargs.get("expression"))
+    namespace, function = _call_name(request)
+    if namespace == "ticker":
+        # The call stays: codegen writes a text there that names no bars.
+        return request
+    if function in ABSENT_REQUEST_FUNCS:
+        # A number. Only ``request.seed`` can have another type, the one of
+        # its expression.
+        spec = (types._value_spec(payload) if function == "seed" and payload is not None
+                else None)
+        if spec in (None, TypeSpec.primitive("float")):
+            return FuncCall(callee=Identifier(name="float", loc=request.loc),
+                            args=[NaLiteral(loc=request.loc)], loc=request.loc)
+        return _na_like(spec, request.loc)
     if _call_name(request) == ("request", "security_lower_tf"):
         # Keep the payload for its element types, including helper and TA
         # tuples. There is no symbol or timeframe to register or specialize.
@@ -868,7 +1073,7 @@ def _na_of(request: FuncCall, types: _RequestTypes) -> ASTNode:
                         annotations={DEAD_ANNOTATION: True,
                                      LOWERING_ANNOTATION: "inert" if lowering == "inert" else "unpinned"})
     if payload is None:
-        return NaLiteral(loc=request.loc)
+        return _missing(request.loc)
     return _na_like(types._value_spec(payload), payload.loc)
 
 
@@ -883,7 +1088,10 @@ def _mark_reads(program: Program, index: ScriptIndex, declarations: dict,
              list(stmt.names) if isinstance(stmt, TupleAssign) else [])
     bindings = {index.decl_binding.get((id(stmt), name)) for name in names} - {None}
     if stmt is None or not bindings or bindings & index.reassigned:
-        evaluated.annotations = {**(evaluated.annotations or {}), UNPINNED_ANNOTATION: marker}
+        notes = evaluated.annotations or {}
+        # The node may read its id first (``_read_id_first``).
+        evaluated.annotations = {**notes, UNPINNED_ANNOTATION: {
+            **notes.get(UNPINNED_ANNOTATION, {}), **marker}}
         return
     for node in _nodes(program):
         if isinstance(node, Subscript) and isinstance(node.object, Identifier):
@@ -896,6 +1104,25 @@ def _mark_reads(program: Program, index: ScriptIndex, declarations: dict,
             node.annotations = {**(node.annotations or {}), UNPINNED_ANNOTATION: marker}
 
 
+def unread_id(call: FuncCall) -> ASTNode | None:
+    """The ticker id that the lowering of ``call`` never reads: the symbol of a
+    request of the chart's bars, or the donor of ``ticker.inherit``."""
+    if call.args:
+        return call.args[0]
+    return call.kwargs.get("from_tickerid", call.kwargs.get("symbol"))
+
+
+def _read_id_first(call: FuncCall) -> None:
+    """Where the id that ``call`` leaves unread can stop the run, mark ``call``:
+    it reads the id first, which stops the run when the id takes such an arm."""
+    for node in _nodes(unread_id(call)):
+        marker = (node.annotations or {}).get(UNPINNED_ANNOTATION)
+        if isinstance(marker, dict) and marker["function"].startswith("ticker."):
+            call.annotations = {**(call.annotations or {}),
+                                UNPINNED_ANNOTATION: {**marker, "in_id": True}}
+            return
+
+
 def lower_no_data_requests(program: Program, bindings: ValueBindings | None = None) -> Program:
     """Replace each request the support checker lowered
     (``annotations[LOWERING_ANNOTATION]``) by its ``na``: an inert one's
@@ -903,9 +1130,10 @@ def lower_no_data_requests(program: Program, bindings: ValueBindings | None = No
     When the request is the whole value of a declaration whose names are
     never reassigned, those names' reads stop it; otherwise evaluating the
     request does. A request lowered onto pinned data (``DATA_LOWERINGS``)
-    stays, and the same reads stop the run only when its data is missing
-    when the run begins."""
-    read_footprint_deltas(program)
+    stays, and the same reads stop the run only where its data is missing.
+    One that is only drawn (``DRAWN_LOWERING``) stays too, and nothing reads
+    it. A call ``_na_of`` returns as it is stays too."""
+    read_footprint_deltas(program, bindings)
     types = None
     swaps: dict[int, ASTNode] = {}
     unpinned: list[FuncCall] = []
@@ -917,23 +1145,35 @@ def lower_no_data_requests(program: Program, bindings: ValueBindings | None = No
         if lowering in DATA_LOWERINGS:
             backed.append(node)
             continue
-        if lowering == ABSENT_LOWERING:
-            _record_unpinned_capability(program, node)
-            node.annotations = {**node.annotations, UNPINNED_ANNOTATION: request_stop_marker(node)}
+        if lowering == DRAWN_LOWERING:
             continue
         if types is None:
             types = _RequestTypes.for_program(program, bindings)
-        swaps[id(node)] = _na_of(node, types)
+        if record := UNSERVED_REQUESTS.get(_call_name(node)[1]):
+            # The analyzer doesn't see this call any more. Only the types of
+            # the built-in names are known here, not those of the script's own.
+            own = {read.name: None for read in _nodes(node)
+                   if isinstance(read, Identifier) and ValueBindings.has_value_binding(read)}
+            types._refuse_other_kinds(record.name, record, node, own)
+        value = _na_of(node, types)
+        if value is not node:
+            swaps[id(node)] = value
         if lowering == "unpinned":
-            _record_unpinned_capability(program, node)
+            if _call_name(node)[0] == "request":
+                _record_unpinned_capability(program, node)
             unpinned.append(node)
     if unpinned or backed:
         index = ScriptIndex(program)
         declarations = {id(stmt.value): stmt for stmt in _nodes(program)
                         if isinstance(stmt, (VarDecl, TupleAssign))}
         for request in unpinned:
-            _mark_reads(program, index, declarations, request, swaps[id(request)],
-                        request_stop_marker(request))
+            _mark_reads(program, index, declarations, request,
+                        swaps.get(id(request), request), request_stop_marker(request))
+        for node in _nodes(program):
+            if (isinstance(node, FuncCall) and _call_name(node) in _ID_READERS
+                    and (node.annotations or {}).get(LOWERING_ANNOTATION)
+                    in (None, CURRENCY_LOWERING)):
+                _read_id_first(node)
         for request in backed:
             ref = RequestRef()
             request.annotations = {**(request.annotations or {}), REQUEST_REF_ANNOTATION: ref}
@@ -952,68 +1192,45 @@ def lower_no_data_requests(program: Program, bindings: ValueBindings | None = No
     return program
 
 
-def pass_warning(node: ASTNode, message: str, hint: str) -> tuple:
-    """A warning of a pass between the support checker and the analyzer,
-    held on the AST as plain data (the analyzer makes it a ``Diagnostic``:
-    AST walkers recurse into annotation values, and an enum cycles)."""
-    return (message, hint, node.loc or SourceLocation(file="<input>", line=1, col=1, end_col=1))
+def request_place(loc) -> tuple:
+    """Where the script writes a request. Its copies share the place, and so
+    does every pass over the same text."""
+    return (loc.file, loc.line, loc.col) if loc is not None else ()
 
 
-def unpin_requests(program: Program, reasons: dict[int, str]) -> None:
-    """Give each request ``reasons`` names (by id: a request of another
-    symbol whose symbol registration cannot compute before the first bar)
-    the lowering it had before it read a feed: its ``na``, whose reads stop
-    the run with the request named; or, for one whose symbol can select the
-    chart's (``CHART_FALLBACK_ANNOTATION``), the chart's bars, with the
-    warning it had. Each is reported with its reason."""
-    from .security_contexts import PASS_WARNINGS_ANNOTATION
+class OpenedRequests:
+    """The requests a script opens while it runs (``OPENED_ANNOTATION``), and
+    those of them ``given_up``: their expression cannot run on bars that are
+    chosen then. The support checker lowers these like a request without
+    data, so the pipeline starts over whenever one is added. A request is
+    named by its ``request_place``."""
 
-    types = _RequestTypes.for_program(program)
-    requests = {id(node): node for node in _nodes(program) if id(node) in reasons}
-    refs = {id((node.annotations or {}).get(REQUEST_REF_ANNOTATION)) for node in requests.values()}
-    chart_refs = {id(node.annotations.get(REQUEST_REF_ANNOTATION)) for node in requests.values()
-                  if (node.annotations or {}).get(CHART_FALLBACK_ANNOTATION)}
-    swaps: dict[int, ASTNode] = {}
-    warnings = []
-    for request_id, request in list(requests.items()):
-        if (request.annotations or {}).get(CHART_FALLBACK_ANNOTATION):
-            request.annotations = {
-                k: v for k, v in request.annotations.items()
-                if k not in (LOWERING_ANNOTATION, REQUEST_REF_ANNOTATION, UNPINNED_ANNOTATION,
-                             CHART_FALLBACK_ANNOTATION, FEED_WARNING_ANNOTATION)}
-            warnings.append(pass_warning(
-                request,
-                f"{spell_call(request)}: this request can select an alternate "
-                "symbol, but PineForge always loads the current chart symbol.",
-                f"It reads no feed of another symbol: {reasons[request_id]}. Every reachable "
-                "symbol value must resolve to syminfo.tickerid or syminfo.ticker for exact "
-                "results."))
-            continue
-        lowered = _na_of(request, types)
-        _record_unpinned_capability(program, request)
-        marker = (request.annotations or {}).get(UNPINNED_ANNOTATION)
-        if isinstance(marker, dict):
-            lowered.annotations = {**(lowered.annotations or {}),
-                                   UNPINNED_ANNOTATION: {k: v for k, v in marker.items() if k != "ref"}}
-        swaps[request_id] = lowered
-        # The request leaves the program; its lowering is the deferred
-        # refusal's now (``request_discovery`` lists it so).
-        request.annotations = {**(request.annotations or {}), LOWERING_ANNOTATION: "unpinned"}
-        warnings.append(pass_warning(
-            request,
-            f"{spell_call(request)}: no data is pinned for this request; the run stops with "
-            "an error where its value is read.",
-            f"PineForge reads another symbol's feed only for a symbol and timeframe "
-            f"registration computes before the first bar; {reasons[request_id]}."))
-    for node in _nodes(program):
-        marker = (node.annotations or {}).get(UNPINNED_ANNOTATION)
-        if isinstance(marker, dict) and "ref" in marker and id(marker["ref"]) in chart_refs:
-            node.annotations = {k: v for k, v in node.annotations.items()
-                                if k != UNPINNED_ANNOTATION}
-        elif isinstance(marker, dict) and "ref" in marker and id(marker["ref"]) in refs:
-            node.annotations = {**node.annotations,
-                                UNPINNED_ANNOTATION: {k: v for k, v in marker.items() if k != "ref"}}
-    if swaps:
-        replace_nodes(program, swaps)
-    notes = program.annotations = dict(program.annotations or {})
-    notes[PASS_WARNINGS_ANNOTATION] = [*notes.get(PASS_WARNINGS_ANNOTATION, ()), *warnings]
+    def __init__(self) -> None:
+        self.given_up: set[tuple] = set()
+        self._opened: list[tuple[tuple, dict]] = []
+
+    def read(self, program: Program) -> None:
+        """Take over the requests ``program`` opens, each copy of one."""
+        self._opened = [(request_place(node.loc), node.annotations) for node in _nodes(program)
+                        if OPENED_ANNOTATION in (node.annotations or {})]
+
+    def refused(self, error: CompileError) -> bool:
+        """Give up the request a pass refused with ``error``, or each one where
+        the refusal names none of them. True where there is one. What the
+        analysis refuses in the expression of a request that can also read the
+        chart is refused for the chart's bars too."""
+        if getattr(error, "limit", False):
+            return False
+        refused = getattr(error, "request_place", None)
+        if any(place == refused for place, _ in self._opened):
+            return self._give_up([refused])
+        analysis = any(d.phase == Phase.ANALYZER for d in error.diagnostics)
+        return self._give_up(
+            place for place, notes in self._opened
+            if not analysis or notes.get(LOWERING_ANNOTATION) == FEED_LOWERING
+            and CHART_FALLBACK_ANNOTATION not in notes)
+
+    def _give_up(self, places) -> bool:
+        added = set(places) - self.given_up
+        self.given_up |= added
+        return bool(added)

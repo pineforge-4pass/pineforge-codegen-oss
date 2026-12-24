@@ -25,11 +25,13 @@ from ..ast_nodes import (
     MemberAccess,
     NumberLiteral,
     StringLiteral,
+    Ternary,
     UnaryOp,
     VarDecl,
 )
 from .. import signatures as sigs
 from ..analyzer.value_bindings import ValueBindings
+from ..binding_memo import BindingMemo
 from ..input_defaults import input_param_names, plain_input_type, resolved_plain_input_default
 from ..pine_spelling import expr_start, global_input_calls, input_binding_names
 from ..symbols import PineType
@@ -209,22 +211,23 @@ class InputHelper:
         from ..analyzer.callable_history_names import authored_callable_text
         return authored_callable_text(self.ctx.ast, var_name) if var_name else ""
 
-    def _input_title_value(self, node, _seen: frozenset = frozenset()) -> str | None:
+    def _input_title_value(self, node, memo=None) -> str | None:
         """A title expression's compile-time string value, or None. TradingView
         takes ``title (const string)``: a string literal, a ``+`` of constant
         strings, or a name bound once at global scope, never reassigned and not
         ``var``, to one (``ctx.global_expr_map``)."""
         if isinstance(node, StringLiteral):
             return node.value
+        if memo is None:
+            memo = BindingMemo()
         if isinstance(node, BinOp) and node.op == "+":
-            left = self._input_title_value(node.left, _seen)
-            right = self._input_title_value(node.right, _seen)
+            left = self._input_title_value(node.left, memo)
+            right = self._input_title_value(node.right, memo)
             return None if left is None or right is None else left + right
-        if (isinstance(node, Identifier) and node.name not in _seen
-                and not self._known_var_is_lexically_shadowed(node.name)):
+        if isinstance(node, Identifier) and not self._known_var_is_lexically_shadowed(node.name):
             value = (getattr(self.ctx, "global_expr_map", None) or {}).get(node.name)
             if value is not None:
-                return self._input_title_value(value, _seen | {node.name})
+                return memo.read(node.name, lambda: self._input_title_value(value, memo))
         return None
 
     def _refuse_input_title(self, title_node) -> None:
@@ -306,7 +309,8 @@ class InputHelper:
         """Map an ``input.<type>`` call to its C++ runtime getter name.
 
         ``input.float`` / ``input.price`` collapse to ``get_input_double``;
-        ``input.int`` / ``input.enum`` map to ``get_input_int`` (C++ int32);
+        ``input.int`` / ``input.enum`` map to ``get_input_int`` (C++ int32;
+        ``_input_getter_for_call`` reads a larger setting in 64 bits);
         ``input.color`` maps to ``get_input_int64`` (a packed ARGB color
         ``0xAARRGGBB`` overflows signed int32); ``input.time`` maps to
         ``get_input_int64`` because Pine v6 ``input.time`` returns a series
@@ -380,7 +384,8 @@ class InputHelper:
             return f'get_input_source({self._input_key_literal(title)}, {base})[0]'
         default_cpp, _ = self._input_default_expression(node)
         getter = self._input_getter_for_call(node, func_name, namespace)
-        default_cpp = self._coerce_string_input_default(getter, default_cpp)
+        default_cpp = self._coerce_string_input_default(
+            getter, self._get_input_default(node), default_cpp)
         return f'{getter}({self._input_key_literal(title)}, {default_cpp})'
 
     def _input_default_expression(self, node: FuncCall) -> tuple[str, int | None]:
@@ -393,13 +398,13 @@ class InputHelper:
         default = self._get_input_default(node)
         func_name, namespace = self._resolve_callee(node.callee)
         family = self._input_scalar_family(node, func_name, namespace)
-        getter = self._input_type_to_getter(family, namespace)
+        getter = self._input_getter_for_call(node, func_name, namespace)
         string_input = namespace == "input" and getter == "get_input_string"
         if string_input:
             default = self._string_input_argument(default)
         contract = input_default_contract(node)
         if (contract is not None and contract.pine_type == PineType.COLOR
-                and isinstance(default, (Identifier, FuncCall))):
+                and isinstance(default, (Identifier, FuncCall, Ternary))):
             resolver = getattr(self, "_constant_default_resolver", None)
             if resolver is None:
                 resolver = self._constant_default_resolver = ConstantResolver(
@@ -422,20 +427,21 @@ class InputHelper:
         return cpp, color
 
     def _string_input_argument(self, expr, *, refuse_unproven: bool = True):
-        """Carry proven strings; only an unproven default requires a refusal."""
-        if not isinstance(expr, Identifier):
+        """The constant text of an input, worked out however it is written.
+        Only a variable without one requires a refusal."""
+        if expr is None or isinstance(expr, (StringLiteral, MemberAccess)):
             return expr
-        lowered = self._visit_expr(expr).strip()
-        if lowered.startswith(("std::string(", '"')):
+        variable = isinstance(expr, Identifier)
+        if variable and self._visit_expr(expr).strip().startswith(("std::string(", '"')):
             return expr
         resolver = getattr(self, "_constant_default_resolver", None)
         if resolver is None:
             resolver = self._constant_default_resolver = ConstantResolver(
                 self.ctx.ast, getattr(self, "_budget", None))
-        resolved = resolver.string_input_argument(expr)
-        if resolved is not None:
-            return resolved
-        if not refuse_unproven:
+        text = resolver.held_text(expr)
+        if text is not None:
+            return StringLiteral(value=text, loc=expr.loc)
+        if not (variable and refuse_unproven):
             return expr
         self._codegen_error(
             expr,
@@ -463,9 +469,13 @@ class InputHelper:
 
     def _input_getter_for_call(self, node: FuncCall, func_name: str | None,
                                namespace: str | None) -> str:
-        """Use the same getter for explicit and proven generic scalar types."""
-        return self._input_type_to_getter(
-            self._input_scalar_family(node, func_name, namespace), namespace)
+        """Use the same getter for explicit and proven generic scalar types.
+        A whole number that 32 bits may not hold is read in 64."""
+        family = self._input_scalar_family(node, func_name, namespace)
+        if family == "int" and not self._fits_int32(
+                self._int_range_of_input(node, func_name, namespace)):
+            return "get_input_int64"
+        return self._input_type_to_getter(family, namespace)
 
     def _generic_input_cpp_type(self, node: FuncCall) -> str:
         """The C++ storage of a generic ``input(...)`` value: its getter's
@@ -483,17 +493,13 @@ class InputHelper:
         the TU no longer compiles."""
         return f'"{self._cpp_string_escape(title)}"'
 
-    def _coerce_string_input_default(self, getter: str, default_cpp: str) -> str:
-        """String getters take a ``std::string`` default. An unresolved default
-        (e.g. ``input.string(size.tiny, ...)`` where ``size.tiny`` lowers to
-        ``0``) would pass a null char* and crash ``strlen`` inside the getter,
-        so coerce any non-string default to a safe empty string. (Label size is
-        a visual no-op in the backtest, so the exact default does not affect
-        trading logic.)"""
-        if getter == "get_input_string":
-            stripped = default_cpp.strip()
-            if not stripped.startswith("std::string(") and not stripped.startswith('"'):
-                return 'std::string("")'
+    def _coerce_string_input_default(self, getter: str, default, default_cpp: str) -> str:
+        """String getters take a ``std::string`` default. A missing one, or one
+        of another type, would pass a null char* and crash ``strlen`` inside the
+        getter, so it becomes the empty text."""
+        if getter == "get_input_string" and (
+                default is None or self._infer_type(default) != "std::string"):
+            return 'std::string("")'
         return default_cpp
 
     def _enforce_enum_declared_before_input_enum(self, node: FuncCall) -> None:

@@ -1,11 +1,11 @@
 """Tests for the generated-C++ allowlist checker.
 
-(1) Every generated ``.cpp`` committed in this repository must pass with no
-findings -- the checker may never refuse real codegen output.
+(1) What the converter writes must pass with no findings -- the checker may
+never refuse real codegen output.
 (2) Each rule has one small hand-written translation unit that produces
 exactly that rule's finding.
-(3) The two sealed timezone templates keep their environment calls and the
-same templates with any other spelling do not.
+(3) The sealed timezone template keeps its environment calls and the same
+template with any other spelling does not.
 (4) The allowlist table holds the lines the emitters spell, and the checker
 needs no source file.
 """
@@ -31,26 +31,19 @@ from pineforge_codegen.cpp_allowlist import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
-COMMITTED_GENERATED_CPP = sorted((ROOT / "tests").rglob("*.cpp"))
 
-# The committed golden is normalised by ``tests/_legacy_cpp.legacy_cpp`` and
-# predates the unconditional settings and run-stop blocks, so it cannot show
-# those paths.  These fixtures are transpiled here, against the current
-# emitter, for the positive corpus: settings/inputs (which emit ``<::``),
-# timezone use (the sealed timestamp calendar run), drawing and request.
+# The two programs that are kept in the tests (``golden/matrix_eigen_pca.cpp``,
+# ``fixtures/loop_tail_qualifier.cpp``) have the text of an earlier converter,
+# with questions to the engine that this one no longer writes.  These fixtures
+# are transpiled here, against the current emitter, for the positive corpus:
+# the golden's own script, settings/inputs (which emit ``<::``), timezone use
+# (the sealed timestamp calendar run), drawing and request.
 CURRENT_CODEGEN_FIXTURES = (
     "tests/fixtures/matrix_eigen_pca.pine",
     "tests/fixtures/input_metadata_numeric.pine",
     "tests/fixtures/drawing_lifetime/w9dg-label-collect/strategy.pine",
     "tests/fixtures/request_discovery/case_strategy.pine",
 )
-
-
-def test_committed_generated_cpp_passes_the_allowlist():
-    assert COMMITTED_GENERATED_CPP, "no committed generated .cpp found"
-    for path in COMMITTED_GENERATED_CPP:
-        findings = check_generated_cpp(path.read_text(encoding="utf-8"))
-        assert findings == [], f"{path}: {findings}"
 
 
 @pytest.mark.parametrize("relative", CURRENT_CODEGEN_FIXTURES)
@@ -294,13 +287,6 @@ def test_known_macro_with_a_different_body_is_refused():
     assert {finding.rule for finding in findings} == {"define"}, findings
 
 
-TZ_FIELD_SEALED = """\
-int f() {
-    if (x) {
-    } else { static std::mutex _pf_tz_mu; std::lock_guard<std::mutex> _pf_tz_lock(_pf_tz_mu); const char* _old = std::getenv("TZ"); std::string _old_tz = _old ? _old : ""; bool _had_old = (_old != nullptr); ::setenv("TZ", _tz.c_str(), 1); ::tzset(); localtime_r(&_secs, &tm_buf); if (_had_old) { ::setenv("TZ", _old_tz.c_str(), 1); } else { ::unsetenv("TZ"); } ::tzset(); }
-}
-"""
-
 TZ_CALENDAR_SEALED = """\
 int f() {
     if (x) {
@@ -309,20 +295,12 @@ int f() {
 """
 
 
-@pytest.mark.parametrize(
-    "source", [TZ_FIELD_SEALED, TZ_CALENDAR_SEALED], ids=["field", "calendar"]
-)
-def test_sealed_timezone_templates_keep_their_environment_calls(source: str):
-    assert check_generated_cpp(source) == []
+def test_the_sealed_timezone_template_keeps_its_environment_calls():
+    assert check_generated_cpp(TZ_CALENDAR_SEALED) == []
 
 
-@pytest.mark.parametrize(
-    "source", [TZ_FIELD_SEALED, TZ_CALENDAR_SEALED], ids=["field", "calendar"]
-)
-def test_a_timezone_template_with_any_other_spelling_is_refused(source: str):
-    mutated = source.replace("_pf_tz_mu", "_pf_tz_mu_x").replace(
-        "_pf_ts_mu", "_pf_ts_mu_x"
-    )
+def test_a_timezone_template_with_any_other_spelling_is_refused():
+    mutated = TZ_CALENDAR_SEALED.replace("_pf_ts_mu", "_pf_ts_mu_x")
     findings = check_generated_cpp(mutated)
     assert {finding.rule for finding in findings} == {"env"}, findings
 

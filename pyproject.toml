@@ -65,6 +65,7 @@ only-include = [
     "AGENTS.md",
     "LEGAL.md",
     "LICENSE",
+    "NOTICE",
     "VERSION",
     "pyproject.toml",
 ]

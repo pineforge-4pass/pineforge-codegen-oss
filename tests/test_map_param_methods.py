@@ -140,7 +140,8 @@ def test_typed_map_parameter_methods_route_by_typespec_and_keywords():
     cpp = without_source_rename(transpile(_SOURCE))
 
     # a579dae1 types terminal getters and size calls from the bound map.
-    assert "int mutate_int(PineMap<std::string, int> target)" in cpp
+    # Recorded on TradingView: a whole number has 64 bits, in a map too.
+    assert "int64_t mutate_int(PineMap<std::string, int64_t> target)" in cpp
     assert "double mutate_float(PineMap<std::string, double> target)" in cpp
     assert "bool probe_bool(PineMap<std::string, bool> target)" in cpp
     assert (
@@ -174,9 +175,9 @@ def test_typed_map_parameter_methods_route_by_typespec_and_keywords():
     assert put_line.index("__pf_map_param_arg_0") < put_line.index(
         "__pf_map_param_arg_1"
     )
-    assert put_line.index("}((next_value()))") < put_line.index(
-        "}((next_key()))"
-    )
+    # expectation corrected: "}((next_value()))" -> the call alone, because a map keeps 64 bits
+    # and what the function gives is widened to them where it is handed in.
+    assert put_line.index("next_value()") < put_line.index("}((next_key()))")
     get_line = next(
         line for line in cpp.splitlines()
         if "read_key()" in line and "__pf_map_param_arg" in line
@@ -197,17 +198,17 @@ def test_typed_map_parameter_methods_route_by_typespec_and_keywords():
     inspect = _function_body(cpp, "double inspect_int(")
     assert ".keys()" in inspect
     assert ".values()" in inspect
-    assert "PineMap<std::string, int> copied" in inspect
+    assert "PineMap<std::string, int64_t> copied" in inspect
     assert ".copy()" in inspect
     assert ".size()" in inspect
     assert ".clear()" in _function_body(cpp, "int clear_int(")
 
     # Parameter TypeSpecs win over same-named global array/map/matrix entries.
-    assert ".get(" in _function_body(cpp, "int shadow_array_probe(")
+    assert ".get(" in _function_body(cpp, "int64_t shadow_array_probe(")
     assert ".get(" in _function_body(cpp, "bool shadow_map_probe(")
     assert ".get(" in _function_body(cpp, "bool shadow_matrix_probe(")
 
-    merge = _function_body(cpp, "int merge_int(")
+    merge = _function_body(cpp, "int64_t merge_int(")
     assert ".put_all(__pf_map_param_arg_" in merge
     assert merge.count("}((source))") == 1
 

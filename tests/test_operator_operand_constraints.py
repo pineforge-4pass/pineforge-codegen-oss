@@ -73,6 +73,17 @@ def forbid_emission(monkeypatch):
             "sel_v = close > open\nprobe_v = sel_v ? true : 1\nplot(probe_v ? 1 : 0)\n",
             "PF-E2066", 5, 26, id="bool-int-selection",
         ),
+        # TV CE10123: nor have bool and float, whether a price or a missing
+        # number. Recorded on 23 December 2026.
+        pytest.param(
+            "sel_v = close > open\nprobe_v = sel_v ? true : close\nplot(probe_v ? 1 : 0)\n",
+            "PF-E2066", 5, 26, id="bool-float-selection",
+        ),
+        pytest.param(
+            "sel_v = close > open\nprobe_v = sel_v ? true : float(na)\n"
+            "plot(probe_v ? 1 : 0)\n",
+            "PF-E2066", 5, 26, id="bool-missing-float-selection",
+        ),
         # TV CE10101 4:7: na cannot fill a condition's bool slot.
         pytest.param(
             "while na\n    break\nplot(close)\n",

@@ -1,5 +1,6 @@
 """Pure block values used by request registration and requested evaluators."""
 
+import math
 from pathlib import Path
 import re
 
@@ -13,6 +14,8 @@ from pineforge_codegen.errors import CompileError, Level, Phase
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from tests._compile import compile_cpp, run_emitted_tu
+from tests.test_computed_request_timeframe import HOUR, _assert_rows
+from tests.test_security_helper_arg_history import _assert_completed, _run_requested
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "selection_values"
@@ -192,11 +195,13 @@ def test_expression_arm_timeframe_if_registers_a_typed_lambda(monkeypatch):
 
 def test_expression_arm_timeframe_if_registration_has_typed_assignments():
     # Slot 0 and typed assignments repair main's empty registration expression.
+    # expectation corrected: script_tf_ -> its text in version 6, because TradingView,
+    # recorded, gives a single day, week or month its number.
     expected = (
         '0, ([&]() -> std::string {\n'
         '    std::string __selection_value_0 = na<std::string>();\n'
         '    if (get_input_bool("Choose chart", true)) {\n'
-        '        __selection_value_0 = script_tf_;\n'
+        '        __selection_value_0 = ::_pf_period_text(script_tf_);\n'
         '    } else {\n'
         '        __selection_value_0 = std::string("1D");\n'
         '    }\n'
@@ -208,9 +213,11 @@ def test_expression_arm_timeframe_if_registration_has_typed_assignments():
 
 def test_scalar_timeframe_switch_registration_has_the_original_spelling():
     # Preservation pin: the default-first renderer builds the compact conditional.
+    # expectation corrected: script_tf_ -> its text in version 6, because TradingView,
+    # recorded, gives a single day, week or month its number.
     expected = (
         '0, ((((get_input_bool("Choose chart", true)) == (true))) ? '
-        '(script_tf_) : (std::string("1D")))'
+        '(::_pf_period_text(script_tf_)) : (std::string("1D")))'
     )
     assert registration(transpile(source("security-timeframe-switch"))) == expected
 
@@ -236,24 +243,39 @@ def test_scalar_timeframe_switch_is_dispatched_before_substitution(monkeypatch):
     assert all(node is switch for node in seen)
 
 
-@pytest.mark.parametrize("position", ("timeframe-if", "timeframe-switch",
-                                     "value-if", "value-switch"))
-@pytest.mark.parametrize("initializer", ("close * 2", "ta.sma(close, 3)"))
-def test_block_local_history_is_a_located_gap(position, initializer):
-    setup = position.startswith("timeframe")
-    result = "str.tostring(prior_v[1])" if setup else "prior_v[1]"
-    fallback = '"240"' if setup else "240"
-    if position.endswith("switch"):
+def block_local_history(kind, initializer, result, fallback, request):
+    """A script whose request reads a choice with the past of a block's name."""
+    if kind == "switch":
         selection = (f"switch pick\n    true =>\n"
                      f"        prior_v = {initializer}\n        {result}\n"
                      f"    => {fallback}\n")
     else:
         selection = (f"if pick\n    prior_v = {initializer}\n    {result}\n"
                      f"else\n    {fallback}\n")
-    request = ("request.security(syminfo.tickerid, chosen, close)" if setup else
-               "request.security(syminfo.tickerid, timeframe.period, chosen)")
-    pine = ('//@version=6\nstrategy("Local history")\npick = input.bool(true)\n'
+    return ('//@version=6\nstrategy("Local history")\npick = input.bool(true)\n'
             "chosen = " + selection + "value = " + request + "\nplot(value)\n")
+
+
+@pytest.mark.parametrize("kind", ("if", "switch"))
+@pytest.mark.parametrize("initializer,values", (
+    # The hours close at 3, 6, 9, 12 and 15: twice each of them, an hour later.
+    ("close * 2", (math.nan, 6.0, 12.0, 18.0, 24.0)),
+    # (3 + 6 + 9) / 3 and (6 + 9 + 12) / 3, an hour later.
+    ("ta.sma(close, 3)", (math.nan, math.nan, math.nan, 6.0, 9.0)),
+))
+def test_block_local_history_is_that_of_the_requested_bars(kind, initializer, values):
+    cpp = transpile(block_local_history(
+        kind, initializer, "prior_v[1]", "240.0",
+        'request.security(syminfo.tickerid, "60", chosen)'))
+    _assert_completed(_run_requested(cpp)["chart15"], list(values))
+
+
+@pytest.mark.parametrize("kind", ("if", "switch"))
+@pytest.mark.parametrize("initializer", ("close * 2", "ta.sma(close, 3)"))
+def test_block_local_history_in_a_timeframe_is_a_located_gap(kind, initializer):
+    pine = block_local_history(
+        kind, initializer, "str.tostring(prior_v[1])", '"240"',
+        "request.security(syminfo.tickerid, chosen, close)")
     # prior_v[1] needs the local's previous-bar slot, never a substituted current value.
     with pytest.raises(CompileError) as caught:
         transpile_full(pine)
@@ -301,9 +323,6 @@ def test_let_bound_string_selector_has_string_comparisons(position, selected, ex
 
 UNSAFE_ARMS = (
     # Calls are located at '('; history reads at '['; statements at their first word.
-    ('    pick := false\n    "60"\n', 5, 5, "outer assignment"),
-    ('    candidate = "1D"\n    for idx = 0 to 1\n        candidate := "60"\n'
-     '    candidate\n', 6, 5, "ForStmt"),
     ('    candidate = missing_value\n    candidate\n', 5, 17, "missing_value"),
 )
 
@@ -343,6 +362,19 @@ def test_registration_unsafe_arm_is_a_located_refusal(arm, line, col, construct)
     assert_located_refusal(HEADER_V6, arm, line, col, construct)
 
 
+# expectation corrected: refused -> the hour that the arm ends with, because a request reads
+# its timeframe where it runs, as on TradingView. Each bar gives pick its input again.
+@pytest.mark.parametrize("arm", (
+    '    pick := false\n    "60"\n',
+    '    candidate = "1D"\n    for idx = 0 to 1\n        candidate := "60"\n    candidate\n',
+), ids=("outer-assignment", "loop"))
+def test_an_arm_of_several_statements_gives_the_timeframe(arm):
+    _assert_rows(HEADER_V6 + 'pick = input.bool(true)\n'
+                 'tf = if pick\n' + arm + 'else\n    "1D"\n'
+                 'value = request.security(syminfo.tickerid, tf, close)\nplot(value)\n',
+                 {"value": HOUR})
+
+
 @pytest.mark.parametrize("header", HEADERS_WITHOUT_DYNAMIC_REQUESTS.values(),
                          ids=HEADERS_WITHOUT_DYNAMIC_REQUESTS.keys())
 @pytest.mark.parametrize("arm,line,col,construct", SERIES_ARMS)
@@ -360,7 +392,7 @@ def test_series_arm_with_dynamic_requests_is_admitted(arm, line, col, construct)
     # for its request contexts (its values are read by the engine rows of
     # test_e2e_series_timeframe_dynamic_requests.py).
     cpp = transpile_full(pine)["cpp"]
-    assert "PINEFORGE_HAS_RUNTIME_CONTEXT_SERVICE_V1" in cpp
+    assert "runtime_contexts().enable_history();" in cpp
 
 
 @pytest.mark.parametrize("declaration", (

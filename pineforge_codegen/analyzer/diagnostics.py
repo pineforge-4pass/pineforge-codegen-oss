@@ -30,8 +30,9 @@ from ..ast_nodes import (
     NaLiteral, NumberLiteral, StringLiteral, Subscript, Ternary, TupleLiteral,
     UnaryOp,
 )
+from ..dialects import unit_period_source
 from ..errors import CompileError, Diagnostic, Level, Phase, SourceLocation
-from ..operator_chains import chain_operands
+from ..operator_chains import as_written, chain_operands
 from ..pine_spelling import input_binding_names, is_input_call, pine_string_literal
 from .. import tv_input_choices as tv_in
 from .tables import BAR_FIELDS
@@ -46,7 +47,8 @@ class DiagnosticsHelper:
     the diagnostic surface easy to audit.
     """
 
-    def _error(self, message: str, loc: SourceLocation | None = None) -> None:
+    def _error(self, message: str, loc: SourceLocation | None = None,
+               hint: str | None = None) -> None:
         """Raise a compile error."""
         if loc is None:
             loc = SourceLocation(file=self._filename, line=1, col=1, end_col=1)
@@ -55,6 +57,7 @@ class DiagnosticsHelper:
             phase=Phase.ANALYZER,
             location=loc,
             message=message,
+            hint=hint,
         )
         raise CompileError([diag])
 
@@ -111,6 +114,18 @@ class DiagnosticsHelper:
             self._input_binding_names_cache = names
         return names.get(id(node))
 
+    # Set while a message quotes an expression (``_quote``).
+    _quoting = False
+
+    def _quote(self, node: ASTNode) -> str:
+        """``node`` for a message: ``_expr_to_str`` with every operation as the
+        script wrote it, not as it is worked out (``left_grouping``)."""
+        self._quoting = True
+        try:
+            return self._expr_to_str(node)
+        finally:
+            self._quoting = False
+
     def _operand_to_str(self, node: ASTNode) -> str:
         s = self._expr_to_str(node)
         if isinstance(node, self._NONATOMIC_EXPR_NODES):
@@ -131,9 +146,10 @@ class DiagnosticsHelper:
         if isinstance(node, Identifier):
             return node.name
         if isinstance(node, MemberAccess):
-            return f"{self._expr_to_str(node.object)}.{node.member}"
+            return (unit_period_source(node)
+                    or f"{self._expr_to_str(node.object)}.{node.member}")
         if isinstance(node, BinOp):
-            (_, first), *rest = chain_operands(node)
+            (_, first), *rest = chain_operands(as_written(node) if self._quoting else node)
             return self._operand_to_str(first) + "".join(
                 f" {op} {self._operand_to_str(operand)}" for op, operand in rest)
         if isinstance(node, UnaryOp):

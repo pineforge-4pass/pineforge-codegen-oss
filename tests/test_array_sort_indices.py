@@ -343,16 +343,9 @@ int main() {
 }
 """, opt="-O0", label=f"{element} missing/tied indices {method} {descending}")
     indices = [int(value) for value in output.split()]
-    assert sorted(indices) == list(range(5))
-    # NA is larger than present numeric values. Equal elements may exchange
-    # their indices; verify every rank group without inventing a TV tie order.
-    groups = [{3}, {0, 2}, {1, 4}]
-    if descending:
-        groups.reverse()
-    offset = 0
-    for group in groups:
-        assert set(indices[offset:offset + len(group)]) == group
-        offset += len(group)
+    # Recorded on TradingView: descending reverses ties, including the two na's.
+    ascending = [3, 0, 2, 1, 4]
+    assert indices == (ascending[::-1] if descending else ascending)
 
 
 @pytest.mark.parametrize("descending", [False, True], ids=["ascending", "descending"])

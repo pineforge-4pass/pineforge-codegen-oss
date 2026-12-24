@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-import pytest
-
 from pineforge_codegen import transpile, transpile_full
 from pineforge_codegen.analyzer import Analyzer
-from pineforge_codegen.diagnostic_codes import render
-from pineforge_codegen.errors import CompileError, Level
+from pineforge_codegen.errors import Level
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from tests import _series_sma_oracle as oracle
@@ -36,8 +33,9 @@ pair() => ["seed", 1]
 [a, n] = pair()
 a := str.tostring(close)
 var string held = ""
-v = request.security(syminfo.tickerid, "240", str.length(held[2]))
+past() => request.security(syminfo.tickerid, "240", str.length(held[2]))
 held := a[1]
+v = past()
 plot(v + n)
 """
 
@@ -59,8 +57,8 @@ f() =>
     float s = ta.sma(close, 2)
     str.tostring(s)
 string g = f() + ""
-v = request.security(syminfo.tickerid, "240", g[1])
-plot(str.length(v))
+v = request.security(syminfo.tickerid, "240", str.length(g[1]))
+plot(v)
 """
 
 _SCRIPT_WRAPPED_USER_CALL_IN_AND_OUTSIDE_BRANCH = """\
@@ -83,20 +81,16 @@ plot(sample)
 """
 
 
-def test_tuple_series_later_store_history_fallback_warns_and_pins_chart_values():
+def test_tuple_series_later_store_reads_the_past_of_the_requested_bars():
+    # expectation corrected: 3, 4, 5 with PF-W2013 -> 0, 1, 2 without it, because
+    # such a request runs the lines above its call on its own bars.
     assert _replayed_names(_SCRIPT_TUPLE_SERIES_DYNAMIC_LATER_STORE) == [("held",)]
-    warnings = _replay_warnings(_SCRIPT_TUPLE_SERIES_DYNAMIC_LATER_STORE, "PF-W2013")
-    assert len(warnings) == 1, warnings
-    warning = warnings[0]
-    assert warning.level == Level.WARNING
-    assert warning.args == {"name": "a"}
-    assert "differ from TradingView's" in warning.message
-    rendered = render(warning.user_message, warning.args)
-    assert rendered is not None and "may differ from TradingView's" in rendered
+    assert _replay_warnings(_SCRIPT_TUPLE_SERIES_DYNAMIC_LATER_STORE, "PF-W2013") == []
     values = _four_hour_values_after_warmup(_SCRIPT_TUPLE_SERIES_DYNAMIC_LATER_STORE)
-    assert values == [3, 4, 5], (
-        f"read {values}; chart-history fallback for a[1] gives [3, 4, 5], "
-        "whereas requested-clock replay gives [0, 1, 2] and an unadvanced copy gives [0, 0, 0]"
+    # held[2] is the text of the close three bars before: none, "7" and "42".
+    assert values == [0, 1, 2], (
+        f"read {values}; [3, 4, 5] are the chart's values, "
+        "and an unadvanced copy gives [0, 0, 0]"
     )
 
 
@@ -117,16 +111,11 @@ def test_tuple_alias_history_read_in_request_never_reads_na():
         )
 
 
-def test_string_expression_containing_user_call_with_history_refuses_pf_e3048():
-    with pytest.raises(CompileError) as exc_info:
-        transpile(
-            _SCRIPT_STRING_EXPR_CONTAINING_USER_CALL,
-            filename="issue-558-string-user-call-expr.pine",
-        )
-    matches = [d for d in exc_info.value.diagnostics if d.code == "PF-E3048"]
-    assert len(matches) == 1, exc_info.value.diagnostics
-    assert matches[0].level == Level.ERROR
-    assert matches[0].args == {"object_name": "g"}
+def test_string_expression_containing_user_call_with_history():
+    # The four-hour bars close at 7, 42, 316, 2024 and 5. The averages of two
+    # closes are 24.5, 179 and 1170 on the bars before the last three.
+    values = _four_hour_values_after_warmup(_SCRIPT_STRING_EXPR_CONTAINING_USER_CALL)
+    assert values == [len("24.5"), len("179"), len("1170")]
 
 
 # A stateless call in a string initializer can be replayed for requested history.

@@ -11,7 +11,7 @@ MTF-trend shape that desynchronised the HTF EMAs against TradingView.
 
 The fix drops conditionally-reached sites from that prologue.
 ``_build_security_expr`` then emits their
-``(security_series_slot_is_new(N) ? m.compute(a) : m.recompute(a))`` inline in
+``(!std::exchange(m_sampled, 2) ? m.compute(a) : m.recompute(a))`` inline in
 expression position, where C++'s own ``&&`` / ``||`` / ``?:`` short-circuit
 advances the series on exactly the bars Pine does.
 
@@ -28,8 +28,12 @@ import re
 from pineforge_codegen import transpile
 
 HOIST_RE = re.compile(r"auto (_secval_\w+) = security_series_slot_is_new")
+# expectation corrected: "is the requested bar new" -> "has the indicator no sample to
+# replace", because an update of an open bar can leave the call out, and TradingView works
+# each update of an open bar out from what the last closed bar left
+# (tests/test_requested_function_lines.py).
 INLINE_RE = re.compile(
-    r"security_series_slot_is_new\(\d+\) \? (_sec\d+_\w+)\.compute"
+    r"!std::exchange\((_sec\d+_\w+)_sampled, 2\) \? \1\.compute"
 )
 
 
@@ -123,7 +127,12 @@ def test_nested_ternary_and_composition_matches_pine_reach():
     ]
     # The lazy sites must land inside the short-circuiting structure, i.e.
     # after the ternary's `?` / the `&&`, never before the assignment.
-    assert "_sec0__ta_ema_3" not in body.split("_req_sec_")[0]
+    # expectation corrected: no name of a lazy site before the assignment -> no
+    # `compute` or `recompute` of one there, because the line that tells whether
+    # an open bar left the site again names it and works nothing out.
+    ahead = body[:body.index("_req_sec_")]
+    assert set(re.findall(r"(_sec0__ta_ema_\d)\.(?:re)?compute\(", ahead)) == {
+        "_sec0__ta_ema_1", "_sec0__ta_ema_2"}
 
 
 def test_laziness_propagates_through_single_expression_helper():
@@ -221,9 +230,8 @@ def test_mutable_global_beside_ta_does_not_force_it_eager():
 
 def test_chart_context_conditional_ta_is_inline_without_history_read():
     """The chart path keeps its reached-only ``?:`` / ``&&`` compute unless the
-    call's own history is read (2026-09-04: hoisting ``c ? ta.ema(...) : 0``
-    shapes broke quantbyboji/ycelestine77/oliver1002/louislapis9 on ETH, all
-    exact at 100% on this lowering). Never ``_secval_`` on the chart path."""
+    call has a history mark (tests/test_lazy_edge_ta_every_bar.py). Never
+    ``_secval_`` on the chart path."""
     cpp = transpile(_strategy(
         "c = close > open\n"
         "v = c ? ta.ema(close, 20) : 0.0\n"
@@ -234,23 +242,22 @@ def test_chart_context_conditional_ta_is_inline_without_history_read():
     assert "_secval_" not in assign
     w_assign = next(ln for ln in cpp.splitlines() if ln.strip().startswith("w = ("))
     assert "_ta_rsi_2.compute" in w_assign
-    assert "_pf_every_bar_ta_" not in cpp
 
 
-def test_chart_context_conditional_ta_with_history_read_is_hoisted_every_bar():
+def test_chart_context_conditional_ta_with_history_read_stands_before_the_statement():
     """With ``[1]`` on the call TradingView advances the built-in every bar
     (TradingView probe 2026-09-03, ``... and close > ta.ema(close, 5)[1]`` 23/23 vs
-    per-call 27): codegen hoists it before the statement."""
+    per-call 27): the call is written before the statement."""
     cpp = transpile(_strategy(
         "c = close > open\n"
         "v = c ? ta.ema(close, 20)[1] : 0.0"
     ))
     lines = cpp.splitlines()
-    hoist = next(ln for ln in lines if ln.strip().startswith("const auto _pf_every_bar_ta_1 = "))
-    assert "_ta_ema_1.compute" in hoist
     assign = next(ln for ln in lines if ln.strip().startswith("v = ("))
     assert assign.strip() == "v = ((c) ? (_hist_call_1[(int)(1)]) : (0.0));"
-    assert lines.index(hoist) < lines.index(assign)
+    push = lines[lines.index(assign) - 2].strip()
+    assert push.startswith("if (history_advances_new_bar()) _hist_call_1.push(")
+    assert "_ta_ema_1.compute" in push
 
 
 def test_chart_context_unconditional_ta_unchanged():

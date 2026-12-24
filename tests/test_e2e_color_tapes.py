@@ -155,7 +155,12 @@ def test_the_v5_twin_itself_is_refused() -> None:
     result = transpile_json(FIXTURES / "color-v5-eth15" / "strategy.pine")
     assert not result["ok"]
     (message,) = [d["message"] for d in result["diagnostics"]]
-    assert message.startswith("PineForge supports PineScript v6 only (found //@version=5)."), message
+    # TradingView's "To Pine Script version 6", Introduction: the v5 menu command.
+    assert message == (
+        "PineForge supports Pine Script v6 only (found //@version=5). — "
+        "Open the script in TradingView's Pine Editor. "
+        'In the "Manage script" menu (three dots), choose "Convert code to v6".'
+    )
 
 
 def test_a_fractional_transparency_reaches_color_hpp_unrounded(tmp_path: Path) -> None:

@@ -1,6 +1,6 @@
 """Lexer for PineScript v6 source code.
 
-Improvements over tokens.py:
+Points to know:
 - Token carries end_col for span tracking
 - Scientific notation support (1.5e-3)
 - Leading-dot float support (.5 -> 0.5)
@@ -155,6 +155,10 @@ KEYWORDS: dict[str, TokenType] = {
     "bool": TokenType.TYPE_BOOL,
     "string": TokenType.TYPE_STRING,
 }
+
+# The words above that Pine does not keep for itself: a script may give one to
+# anything it names, but not to a type or an enum.
+NAME_KEYWORDS = frozenset({"int", "float", "bool", "string", "na"})
 
 
 def _normalize_line_endings(source: str) -> str:

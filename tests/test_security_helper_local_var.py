@@ -2,9 +2,9 @@
 
 The N=2 matrix crosses the two independent semantics that previously hid one
 another: persistent declaration (plain/``var``) and history use (none/``[1]``).
-All four cells use a two-minute requested context over one-minute input so the
-same requested bar is evaluated once and then recomputed.  This makes a
-missing rollback visible instead of testing only the easier new-bar path.
+All four cells request two-minute bars over one-minute input. Over history,
+each requested bar is evaluated once. In a live run the first minute shows
+an open bar and the second recomputes it, making a missing rollback visible.
 """
 
 from __future__ import annotations
@@ -18,7 +18,6 @@ from pathlib import Path
 import pytest
 
 from pineforge_codegen import transpile
-from pineforge_codegen.errors import CompileError
 from tests import _compile as compile_env
 from tests._numeric_expected import int64_store, integer_arithmetic, integer_to_double
 
@@ -237,16 +236,11 @@ int main() {
 
 
 def _run_n2_matrix_observed(
-    *, historical_security_lookahead_projection: bool | None = None
+    run: str = compile_env.HISTORY_RUN,
 ) -> tuple[dict[int, list[tuple[int, bool, float, float]]], tuple[float, ...]]:
-    decls, setup = compile_env.historical_security_lookahead_projection_setup(
-        historical_security_lookahead_projection
-    )
-    driver = (
-        r"""
+    driver = run + r"""
 #include <iomanip>
 #include <iostream>
-LOOKAHEAD_PROJECTION_DECLS
 struct N2Observer : GeneratedStrategy {
     void evaluate_security(int sec_id, const Bar& bar, bool complete) override {
         GeneratedStrategy::evaluate_security(sec_id, bar, complete);
@@ -263,21 +257,21 @@ struct N2Observer : GeneratedStrategy {
 int main() {
     std::cout << std::setprecision(17);
     N2Observer strategy;
-    LOOKAHEAD_PROJECTION_SETUP
     Bar bars[] = {
         Bar{1.0, 1.0, 1.0, 1.0, 1.0, 0},
         Bar{2.0, 2.0, 2.0, 2.0, 1.0, 60000},
         Bar{3.0, 3.0, 3.0, 3.0, 1.0, 120000},
         Bar{4.0, 4.0, 4.0, 4.0, 1.0, 180000},
     };
-    strategy.run(bars, 4, "1", "1");
+    if (!run_bars(strategy, bars, 4, "1", "1")) {
+        std::cerr << strategy.last_error();
+        return 1;
+    }
     std::cout << "final " << strategy.out00 << ' ' << strategy.out10 << ' '
               << strategy.out01 << ' ' << strategy.out11 << '\n';
     return 0;
 }
-""".replace("LOOKAHEAD_PROJECTION_DECLS", decls)
-        .replace("LOOKAHEAD_PROJECTION_SETUP", setup)
-    )
+"""
     by_sec: dict[int, list[tuple[int, bool, float, float]]] = {0: [], 1: [], 2: [], 3: []}
     final: tuple[float, ...] | None = None
     for line in _compile_and_run(transpile(_N2_MATRIX) + driver).splitlines():
@@ -297,16 +291,13 @@ int main() {
 
 
 def test_n2_matrix_runtime_recomputes_provisional_bars_with_lookahead_projection_off():
-    # Derivation under explicit historical_security_lookahead_projection=0 on
-    # four 1m bars (closes 1, 2, 3, 4) across two 2m buckets (opens 0 and
+    # In a live run, four 1m bars (closes 1, 2, 3, 4) form two 2m bars (opens 0 and
     # 120000): f00 evaluates close + 1 -> (2, 3, 4, 5); f10 seeds provisionally
     # at 1 -> 2 on bar 0, rolls back to confirmed seed 2 -> 3 on bar 1, carries
     # 3 -> 4 on bar 2, and rolls back to 3 -> 4 on bar 3 without double-mutating;
     # f01 and f11 read nz(state[1], 0) + 1 -> (1, 1, 2, 2) across provisional
     # and completed recomputes.
-    by_sec, final = _run_n2_matrix_observed(
-        historical_security_lookahead_projection=False
-    )
+    by_sec, final = _run_n2_matrix_observed(compile_env.LIVE_RUN)
     assert by_sec == {
         0: [
             (0, False, 1.0, 2.0),
@@ -337,10 +328,8 @@ def test_n2_matrix_runtime_recomputes_provisional_bars_with_lookahead_projection
 
 
 def test_n2_matrix_runtime_default_without_option_evaluates_final_buckets_only():
-    # Control row: the exact same _N2_MATRIX shape and 1m->2m bars without
-    # historical_security_lookahead_projection=0 keeps the engine's final-bucket
-    # default, emitting only the two completed final buckets (closes 2 and 4)
-    # for each of the four requests.
+    # Over history the same four requests see only the two completed bars
+    # (closes 2 and 4).
     by_sec, final = _run_n2_matrix_observed()
     assert by_sec == {
         0: [(0, True, 2.0, 3.0), (120000, True, 4.0, 5.0)],
@@ -523,16 +512,17 @@ previous() =>
     if bar_index > 0
         stamp := na
     stamp[1]
-var int saved = bar_index == 0 ? 9007199254740993 : na
+var int saved = bar_index == 0 ? 9007199254740991 : na
 if bar_index > 0
     saved := na
 prior = saved[1]
 requested = request.security(syminfo.tickerid, "2", previous())
 plot(na(prior) ? requested : prior)
 """)
+    # The largest whole number that isn't kept as a double.
     assert "Series<int64_t> saved" in cpp
     assert "saved.push(na<int64_t>());" in cpp
-    assert "? (9007199254740993) : (na<int64_t>())" in cpp
+    assert "? (9007199254740991) : (na<int64_t>())" in cpp
     assert "saved.update(na<int64_t>());" in cpp
     assert "Series<double> saved" not in cpp
     assert "Series<int64_t>> _security_helper_series_int_;" in cpp
@@ -564,55 +554,83 @@ plot(out == "seed" ? 1 : 0)
     compile_env.compile_cpp(cpp, label="security-helper-string-var")
 
 
-def test_non_scalar_helper_local_var_state_is_not_silently_numericized():
-    src = """//@version=6
-strategy("array var reject")
-f() =>
-    var array<float> state = array.new<float>()
-    state.size()
-out = request.security(syminfo.tickerid, "2", f())
-"""
-    with pytest.raises(CompileError, match="supports only int, float, bool and string"):
-        transpile(src)
+def _requested_values(source: str) -> list[float]:
+    """What the script's request gives on five bars of two minutes, which close
+    at 2, 1, 3, 1 and 5."""
+    closes = (2.0, 1.0, 3.0, 1.0, 5.0)
+    bars = ", ".join(
+        f"Bar{{{close}, {close}, {close}, {close}, 1.0, {index * 60_000}LL}}"
+        for index, close in enumerate(close for close in closes for _ in range(2)))
+    driver = r"""
+#include <iostream>
+struct Observer : GeneratedStrategy {
+    void evaluate_security(int sec_id, const Bar& bar, bool complete) override {
+        GeneratedStrategy::evaluate_security(sec_id, bar, complete);
+        if (complete) std::cout << _req_sec_0 << ' ';
+    }
+};
+int main() {
+    Observer strategy;
+    Bar bars[] = {BARS};
+    strategy.run(bars, 10, "1", "1");
+    return strategy.last_error().empty() ? 0 : 1;
+}
+""".replace("BARS", bars)
+    return [float(value) for value in _compile_and_run(transpile(source) + driver).split()]
 
 
-def test_conditional_helper_local_var_state_is_rejected():
-    src = """//@version=6
-strategy("conditional helper var reject")
-f(float src) =>
-    float out = 0.0
-    if src > 0.0
-        var float state = 0.0
-        state += 1.0
-        out := state
-    out
-value = request.security(syminfo.tickerid, "2", f(close))
-"""
-    with pytest.raises(CompileError, match="inside conditional control flow"):
-        transpile(src)
+# An array that a function keeps: tests/test_requested_function_writes.py.
+@pytest.mark.parametrize("lines", (
+    pytest.param("""    var matrix<float> state = matrix.new<float>(1, 1, 0.0)
+    state.set(0, 0, state.get(0, 0) + 1.0)
+    state.get(0, 0)
+""", id="matrix"),
+    pytest.param("""    var map<string, float> state = map.new<string, float>()
+    state.put("n", nz(state.get("n")) + 1.0)
+    state.get("n")
+""", id="map"),
+))
+def test_a_helper_keeps_a_collection_from_bar_to_bar(lines):
+    # It is made on the first of the five bars, and each of them adds 1.
+    assert _requested_values(
+        f'//@version=6\nstrategy("collection var")\nf() =>\n{lines}'
+        'value = request.security(syminfo.tickerid, "2", f())\n') == [1.0, 2.0, 3.0, 4.0, 5.0]
 
 
-def test_nested_conditional_persistent_helper_call_is_rejected():
-    src = """//@version=6
-strategy("conditional nested helper var reject")
-stateful(float src) =>
+@pytest.mark.parametrize("functions", (
+    pytest.param("""stateful(float src) =>
     var float state = src
     state += 1.0
     state
 outer(float src) =>
     float out = 0.0
-    if src > 0.0
+    if src > 1.0
         out := stateful(src)
     out
-value = request.security(syminfo.tickerid, "2", outer(close))
-"""
-    with pytest.raises(CompileError, match="inside conditional control flow"):
-        transpile(src)
+""", id="in_the_function_that_is_called"),
+    pytest.param("""outer(float src) =>
+    float out = 0.0
+    if src > 1.0
+        var float state = src
+        state += 1.0
+        out := state
+    out
+""", id="in_the_arm"),
+))
+def test_a_call_behind_a_condition_keeps_its_var_over_the_bars_that_skip_it(functions):
+    src = ('//@version=6\nstrategy("conditional nested helper var")\n' + functions
+           + 'value = request.security(syminfo.tickerid, "2", outer(close))\n')
+    # Recorded on TradingView: behind a condition a function's ``var`` moves
+    # only on the requested bars that reach the call. The first of these five
+    # bars starts it at 2, and the first, third and fifth each add 1. The same
+    # ``var`` written in the arm is reached on the same bars.
+    assert _requested_values(src) == [3.0, 0.0, 4.0, 0.0, 5.0]
 
 
-def test_nested_persistent_helper_in_var_initializer_is_rejected():
+def test_a_helpers_var_is_given_its_first_value_once():
+    # ``stateful`` runs on the first bar alone, and gives 1 there.
     src = """//@version=6
-strategy("persistent initializer nested helper reject")
+strategy("persistent initializer nested helper")
 stateful() =>
     var float state = 0.0
     state += 1.0
@@ -622,8 +640,7 @@ outer() =>
     captured
 value = request.security(syminfo.tickerid, "2", outer())
 """
-    with pytest.raises(CompileError, match="inside conditional control flow"):
-        transpile(src)
+    assert _requested_values(src) == [1.0] * 5
 
 
 def test_security_tuple_helpers_support_arbitrary_numeric_arity_and_bindings():
@@ -652,13 +669,17 @@ plot(p0 + p1 + q0 + q1 + q2 + q3)
     # leak into the generated evaluator as an undeclared C++ name.
     body0 = _eval_body(cpp, 0, 1)
     body1 = _eval_body(cpp, 1, None)
-    assert "std::make_tuple(bar.close, 2)" in body0
+    # expectation corrected: the close by itself -> the close made a double, because a
+    # float parameter that a request hands on is written as one. The close is a double
+    # already, so its value is the same.
+    price = integer_to_double("bar.close")
+    assert f"std::make_tuple({price}, 2)" in body0
     assert re.search(
         r"double _sec1_quad_\d+_shifted = \(bar\.close \+ 1\.0\);",
         body1,
     )
     assert re.search(
-        r"_req_sec_1 = std::make_tuple\(bar\.close, "
+        rf"_req_sec_1 = std::make_tuple\({re.escape(price)}, "
         r"_sec1_quad_\d+_shifted, 3, \(bar\.close \+ 3\.0\)\);",
         body1,
     )
@@ -733,21 +754,20 @@ plot(b ? a : c)
     compile_env.compile_cpp(cpp, label="security-helper-float-bool-tuple")
 
 
-def test_security_tuple_helper_rejects_non_scalar_elements_before_codegen():
+def test_security_tuple_helper_keeps_a_color_as_a_color():
     src = """//@version=6
-strategy("non-scalar tuple reject")
+strategy("number and color tuple")
 f(float src) =>
     [src, color.red]
 [value, tone] = request.security(syminfo.tickerid, "2", f(close))
 """
-    with pytest.raises(
-        CompileError,
-        match=(
-            r"two or more int, float, bool or string elements; "
-            r"inferred 2 element\(s\) \[float, color\]"
-        ),
-    ):
-        transpile(src)
+    cpp = transpile(src)
+    assert re.search(
+        r"std::tuple<double, int64_t> _req_sec_0 = "
+        r"std::tuple<double, int64_t>\{na<double>\(\), na<int64_t>\(\)\};",
+        cpp,
+    )
+    compile_env.compile_cpp(cpp, label="security-helper-float-color-tuple")
 
 
 def test_security_tuple_helper_supports_generic_four_bool_shape():

@@ -232,7 +232,7 @@ if bar_index == 0
         assert _compile_and_run(cpp + driver) == "1 19.75 1\n"
 
 
-def test_history_receiver_does_not_need_a_bridge_for_an_unrelated_local() -> None:
+def test_history_receiver_is_not_the_unrelated_local_of_its_name() -> None:
     source = """//@version=6
 strategy("Method history")
 method previous(float self) => self[1]
@@ -245,7 +245,10 @@ observed = sample.previous()
 """
     cpp = transpile(source)
     assert "Series<double> sample;" in cpp
-    assert "Series<double> _series_arg_" not in cpp
+    # The call keeps the history of what it was given (fixtures/udt_history_tv,
+    # udth_clock_method): the script's variable, not the block's.
+    assert cpp.count("Series<double> _udf_series_arg_") == 1
+    assert "auto _pf_series_raw = (sample[0])" in cpp
 
 
 def test_untyped_method_history_specializes_both_source_orders_natively() -> None:
@@ -447,21 +450,53 @@ int main() {
     assert _compile_and_run(cpp + driver) == "1700000000000 1 1\n"
 
 
-def test_unresolved_transformed_untyped_history_profile_fails_closed() -> None:
+def test_a_type_reaches_the_end_of_a_long_chain_of_functions() -> None:
+    # Sixty-six functions, each handing its argument on, give the close of the
+    # bar before (recorded on TradingView).
+    chain = "f0(x) => x[1]\n" + "".join(
+        f"f{depth}(x) => f{depth - 1}(x)\n" for depth in range(1, 66))
+    driver = r'''
+#include <iostream>
+int main() {
+    Bar bars[] = {
+        Bar{10.0, 12.0, 9.0, 11.25, 1.0, 1700000000000LL},
+        Bar{20.0, 21.0, 18.0, 19.75, 1.0, 1700000060000LL},
+        Bar{30.0, 32.0, 29.0, 31.50, 1.0, 1700000120000LL},
+    };
+    GeneratedStrategy strategy;
+    strategy.run(bars, 3);
+    std::cout << strategy.before << "\n";
+}
+'''
+    cpp = transpile('//@version=6\nstrategy("long chain")\n' + chain + "before = f65(close)\n")
+    assert _compile_and_run(cpp + driver) == "19.75\n"
+
+
+def test_history_reads_the_previous_absolute_value() -> None:
     source = '''//@version=6
-strategy("unresolved transformed profile")
+strategy("previous absolute value")
 inner(x) => x[1]
 outer(y) => inner(math.abs(y))
-out = outer(close)
+out = outer(close - 20)
 '''
-    with pytest.raises(
-        CompileError,
-        match=(
-            "Cannot infer the per-callsite primitive type of history "
-            "parameter 'x'"
-        ),
-    ):
-        transpile(source)
+    driver = r'''
+#include <iostream>
+int main() {
+    Bar bars[] = {
+        Bar{10.0, 12.0, 9.0, 11.25, 1.0, 1700000000000LL},
+        Bar{20.0, 21.0, 18.0, 19.75, 1.0, 1700000060000LL},
+        Bar{30.0, 32.0, 29.0, 31.50, 1.0, 1700000120000LL},
+    };
+    GeneratedStrategy strategy;
+    strategy.run(bars, 3);
+    std::cout << strategy.out << "\n";
+}
+'''
+    # The old refusal was an inference gap. In Pine, x[1] on the third
+    # bar reads the second bar's float: abs(19.75 - 20) = 0.25.
+    cpp = transpile(source)
+    assert re.search(r"\bdouble inner_\w+\(const Series<double>& x\)", cpp)
+    assert _compile_and_run(cpp + driver) == "0.25\n"
 
 
 def test_multi_wrapper_history_keeps_the_float_and_timestamp_separate() -> None:

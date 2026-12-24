@@ -16,9 +16,11 @@ class _AliasQuery(TypeInferer, NamingHelper):
 
 
 def _chain(depth):
+    # From 0 or 1, forty doublings stay below 2 to the 53rd, so each alias is
+    # stored as a whole number.
     return (
         '//@version=6\nstrategy("Alias missingness", currency=currency.NONE)\n'
-        'a0 = input.int(0)\n'
+        'a0 = input.int(0, minval=0, maxval=1)\n'
         + ''.join(f'a{i} = a{i - 1} + a{i - 1}\n'
                   for i in range(1, depth + 1))
         + f'float acc = 0.0\nfor walkIndex = a{depth} to 0\n'
@@ -101,8 +103,7 @@ def test_local_alias_cycle_keeps_seen_fallback_and_query_context(monkeypatch):
     # Both initializers are identifiers, hence neither is a pure literal.
     monkeypatch.setattr(query, "_pure_int_literal_value", lambda value: None)
     root = Identifier(name="left")
-    info = query._narrow_int_name_info(root.name)
-    expected = info is None or info[1]
+    expected = query._int_name_may_be_na(root.name)
     assert expected is True
     assert query._int_operand_may_be_na(root, _seen=frozenset({"left"})) is expected
     assert query._int_operand_may_be_na(root) is expected

@@ -21,8 +21,9 @@ from pineforge_codegen.parser import Parser
 from tests._checked_ta_cpp import without_nonfinite_float_forms, without_ordered_na_predicate
 from tests._compile import compile_cpp
 from tests._legacy_cpp import (
-    legacy_close_sites, with_country_derivation, with_update_sums_in_parentheses,
-    without_loop_watchdog, without_udt_namespace,
+    ENTRY_AND_CLOSE_FORMS, legacy_close_sites, with_country_derivation, with_order_forms,
+    with_range_loops, with_update_sums_in_parentheses, without_loop_watchdog,
+    without_map_key_checks, without_udt_namespace,
 )
 from tests._numeric_expected import prior_array_index_checks
 
@@ -190,6 +191,15 @@ CPP_CHANGED_BY_HEADER_COUNTER_LOWERING = frozenset({
     "block_scope/open_counter_header_step",
 })
 
+# Main's C++ for this accepted script declares ``double lateValue = (lateValue +
+# 1.0)``, which reads itself before it has a value. The function's own variable
+# has a name of its own now, so its value reads the script's variable and the
+# C++ differs from main's on purpose. Its native compile is checked below, and
+# the value in tests/test_storage_by_declaration.py.
+CPP_CHANGED_BY_OWN_NAME = frozenset({
+    "name_resolution/accept_initializer_outer",
+})
+
 # Main's C++ for this accepted script reads the bar's close where the script
 # reads its block's own ``float close = 1.0``: inside the block
 # ``signalValue := close + outerValue`` was lowered to ``current_bar_.close +
@@ -230,15 +240,23 @@ def _projected_cpp_sha256(probe, source):
     projected = prior_array_index_checks(projected)
     # derived from the rule; the old value had no TradingView reading
     projected = legacy_close_sites(projected, source)
-    projected = with_country_derivation(projected)
+    # The stored checksums are of text whose receipt listed order forms. Every
+    # probe places one entry with a quantity and one market close.
+    projected = with_order_forms(with_country_derivation(projected), ENTRY_AND_CLOSE_FORMS)
     # TradingView adds the parts of ``total += item + index`` one by one.
     projected = with_update_sums_in_parentheses(projected, source)
+    # expectation corrected: unchecked -> checked map loop, because a change of
+    # keys must stop the loop before it takes another pair (test_map_changed_in_its_loop.py).
+    projected = without_map_key_checks(projected)
+    # A loop over an array asks for its size in each pass (issue #827).
+    projected = with_range_loops(projected)
     return hashlib.sha256(projected.encode()).hexdigest()
 
 
 @pytest.mark.parametrize(
     "probe", [probe for probe in ACCEPTED
               if probe not in CPP_CHANGED_BY_HEADER_COUNTER_LOWERING
+              and probe not in CPP_CHANGED_BY_OWN_NAME
               and probe not in CPP_WITH_OWN_PINS])
 def test_measured_acceptance_keeps_fixed_main_cpp(probe, accepted_cpp_baseline):
     source = (FIXTURES / (probe + ".pine")).read_text()
@@ -259,7 +277,7 @@ def test_acceptance_changed_on_purpose_keeps_its_own_pinned_cpp(probe, accepted_
         cpp = transpile(source, filename=probe + ".pine")
         projected = without_nonfinite_float_forms(without_loop_watchdog(cpp))
         projected = legacy_close_sites(projected, source)
-        projected = with_country_derivation(projected)
+        projected = with_order_forms(with_country_derivation(projected), ENTRY_AND_CLOSE_FORMS)
         actual = hashlib.sha256(projected.encode()).hexdigest()
     else:
         actual = _projected_cpp_sha256(probe, source)

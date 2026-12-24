@@ -16,8 +16,7 @@ their mean, 109.5.
 
 from __future__ import annotations
 
-from pineforge_codegen import transpile, transpile_full
-from pineforge_codegen.errors import Level
+from pineforge_codegen import transpile
 
 from tests._compile import run_emitted_tu
 
@@ -64,8 +63,35 @@ def test_kc_middle_warms_without_changing_standalone_ema() -> None:
     assert warm_m == warm_e
 
 
-def test_standalone_ema_warmup_gap_is_a_note() -> None:
-    diagnostics = transpile_full(_PINE)["diagnostics"]
-    assert any(d.code == "PF-W1505" and d.level == Level.NOTE
-               and "first value" in d.message
-               for d in diagnostics)
+def test_chart_ema_starts_from_the_average_by_default() -> None:
+    source = """//@version=6
+strategy("Chart EMA")
+x = ta.ema(close, 3)
+"""
+    driver = r"""
+#include <cmath>
+#include <cstdio>
+struct Chart : GeneratedStrategy {
+    void on_source_bar(const pineforge::Bar& bar) override {
+        GeneratedStrategy::on_source_bar(bar);
+        if (std::isnan(x)) std::puts("na");
+        else std::printf("%.17g\n", x);
+    }
+};
+int main() {
+    const double closes[] = {10, 20, 30, 18, 42, 30};
+    pineforge::Bar bars[6];
+    for (int i = 0; i < 6; ++i) {
+        const double c = closes[i];
+        bars[i] = pineforge::Bar{c, c + 1, c - 1, c, 1.0,
+                                 1743465600000LL + i * 60000LL};
+    }
+    Chart chart;
+    chart.run(bars, 6);
+}
+"""
+    out = run_emitted_tu(transpile(source), driver, opt="-O0", label="chart-ema")
+    # Two bars are too few. The third gives 20 = (10 + 20 + 30) / 3.
+    # With weight 2 / (3 + 1), each next EMA is half the close and half
+    # the previous EMA: (18 + 20) / 2, (42 + 19) / 2, (30 + 30.5) / 2.
+    assert out.splitlines() == ["na", "na", "20", "19", "30.5", "30.25"]

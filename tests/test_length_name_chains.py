@@ -93,7 +93,9 @@ def test_a_length_that_reads_each_name_once_takes_no_constant():
     # Their complete C++ is compared with an earlier commit's in
     # test_ta_float_setting_from_input.py (integer-arithmetic and others).
     reset = _reset(transpile(_script("half = a0 * 2 - 1\n", "half")))
-    assert '(get_input_int("", 10) * 2) - 1' in reset
+    # 32 bits may not hold the product. Recorded on TradingView: a whole number
+    # has 64 bits, 100000 * 100000 is exact.
+    assert '(static_cast<int64_t>(get_input_int("", 10)) * 2) - 1' in reset
     assert "_pf_len_" not in reset
     assert "_pf_len_" not in _reset(transpile(_script(_steps(33), "a33")))
 

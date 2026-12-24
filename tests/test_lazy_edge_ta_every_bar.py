@@ -1,50 +1,33 @@
-"""Top-level lazy-edge ``ta.*`` sites advance every bar (TradingView rule).
+"""A ``ta.*`` call behind a lazy edge, with and without a history mark.
 
 Pinned on a US-listed stock (tapes kept outside this repository):
 
-* ``c = bar_index % 7 == 3 and close > ta.highest(high, 5)[1]`` -- the
-  every-bar model reproduces every TradingView entry; the per-call model
-  does not.
-* ``... and close > ta.sma(close, 5)[1]`` -- every-bar matched every trade;
-  per-call did not.
-* ``... and close > ta.ema(close, 5)[1]`` -- every-bar matched every trade;
-  per-call did not.
-* ``v = bar_index % 7 == 3 ? ta.highest(high, 5)[1] : na`` -- every-bar
-  matched more trades than the ring / previous-execution model.
+* ``c = bar_index % 7 == 3 and close > ta.highest(high, 5)[1]``, the same with
+  ``ta.sma(close, 5)[1]`` and with ``ta.ema(close, 5)[1]``: a call worked out on
+  every bar gives every TradingView entry, one worked out where the right
+  operand runs does not.
+* ``v = bar_index % 7 == 3 ? ta.highest(high, 5)[1] : na``: worked out on every
+  bar it matches more trades than on the bars that take the arm.
+* The same calls without ``[1]`` go the other way: they move where they are
+  reached.
 
-Rule: a stateful ``ta.*`` call inside ANY expression operand of a top-level
-statement -- the RHS of a Pine-v6 lazy ``and``/``or``, either ternary arm,
-nested comparisons -- WHOSE OWN HISTORY IS READ (``[k]`` on the call) is
-evaluated on EVERY bar. Short-circuiting and branch selection gate only the
-value, never the built-in's state, and ``[1]`` on such a call is the previous
-BAR's value. Every one of the every-bar tapes reads ``[1]`` on the call.
-Without a history read the call stays on the reached-only clock: hoisting
-``volume < ta.sma(volume, 20)`` (oliver1002), ``adxVal > ta.sma(adxVal, 7)``
-(louislapis9), ``ta.change(ta.sma(close, 50)) > 0`` (ycelestine77), five
-``ta.ema(close, 200)`` under ``or`` (quantbyboji) and ``ta.highest(high, n) /
-entry_price > 1.05`` (miemomo3) turned 100%-exact ETH/BTC probes weak on
-Cloud Run (2026-09-04). The hoist is also an allow-list of the families pinned
-every-bar (highest, lowest, sma, ema). A stateful call inside an ``if`` / local
-block / function body that does not execute every bar stays execution-gated
-(pinned separately; the in-block compute + ``_hist_call_*`` push is untouched).
-
-Production instance: robmagnaye14 ``bullMSS = setupAlive and dir == 1 and
-close > ta.highest(high, 10)[1]`` (+ BOS / bear variants), which diverged on
-~12 lanes because the engine's window spanned setups days apart.
+So the history mark decides, not the function. It makes the call a variable of
+the block its statement stands in (codegen/marked_calls.py): the call is written
+before the statement, and short-circuiting or selecting gates only the read.
+Without a mark a call moves when it is reached, wherever it is written.
+``test_marked_calls.py`` plays the recorded scripts of both sentences.
 """
 
 from __future__ import annotations
 
 import os
-import re
 import subprocess
 import tempfile
 from pathlib import Path
 
 import pytest
 
-from pineforge_codegen import _generate, transpile
-from pineforge_codegen.codegen.ta import TaSiteHelper
+from pineforge_codegen import transpile
 from tests import _compile as compile_env
 
 
@@ -71,16 +54,20 @@ def _stmt(cpp: str, prefix: str) -> str:
     return next(ln for ln in _lines(cpp) if ln.strip().startswith(prefix))
 
 
-def _hoist(cpp: str, n: int) -> str:
-    return _stmt(cpp, f"const auto _pf_every_bar_ta_{n} = ")
-
-
 def _index(cpp: str, line: str) -> int:
     return _lines(cpp).index(line)
 
 
+def _written(cpp: str, n: int) -> list[str]:
+    """The two lines that give the history of the script's ``n``-th marked call
+    this bar's value: they open the bar's slot, or replace it on a bar that
+    runs again."""
+    return [_stmt(cpp, f"if (history_advances_new_bar()) _hist_call_{n}.push("),
+            _stmt(cpp, f"else _hist_call_{n}.update(")]
+
+
 # ---------------------------------------------------------------------------
-# The four TradingView pins (verbatim strategy.pine bodies) + the production shape
+# The four TradingView pins (verbatim strategy.pine bodies) and a setup flag
 # ---------------------------------------------------------------------------
 
 PIN_RING_LAZYAND = (
@@ -112,7 +99,7 @@ PIN_RING_TERNARY = (
     "if bar_index % 7 == 4\n"
     "    strategy.close(\"L\")"
 )
-ROBMAGNAYE_SHAPE = (
+SETUP_FLAG = (
     "var bool setupAlive = false\n"
     "var int dir = 0\n"
     "var bool mssFound = false\n"
@@ -131,91 +118,61 @@ ROBMAGNAYE_SHAPE = (
 )
 
 
-def _assert_every_bar_history_read(cpp: str, n: int, member: str, var: str,
-                                   ta_member: str, compute_arg: str,
-                                   offset: int = 1) -> None:
-    """The lazy-edge ``ta.x(...)[k]`` shape: compute + push before, read in."""
-    hoist = _hoist(cpp, n)
-    push = f"        if (history_advances_new_bar()) {member}.push(_pf_every_bar_ta_{n});"
-    update = f"        else {member}.update(_pf_every_bar_ta_{n});"
-    stmt = _stmt(cpp, f"{var} = (")
-    lines = _lines(cpp)
-    assert hoist.startswith("        const auto"), hoist
-    assert f"{ta_member}.compute({compute_arg})" in hoist
-    assert f"{ta_member}.recompute({compute_arg})" in hoist
-    assert push in lines and update in lines
-    assert _index(cpp, hoist) < lines.index(push) < lines.index(update) < _index(cpp, stmt)
-    assert f"{member}[(int)({offset})]" in stmt
-    assert ".compute(" not in stmt and ".push(" not in stmt
-    # Exactly one step of the indicator per bar, in the hoist only.
-    on_bar = _on_bar(cpp)
-    assert on_bar.count(f"{ta_member}.compute(") == 1
-    assert on_bar.count(f"{member}.push(") == 1
+def _assert_written_before(cpp: str, statement: str, n: int, ta_member: str,
+                           compute_arg: str, offset: int = 1) -> None:
+    """The call of the ``n``-th mark stands right before the line that begins
+    with ``statement``, which only reads its history."""
+    line = _stmt(cpp, statement)
+    at = _index(cpp, line)
+    written = _written(cpp, n)
+    assert _lines(cpp)[at - 2:at] == written
+    for value in written:
+        assert value.startswith("        " + value.strip()), value
+        assert f"{ta_member}.compute({compute_arg})" in value
+        assert f"{ta_member}.recompute({compute_arg})" in value
+    assert f"_hist_call_{n}[(int)({offset})]" in line
+    assert f"{ta_member}." not in line and ".push(" not in line
+    # One of the two lines runs: the indicator takes one sample a bar.
+    assert _on_bar(cpp).count(f"{ta_member}.compute(") == 2
 
 
-def test_pin_ring_lazyand_highest_advances_every_bar():
-    cpp = _cpp(PIN_RING_LAZYAND)
-    _assert_every_bar_history_read(
-        cpp, 1, "_hist_call_1", "c", "_ta_highest_1", "current_bar_.high"
-    )
-    c_line = _stmt(cpp, "c = (")
+@pytest.mark.parametrize("body, statement, member, arg", [
+    pytest.param(PIN_RING_LAZYAND, "c = (", "_ta_highest_1", "current_bar_.high",
+                 id="and-highest"),
+    pytest.param(PIN_LAZYAND_SMA, "c = (", "_ta_sma_1", "current_bar_.close", id="and-sma"),
+    pytest.param(PIN_LAZYAND_EMA, "c = (", "_ta_ema_1", "current_bar_.close", id="and-ema"),
+    pytest.param(PIN_RING_TERNARY, "v = (", "_ta_highest_1", "current_bar_.high",
+                 id="ternary-highest"),
+])
+def test_a_pinned_history_read_advances_every_bar(body, statement, member, arg):
+    _assert_written_before(_cpp(body), statement, 1, member, arg)
+
+
+def test_the_operand_and_the_arm_still_gate_the_read():
+    c_line = _stmt(_cpp(PIN_RING_LAZYAND), "c = (")
     assert "&&" in c_line and "_hist_call_1[(int)(1)]" in c_line
-
-
-def test_pin_lazyand_sma_advances_every_bar():
-    cpp = _cpp(PIN_LAZYAND_SMA)
-    _assert_every_bar_history_read(
-        cpp, 1, "_hist_call_1", "c", "_ta_sma_1", "current_bar_.close"
-    )
-
-
-def test_pin_lazyand_ema_advances_every_bar():
-    cpp = _cpp(PIN_LAZYAND_EMA)
-    _assert_every_bar_history_read(
-        cpp, 1, "_hist_call_1", "c", "_ta_ema_1", "current_bar_.close"
-    )
-
-
-def test_pin_ring_ternary_highest_advances_every_bar():
-    cpp = _cpp(PIN_RING_TERNARY)
-    _assert_every_bar_history_read(
-        cpp, 1, "_hist_call_1", "v", "_ta_highest_1", "current_bar_.high"
-    )
-    v_line = _stmt(cpp, "v = (")
+    v_line = _stmt(_cpp(PIN_RING_TERNARY), "v = (")
     assert "? (_hist_call_1[(int)(1)]) : (na<double>())" in v_line
 
 
-def test_robmagnaye_mss_bos_windows_advance_every_bar():
-    cpp = _cpp(ROBMAGNAYE_SHAPE)
-    _assert_every_bar_history_read(
-        cpp, 1, "_hist_call_1", "bullMSS", "_ta_highest_1", "current_bar_.high"
-    )
-    _assert_every_bar_history_read(
-        cpp, 2, "_hist_call_2", "bearMSS", "_ta_lowest_2", "current_bar_.low"
-    )
-    _assert_every_bar_history_read(
-        cpp, 3, "_hist_call_3", "bullBOS", "_ta_highest_3", "current_bar_.high"
-    )
-    _assert_every_bar_history_read(
-        cpp, 4, "_hist_call_4", "bearBOS", "_ta_lowest_4", "current_bar_.low"
-    )
-    # Each hoist sits directly before its own statement, after the setup block.
-    lines = _lines(cpp)
-    setup_close = next(
-        i for i, ln in enumerate(lines) if ln.strip().startswith("dir = ")
-    )
-    assert setup_close < _index(cpp, _hoist(cpp, 1)) < _index(cpp, _stmt(cpp, "bullMSS = ("))
-    assert _index(cpp, _stmt(cpp, "bullMSS = (")) < _index(cpp, _hoist(cpp, 2))
+def test_windows_behind_a_setup_flag_advance_every_bar():
+    cpp = _cpp(SETUP_FLAG)
+    for n, (name, member, arg) in enumerate([
+            ("bullMSS", "_ta_highest_1", "current_bar_.high"),
+            ("bearMSS", "_ta_lowest_2", "current_bar_.low"),
+            ("bullBOS", "_ta_highest_3", "current_bar_.high"),
+            ("bearBOS", "_ta_lowest_4", "current_bar_.low")], start=1):
+        _assert_written_before(cpp, f"{name} = (", n, member, arg)
 
 
-def test_hoist_is_independent_of_run_mode():
-    """Both ``_use_precalc`` branches live in the hoist: dynamic mode (bar
-    magnifier / input_tf / script_tf, ``_use_precalc = false``) steps the
-    indicator inline every bar; static mode reads the equivalent precalc."""
+def test_a_marked_call_is_independent_of_the_run_mode():
+    """A bar magnifier or another script timeframe (``_use_precalc = false``)
+    steps the indicator in place on every bar; a batch run reads the values
+    worked out before it. Both take the same samples."""
     cpp = _cpp(PIN_RING_LAZYAND)
-    hoist = _hoist(cpp, 1)
-    assert "_use_precalc ? _precalc__ta_highest_1[bar_index_] :" in hoist
-    assert "history_advances_new_bar() ? _ta_highest_1.compute(current_bar_.high)" in hoist
+    for line in _written(cpp, 1):
+        assert "_use_precalc ? _precalc__ta_highest_1[bar_index_] :" in line
+        assert "history_advances_new_bar() ? _ta_highest_1.compute(current_bar_.high)" in line
     preparation = cpp.split("void prepare_script_run(", 1)[1].split("\n    }", 1)[0]
     assert "this->_use_precalc = false;" in preparation
     assert "if (allow_precalculation) precalculate(bars, n);" in preparation
@@ -248,26 +205,6 @@ PIN_TERN_SMA_BARE = (
 PIN_TERN_HIGHEST_BARE = PIN_TERN_SMA_BARE.replace("ta.sma(close, 5)", "ta.highest(high, 5)")
 
 
-def test_lazy_edge_skip_comment_names_the_plan_helper():
-    ta_source = Path(__file__).resolve().parents[1] / "pineforge_codegen" / "codegen" / "ta.py"
-    references = re.findall(
-        r'(?m)^    # .*``(\w+)\(\)\["skipped"\]``',
-        ta_source.read_text(encoding="utf-8"),
-    )
-    assert references == [TaSiteHelper._lazy_edge_ta_hoist_plan.__name__]
-
-
-def test_bare_lazy_sma_has_neutral_hoist_skip_reason():
-    generator, *_ = _generate(
-        _HEADER + PIN_LAZYAND_SMA_BARE + "\n", check_support=True, filename="<input>",
-    )
-    (_, _, reason), = generator._lazy_edge_ta_hoist_plan()["skipped"]
-    assert reason == (
-        "allow-listed family without a direct [k] history read: TradingView "
-        "keeps the reached-only clock"
-    )
-
-
 @pytest.mark.parametrize(
     "label, body, member, arg",
     [
@@ -279,7 +216,6 @@ def test_bare_lazy_sma_has_neutral_hoist_skip_reason():
 )
 def test_bare_pins_keep_the_reached_only_inline_compute(label, body, member, arg):
     cpp = _cpp(body)
-    assert "_pf_every_bar_ta_" not in cpp, label
     stmt = _stmt(cpp, "c = (") if body.startswith("c =") else _stmt(cpp, "v = (")
     assert f"{member}.compute({arg})" in stmt, label
     assert _on_bar(cpp).count(f"{member}.compute(") == 1, label
@@ -287,7 +223,6 @@ def test_bare_pins_keep_the_reached_only_inline_compute(label, body, member, arg
     # in a ternary arm as on an ``and`` RHS (#58), whatever its family
     # (tests/test_lazy_edge_ta_batch_clock.py runs both modes).
     assert f"_precalc_{member}" not in cpp, label
-
 
 
 # ---------------------------------------------------------------------------
@@ -303,58 +238,46 @@ def test_or_rhs_and_not_and_nested_comparison_depth():
         "c = pred and (bar_index > 5 and (close - ta.ema(close, 9)[2]) > 0)\n"
         "plot(a or b or c ? 1 : 0)"
     )
-    for n, member, arg in (
-        (1, "_ta_sma_1", "current_bar_.close"),
-        (2, "_ta_lowest_2", "current_bar_.low"),
-        (3, "_ta_ema_3", "current_bar_.close"),
-    ):
-        assert f"{member}.compute({arg})" in _hoist(cpp, n)
-    for var, n, offset in (("a", 1, 1), ("b", 2, 1), ("c", 3, 2)):
-        line = _stmt(cpp, f"{var} = ")
-        assert f"_hist_call_{n}[(int)({offset})]" in line and ".compute(" not in line
+    _assert_written_before(cpp, "a = ", 1, "_ta_sma_1", "current_bar_.close")
+    _assert_written_before(cpp, "b = ", 2, "_ta_lowest_2", "current_bar_.low")
+    _assert_written_before(cpp, "c = ", 3, "_ta_ema_3", "current_bar_.close", offset=2)
     assert _stmt(cpp, "b = ").strip().startswith("b = !((pred &&")
 
 
-
-def test_ternary_both_arms_and_condition_stays_eager():
+def test_both_arms_of_a_ternary_advance_and_its_condition_stays_in_place():
     cpp = _cpp(
         "pred = close > open\n"
         "x = pred ? ta.sma(close, 5)[1] : ta.ema(close, 5)[1]\n"
         "y = ta.rsi(close, 14) > 50 ? close : open\n"
         "plot(x + y)"
     )
-    assert "_ta_sma_1.compute" in _hoist(cpp, 1)
-    assert "_ta_ema_2.compute" in _hoist(cpp, 2)
+    sma, ema = _written(cpp, 1), _written(cpp, 2)
+    assert all("_ta_sma_1.compute(" in line for line in sma)
+    assert all("_ta_ema_2.compute(" in line for line in ema)
     x_line = _stmt(cpp, "x = (")
+    at = _index(cpp, x_line)
+    assert sorted(_lines(cpp)[at - 4:at]) == sorted(sma + ema)
     assert "_hist_call_1[(int)(1)]" in x_line and "_hist_call_2[(int)(1)]" in x_line
     assert ".compute(" not in x_line
-    # The ternary condition is an eager operand: evaluated every bar already.
-    y_line = _stmt(cpp, "y = (")
-    assert "_ta_rsi_3.compute" in y_line and "_pf_every_bar_ta_" not in y_line
-    assert len(re.findall(r"const auto _pf_every_bar_ta_\d+ = ", cpp)) == 2
+    # Every bar works the condition out already.
+    assert "_ta_rsi_3.compute" in _stmt(cpp, "y = (")
 
 
-
-def test_nested_history_read_hoists_inner_only_and_outer_reads_its_series():
-    """``ta.sma(ta.highest(high, 5)[1], 3)``: the inner call's history is read,
-    so it advances every bar; the outer SMA has no history read and keeps the
-    reached-only inline compute over the hoisted Series."""
+def test_a_mark_inside_an_unmarked_call_moves_alone():
+    """``ta.sma(ta.highest(high, 5)[1], 3)``: the mark belongs to the inner call,
+    which every bar works out; the outer one has none and moves where it is
+    reached."""
     cpp = _cpp(
         "pred = close > open\n"
         "s = pred and ta.sma(ta.highest(high, 5)[1], 3) > close\n"
         "plot(s ? 1 : 0)"
     )
-    inner = _hoist(cpp, 1)
-    push = "        if (history_advances_new_bar()) _hist_call_1.push(_pf_every_bar_ta_1);"
-    assert "_ta_highest_1.compute(current_bar_.high)" in inner
-    lines = _lines(cpp)
-    s_line = _stmt(cpp, "s = (")
-    assert _index(cpp, inner) < lines.index(push) < _index(cpp, s_line)
-    assert "_ta_sma_2.compute(_hist_call_1[(int)(1)])" in s_line
-    assert "_pf_every_bar_ta_2" not in cpp
+    _assert_written_before(cpp, "s = (", 1, "_ta_highest_1", "current_bar_.high")
+    assert "_ta_sma_2.compute(_hist_call_1[(int)(1)])" in _stmt(cpp, "s = (")
 
 
-def test_top_level_if_condition_hoists_but_else_if_condition_does_not():
+def test_a_whole_if_chain_is_one_statement():
+    # Recorded: fixtures/call_memory, marked-2 and marked-3, the second place.
     cpp = _cpp(
         "pred = close > open\n"
         "if pred and close > ta.highest(high, 5)[1]\n"
@@ -362,53 +285,45 @@ def test_top_level_if_condition_hoists_but_else_if_condition_does_not():
         "else if pred and close < ta.lowest(low, 5)[1]\n"
         "    strategy.close(\"L\")"
     )
-    hoist = _hoist(cpp, 1)
-    assert "_ta_highest_1.compute(current_bar_.high)" in hoist
-    conds = [ln for ln in _lines(cpp) if ln.strip().startswith("if ((pred &&")]
-    assert len(conds) == 2
-    if_line, else_if = conds
-    assert "_hist_call_1[(int)(1)]" in if_line and ".compute(" not in if_line
-    assert _index(cpp, hoist) < _index(cpp, if_line)
-    # ``else if`` is an ``if`` inside the else local block: execution-gated,
-    # so it keeps the in-block compute + call-local history push.
-    assert _lines(cpp)[_index(cpp, else_if) - 1].strip() == "} else"
-    assert "_ta_lowest_2.compute(current_bar_.low)" in else_if
-    assert "_hist_call_2.push(_hv)" in else_if
-    assert "_pf_every_bar_ta_2" not in cpp
+    highest, lowest = _written(cpp, 1), _written(cpp, 2)
+    assert all("_ta_highest_1.compute(current_bar_.high)" in line for line in highest)
+    assert all("_ta_lowest_2.compute(current_bar_.low)" in line for line in lowest)
+    lines = _lines(cpp)
+    first, second = [ln for ln in lines if ln.strip().startswith("if ((pred &&")]
+    assert "_hist_call_1[(int)(1)]" in first and "_hist_call_2[(int)(1)]" in second
+    at = _index(cpp, first)
+    assert sorted(lines[at - 4:at]) == sorted(highest + lowest)
+    # The chain stays a chain.
+    assert lines[_index(cpp, second) - 1].strip() == "} else"
 
 
-
-def test_expression_statement_and_strategy_call_arguments_hoist():
+def test_the_argument_of_an_order_is_part_of_its_statement():
     cpp = _cpp(
         "pred = close > open\n"
-        "plot(pred ? ta.sma(close, 5)[1] : na)\n"
         "if pred\n"
         "    strategy.entry(\"L\", strategy.long)\n"
         "strategy.close(\"L\", qty_percent = pred and ta.ema(close, 9)[1] > close ? 100 : 50)"
     )
-    assert "_ta_sma_1.compute(current_bar_.close)" in _hoist(cpp, 1)
-    assert "_ta_ema_2.compute(current_bar_.close)" in _hoist(cpp, 2)
-    on_bar = _on_bar(cpp)
-    assert on_bar.count("_ta_sma_1.compute(") == 1
-    assert on_bar.count("_ta_ema_2.compute(") == 1
+    written = _written(cpp, 1)
+    assert all("_ta_ema_1.compute(current_bar_.close)" in line for line in written)
+    read = next(ln for ln in _lines(cpp) if "_hist_call_1[(int)(1)]" in ln)
+    assert _index(cpp, written[1]) < _index(cpp, read)
+    assert _on_bar(cpp).count("_ta_ema_1.compute(") == 2
 
 
-
-def test_assignment_values_hoist():
+def test_the_value_of_an_assignment_is_part_of_its_statement():
     cpp = _cpp(
         "pred = close > open\n"
         "x = 0.0\n"
         "x := pred ? ta.sma(close, 5)[1] : x\n"
         "plot(x)"
     )
-    assert "_ta_sma_1.compute(current_bar_.close)" in _hoist(cpp, 1)
-    x_line = _stmt(cpp, "x = ((pred)")
-    assert "_hist_call_1[(int)(1)]" in x_line and ".compute(" not in x_line
+    _assert_written_before(cpp, "x = ((pred)", 1, "_ta_sma_1", "current_bar_.close")
 
 
-def test_allow_listed_family_without_history_read_keeps_inline_lowering():
-    """The five 2026-09-04 hard-lane shapes: exact at 100% on the reached-only
-    inline compute, weak when hoisted. No ``[k]`` read -> no hoist."""
+def test_calls_without_a_mark_keep_inline_lowering():
+    """Shapes that were exact while the call moved where it is reached, and
+    weak while it moved on every bar. None of them carries a mark."""
     cpp = _cpp(
         "[plusDI, minusDI, adxVal] = ta.dmi(14, 14)\n"
         "isAdxStrong = adxVal > 30 and adxVal > ta.sma(adxVal, 7)\n"
@@ -418,7 +333,6 @@ def test_allow_listed_family_without_history_read_keeps_inline_lowering():
         "timeExit = bar_index > 3 and ta.highest(high, 10) / close > 1.05\n"
         "plot(isAdxStrong or isSpring or baseLong or emaX or timeExit ? 1 : 0)"
     )
-    assert "_pf_every_bar_ta_" not in cpp
     assert "_ta_sma_" in _stmt(cpp, "isAdxStrong = (") and ".compute(adxVal)" in _stmt(cpp, "isAdxStrong = (")
     assert ".compute(current_bar_.volume)" in _stmt(cpp, "isSpring = (")
     assert ".compute(current_bar_.close)" in _stmt(cpp, "baseLong = (")
@@ -427,10 +341,10 @@ def test_allow_listed_family_without_history_read_keeps_inline_lowering():
 
 
 # ---------------------------------------------------------------------------
-# Not hoisted: block bodies, UDF bodies, var initializers, pinned exceptions
+# Blocks, functions, a var's first value, and calls without a mark
 # ---------------------------------------------------------------------------
 
-def test_if_body_and_loop_body_sites_keep_execution_gated_lowering():
+def test_a_block_and_a_loop_make_their_calls_where_they_run():
     cpp = _cpp(
         "pred = close > open\n"
         "x = 0.0\n"
@@ -440,20 +354,19 @@ def test_if_body_and_loop_body_sites_keep_execution_gated_lowering():
         "    x += pred and ta.sma(close, 5) > close ? 1.0 : 0.0\n"
         "plot(x)"
     )
-    assert "_pf_every_bar_ta_" not in cpp
-    on_bar = _on_bar(cpp)
-    # 493fde6 opens history once per bar and updates repeated evaluations.
-    # The compute and its history write are still reached only when executed.
-    assert "_ta_highest_1.compute(current_bar_.high)" in on_bar
-    assert (
-        "if (history_advances_new_bar() && _pf_hist_bar_hist_call_1 != bar_index_) "
-        "_hist_call_1.push(_hv); else _hist_call_1.update(_hv); "
-        "_pf_hist_bar_hist_call_1 = bar_index_;"
-    ) in on_bar
-    assert "_ta_sma_2.compute(current_bar_.close)" in on_bar
+    lines = _lines(cpp)
+    # The mark's call is a variable of the if's block, right before the
+    # statement; a bar that skips the block starts with the value given last.
+    written = _stmt(cpp, "_hist_call_1.update(")
+    assert written.startswith(" " * 12 + "_hist_call_1") and "_ta_highest_1.compute(" in written
+    read = lines[_index(cpp, written) + 1]
+    assert read.strip().startswith("x = (") and "_hist_call_1[(int)(1)]" in read
+    assert ("        if (history_advances_new_bar()) "
+            "_hist_call_1.push(_hist_call_1.current());") in lines
+    assert "_ta_sma_2.compute(current_bar_.close)" in _on_bar(cpp)
 
 
-def test_user_function_body_sites_are_not_hoisted():
+def test_a_function_makes_its_marked_call_whenever_it_runs():
     cpp = _cpp(
         "f(p) =>\n"
         "    p and close > ta.highest(high, 5)[1]\n"
@@ -461,53 +374,39 @@ def test_user_function_body_sites_are_not_hoisted():
         "s = f(pred)\n"
         "plot(s ? 1 : 0)"
     )
-    assert "_pf_every_bar_ta_" not in cpp
-    assert "_ta_highest_1.compute(current_bar_.high)" in cpp
+    returned = _stmt(cpp, "return (p &&")
+    at = _index(cpp, returned)
+    assert _lines(cpp)[at - 2:at] == _written(cpp, 1)
+    assert "_ta_highest_1.compute(current_bar_.high)" in _written(cpp, 1)[0]
+    assert "_hist_call_1[(int)(1)]" in returned
 
 
-def test_var_initializer_is_not_hoisted():
+def test_the_first_value_of_a_var_keeps_its_calls():
+    # It is worked out once in a run, so nothing goes before it.
     cpp = _cpp(
         "pred = close > open\n"
-        "var float seed = pred ? ta.sma(close, 5) : close\n"
+        "var float seed = pred ? ta.sma(close, 5)[1] : close\n"
         "plot(seed)"
     )
-    assert "_pf_every_bar_ta_" not in cpp
+    steps = [ln.strip() for ln in _on_bar(cpp).splitlines() if "_ta_sma_1.compute(" in ln]
+    assert len(steps) == 1 and steps[0].startswith("seed = ")
 
 
-# Per-family clocks below a lazy edge, pinned on a US-listed stock with
-# ternary and lazy-``and`` probes (tapes kept outside this repository):
-#   hold-last source   roc, change and mom matched by value and entry;
-#                      every-bar and ring-of-executions models did not.
-#   per-execution      cum, barssince, valuewhen, cross, crossover, rising
-#                      and math.sum matched; the every-bar model did not.
+# Recorded behind ``and`` and in an arm on a US-listed stock (tapes kept outside
+# this repository) and in 18 places over made-up numbers (fixtures/call_memory):
+#   roc, change and mom look back in their source by the chart's bars, and a bar
+#   that skipped the call shows the value given last;
+#   cum, barssince, valuewhen, cross, crossover, rising and math.sum count the
+#   bars that reached the call.
+# Which of the two a function does is up to its class, the same at every place.
 
 
-def test_source_clock_families_are_not_hoisted_and_use_held_source_history():
+def test_every_function_moves_where_it_is_reached():
+    """The call stands in its operand or arm and steps its own class there, in
+    a batch run too: a call that a bar can skip is not worked out before the
+    run."""
     cpp = _cpp(
-        "gate = close > open\n"
-        "longish = gate and ta.roc(close, 3) > 0\n"
-        "ch = gate ? ta.change(close, 3) : na\n"
-        "mo = gate or ta.mom(close, 3) > 0\n"
-        "plot(longish ? ch : mo ? 1 : 0)"
-    )
-    assert "_pf_every_bar_ta_" not in cpp
-    assert "struct _PFLazySourceClock {" in cpp
-    for var, n, method in (("longish", 1, "roc"), ("ch", 2, "change"), ("mo", 3, "change")):
-        line = _stmt(cpp, f"{var} = (")
-        assert (
-            f"_pf_lazy_src_clock_{n}.{method}(current_bar_.close, "
-            f"_pf_lazy_src_clock_{n}.previous_source(_pf_lazy_src_hist_{n}[2], 3))"
-        ) in line
-        assert f"Series<double> _pf_lazy_src_hist_{n}{{4}};" in cpp
-    assert "_pf_lazy_src_chart_" not in cpp
-    assert "_precalc__ta_roc" not in cpp
-    assert "_precalc__ta_change" not in cpp
-    assert "_precalc__ta_mom" not in cpp
-
-
-def test_per_execution_families_keep_inline_compute_and_never_precalc():
-    cpp = _cpp(
-        "sma5 = ta.sma(close, 5)\n"
+        "sma5 = ta.sma(close, 5) + 0\n"
         "gate = bar_index % 7 == 3\n"
         "a = gate ? ta.cum(close) : na\n"
         "b = gate ? ta.barssince(close > sma5) : na\n"
@@ -516,68 +415,50 @@ def test_per_execution_families_keep_inline_compute_and_never_precalc():
         "e = gate and ta.cross(close, sma5)\n"
         "f = gate and ta.rising(close, 3)\n"
         "g = gate ? math.sum(close, 3) : na\n"
-        "plot(a + b + c + g + (d or e or f ? 1 : 0))"
+        "longish = gate and ta.roc(close, 3) > 0\n"
+        "ch = gate ? ta.change(close, 3) : na\n"
+        "mo = gate or ta.mom(close, 3) > 0\n"
+        "rsiUp = gate and ta.rsi(close, 14) > 50\n"
+        "atrNow = gate ? ta.atr(14) : na\n"
+        "devUp = gate or ta.stdev(close, 20) > 1\n"
+        "wmaUp = gate and ta.wma(close, 9) > close\n"
+        "plot(a + b + c + g + ch + atrNow + (d or e or f or longish or mo or rsiUp or devUp or wmaUp ? 1 : 0))"
     )
-    assert "_pf_every_bar_ta_" not in cpp
-    assert "_PFLazySourceClock" not in cpp
     on_bar = _on_bar(cpp)
     for var, member in (
         ("a", "_ta_cum_2"), ("b", "_ta_barssince_3"), ("c", "_ta_valuewhen_4"),
         ("d", "_ta_crossover_5"), ("e", "_ta_cross_6"), ("f", "_ta_rising_7"),
-        ("g", "_ta_sum_8"),
+        ("g", "_ta_sum_8"), ("longish", "_ta_roc_9"), ("ch", "_ta_change_10"),
+        ("mo", "_ta_mom_11"), ("rsiUp", "_ta_rsi_12"), ("atrNow", "_ta_atr_13"),
+        ("devUp", "_ta_stdev_14"), ("wmaUp", "_ta_wma_15"),
     ):
         line = _stmt(cpp, f"{var} = (")
         assert f"{member}.compute(" in line, (var, line)
-        assert "_use_precalc" not in line
-        assert f"_precalc_{member}" not in cpp
-    # The unconditional sma5 is untouched (eager, precalc-eligible).
+        assert on_bar.count(f"{member}.compute(") == 1, var
+        assert f"_precalc_{member}" not in cpp, var
+    # Every bar reaches sma5, so a batch run works it out before the run.
     assert "std::vector<double> _precalc__ta_sma_1" in cpp
     assert on_bar.count("_ta_sma_1.compute(") == 1
 
 
-def test_security_payload_sites_are_not_hoisted():
+def test_a_request_makes_its_calls_on_its_own_bars():
     cpp = _cpp(
         "pred = close > open\n"
         "htf = request.security(syminfo.tickerid, \"D\", pred and close > ta.sma(close, 5))\n"
         "plot(htf ? 1 : 0)"
     )
-    assert "_pf_every_bar_ta_" not in cpp
     assert "_sec0__ta_sma_1.compute(bar.close)" in cpp
 
 
-def test_unpinned_families_keep_their_existing_lowering():
-    """Allow-list: a family without an every-bar tape is neither hoisted nor
-    re-routed (2026-09-04 Cloud Run measurement of the broad hoist: -170
-    tiers / 30 hard lanes). Inline compute when reached, in a batch run too:
-    a site below a lazy edge has no precalculated vector."""
-    cpp = _cpp(
-        "pred = close > open\n"
-        "a = pred and ta.rsi(close, 14) > 50\n"
-        "b = pred ? ta.atr(14) : na\n"
-        "c = pred or ta.stdev(close, 20) > 1\n"
-        "d = pred and ta.wma(close, 9) > close\n"
-        "plot(a or c or d ? b : 0)"
-    )
-    assert "_pf_every_bar_ta_" not in cpp
-    assert "_PFLazySourceClock" not in cpp
-    for var, member in (("a", "_ta_rsi_1"), ("b", "_ta_atr_2"), ("c", "_ta_stdev_3"), ("d", "_ta_wma_4")):
-        assert f"{member}.compute(" in _stmt(cpp, f"{var} = ("), var
-        # precalculate() would step the site on every chart bar.
-        assert f"_precalc_{member}" not in cpp, var
+def test_a_marked_call_every_bar_reaches_keeps_its_place():
+    cpp = _cpp("h = ta.highest(high, 5)[1]\nplot(h)")
+    h_line = _stmt(cpp, "h = (")
+    assert "_ta_highest_1.compute(current_bar_.high)" in h_line
+    assert "_hist_call_1.push(_hv)" in h_line and "return _hist_call_1[(int)(1)];" in h_line
 
 
-def test_eager_top_level_sites_are_unchanged():
-    cpp = _cpp(
-        "m = ta.sma(close, 5)\n"
-        "h = ta.highest(high, 5)[1]\n"
-        "c = close > ta.ema(close, 9) and close > open\n"
-        "plot(m + h + (c ? 1 : 0))"
-    )
-    assert "_pf_every_bar_ta_" not in cpp
-
-
-def test_hoist_plan_is_deterministic():
-    assert _cpp(ROBMAGNAYE_SHAPE) == _cpp(ROBMAGNAYE_SHAPE)
+def test_emission_is_deterministic():
+    assert _cpp(SETUP_FLAG) == _cpp(SETUP_FLAG)
 
 
 # ---------------------------------------------------------------------------
@@ -591,7 +472,7 @@ def test_hoist_plan_is_deterministic():
         ("lazyand-sma", PIN_LAZYAND_SMA),
         ("lazyand-ema", PIN_LAZYAND_EMA),
         ("ring-ternary", PIN_RING_TERNARY),
-        ("robmagnaye-shape", ROBMAGNAYE_SHAPE),
+        ("setup-flag", SETUP_FLAG),
     ],
 )
 def test_pins_compile_against_engine_headers(label, body):

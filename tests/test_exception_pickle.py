@@ -19,22 +19,24 @@ from pineforge_codegen.library_inline import _LinkError
 from pineforge_codegen.library_v5 import _Refusal
 from pineforge_codegen.parser import ParseError
 from pineforge_codegen.pine_libraries import LibraryResolveError
-from pineforge_codegen.security_contexts import _Fallback, _FeedFallback
+from pineforge_codegen.security_contexts import _Fallback, _Opened
 
 
 def _version_diagnostic(filename="<input>"):
+    # TradingView's "To Pine Script version 6", Introduction: the v5 menu command.
     return Diagnostic(
         Level.ERROR,
         Phase.ANALYZER,
         SourceLocation(filename, 1, 1, 1),
-        "PineForge supports PineScript v6 only (found //@version=5).",
-        "Migrate the script to //@version=6 using TradingView's editor.",
+        "PineForge supports Pine Script v6 only (found //@version=5).",
+        "Open the script in TradingView's Pine Editor. "
+        'In the "Manage script" menu (three dots), choose "Convert code to v6".',
     )
 
 
 def _compile_error():
     version = _version_diagnostic("example.pine")
-    assert version.code == "PF-E2002"
+    assert version.code == "PF-E2102"
     assert version.args == {"version": 5}
     note = Diagnostic(
         Level.NOTE, Phase.PARSER, SourceLocation("example.pine", 2, 3, 8),
@@ -103,7 +105,7 @@ def _assert_restored(restored, original):
     pytest.param(lambda: _LinkError(_version_diagnostic()), id="_LinkError"),
     pytest.param(lambda: _Refusal(_call(), "Unsupported v5 library call"), id="_Refusal"),
     pytest.param(lambda: _Fallback([10, 20]), id="_Fallback"),
-    pytest.param(lambda: _FeedFallback({10: "Its symbol is not known"}), id="_FeedFallback"),
+    pytest.param(lambda: _Opened([10, 20]), id="_Opened"),
     pytest.param(
         lambda: LibraryResolveError("No library sources are configured"),
         id="LibraryResolveError",

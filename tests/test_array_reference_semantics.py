@@ -3,6 +3,7 @@
 import pytest
 
 from pineforge_codegen import transpile
+from pineforge_codegen.collection_history import NA_ARRAY_MESSAGE
 from tests._compile import run_emitted_tu
 
 
@@ -90,7 +91,8 @@ int main() {
     error = run_emitted_tu(
         cpp, driver, opt="-O0", label="missing array field access",
     )
-    assert "ID of array is 'na'" in error
+    # TradingView gives the same missing-array error for a field and a variable.
+    assert NA_ARRAY_MESSAGE in error
 
 
 def test_wide_field_can_be_na_and_can_be_rebound():

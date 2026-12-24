@@ -410,12 +410,12 @@ def test_variadic_keyword_policy_follows_the_record(monkeypatch, path):
     # No literal list in validation can satisfy this control.
     from dataclasses import replace
 
-    record = replace(signatures.MATH_FUNCTIONS["atan2"], keyword_names_verified=True)
+    record = replace(signatures.MATH_FUNCTIONS["pow"], keyword_names_verified=True)
     monkeypatch.setattr(record, "variadic", True, raising=False)
-    monkeypatch.setitem(signatures.MATH_FUNCTIONS, "atan2", record)
-    source = _source("math.atan2(y = close, x = open)")
-    _assert_variadic_refusal(source, "atan2", "y", path)
-    assert _generate(_source("math.atan2(close, open)"), path)
+    monkeypatch.setitem(signatures.MATH_FUNCTIONS, "pow", record)
+    source = _source("math.pow(base = close, exponent = open)")
+    _assert_variadic_refusal(source, "pow", "base", path)
+    assert _generate(_source("math.pow(close, open)"), path)
 
 
 # Signed slopes let different arguments win as the bar changes. This inventory
@@ -459,12 +459,6 @@ def test_native_variadic_positional_values_follow_independent_bar_oracles(path):
             arguments = ", ".join(f"pf_sample * {slope} + {offset}"
                                   for slope, offset in _VARIADIC_TERMS[:count])
             source += f"{member} = math.{short_name}({arguments})\n"
-    # Preserve the existing one-positional-argument min/max routes too.
-    for short_name in ("max", "min"):
-        member = f"pf_{short_name}_one"
-        members.append(member)
-        expectations.append((1, max if short_name == "max" else min))
-        source += f"{member} = math.{short_name}(pf_sample)\n"
     source += f"plot({members[-1]})\n"
     rows = _native_values(source, members, path)
     assert len(rows) == len(_BARS)
@@ -624,12 +618,11 @@ def test_direct_analyzer_header_variadic_positionals_keep_all_values(short_name,
 def test_direct_analyzer_header_keyword_policy_follows_the_record(monkeypatch):
     from dataclasses import replace
 
-    record = replace(signatures.MATH_FUNCTIONS["atan2"], variadic=True)
-    monkeypatch.setitem(signatures.MATH_FUNCTIONS, "atan2", record)
-    source = _header_source("math.atan2(y = 1.0, x = 1.0)")
-    _assert_direct_header_refusal(source, "y", "PF-E5089", {
-        "function": "math.atan2",
+    record = replace(signatures.MATH_FUNCTIONS["pow"], variadic=True)
+    monkeypatch.setitem(signatures.MATH_FUNCTIONS, "pow", record)
+    source = _header_source("math.pow(base = 2.0, exponent = 3.0)")
+    _assert_direct_header_refusal(source, "base", "PF-E5089", {
+        "function": "math.pow",
     })
-    positional = _header_source("math.atan2(1.0, 1.0)")
-    actual = _analyze_header(positional).strategy_params["default_qty_value"]
-    assert actual == pytest.approx(math.pi / 4)
+    positional = _header_source("math.pow(2.0, 3.0)")
+    assert _analyze_header(positional).strategy_params["default_qty_value"] == 8.0

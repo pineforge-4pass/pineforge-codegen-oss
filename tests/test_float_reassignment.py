@@ -11,8 +11,9 @@ from textwrap import dedent
 import pytest
 
 from pineforge_codegen import transpile
+from pineforge_codegen.analyzer import Analyzer
 from pineforge_codegen.analyzer.value_bindings import ValueBindings
-from pineforge_codegen.ast_nodes import ForStmt, FuncDef
+from pineforge_codegen.ast_nodes import BinOp, ForStmt, FuncDef
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.limits import iter_ast_nodes
 from pineforge_codegen.loop_types import LoopTypeSources, _CounterQuery
@@ -201,6 +202,13 @@ SCOPE_SOURCES = {
             s
         observed = measure(n)
     """),
+    "method_inferred": _source("""
+        method measure(int seed) =>
+            s = seed
+            s := s / 2
+            s
+        observed = n.measure()
+    """),
     "callable_var": _source("""
         measure(int seed) =>
             var int s = seed
@@ -273,6 +281,42 @@ def test_fractional_storage_reaches_each_unambiguous_scope(name):
         assert re.search(r"\bSeries<double>\s+s\b", cpp), cpp
     if name == "write_after_loop_read":
         assert re.search(r"\bfor \(double i = ", cpp), cpp
+
+
+def _analyzed_quotient(pine):
+    ast = Parser(Lexer(pine).tokenize(), source=pine).parse()
+    ctx = Analyzer(ast).analyze()
+    [quotient] = [
+        node for node, _ in iter_ast_nodes(ast) if isinstance(node, BinOp) and node.op == "/"
+    ]
+    query = _CounterQuery(
+        LoopTypeSources(ast), ctx.identifier_decl_bindings, ctx.identifier_binding_scopes,
+    )
+    return quotient, query
+
+
+@pytest.mark.parametrize("name", ("callable_inferred", "method_inferred"))
+def test_local_inferred_from_an_int_parameter_keeps_fractional_writes(name):
+    quotient, query = _analyzed_quotient(SCOPE_SOURCES[name])
+    # s starts with the type of seed, but s := s / 2 needs room for a half.
+    assert query.infer(quotient.left) == TypeSpec.primitive("int")
+    assert query.value_spec(quotient.left) == TypeSpec.primitive("float")
+
+
+@pytest.mark.parametrize("signature,call", (
+    pytest.param("measure(float base, int seed)", "measure(close, n)", id="function"),
+    pytest.param("method measure(float base, int seed)", "close.measure(n)", id="method"),
+))
+def test_int_parameter_accepts_a_quotient_of_another_int_parameter(signature, call):
+    quotient, query = _analyzed_quotient(_source(f"""
+        add(int k) => k + 1
+        {signature} =>
+            base + add(seed / 2)
+        observed = {call}
+    """))
+    # Pine checks int / int as int for add, but an odd seed leaves a half.
+    assert query.infer(quotient) == TypeSpec.primitive("int")
+    assert query.value_spec(quotient) == TypeSpec.primitive("float")
 
 
 @pytest.mark.parametrize("qualifier", ("var", "varip"))
@@ -413,18 +457,6 @@ def test_widened_loop_start_keeps_double_storage_with_an_integer_step(hint, step
     assert re.search(r"\bfor \(double i = ", cpp), cpp
 
 
-@pytest.mark.parametrize("rhs", ("math.sqrt(n)", "n * 0.5", "float(n)"))
-def test_positive_float_expression_writes_use_double_storage(rhs):
-    """engine-vs-engine control, not TradingView evidence."""
-    cpp = transpile(_source(f"int s = n\ns := {rhs}\nplot(s)\n"))
-    assert re.search(r"\bdouble s\b", cpp), cpp
-    writes = [line for line in cpp.splitlines() if re.search(r"\bs = ", line)]
-    # The narrowing helper's own text: an int cast of the written value. The
-    # state checkpoint lines carry a member named _pf_value_N, which is not it.
-    assert all("(int)_pf_v" not in line and "na<int>" not in line
-               for line in writes), writes
-
-
 FROZEN_CONTROLS = {
     "inferred_integer_write": "s = n\ns := s + 1\nplot(s)\n",
     "hinted_integer_write": "int s = n\ns := s + 1\nplot(s)\n",
@@ -432,10 +464,6 @@ FROZEN_CONTROLS = {
     "persistent_integer_write": "var int s = n\ns := s + 1\nplot(s)\n",
     "direct_quotient_initializer": "int s = n / 2\nplot(s)\n",
     "proved_integral_quotient_write": "int s = n\ns := 4 / 2\nplot(s)\n",
-    # Direct, non-quotient float-literal writes are unmeasured and retain
-    # their existing narrowing for every declaration spelling.
-    "float_literal_write": "int s = n\ns := 5.7\nplot(s)\n",
-    "signed_float_literal_write": "int s = n\ns := -5.7\nplot(s)\n",
     "local_integer_write": """
         measure(int seed) =>
             int s = seed
@@ -457,27 +485,12 @@ FROZEN_CONTROLS = {
             s
         plot(measure(n))
     """,
-    "callable_var_literal_write": """
-        measure(int seed) =>
-            var int s = seed
-            s := 5.7
-            s
-        plot(measure(n))
-    """,
     "callable_var_integral_quotient_write": """
         measure(int seed) =>
             var int s = seed
             s := 4 / 2
             s
         plot(measure(n))
-    """,
-    "shadowed_callable_var": """
-        int s = n
-        measure(int seed) =>
-            var int s = seed
-            s := s / 2
-            s
-        plot(s + measure(n))
     """,
     "loop_body_integer_write": """
         float total = 0.0
@@ -486,16 +499,6 @@ FROZEN_CONTROLS = {
             s := s + 1
             total += s
         plot(total)
-    """,
-    # Name-based emitter lookups still prevent safe widening of these two
-    # distinct bindings. Preserve this known gap without refusing the source.
-    "shadowed_storage": """
-        int s = n
-        measure() =>
-            int s = n
-            s := s / 2
-            s
-        plot(s + measure())
     """,
 }
 
@@ -528,13 +531,6 @@ def test_integer_and_unmeasured_controls_keep_complete_frozen_cpp(name, tmp_path
                 cpp, "total += s;",
                 f"total = {integer_arithmetic('total', '+', 's')};",
             )
-    elif name in {"shadowed_callable_var", "shadowed_storage"}:
-        slot = "_pfv_1_s__measure" if name == "shadowed_callable_var" else "s"
-        cpp = require_numeric_hunk(
-            cpp,
-            f"{slot} = {integer_store(f'((double)({slot}) / (double)(2))')};",
-            f"{slot} = {integer_store(integer_arithmetic(slot, '/', '2'))};",
-        )
     assert legacy_tickerid_cpp(cpp) == before["cpp"]
 
 

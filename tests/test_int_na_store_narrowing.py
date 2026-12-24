@@ -4,13 +4,14 @@ The codegen declares an int global that can be na (``int q = switch ... => na``)
 ``double`` (NaN is its na). Every store of it into an integer element, tuple
 slot or parameter must narrow na-preserving: an implicit double to int
 conversion of NaN is undefined and gave 0 on the engine runs, where Pine
-stores na. A store of a present int keeps its spelling.
+stores na. A store of a present int keeps its spelling, unless a matrix or a
+map takes it: they hold whole numbers in 64 bits.
 """
 
 import pytest
 
 from pineforge_codegen import transpile
-from tests._numeric_expected import INT_STORE_BRANCHES
+from tests._numeric_expected import INT64_STORE_BRANCHES, INT_STORE_BRANCHES
 
 HEADER = (
     '//@version=6\nstrategy("int na stores", initial_capital = 100000)\n'
@@ -20,6 +21,9 @@ HEADER = (
 Q_SWITCH = "int q = switch\n    not missing => fixed\n    => na\n"
 # The cast ``na_preserving_int_cast`` spells for a double operand named q.
 Q_CAST = "auto _pf_v = (q); " + INT_STORE_BRANCHES
+# The same for a map and a matrix. Recorded on TradingView: a whole number has
+# 64 bits, in a map too.
+Q_HELD = "auto _pf_v = (q); " + INT64_STORE_BRANCHES
 
 
 def _emitted_line(cpp: str, needle: str) -> str:
@@ -70,7 +74,7 @@ MAP_READ = 'float t = na(mp.get("q")) ? 1.0 : 0.0\n'
         ),
         pytest.param(
             "m = matrix.new<int>(1, 1, q)\n" + MATRIX_READ,
-            "m = PineGenericMatrix<int>::new_(1, 1,", id="matrix-new",
+            "m = PineGenericMatrix<int64_t>::new_(1, 1,", id="matrix-new",
         ),
         pytest.param(
             "m = matrix.new<int>(1, 1, 0)\nm.set(0, 0, q)\n" + MATRIX_READ,
@@ -89,7 +93,8 @@ MAP_READ = 'float t = na(mp.get("q")) ? 1.0 : 0.0\n'
 def test_int_held_as_double_is_stored_na_preserving(body, needle):
     cpp = transpile(HEADER + Q_SWITCH + body)
     assert "double q = 0.0;" in cpp
-    assert Q_CAST in _emitted_line(cpp, needle)
+    cast = Q_CAST if body.startswith("arr = ") else Q_HELD
+    assert cast in _emitted_line(cpp, needle)
 
 
 @pytest.mark.parametrize(
@@ -107,14 +112,6 @@ def test_int_held_as_double_is_stored_na_preserving(body, needle):
             "arr = array.from(fixed, 3)\n" + ARRAY_READ,
             "arr = std::vector<int>{", id="array-from-present",
         ),
-        pytest.param(
-            "m = matrix.new<int>(1, 1, fixed)\n" + MATRIX_READ,
-            "m = PineGenericMatrix<int>::new_(1, 1,", id="matrix-new-input",
-        ),
-        pytest.param(
-            'mp = map.new<string, int>()\nmp.put("k", fixed)\n' + MAP_READ,
-            "put(__pf_map_param_arg_0", id="map-put-input",
-        ),
     ],
 )
 def test_store_of_a_present_int_keeps_its_spelling(body, needle):
@@ -122,6 +119,27 @@ def test_store_of_a_present_int_keeps_its_spelling(body, needle):
     line = _emitted_line(cpp, needle)
     assert "auto _pf_v" not in line
     assert "2147483648.0" not in line
+
+
+@pytest.mark.parametrize(
+    "body, needle",
+    [
+        pytest.param(
+            "m = matrix.new<int>(1, 1, fixed)\n" + MATRIX_READ,
+            "m = PineGenericMatrix<int64_t>::new_(1, 1,", id="matrix-new-input",
+        ),
+        pytest.param(
+            'mp = map.new<string, int>()\nmp.put("k", fixed)\n' + MAP_READ,
+            "put(__pf_map_param_arg_0", id="map-put-input",
+        ),
+    ],
+)
+def test_a_matrix_and_a_map_widen_a_present_int(body, needle):
+    # expectation corrected: the name alone -> its store in 64 bits, because a matrix and
+    # a map hold whole numbers in 64 bits now. Recorded on TradingView: 5000000000 in a
+    # map is exact.
+    line = _emitted_line(transpile(HEADER + body), needle)
+    assert "auto _pf_v = (fixed); " + INT64_STORE_BRANCHES in line
 
 
 PAIR_SOURCE = (

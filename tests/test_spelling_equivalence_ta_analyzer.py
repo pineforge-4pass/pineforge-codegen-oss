@@ -1,7 +1,7 @@
-"""TA argument equivalence and the chart window of length-only overloads."""
+"""TA argument equivalence: one call however its arguments are spelled."""
 
 from pineforge_codegen import _generate, transpile
-from tests.test_codegen_ta_finite_choice_length import _member_periods
+from tests.test_codegen_ta_finite_choice_length import _series_call
 
 
 HEADER = '//@version=6\nstrategy("TA spelling")\n'
@@ -19,15 +19,14 @@ def _site(body):
 
 def _window(body):
     site = _site(body + "\nplot(result)\n")
-    return site.compute_args[0].name, site.ctor_args, site.uses_execution_window
+    return site.compute_args[0].name, site.ctor_args
 
 
 def test_row_232_highestbars_implicit_source_in_then_store():
     prefix = "simple int span = 5\nvar int result = na\nif close > open\n    result := "
     explicit = _window(prefix + "ta.highestbars(high, span)")
     implicit = _window(prefix + "ta.highestbars(span)")
-    assert explicit == ("high", ["span"], True)
-    assert implicit == ("high", ["span"], False)
+    assert explicit == implicit == ("high", ["span"])
 
 
 def test_row_234_highestbars_nested_in_conditional_block():
@@ -35,7 +34,7 @@ def test_row_234_highestbars_nested_in_conditional_block():
     store = "result := ta.highestbars(high, span)"
     direct = _window(prefix + "if close > open and volume > 0\n    " + store)
     nested = _window(prefix + "if close > open\n    if volume > 0\n        " + store)
-    assert direct == nested == ("high", ["span"], True)
+    assert direct == nested == ("high", ["span"])
 
 
 def test_row_235_conditional_extreme_named_default_source():
@@ -44,10 +43,8 @@ def test_row_235_conditional_extreme_named_default_source():
     explicit = _window(prefix + "ta.lowest(source=low, length=5)" + suffix)
     positional = _window(prefix + "ta.lowest(low, 5)" + suffix)
     implicit = _window(prefix + "ta.lowest(length=5)" + suffix)
-    assert explicit == ("low", ["5"], True)
-    assert positional == ("low", ["5"], True)
-    # Both spellings are one call (the one-argument form is high- / low-sourced); differs from earlier main.
-    assert implicit == ("low", ["5"], True)
+    # Every spelling is one call: the one-argument form reads high or low.
+    assert explicit == positional == implicit == ("low", ["5"])
 
 
 def test_row_9_pivot_constant_expressions():
@@ -60,27 +57,30 @@ def test_row_9_pivot_constant_expressions():
     assert literal == folded is True
 
 
-def _periods(body):
-    return _member_periods(transpile(HEADER + body + "\nplot(result)\n"), "Lowest")
+def _length_call(body):
+    # The engine header pine_ta_length.hpp: "A series length re-windows every
+    # call: SeriesHighest, SeriesLowest, ...". One window reads the length.
+    return _series_call(transpile(HEADER + body + "\nplot(result)\n"), "Lowest")
 
 
 def test_row_286_integer_input_selector_annotation():
     body = 'threshold = input.int(10, "Threshold")\nresult = ta.lowest(low, close > threshold ? 2 : 5)'
-    assert _periods(body) == _periods("int " + body) == [2, 5]
+    assert _length_call(body) == _length_call("int " + body)
 
 
 def test_row_236_atr_keyword_length_in_selector():
-    def periods(arg):
-        return _periods(f"result = ta.lowest(low, ta.atr({arg}) > 1.0 ? 2 : 5)")
+    def call(arg):
+        return _length_call(f"result = ta.lowest(low, ta.atr({arg}) > 1.0 ? 2 : 5)")
 
-    assert periods("14") == periods("length=14") == [2, 5]
+    assert call("14") == call("length=14")
 
 
 def test_row_237_extreme_source_alias():
     prefix = "src = low\nn = close > open ? 2 : 5\nresult = "
-    direct = _periods(prefix + "ta.lowest(low, n)")
-    alias = _periods(prefix + "ta.lowest(src, n)")
-    assert direct == alias == [2, 5]
+    direct = _length_call(prefix + "ta.lowest(low, n)")
+    alias = _length_call(prefix + "ta.lowest(src, n)")
+    assert "pineforge::source::ta_number(n)" in direct
+    assert "pineforge::source::ta_number(n)" in alias
 
 
 def _static(source, declarations=""):

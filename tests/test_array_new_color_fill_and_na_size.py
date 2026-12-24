@@ -14,6 +14,7 @@ import pytest
 
 from pineforge_codegen import transpile
 from tests._compile import compile_cpp
+from tests.test_infinite_number_rows import _assert_each_call_stops
 
 HEADER = '//@version=6\nstrategy("array.new color and size", initial_capital = 100000)\n'
 
@@ -91,6 +92,17 @@ def test_an_invalid_size_keeps_its_coded_stop():
     assert line.count('_PF_ARRAY_STOP("size_invalid"') == 2, line
     assert "_pf_array_new_size<0" in line
     assert "std::numeric_limits<size_t>::max()" in line
+
+
+def test_an_infinite_size_stops_the_call():
+    # By the rule above: an infinite size is present, and it is not finite.
+    _assert_each_call_stops([
+        (call, "cannot create std::vector larger than max_size()") for call in (
+            "a = array.new<float>(held)",
+            "b = array.new_int(int(-x), 7)",
+            'c = array.new<string>(initial_value="text", size=floored)',
+        )
+    ])
 
 
 def test_a_missing_size_with_a_color_fill_is_empty_and_typed():

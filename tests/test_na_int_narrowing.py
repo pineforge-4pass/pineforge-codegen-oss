@@ -82,7 +82,10 @@ plot(f(value))
     cpp = transpile(source)
     # math.floor returns Pine int (64-bit), so the declared int parameter is
     # the same 64-bit integer type the argument has: no narrowing at the call.
-    assert "int64_t f(int64_t n)" in cpp
+    # expectation corrected: int64_t -> double for what f gives, because the sum can
+    # leave the whole numbers that 53 bits hold. Recorded on TradingView: such a sum
+    # is rounded as that of two floats.
+    assert "double f(int64_t n)" in cpp
 
 
 # One Pine snippet per emission site that can put a double-valued expression
@@ -196,11 +199,10 @@ h = math.round(ta.sma(close, 20))
 ts = timestamp(2024, 1, 1, h, 0, 0)
 plot(ts > 0 ? 1 : 0)
 """,
-    # A 64-bit product over an int that can be na is a double
-    # (``_wide_int_arith_cpp``); every integer store of it narrows
-    # na-preserving: an epoch array's elements (a braced array.from does not
-    # narrow implicitly at all), a map or matrix int value, and a function's,
-    # method's or history parameter's int.
+    # A 64-bit product over an int that can be na is na where that is; every
+    # integer store of it keeps the na: an epoch array's elements (a braced
+    # array.from does not narrow implicitly at all), a map or matrix int
+    # value, and a function's, method's or history parameter's int.
     "wide_product_epoch_array": """//@version=6
 strategy("s", overlay=true)
 var int n = na

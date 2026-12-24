@@ -88,10 +88,14 @@ REFUSED = {
     # CE10120: the function does not have an argument with that name.
     "unknown name": ("q = strategy.default_entry_qty(price=close)", 3, "no parameter 'price'"),
     # CE10123: an argument of another type was used where a series float is expected.
-    "string price": ('q = strategy.default_entry_qty("100")', 3, "string argument"),
-    "bool price": ("q = strategy.default_entry_qty(true)", 3, "bool argument"),
-    "color price": ("q = strategy.default_entry_qty(color.red)", 3, "color argument"),
-    "array price": ("q = strategy.default_entry_qty(array.from(close))", 3, "collection argument"),
+    "string price": ('q = strategy.default_entry_qty("100")', 3,
+                     "type string for float parameter 'fill_price'"),
+    "bool price": ("q = strategy.default_entry_qty(true)", 3,
+                   "type bool for float parameter 'fill_price'"),
+    "color price": ("q = strategy.default_entry_qty(color.red)", 3,
+                    "type color for float parameter 'fill_price'"),
+    "array price": ("q = strategy.default_entry_qty(array.from(close))", 3,
+                    "type array<float> for float parameter 'fill_price'"),
     # CE10271: could not find the function.
     "unknown function": ("q = strategy.default_entry_quantity(close)", 3, "default_entry_quantity"),
     # The same failures inside the arm of a switch (CE10165 and CE10123 at the arm).
@@ -100,7 +104,7 @@ REFUSED = {
         4, "fill_price"),
     "bool price in a switch arm": (
         "q = switch bar_index % 7\n    3 => strategy.default_entry_qty(true)\n    => 1.0",
-        4, "bool argument"),
+        4, "type bool for float parameter 'fill_price'"),
 }
 
 

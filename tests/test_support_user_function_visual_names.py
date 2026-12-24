@@ -2,7 +2,8 @@
 
 import pytest
 
-from pineforge_codegen.errors import Level
+from pineforge_codegen import transpile
+from pineforge_codegen.errors import CompileError, Level
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from pineforge_codegen.support_checker import SupportChecker
@@ -39,8 +40,8 @@ def test_bound_call_has_no_visual_note(name):
 
 
 def test_value_wrapper_does_not_hide_an_invalid_constant():
-    # A nonexistent constant exposes whether the wrapper's argument was
-    # visited in an ordinary value context or given the visual exemption.
+    # The wrapper gives back a number that the program works out, so the
+    # program reads its argument.
     source = (
         PRELUDE
         + "plotbar(float amount) => amount + 1.0\n"
@@ -48,11 +49,8 @@ def test_value_wrapper_does_not_hide_an_invalid_constant():
         + "float quantity = adjust(barmerge.gaps_maybe)\n"
         + 'strategy.entry("entry", strategy.long, qty=quantity)\n'
     )
-    errors = [d.message for d in _check(source) if d.level == Level.ERROR]
-    assert any(
-        message.startswith("barmerge.gaps_maybe is not a barmerge constant;")
-        for message in errors
-    ), errors
+    with pytest.raises(CompileError, match='Undeclared identifier "barmerge.gaps_maybe"'):
+        transpile(source)
 
 
 @pytest.mark.parametrize(

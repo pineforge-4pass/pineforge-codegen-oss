@@ -80,9 +80,10 @@ def test_g2_syminfo_prefix_emits_derived():
     assert "std::string x" in cpp
 
 
-def test_g2_syminfo_root_emits_na_string():
+def test_g2_syminfo_root_reads_the_run_metadata():
     cpp = _gen("x = syminfo.root\n")
-    assert 'na<std::string>()' in cpp
+    assert 'get_syminfo_text("root")' in cpp
+    assert "std::string x" in cpp
 
 
 def test_g2_syminfo_pricescale_reads_the_run_metadata():
@@ -99,10 +100,9 @@ def test_g2_syminfo_minmove_reads_the_run_metadata():
 def test_g2_derivation_helpers_always_emitted():
     """Derivation helpers must appear in every generated file (even unused)."""
     cpp = _gen("x = close\n")
-    assert "_pf_derive_main_tickerid" in cpp
     assert "_pf_derive_prefix" in cpp
     # Helper should appear before class definition
-    helper_pos = cpp.find("_pf_derive_main_tickerid")
+    helper_pos = cpp.find("_pf_derive_prefix")
     class_pos = cpp.find("class GeneratedStrategy")
     assert helper_pos < class_pos, "Derivation helpers must appear before class"
 

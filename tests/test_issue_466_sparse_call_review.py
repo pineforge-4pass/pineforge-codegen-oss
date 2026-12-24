@@ -8,8 +8,8 @@ retains the last argument. The checks below cover four cases:
   requested-bar history of that argument, which must stay declared (F1);
 * state a helper keeps on such a call -- a local read with history, a
   ``var`` -- advances with the call's completed runs (F2);
-* ``request.security`` keeps one parameter entry per requested bar; the
-  other request kinds retain their earlier history (F3);
+* every kind of request keeps one parameter entry per requested bar (F3; the
+  values are in ``tests/test_conditional_calls_in_every_request.py``);
 * a name the caller binds is never read as a bar field for its spelling (F4).
 
 No value here is TradingView's. As in the #466 rows, the expectations are the
@@ -28,17 +28,14 @@ import pineforge_codegen.codegen.security as security_module
 from pineforge_codegen.analyzer.contracts import FuncInfo
 from pineforge_codegen import transpile
 from pineforge_codegen.ast_nodes import FuncCall, Identifier, NumberLiteral, Subscript
-from pineforge_codegen.errors import CompileError
-from tests._checked_ta_cpp import without_ordered_na_predicate
-from tests._compile import (
-    compile_cpp,
-    historical_security_lookahead_projection_setup,
-    run_emitted_tu,
-)
+from tests._checked_ta_cpp import with_pine_source_ta, without_ordered_na_predicate
+from tests._compile import HISTORY_RUN, LIVE_RUN, compile_cpp, run_emitted_tu
 from tests._e2e import reference_codegen, transpile_json
-from tests._legacy_cpp import legacy_request_clears, legacy_tickerid_cpp
-from tests._number_format_cpp import NumberFormatCase, with_number_formatter
-from tests._numeric_expected import int64_store, prior_integer_casts
+from tests._legacy_cpp import (
+    legacy_request_clears, legacy_tickerid_cpp, without_open_sample_flags,
+)
+from tests._numeric_expected import int64_store, integer_to_double, prior_integer_casts
+from tests.test_security_helper_local_var import _eval_body
 
 
 _BASE = "9b17c40e074a1bcab7ec581b5e71f13b171deb42"
@@ -89,7 +86,6 @@ _STATE_DRIVER = r"""
 #include <iomanip>
 #include <iostream>
 #include <vector>
-LOOKAHEAD_PROJECTION_DECLS
 struct Observer : GeneratedStrategy {
     void evaluate_security(int id, const Bar& bar, bool complete) override {
         GeneratedStrategy::evaluate_security(id, bar, complete);
@@ -100,11 +96,9 @@ struct Observer : GeneratedStrategy {
 };
 int main() {
     Observer strategy;
-    LOOKAHEAD_PROJECTION_SETUP
     std::cout << std::setprecision(17);
     std::vector<Bar> bars = {BARS};
-    strategy.run(bars.data(), bars.size(), "5", "5");
-    if (!strategy.last_error().empty()) {
+    if (!run_bars(strategy, bars.data(), bars.size(), "5", "5")) {
         std::cerr << strategy.last_error();
         return 1;
     }
@@ -134,10 +128,23 @@ plot(d)
         "std::get<0>(_req_sec_0) << ' ' << std::get<1>(_req_sec_0)",
         True,
     ),
-    # A ``var`` counter. Under ``sample()``'s ternary the declaration is
-    # refused ("inside conditional control flow",
-    # tests/test_security_helper_local_var.py); a global's initializer is
-    # the spelling that reaches the same conditional call.
+    # The review's script for F2, as written: a ``var`` counter in a helper
+    # that a ternary arm of another helper calls. Recorded on TradingView: such
+    # a counter counts only the requested bars that reach the call.
+    "var-counter": (
+        """//@version=6
+strategy("F2")
+cnt(int x) =>
+    var int n = 0
+    n += 1
+    x[1] > 0 ? n : n
+sample() => close > open ? cnt(time) : -2
+plot(request.security(syminfo.tickerid, "15", sample(), lookahead=barmerge.lookahead_on))
+""",
+        "_req_sec_0",
+        False,
+    ),
+    # The same conditional call reached through a global's initializer.
     "var-counter-through-global": (
         """//@version=6
 strategy("Requested call state")
@@ -170,10 +177,7 @@ def test_helper_state_counts_completed_calls(name):
     ]
     output = run_emitted_tu(
         transpile(source),
-        _STATE_DRIVER.replace("LOOKAHEAD_PROJECTION_DECLS", "")
-        .replace("LOOKAHEAD_PROJECTION_SETUP", "")
-        .replace("VALUES", values)
-        .replace("BARS", ",\n".join(bars)),
+        HISTORY_RUN + _STATE_DRIVER.replace("VALUES", values).replace("BARS", ",\n".join(bars)),
         opt="-O2", label=f"helper state on a conditional call ({name})",
     )
     rows = [line.split() for line in output.splitlines()]
@@ -212,8 +216,7 @@ def test_helper_state_counts_completed_calls(name):
 
 @pytest.mark.parametrize("name", sorted(_CALL_STATE))
 def test_helper_state_counts_completed_calls_with_provisional_evaluations(name):
-    # Derivation under explicit historical_security_lookahead_projection=0 on
-    # three 5m children per 15m bucket: untaken buckets run the conditional
+    # In a live run with three 5m children per 15m bucket, untaken buckets run the conditional
     # call provisionally at child 0 (seeing completed_before + 1) and roll back
     # without committing; taken buckets run it at provisional child 1 and
     # completed child 2 (both seeing completed_before + 1 without double-
@@ -225,13 +228,9 @@ def test_helper_state_counts_completed_calls_with_provisional_evaluations(name):
         for i, timestamp in enumerate(times)
         for child, take in enumerate((i not in _TAKEN, i in _TAKEN, i in _TAKEN))
     ]
-    decls, setup = historical_security_lookahead_projection_setup(False)
     output = run_emitted_tu(
         transpile(source),
-        _STATE_DRIVER.replace("LOOKAHEAD_PROJECTION_DECLS", decls)
-        .replace("LOOKAHEAD_PROJECTION_SETUP", setup)
-        .replace("VALUES", values)
-        .replace("BARS", ",\n".join(bars)),
+        LIVE_RUN + _STATE_DRIVER.replace("VALUES", values).replace("BARS", ",\n".join(bars)),
         opt="-O2", label=f"helper state on a conditional call with provisional runs ({name})",
     )
     rows = [line.split() for line in output.splitlines()]
@@ -266,22 +265,6 @@ def test_helper_state_counts_completed_calls_with_provisional_evaluations(name):
         assert float(sparse) == expected, (i, complete, close, sparse, expected)
         if has_dense:
             assert float(dense[0]) == i + 1, (i, complete, dense[0], i + 1)
-
-
-def test_var_counter_under_the_conditional_call_keeps_its_refusal():
-    # The review's script for F2, as written. Its ``var`` sits in a helper a
-    # ternary arm calls, which was refused before #466 and still is: the
-    # ``var`` row above reaches the conditional call through a global.
-    with pytest.raises(CompileError, match="inside conditional control flow"):
-        transpile("""//@version=6
-strategy("F2")
-cnt(int x) =>
-    var int n = 0
-    n += 1
-    x[1] > 0 ? n : n
-sample() => close > open ? cnt(time) : -2
-plot(request.security(syminfo.tickerid, "15", sample(), lookahead=barmerge.lookahead_on))
-""")
 
 
 def test_global_read_inside_a_conditional_call_is_lowered_around_it():
@@ -325,6 +308,7 @@ def _registered_ring_types(request_flags, argument, caller_frames=()):
     emitter._security_lazy_call_ids = {id(call)}
     emitter._security_sparse_arg_histories = {}
     emitter._security_sparse_call_paths = {}
+    emitter._ask_bars = lambda offset, *series: None
     read = Subscript(object=Identifier(name="x"), index=NumberLiteral(value=1))
     registered = emitter._security_register_sparse_argument(
         read, argument, (*caller_frames, frame))
@@ -336,31 +320,15 @@ def _registered_ring_types(request_flags, argument, caller_frames=()):
     return types
 
 
-_OTHER_REQUEST_KINDS = ("is_lower_tf_array", "foreign", "heikinashi", "runtime_context")
+@pytest.mark.parametrize("flags", [
+    {}, {"is_lower_tf_array": True}, {"foreign": True}, {"heikinashi": True},
+    {"runtime_context": True},
+])
+def test_every_request_keeps_a_parameter_entry_per_requested_bar(flags):
+    assert _registered_ring_types(flags, Identifier(name="close")) == ["double"]
 
 
-@pytest.mark.parametrize("kind", _OTHER_REQUEST_KINDS)
-def test_only_standard_request_security_keeps_a_parameter_entry_per_requested_bar(kind):
-    actual = _registered_ring_types({}, Identifier(name="close"))
-    assert actual == ["double"], (
-        f"NOT COMPARED: expected one double series for requested-bar entries, got {actual}"
-    )
-    assert _registered_ring_types({kind: True}, Identifier(name="close")) == []
-
-
-_KIND_REQUESTS = {
-    "is_lower_tf_array": ('v = request.security_lower_tf(syminfo.tickerid, "1", sample())\n'
-                          "plot(array.size(v))\n"),
-    "foreign": 'v = request.security("PF:A", "60", sample())\nplot(v)\n',
-    "heikinashi": ('v = request.security(ticker.heikinashi(syminfo.tickerid), "15", sample())\n'
-                   "plot(v)\n"),
-    "runtime_context": NumberFormatCase(
-        'chosen = bar_index >= 0 ? "D" : str.tostring(bar_index)\n'
-        "v = request.security(syminfo.tickerid, chosen, sample())\nplot(v)\n"),
-}
-
-
-def _same_outcome_as_base(source, tmp_path, base=_BASE, *, kind=None, adjust_reference=None):
+def _same_outcome_as_base(source, tmp_path, base=_BASE, *, adjust_reference=None):
     reference = reference_codegen(base)
     assert reference is not None, f"NOT COMPARED: base {base} unavailable; head has source"
     path = tmp_path / "script.pine"
@@ -370,30 +338,10 @@ def _same_outcome_as_base(source, tmp_path, base=_BASE, *, kind=None, adjust_ref
     if adjust_reference is not None:
         assert before["ok"], before.get("diagnostics")
         before["cpp"] = adjust_reference(before["cpp"], reference)
-    # A timeframe chosen per bar is a series timeframe: its runtime template marks its cursor.
-    if kind == "runtime_context":
-        assert before["ok"] and after["ok"], (
-            f"NOT COMPARED: expected two successful translations; base={before['ok']} "
-            f"{before['diagnostics']}, head={after['ok']} {after['diagnostics']}"
-        )
-        mark = "cursor.series_selected_timeframe = true;"
-        counts = tuple(sum(line.strip() == mark for line in cpp.splitlines())
-                       for cpp in (before["cpp"], after["cpp"]))
-        assert counts == (0, 1), f"NOT COMPARED: expected (base, head) marks (0, 1), got {counts}"
-        empty = re.search(
-            r"^        _RuntimeSec0\([^\n]*\)\n            : [^\n]+ \{\}$",
-            before["cpp"], re.MULTILINE)
-        assert empty is not None, (
-            "NOT COMPARED: expected an empty _RuntimeSec0 constructor in base, found none"
-        )
-        marked = empty[0].removesuffix(" {}") + f" {{\n            {mark}\n        }}"
-        assert marked in after["cpp"], (
-            "NOT COMPARED: expected the marked _RuntimeSec0 constructor in head, found none"
-        )
-        after = {**after, "cpp": after["cpp"].replace(marked, empty[0], 1)}
     if "cpp" in after:
         after["cpp"] = without_ordered_na_predicate(legacy_tickerid_cpp(after["cpp"]))
         after["cpp"] = legacy_request_clears(after["cpp"], before["cpp"])
+        after["cpp"] = without_open_sample_flags(after["cpp"])
     assert after == before, (
         f"head ok={after['ok']}, base ok={before['ok']}; "
         f"head diagnostics {after['diagnostics']}, base diagnostics {before['diagnostics']}"
@@ -413,19 +361,6 @@ plot(out)
     assert before["ok"] and before["cpp"], f"NOT COMPARED: expected generated C++, got {before}"
 
 
-@pytest.mark.parametrize("kind", _OTHER_REQUEST_KINDS)
-def test_other_request_kinds_keep_the_base_outcome(kind, tmp_path):
-    # The whole answer of the base for a conditional helper call in each
-    # other kind of request: its C++, or its refusal, byte for byte.
-    request = _KIND_REQUESTS[kind]
-    _same_outcome_as_base(
-        '//@version=6\nstrategy("Other request kinds")\n'
-        "lag(float x) => x[1]\n"
-        "sample() => close > open ? lag(close) : lag(open)\n"
-        + request, tmp_path, kind=kind,
-        adjust_reference=with_number_formatter if isinstance(request, NumberFormatCase) else None)
-
-
 def test_a_caller_binding_is_not_a_bar_field_by_its_spelling():
     # ``wrapped(close)`` binding a parameter spelled ``time``, then
     # ``lag(time)``: the argument is the caller's float, not the bar's time.
@@ -436,20 +371,24 @@ def test_a_caller_binding_is_not_a_bar_field_by_its_spelling():
     caller = security_module._SecurityHelperArgumentFrame(
         {"time": outer.args[0]}, (),
         FuncInfo(name="wrapped", param_types=[], return_type=None), call=outer)
-    assert _registered_ring_types({}, Identifier(name="time"), (caller,)) == []
+    # Its past is what the call was given, whatever that is
+    # (tests/fixtures/function_global_history/README.md).
+    assert _registered_ring_types({}, Identifier(name="time"), (caller,)) == ["double"]
 
 
-def test_parameter_spelled_time_keeps_the_base_outcome(tmp_path):
-    # The review's script for F4. The analyzer gives a callable's parameter
-    # spelled like a builtin a private name before codegen, so this compares
-    # what that leaves: the base's answer, whatever it is.
-    _same_outcome_as_base("""//@version=6
+def test_a_parameter_spelled_time_has_the_past_of_what_its_call_was_given():
+    # The review's script for F4. ``lag`` reads the closes that ``wrapped``
+    # was given (tests/fixtures/function_global_history/README.md), as it does
+    # where the parameter has a name of its own.
+    named, plain = (_eval_body(transpile("""//@version=6
 strategy("Caller parameter spelled time")
 lag(float x) => x[1]
-wrapped(float time) => lag(time)
+wrapped(float NAME) => lag(NAME)
 sample() => close > open ? wrapped(close) : na
 plot(request.security(syminfo.tickerid, "15", sample()))
-""", tmp_path)
+""".replace("NAME", name)), 0, None) for name in ("time", "aa"))
+    assert named == plain
+    assert re.search(r"const double _pf_arg_0 = \(?bar\.close\)?;", named), named
 
 
 # --- Byte control -----------------------------------------------------------
@@ -490,11 +429,20 @@ def _with_integer_helper_state(cpp, _reference):
     outer, join, inner = rhs.partition(" ? (1) : (")
     assert join and inner.endswith("))"), rhs
     widened = prior_integer_casts(int64_store(outer + join + int64_store(inner[:-2]) + "))"))
-    return cpp.replace(f"{target}({rhs});", f"{target}({widened});")
+    cpp = cpp.replace(f"{target}({rhs});", f"{target}({widened});")
+
+    # The request holds both parts as numbers: a missing whole number is na there.
+    result, = re.findall(r"^        _req_sec_0 = (.+);$", cpp, re.M)
+    whole = integer_to_double("std::get<0>(_pf_raw)")
+    return cpp.replace(
+        f"        _req_sec_0 = {result};",
+        f"        _req_sec_0 = ([&]() {{ auto _pf_raw = ({result}); "
+        f"return std::make_tuple({whole}, std::get<1>(_pf_raw)); }}());")
 
 
 def test_dense_helper_state_keeps_base_cpp(tmp_path):
     # The requested ``var int dir`` needs integer history even with a literal seed.
+    # ta.alma and ta.stdev are built from the types that check their length.
     before = _same_outcome_as_base("""//@version=6
 strategy("Dense helper state")
 int almaLen = 9
@@ -516,7 +464,8 @@ f_alma_sig(float src) =>
 
 [sig15, alma15] = request.security(syminfo.tickerid, "15", f_alma_sig(close[1]), lookahead=barmerge.lookahead_off)
 plot(sig15 + alma15)
-""", tmp_path, adjust_reference=_with_integer_helper_state)
+""", tmp_path, adjust_reference=lambda cpp, base: with_pine_source_ta(
+        _with_integer_helper_state(cpp, base)))
     assert before["ok"] and before["cpp"], f"NOT COMPARED: base produced no C++: {before}"
     assert "security_series_slot_is_new(0)" in before["cpp"], (
         "NOT COMPARED: the control lowers no requested-bar slot"

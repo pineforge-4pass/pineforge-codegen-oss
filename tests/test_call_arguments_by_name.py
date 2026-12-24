@@ -21,6 +21,11 @@ LABEL = 'var lb = label.new(0, 1.0, "a")\n'
                  "103", id="setter"),
     pytest.param(LINE + "ln.set_xy1(y = close, x = bar_index)\n"
                  "observed = ln.get_y1() * 10 + ln.get_x1()\n", "1032", id="method"),
+    # The second endpoint moves to (2, 103) on the last bar.
+    pytest.param(LINE + "line.set_xy2(id = ln, y = close, x = bar_index)\n"
+                 "observed = line.get_y2(ln) * 10 + line.get_x2(ln)\n", "1032", id="end"),
+    # The top is the second coordinate of BOX.
+    pytest.param(BOX + "observed = box.get_top(id = bx)\n", "10", id="top"),
     pytest.param(BOX + "box.set_rightbottom(id = bx, bottom = close, right = 7)\n"
                  "observed = box.get_bottom(id = bx) + box.get_right(id = bx)\n", "110",
                  id="box"),

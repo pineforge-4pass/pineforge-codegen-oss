@@ -122,27 +122,41 @@ def test_mincontract_warning_explains_symbol_metadata():
     assert (warning.level, warning.args, warning.message) == (Level.WARNING, args, message)
 
 
+# A function keeps the history of what it declares, of its parameters and of the
+# script variables it reads, but renders none of a parameter. A function of a
+# request in Heikin-Ashi bars that reads the value of another one, here ``h``,
+# keeps none: that value is the chart's there, so such a request has no lines of
+# its own (pineforge_codegen/codegen/requested_run.py).
+OTHER = 'h = request.security(syminfo.tickerid, "240", close)\n'
+CANDLES = "ticker.heikinashi(syminfo.tickerid)"
 COLLECTION_HISTORY_CASES = {
     "PF-E6067": (
-        "f(float v) =>\n    m = matrix.new<float>(1, 1, v)\n    (m[1]).rows()\nr = f(close)\n",
+        OTHER + "f(float v) =>\n    m = matrix.new<float>(1, 1, v)\n    (m[1]).rows()\n"
+        f'r = request.security({CANDLES}, "60", f(close) + h)\n',
         {"label": "m[1]", "kind": "matrix"}),
     "PF-E6068": (
-        "f(matrix<float> x) => (x[1]).rows()\nm = matrix.new<float>(1, 1, close)\nr = f(m)\n",
+        "f(matrix<float> x) => str.length(str.tostring(x[1]))\n"
+        "m = matrix.new<float>(1, 1, close)\nr = f(m)\n",
         {"label": "x[1]", "kind": "matrix"}),
     "PF-E6069": (
-        "m = matrix.new<float>(1, 1, close)\nf() => (m[1]).rows()\nr = f()\n",
+        OTHER + "m = matrix.new<float>(1, 1, close)\nf() => (m[1]).rows()\n"
+        f'r = request.security({CANDLES}, "60", f() + h)\n',
         {"label": "m[1]", "kind": "matrix"}),
     "PF-E6072": (
-        "f(float v) =>\n    var a = array.from(v)\n    (a[1]).size()\nr = f(close)\n",
+        OTHER + "f(float v) =>\n    var a = array.from(v)\n    (a[1]).size()\n"
+        f'r = request.security({CANDLES}, "60", f(close) + h)\n',
         {"label": "a[1]", "kind": "array"}),
     "PF-E6073": (
-        "f(array<float> x) => (x[1]).size()\na = array.from(close)\nr = f(a)\n",
+        "f(array<float> x) => str.length(str.tostring(x[1]))\n"
+        "a = array.from(close)\nr = f(a)\n",
         {"label": "x[1]", "kind": "array"}),
     "PF-E6074": (
-        "a = array.from(close)\nf() => (a[1]).size()\nr = f()\n",
+        OTHER + "a = array.from(close)\nf() => (a[1]).size()\n"
+        f'r = request.security({CANDLES}, "60", f() + h)\n',
         {"label": "a[1]", "kind": "array"}),
     "PF-W5010": (
-        "f(array<float> x) => array.size(x[1])\na = array.from(close)\nr = f(a)\n",
+        OTHER + "method f(float v, array<float> x) => array.size(x[1]) + v\n"
+        f'a = array.from(close)\nr = request.security({CANDLES}, "60", close.f(a) + h)\n',
         {"object_name": "x", "kind": "array"}),
 }
 
@@ -168,9 +182,9 @@ def test_collection_history_catalog_messages_do_not_expose_fixture_paths(code):
             assert fragment not in diagnostic.message
 
 
-def test_switch_arm_warnings_twin_support_checker_errors():
-    """The support checker warns, inside a switch arm, what it refuses
-    elsewhere: PF-W1nnn (nnn < 500) is PF-E1nnn's text as a warning."""
+def test_support_checker_warnings_twin_its_errors():
+    """A warning and a refusal of the support checker with one text have one
+    number: PF-W1nnn (nnn < 500) is PF-E1nnn's text as a warning."""
     for code, entry in CATALOG.items():
         if code.startswith("PF-E1"):
             twin = CATALOG["PF-W" + code[4:]]
@@ -307,13 +321,13 @@ def test_lookahead_refusals_have_catalog_code_and_location(source, source_sha256
     _assert_coded(diagnostic, "lookahead.pine")
 
 
-def test_lookahead_switch_arm_warning_renders_from_catalog():
+def test_lookahead_switch_arm_refusal_renders_from_catalog():
     from pineforge_codegen.lexer import Lexer
     from pineforge_codegen.parser import Parser
     from pineforge_codegen.support_checker import check_support
 
     source = (
-        '//@version=6\nstrategy("Lookahead warning")\n'
+        '//@version=6\nstrategy("Lookahead refusal")\n'
         'selectedMode = close > open ? barmerge.lookahead_on : barmerge.lookahead_off\n'
         'requestedValue = switch 1\n'
         '    0 => request.security(syminfo.tickerid, "D", close[1], lookahead=selectedMode)\n'
@@ -325,8 +339,9 @@ def test_lookahead_switch_arm_warning_renders_from_catalog():
     selected = [d for d in diagnostics if d.message == message]
     assert len(selected) == 1
     diagnostic = selected[0]
-    assert diagnostic.code == "PF-W1085"
-    assert diagnostic.level == Level.WARNING
+    # The same refusal as outside the arm (``test_lookahead_refusals_have_catalog_code_and_location``).
+    assert diagnostic.code == "PF-E1085"
+    assert diagnostic.level == Level.ERROR
     assert diagnostic.hint == (
         "Use barmerge.lookahead_* constants selected by values fixed before the first bar.")
     assert diagnostic.args == {}
@@ -334,8 +349,8 @@ def test_lookahead_switch_arm_warning_renders_from_catalog():
     loc = diagnostic.location
     assert source.splitlines()[loc.line - 1][loc.col - 1:].startswith("selectedMode")
     assert diagnostic.user_message == (
-        "request.security lookahead needs an immutable simple or input-selected enum. "
-        "In a switch arm PineForge only warns and keeps the arm''s lowering.")
+        "request.security lookahead requires barmerge.lookahead_on or barmerge.lookahead_off "
+        "selected by immutable simple or input values fixed before the first bar.")
     _assert_coded(diagnostic, "lookahead.pine")
 
 

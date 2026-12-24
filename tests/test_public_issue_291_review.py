@@ -4,7 +4,7 @@ This module is test source only.  It adds three source-derived native cases
 requested by the review:
 
 * an actual late-entry ``calc_on_order_fills`` callback with a history
-  expression inside a loop, plus an isolated marker-restore negative control;
+  expression inside a loop, plus an isolated history-restore negative control;
 * inferred and unannotated string Series, alongside one explicit declaration
   that exercises ``_global_string_hint``;
 * input values that are never reassigned, covering typed and generic scalar
@@ -22,7 +22,7 @@ A position transition between the two fill-bar callbacks is not a precondition:
 the real CSV fill time must coincide with the extra callback instead.
 
 The case also compiles and runs an isolated generated-C++ mutant, deleting only
-the actual history gate's bar-marker restore and keeping its Series restore.
+the restore of the expression's history and keeping that of every other Series.
 Missing or ambiguous restore matches, compile failures and native failures fail
 the test; only actual history-value mismatches kill the mutant.  All positive
 callbacks use the independent feed/depth/gain oracle, for defaults (2, 1.0)
@@ -404,35 +404,26 @@ def _coof_history_mismatches(
     return mismatches
 
 
-def _skip_coof_bar_marker_restore(cpp: str) -> str:
-    """Remove only the actual inline gate's clock restore, preserving Series."""
-    gates = set(re.findall(
-        r"history_advances_new_bar\(\) && (\w+) != bar_index_\) "
-        r"(\w+)\.push\(",
-        cpp,
-    ))
-    assert len(gates) == 1, f"expected one actual inline history gate: {gates}"
-    mutant = cpp
-    for clock, series in sorted(gates):
-        assert clock != series
-        series_pattern = (
-            r"(?m)^[ \t]*this->" + re.escape(series)
-            + r" = _pf_script_state_checkpoint_->_pf_value_\d+;\n"
-        )
-        series_restores = re.findall(series_pattern, cpp)
-        assert len(series_restores) == 1, (series, series_restores)
-        marker_pattern = (
-            r"(?m)^[ \t]*this->" + re.escape(clock)
-            + r" = _pf_script_state_checkpoint_->_pf_value_\d+;\n"
-        )
-        mutant, count = re.subn(marker_pattern, "", mutant)
-        assert count == 1, f"expected exactly one marker restore: {clock}: {count}"
-        assert re.findall(series_pattern, mutant) == series_restores
-    assert len(cpp.splitlines()) - len(mutant.splitlines()) == len(gates)
+def _skip_coof_expression_history_restore(cpp: str) -> str:
+    """Remove only the restore of the inline expression's history.
+
+    Every bar opens a slot of it with the value before, once. A fill that
+    calculates the bar again opens it again, so the first one has to go."""
+    carried = set(re.findall(
+        r"if \(history_advances_new_bar\(\)\) (\w+)\.push\(\1\.current\(\)\);", cpp))
+    assert len(carried) == 1, f"expected one inline expression history: {carried}"
+    [series] = carried
+    mutant, count = re.subn(
+        r"(?m)^[ \t]*this->" + re.escape(series)
+        + r" = _pf_script_state_checkpoint_->_pf_value_\d+;\n", "", cpp)
+    assert count == 1, f"expected exactly one restore of {series}: {count}"
     return mutant
 
 
-def test_coof_late_fill_history_requires_bar_marker_restore(
+# expectation corrected: the restore of the history's bar marker -> that of the
+# history itself, because the past of an expression in a loop has no marker any
+# more: every bar opens its slot, whether the loop runs or not.
+def test_coof_late_fill_history_requires_the_restore_of_an_expressions_history(
     native_engine: Path,
     tmp_path: Path,
 ) -> None:
@@ -484,8 +475,8 @@ def test_coof_late_fill_history_requires_bar_marker_restore(
         )
 
     assert candidate.transpiled is not None
-    mutant_cpp = _skip_coof_bar_marker_restore(candidate.transpiled["cpp"])
-    mutant_dir = tmp_path / "coof-marker-restore-mutant"
+    mutant_cpp = _skip_coof_expression_history_restore(candidate.transpiled["cpp"])
+    mutant_dir = tmp_path / "coof-history-restore-mutant"
     mutant_dir.mkdir()
     (mutant_dir / "strategy.pine").write_text(candidate_source, encoding="utf-8")
     # These real build/run calls must succeed; no setup exception is a kill.
@@ -500,7 +491,7 @@ def test_coof_late_fill_history_requires_bar_marker_restore(
         assert records is not None
         grouped = _assert_coof_fill_witness(trades, records, bars, coof=True)
         mismatches = _coof_history_mismatches(grouped, bars, depth, gain)
-        assert mismatches, f"{tag}: omitted marker restore did not alter history"
+        assert mismatches, f"{tag}: omitted history restore did not alter history"
         # Named Series and previous-value controls must retain their oracle.
         assert {item[2] for item in mismatches} == {"loop_inline"}, mismatches
         assert all(item[0] >= COOF_FILL_BAR for item in mismatches), mismatches

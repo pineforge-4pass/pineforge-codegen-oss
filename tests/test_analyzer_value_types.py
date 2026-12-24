@@ -33,11 +33,15 @@ def _bound_terminals(body):
 
 
 def test_color_method_does_not_supply_constructor_evidence():
-    analyzer, (builtin, method) = _bound_terminals(
+    # Recorded on TradingView: beside a parameter named like a namespace the
+    # function of the namespace is still meant.
+    analyzer, (builtin, beside, method) = _bound_terminals(
         "paint() => color.rgb(1, 2, 3)\n"
         "readValue(Palette color) => color.rgb(1, 2, 3)\n"
+        "readOther(Palette mixer) => mixer.rgb(1, 2, 3)\n"
     )
     assert analyzer._is_color_constructor(builtin)
+    assert analyzer._is_color_constructor(beside)
     assert not analyzer._is_color_constructor(method)
 
 

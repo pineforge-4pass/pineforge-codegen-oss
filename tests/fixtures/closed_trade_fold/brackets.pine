@@ -30,7 +30,6 @@ if strategy.closedtrades > 0
         total += profit
         if profit > 0
             positive += 1
-        // fold-body-end
 
 int sameBarPair = 0
 if strategy.closedtrades >= 2

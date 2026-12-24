@@ -19,7 +19,6 @@ if strategy.closedtrades > 0
     for i = 0 to strategy.closedtrades - 1
         rows += 2
         fraction += 0.125
-        // fold-body-end
 
 // @pf-trace rows=rows
 // @pf-trace fraction=fraction

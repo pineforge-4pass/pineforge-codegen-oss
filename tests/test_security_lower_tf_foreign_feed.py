@@ -8,7 +8,7 @@ from pineforge_codegen import transpile
 from pineforge_codegen.ast_nodes import VarDecl
 from pineforge_codegen.errors import Level
 from pineforge_codegen.external_requests import (
-    CHART_FALLBACK_ANNOTATION, FEED_LOWERING, LOWERING_ANNOTATION,
+    CHART_FALLBACK_ANNOTATION, CHART_LOWERING, DRAWN_LOWERING, FEED_LOWERING, LOWERING_ANNOTATION,
 )
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.limits import iter_ast_nodes
@@ -75,7 +75,7 @@ def test_trade_reads_the_requested_feed(symbol):
 @pytest.mark.parametrize("symbol", [EITHER], ids=["selectable"])
 def test_only_the_plot_and_alert_read_the_price(symbol):
     sinks = "plot(price)\nalert(str.tostring(price))\n"
-    _compare(lambda kind: _price(kind, f'{symbol}, "1", close') + sinks, None)
+    _compare(lambda kind: _price(kind, f'{symbol}, "1", close') + sinks, DRAWN_LOWERING)
 
 
 def _display_source(kind):
@@ -168,11 +168,18 @@ def test_foreign_array_commits_history_on_every_delivered_bar():
 
 
 @SYMBOLS
+@pytest.mark.parametrize("arguments", [
+    pytest.param('close > open ? ({symbol}) : "AAA:XXX", "1", close', id="symbol"),
+    pytest.param('{symbol}, close > open ? "1" : "2", close', id="timeframe"),
+    pytest.param('{symbol}, "1", close, ignore_invalid_symbol = close > open', id="ignore"),
+])
+def test_an_argument_that_changes_by_bar_reads_the_feed(symbol, arguments):
+    args = arguments.format(symbol=symbol)
+    _compare(lambda kind: _price(kind, args) + TRADE, FEED_LOWERING, fallback=symbol == EITHER)
+
+
+@SYMBOLS
 @pytest.mark.parametrize("setup, arguments, field", [
-    pytest.param("", 'close > open ? ({symbol}) : "AAA:XXX", "1", close', "", id="bar-symbol"),
-    pytest.param("", '{symbol}, close > open ? "1" : "2", close', "", id="bar-timeframe"),
-    pytest.param("", '{symbol}, "1", close, ignore_invalid_symbol = close > open', "",
-                 id="bar-ignore"),
     pytest.param('rows = input.int(2)\n', '{symbol}, "1", request.footprint(rows, 70)',
                  ".delta()", id="footprint-rows"),
     pytest.param('area = input.int(70)\n', '{symbol}, "1", request.footprint(2, area)',
@@ -185,7 +192,7 @@ def test_foreign_array_commits_history_on_every_delivered_bar():
 def test_feed_blockers(symbol, setup, arguments, field):
     args = arguments.format(symbol=symbol)
     _compare(lambda kind: setup + _price(kind, args, field) + TRADE,
-             None if symbol == EITHER else "unpinned")
+             CHART_LOWERING if symbol == EITHER else "unpinned")
 
 
 @SYMBOLS
@@ -195,7 +202,7 @@ def test_request_inside_another_evaluator(symbol):
         return ("readPrice() =>\n" + helper
                 + 'price = request.security(syminfo.tickerid, "2", readPrice())\n' + TRADE)
 
-    _compare(body, None if symbol == EITHER else "unpinned")
+    _compare(body, CHART_LOWERING if symbol == EITHER else "unpinned")
 
 
 @SYMBOLS
@@ -207,10 +214,10 @@ def test_request_inside_another_evaluator(symbol):
     pytest.param("submit(float value) => value\nsubmit(string localSymbol) =>\n",
                  '    price\nresult = submit("AAA:YYY")\n', id="overload"),
 ])
-def test_scoped_symbol_registration_cannot_resolve(symbol, start, end):
+def test_a_symbol_registration_cannot_resolve_reads_the_feed(symbol, start, end):
     local = symbol.replace(OTHER, "localSymbol")
     _compare(lambda kind: start + _block(_price(kind, f'{local}, "1", close') + TRADE) + end,
-             None if symbol == EITHER else "unpinned")
+             FEED_LOWERING, fallback=symbol == EITHER)
 
 
 @pytest.mark.parametrize("flag", ["gaps", "lookahead"])

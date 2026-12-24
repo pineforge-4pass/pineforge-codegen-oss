@@ -5,6 +5,8 @@ The hashes pin generated C++ for these sources.
 
 from textwrap import dedent
 
+from tests._numeric_expected import prior_int_widths
+
 
 MAIN_COMMIT = "c1cc532b0c486db81ac9253d8a86445a0385b406"
 
@@ -243,6 +245,27 @@ INT_START_SOURCES = {
     for context in ("chart", "security")
 }
 LOOP_SOURCES.update(INT_START_SOURCES)
+
+# Starts 32 bits may not hold: a loop that begins at one counts in 64. Recorded
+# on TradingView: a whole number has 64 bits. By the start's name: the C++ of
+# the operand that is widened before it is used, if there is one.
+STARTS_OF_64_BITS = {
+    "open_trade_count": ("((int)pyramid_entries_.size())",),
+    "closed_trade_count": ("((int)trades_.size())",),
+    "math_round_int": (),
+    "math_floor_int": (),
+    "math_ceil_int": (),
+}
+
+
+def prior_counter_widths(cpp: str, name: str) -> str:
+    """The C++ of the script ``name`` with its loop in the older 32 bits."""
+    operands = STARTS_OF_64_BITS.get(name.partition("_")[2])
+    if operands is None:
+        return cpp
+    return prior_int_widths(
+        cpp, *operands, names=(r"\w*walkIndex", r"\w*_for_(?:start|end|step)(?:_\d+)?"))
+
 
 # TradingView s1/s2 stop instead of executing these loops. They now have
 # native stop regressions rather than assertions preserving main's wrong value.

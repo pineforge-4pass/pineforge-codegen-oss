@@ -3,7 +3,7 @@
 A strategy that declares the setting true asks the engine, from its
 constructor, to run the script on each history tick of a bar. Between a bar's
 executions the engine restores the generated checkpoint, which holds ``var``
-state and leaves ``varip`` out; the configuration states that storage.
+state and leaves ``varip`` out. Every constructor states that storage.
 """
 
 from __future__ import annotations
@@ -74,7 +74,11 @@ def test_declared_true_requests_history_ticks_before_configuring(source):
 def test_other_declarations_request_no_history_ticks(source):
     ctor = _constructor(transpile(source))
     assert "cfg.calc_on_every_history_tick" not in ctor
-    assert "cfg.varip_storage" not in ctor
+    # _varip_state_member_names keeps varip outside every checkpoint.
+    assert ctor.count(VARIP_OUTSIDE_STORE) == 1
+    assert ctor.index(VARIP_OUTSIDE_STORE) < ctor.index(APPLY_CONFIG)
+    # _pf_settings_declared_config() copies the constructor's setting.
+    assert transpile(source).count(VARIP_OUTSIDE_STORE) == 2
 
 
 def test_history_tick_ladder_requests_ticks_and_checkpoints_var_state():

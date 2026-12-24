@@ -27,7 +27,7 @@ int main() {
         return 1;
     }
     auto show = [](auto value) {
-        if (is_na(value)) std::cout << "na ";
+        if (is_na(value) && !std::isinf((double)value)) std::cout << "na ";
         else std::cout << value << ' ';
     };
     OBSERVATIONS
@@ -101,3 +101,51 @@ float interpolated = complete.percentile_linear_interpolation(25)
     assert actual == [
         "2", "14", "na", "2", "na", "14", "30", "na", "na", "na", "na", "4",
     ]
+
+
+# 100 / (9 - 9) is infinite.
+INFINITE = """
+top = {kind}(100 / (close - close))
+numbers = array.from({kind}(3), -top, {kind}(5), top)
+mixed = array.from({kind}(3), -top, {kind}(5), top, gap)
+"""
+
+
+# Recorded on TradingView: here an infinity is a number, below or above all
+# others, and only na is missing.
+@pytest.mark.parametrize("kind", ["int", "float"])
+@pytest.mark.parametrize("call, expected", [
+    pytest.param("seen = mixed.copy()\nseen.sort()", "-inf 3 5 inf na", id="sort"),
+    pytest.param("seen = mixed.copy()\nseen.sort(order.descending)", "na inf 5 3 -inf", id="sort-down"),
+    pytest.param("seen = mixed.sort_indices()", "1 0 2 3 4", id="sort-indices"),
+    pytest.param("seen = mixed.sort_indices(order.descending)", "4 3 2 0 1", id="sort-indices-down"),
+    pytest.param("seen = numbers.abs()", "3 inf 5 inf", id="abs"),
+    # Each number is there once, so the smallest is the most frequent one.
+    pytest.param("seen = array.new<float>(1, numbers.mode())", "-inf", id="mode"),
+    # The second of the four, and halfway between the second and the third.
+    pytest.param("seen = array.new<float>(1, numbers.percentile_nearest_rank(50))", "3", id="nearest-rank"),
+    pytest.param("seen = array.new<float>(1, numbers.percentile_linear_interpolation(50))", "4", id="linear"),
+])
+def test_an_order_and_abs_take_an_infinity_as_a_number(kind, call, expected):
+    actual = _observe(kind, INFINITE.format(kind=kind) + call, "for (auto v : s.seen) show(v);")
+    assert " ".join(actual) == expected
+
+
+# Recorded on TradingView: the median counts both infinities, so the two
+# middle numbers are 3 and 5. The other operations here skip infinities.
+@pytest.mark.parametrize("kind", ["int", "float"])
+def test_sums_extremes_and_searches_skip_an_infinity(kind):
+    actual = _observe(kind, INFINITE.format(kind=kind) + """
+float least = numbers.min()
+float greatest = numbers.max()
+float total = numbers.sum()
+float width = numbers.range()
+float mean = numbers.avg()
+float middle = numbers.median()
+float spread = numbers.stdev()
+place = numbers.indexof(top)
+""", """
+    show(s.least); show(s.greatest); show(s.total); show(s.width);
+    show(s.mean); show(s.middle); show(s.spread); show(s.place);
+""")
+    assert actual == ["3", "5", "8", "2", "4", "4", "1", "-1"]

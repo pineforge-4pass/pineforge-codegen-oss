@@ -8,13 +8,14 @@ from pineforge_codegen import transpile, transpile_full
 from pineforge_codegen.errors import CompileError
 from tests import _compile as compile_env
 from tests._e2e import reference_codegen, transpile_json
-from tests._legacy_cpp import legacy_tickerid_cpp, without_loop_watchdog
+from tests._legacy_cpp import legacy_tickerid_cpp, with_whole_loop_ends, without_loop_watchdog
 from tests._for_counter_header_cases import MAIN_COMMIT as LOOP_CPP_REFERENCE
 from tests._for_float_step import (
     DIVISION_STARTS, DIVISION_VALUE_STARTS,
     assert_float_step_refused, loop_step_source,
 )
-from tests._for_fractional_carriers import CARRIER_FAMILIES, CARRIER_SOURCES
+from tests._for_fractional_carriers import CARRIER_SOURCES
+from tests._numeric_expected import prior_int_widths
 
 # TradingView refuses this form.
 COUNTER_DEPENDENT_STEP = """//@version=6
@@ -377,6 +378,12 @@ def test_unproved_division_uses_double_headers(prefix, start):
     assert_float_step_refused(loop_step_source(start, prefix=prefix))
 
 
+# Whole numbers 32 bits may not hold: a loop that starts at one counts in 64.
+# Recorded on TradingView: a whole number has 64 bits. By the start: the C++ of
+# the operand that is widened before it is used, if there is one.
+_STARTS_OF_64_BITS = {"math.floor(n / 2)": (), "math.round(n / 2)": (), "n * 2": ("n",)}
+
+
 @pytest.mark.parametrize("prefix,start,end", [
     pytest.param("", "2", "6", id="int-literal"),
     pytest.param("", "1 + 1", "6", id="int-addition"),
@@ -393,7 +400,12 @@ def test_unproved_division_uses_double_headers(prefix, start):
 ])
 def test_integer_counter_keeps_frozen_cpp(prefix, start, end, tmp_path):
     source = loop_step_source(start, prefix=prefix, end=end, step=None)
-    cpp = transpile(source)
+    # expectation corrected: an end with a fraction isn't cut any more. Recorded on
+    # TradingView: 4 / 2 to 0.5 counts 2 and 1.
+    cpp = with_whole_loop_ends(transpile(source))
+    if start in _STARTS_OF_64_BITS:
+        cpp = prior_int_widths(cpp, *_STARTS_OF_64_BITS[start],
+                               names=("i", *(rf"_for_{slot}_\d+" for slot in ("start", "end", "step"))))
     assert re.search(r"\bfor \(int i = ", cpp), cpp
     for slot in ("start", "end", "step"):
         assert re.search(rf"\bint _for_{slot}_\d+ = ", cpp), cpp
@@ -440,15 +452,13 @@ int main() {
 
 @pytest.mark.parametrize("name", sorted(CARRIER_SOURCES))
 def test_fractional_carrier_keeps_its_current_counter_family(name):
-    # A double counter alone cannot establish value parity: the separately
-    # named native gaps catch a fraction lost before the loop starts.
-    family = CARRIER_FAMILIES[name]
+    # A double counter alone cannot establish value parity: the native rows of
+    # the same loops catch a fraction lost before the loop starts. A function's
+    # parameter hands one on, too: helper_param is recorded as 10.5.
     cpp = transpile(CARRIER_SOURCES[name])
-    assert re.search(rf"\bfor \({family} i = ", cpp), cpp
-    other = "int" if family == "double" else "double"
-    assert not re.search(rf"\bfor \({other} i = ", cpp), cpp
+    assert re.findall(r"\bfor \((\w+) i = _for_start_\d+;", cpp) == ["double"]
     for slot in ("start", "end", "step"):
-        assert re.search(rf"\b{family} _for_{slot}_\d+ = ", cpp), cpp
+        assert re.findall(rf"\b(\w+) _for_{slot}_\d+ = ", cpp) == ["double"]
 
 
 @pytest.mark.parametrize("argument", ["0", "0.0", "4 / 2"])
@@ -490,9 +500,13 @@ def test_float_steps_in_v5_library_bodies_still_translate(source: str) -> None:
 
 @pytest.mark.parametrize("source", [COUNTER_DEPENDENT_STEP, VARIABLE_STEP])
 def test_top_level_v5_keeps_its_existing_version_diagnostic(source: str) -> None:
-    # Only library bodies accept v5; top-level scripts already require v6.
+    # TradingView's "To Pine Script version 6", Introduction: convert v5 first.
     with pytest.raises(CompileError) as caught:
         transpile(source.replace("//@version=6", "//@version=5"))
     diagnostic, = caught.value.diagnostics
-    assert diagnostic.code != "PF-E2079"
-    assert diagnostic.message == "PineForge supports PineScript v6 only (found //@version=5)."
+    assert diagnostic.code == "PF-E2102"
+    assert diagnostic.message == "PineForge supports Pine Script v6 only (found //@version=5)."
+    assert diagnostic.hint == (
+        "Open the script in TradingView's Pine Editor. "
+        'In the "Manage script" menu (three dots), choose "Convert code to v6".'
+    )

@@ -4,14 +4,17 @@ On the right side of a ``+`` a sum or a difference drops its parentheses, and
 on the right side of a ``*`` a product does: ``x + (y - z)`` is
 ``(x + y) - z`` and ``x * (y * z)`` is ``(x * y) * z``. Every other pair keeps
 them. An operation of two constants is worked out first and stays one value:
-``x + (1 + 1)`` adds 2. ``float(...)`` around a value that is a float already
-leaves no trace.
+``x + (1 + 1)`` adds 2. So does one of names that are set again, where the script
+shows their value (``constant_places``). ``float(...)`` around a value that is a
+float already leaves no trace.
 
 The parser groups from the left, so a sum on the right side of a sum can only
 come from parentheses. The groups inside a long chain are not written ones:
 its operands follow each other (``operator_chains``). This pass changes the
 tree before the analysis reads it; the parts keep their written order. Whole
 numbers and text have the same value in either grouping and stay as written.
+What is changed keeps the operation that the script wrote: refusals speak of
+that one.
 """
 
 from __future__ import annotations
@@ -29,7 +32,8 @@ from .errors import Phase
 from .limits import iter_ast_nodes
 from .loop_types import _FLOAT, _INT, LoopTypeSources, _CounterQuery
 from .operator_chains import (
-    chain_operands, chain_tree, is_chain_part, is_long_chain, turn_into,
+    WRITTEN, chain_operands, chain_tree, is_chain_part, is_long_chain, keep_written,
+    turn_into,
 )
 from .symbols import PineType
 
@@ -43,7 +47,7 @@ _NO_TRACE = "no_trace"  # float(...) around a float
 _PART_BY_PART = "part_by_part"  # a field update that takes its parts one by one
 
 # What a node made here takes over from the one it stands for.
-_ORIGIN = ("lowered_from", "source_dialect")
+_ORIGIN = ("lowered_from", "source_dialect", WRITTEN)
 
 
 def _mark(node):
@@ -52,6 +56,11 @@ def _mark(node):
 
 def _set_mark(node, mark):
     node.annotations = {**(node.annotations or {}), _GROUPING: mark}
+
+
+def keep_together(node):
+    """Leave ``node``, an operation that ``constant_places`` worked out, one value."""
+    _set_mark(node, _ONE_VALUE)
 
 
 def _at(source, node):
@@ -112,8 +121,15 @@ def _parts(op, value):
             inner = _float_argument(inner)
         if (isinstance(inner, BinOp) and inner.op in _JOINED.get(op, ())
                 and _mark(inner) != _ONE_VALUE):
-            (_, first), *rest = chain_operands(inner)
-            pending.extend(reversed([(op, first), *rest]))
+            operands = chain_operands(inner)
+            while operands[-1][0] in _JOINED[op]:
+                pending.append(operands.pop())
+            if len(operands) == 1:
+                pending.append((op, operands[0][1]))
+            else:
+                # Only trailing factors come out of a product. Everything
+                # through its last division or remainder stays together.
+                parts.append((op, _chain_at(inner, operands)))
         else:
             parts.append((op, value))
     return parts
@@ -150,6 +166,8 @@ class LeftGrouping:
                 if self.types.infer(inside_float) == _FLOAT:
                     _set_mark(node, _NO_TRACE)
             elif isinstance(node, BinOp) and not is_chain_part(node):
+                if _mark(node) == _ONE_VALUE:
+                    continue
                 if (node.op in ("+", "-", "*") and self.constants.never_changes(node.left)
                         and self.constants.never_changes(node.right)):
                     _set_mark(node, _ONE_VALUE)
@@ -194,6 +212,7 @@ class LeftGrouping:
         constants = list(takewhile(
             lambda operand: self.constants.never_changes(operand[1]), operands))
         if len(constants) > 1:
+            keep_written(node)
             value = _chain_at(node, constants)
             _set_mark(value, _ONE_VALUE)
             turn_into(node, _chain_at(node, [(None, value), *operands[len(constants):]]))
@@ -204,6 +223,7 @@ class LeftGrouping:
         parts = [part for op, value in rest for part in _parts(op, value)]
         if len(parts) == len(rest) or self._same_either_way(node):
             return False
+        keep_written(node)
         turn_into(node, _chain_at(node, [first, *parts]))
         return True
 
@@ -222,6 +242,7 @@ class LeftGrouping:
             self.bindings[id(read)] = self.bindings.get(id(node.target))
             value = _at(node.target, BinOp(left=read, op=op, right=value))
             if self._turn(value):
+                keep_written(node)
                 node.op, node.value = ":=", value
 
     def _same_either_way(self, node):

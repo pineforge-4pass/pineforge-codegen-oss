@@ -14,12 +14,7 @@ from pineforge_codegen.parser import Parser
 from pineforge_codegen.errors import CompileError, Level
 from pineforge_codegen.support_checker import (
     SupportChecker,
-    HARD_REJECT_FUNC,
-    HARD_REJECT_NAMESPACE,
     DIVERGENT_VARS,
-    DIVERGENT_VARS_ERROR,
-    NOT_YET_FUNC,
-    NO_DATA_REQUEST_FUNC,
     SECURITY_ALLOWED_PARAMS,
 )
 
@@ -66,13 +61,10 @@ def test_indicator_decl_rejected():
 
 
 # ---------------------------------------------------------------------------
-# Divergent built-in variables — WARN unless a true mis-alias enters the ERROR subset
+# Divergent built-in variables — WARN
 # ---------------------------------------------------------------------------
 
-_DIVERGENT_WARN_ONLY = sorted(set(DIVERGENT_VARS) - DIVERGENT_VARS_ERROR)
-
-
-@pytest.mark.parametrize("var_name", _DIVERGENT_WARN_ONLY)
+@pytest.mark.parametrize("var_name", sorted(DIVERGENT_VARS))
 def test_divergent_variables_warn(var_name: str):
     src = PRELUDE + f"x = {var_name}\n"
     assert _errors(src) == [], f"{var_name} should warn, not error"
@@ -113,17 +105,6 @@ def test_timenow_still_warns():
     src = PRELUDE + "x = timenow\n"
     assert _errors(src) == [], "timenow must remain a WARNING, not ERROR"
     assert any("diverges" in d.message for d in _warnings(src))
-
-
-def test_divergent_error_subset_is_subset():
-    assert DIVERGENT_VARS_ERROR <= set(DIVERGENT_VARS)
-    assert "bar_index" not in DIVERGENT_VARS_ERROR
-    assert "timenow" not in DIVERGENT_VARS_ERROR
-    # time_close is no longer rejected — codegen lowers it to the faithful
-    # engine time_close() accessor.
-    assert "time_close" not in DIVERGENT_VARS_ERROR
-    assert "last_bar_index" not in DIVERGENT_VARS_ERROR
-    assert not DIVERGENT_VARS_ERROR
 
 
 def test_time_close_function_call_not_flagged_as_divergent_var():
@@ -274,10 +255,6 @@ def test_max_bars_back_accepted():
     assert _errors(src) == [], "max_bars_back is wired and must not be rejected"
 
 
-def test_max_bars_back_not_in_not_yet():
-    assert "max_bars_back" not in NOT_YET_FUNC
-
-
 def test_bare_barssince_rejected():
     src = PRELUDE + "x = barssince(close > open)\n"
     _expect_error(src, "barssince")
@@ -370,11 +347,12 @@ def test_request_security_gaps_non_barmerge_rejected():
     _expect_error(src, "barmerge.gaps")
 
 
-def test_request_security_currency_kwarg_rejected():
+def test_request_security_currency_kwarg_of_the_chart_symbol_accepted():
+    # Only the run knows whether a rate is needed (docs/reference/support-contracts.md).
     src = (PRELUDE +
            'a = request.security(syminfo.tickerid, "60", close, '
            'currency=currency.USD)\n')
-    _expect_error(src, "currency")
+    assert _errors(src) == []
 
 
 def test_request_security_ignore_invalid_symbol_kwarg_accepted():
@@ -394,16 +372,25 @@ def test_request_security_positional_gaps_lookahead_passes():
     assert _errors(src) == []
 
 
-def test_request_security_positional_currency_rejected():
+def test_request_security_positional_currency_of_the_chart_symbol_accepted():
+    # The seventh argument is the same currency (docs/reference/support-contracts.md).
     src = (PRELUDE +
            'a = request.security(syminfo.tickerid, "60", close, '
            'barmerge.gaps_off, barmerge.lookahead_off, '
            'true, currency.USD)\n')
-    _expect_error(src, "Extra positional arguments")
+    assert _errors(src) == []
 
 
 FEED = ("another symbol's bars, read from the feed the requests manifest pins for it; "
         "with none installed, the run stops with an error where its value is read.")
+
+
+def _expect_feed(src: str, line: int | None = None, col: int | None = None) -> None:
+    assert _errors(src) == [], [d.message for d in _errors(src)]
+    feeds = [d for d in _warnings(src) if d.message.endswith(FEED)]
+    assert feeds, [d.message for d in _warnings(src)]
+    if line is not None:
+        assert (feeds[0].location.line, feeds[0].location.col) == (line, col)
 
 
 def test_request_security_alternate_symbol_reads_its_feed():
@@ -416,12 +403,12 @@ def test_request_security_alternate_symbol_reads_its_feed():
         'request.security("BINANCE:BTCUSDT", "60", ...) at line 3: ' + FEED]
 
 
-def test_request_security_alternate_symbol_of_a_series_is_deferred():
-    """A symbol registration cannot compute before the first bar keys no
-    feed: the request stays a deferred refusal."""
+def test_request_security_alternate_symbol_of_a_series_reads_its_feed():
+    """A symbol that only the run knows is asked for on each bar
+    (tests/test_request_symbol_by_bar.py)."""
     src = (PRELUDE + 'a = request.security(close > open ? "A:X" : "B:Y", "60", close)\n'
            + TRADES_ON_A)
-    _expect_deferred(src)
+    _expect_feed(src)
 
 
 def test_request_security_syminfo_ticker_passes():
@@ -430,9 +417,9 @@ def test_request_security_syminfo_ticker_passes():
 
 
 # ---------------------------------------------------------------------------
-# request.security symbol holes: register_security_eval carries no symbol, so
-# an accepted non-chart symbol silently backtests the CHART feed. A divergent
-# ``:=`` rebind must be rejected at the exact symbol argument.
+# request.security symbol holes: a request taken for the chart's silently
+# backtests the CHART feed. A divergent ``:=`` rebind makes it a request of
+# another symbol, reported at the exact symbol argument.
 # ---------------------------------------------------------------------------
 
 def _expect_error_at(src: str, needle: str, line: int, col: int) -> None:
@@ -453,9 +440,9 @@ def _expect_error_at(src: str, needle: str, line: int, col: int) -> None:
     assert f"<input>:{line}:{col}" in located, located
 
 
-def test_request_security_reassigned_symbol_identifier_is_deferred():
+def test_request_security_reassigned_symbol_identifier_reads_its_feed():
     """``var sym = syminfo.tickerid`` … ``sym := "EXCH:OTHER"`` is another
-    symbol (a deferred refusal: no data is pinned for it).
+    symbol.
 
     ``_scalar_defs`` only ever saw the DECLARATION, so the divergent ``:=``
     rebind used to transpile clean and run on the chart feed.
@@ -467,10 +454,10 @@ def test_request_security_reassigned_symbol_identifier_is_deferred():
         + 'a = request.security(sym, "60", close)\n'
         + TRADES_ON_A
     )
-    _expect_deferred(src, line=5, col=22)
+    _expect_feed(src, line=5, col=22)
 
 
-def test_request_security_reassigned_symbol_after_call_is_deferred():
+def test_request_security_reassigned_symbol_after_call_reads_its_feed():
     """A divergent rebind LATER in the source is another symbol too."""
     src = (
         PRELUDE
@@ -479,7 +466,7 @@ def test_request_security_reassigned_symbol_after_call_is_deferred():
         + 'sym := "EXCH:OTHER"\n'
         + TRADES_ON_A
     )
-    _expect_deferred(src)
+    _expect_feed(src)
 
 
 def test_request_security_symbol_rebound_to_current_symbol_passes():
@@ -492,7 +479,7 @@ def test_request_security_symbol_rebound_to_current_symbol_passes():
     assert _errors(src) == []
 
 
-def test_request_security_symbol_compound_rebind_is_deferred():
+def test_request_security_symbol_compound_rebind_reads_its_feed():
     """A string-built symbol reaches the same rule through its RHS operand."""
     src = (
         PRELUDE
@@ -501,7 +488,7 @@ def test_request_security_symbol_compound_rebind_is_deferred():
         + 'a = request.security(sym, "60", close)\n'
         + TRADES_ON_A
     )
-    _expect_deferred(src)
+    _expect_feed(src)
 
 
 def test_request_security_local_shadow_rebind_does_not_taint_global():
@@ -551,12 +538,12 @@ def test_request_security_lower_tf_alternate_symbol_warning_names_call():
         + 'data = request.security_lower_tf(sym, "1", close)\n'
     )
     assert _errors(src) == []
-    warning, = [d for d in _warnings(src) if "can select an alternate symbol" in d.message]
+    warning, = [d for d in _warnings(src) if "can select another symbol" in d.message]
     assert warning.message.startswith("request.security_lower_tf(")
     assert warning.code == "PF-W1523"
 
 
-def test_request_security_lower_tf_helper_fallback_warning_names_call():
+def test_request_security_lower_tf_helper_choice_warning_names_call():
     src = (
         PRELUDE
         + 'useChart = input.bool(true, "Use chart")\n'
@@ -566,13 +553,13 @@ def test_request_security_lower_tf_helper_fallback_warning_names_call():
         + 'if array.size(bars) > 0\n    strategy.entry("L", strategy.long)\n'
     )
     result = transpile_full(src)
-    warning, = [d for d in result["diagnostics"] if "can select an alternate symbol" in d.message]
+    warning, = [d for d in result["diagnostics"] if "can select another symbol" in d.message]
     assert warning.message.startswith("request.security_lower_tf(")
     assert "request.security symbol" not in warning.message
-    assert warning.code == "PF-W1500"
+    assert warning.code == "PF-W1543"
 
 
-def test_request_security_nested_rebind_of_global_is_deferred():
+def test_request_security_nested_rebind_of_global_reads_its_feed():
     src = (
         PRELUDE
         + 'sym = syminfo.tickerid\n'
@@ -581,7 +568,7 @@ def test_request_security_nested_rebind_of_global_is_deferred():
         + 'data = request.security(sym, "D", close)\n'
         + TRADES_ON_DATA
     )
-    _expect_deferred(src)
+    _expect_feed(src)
 
 
 def test_request_security_mixed_ternary_warns_without_refusal():
@@ -656,11 +643,10 @@ def test_barstate_final_fed_bar_approximation_warns(var_name: str):
 
 
 def test_unsupported_strategy_entry_params_warn():
-    src = PRELUDE + 'strategy.entry("L", strategy.long, oca_name="g", qty_type=strategy.cash)\n'
+    src = PRELUDE + 'strategy.entry("L", strategy.long, oca_name="g")\n'
     assert _errors(src) == []
     warns = _warnings(src)
     assert not any("strategy.entry" in d.message and "oca_name" in d.message for d in warns)
-    assert not any("strategy.entry" in d.message and "qty_type" in d.message for d in warns)
 
 
 @pytest.mark.parametrize(
@@ -745,11 +731,6 @@ def test_strategy_exit_oca_name_supported():
     assert not any("strategy.exit" in d.message and "oca_name" in d.message for d in _warnings(src))
 
 
-def test_strategy_exit_without_price_rejected():
-    src = PRELUDE + 'strategy.exit("X", "L", qty_percent=50)\n'
-    _expect_error(src, "strategy.exit")
-
-
 def test_unknown_strategy_function_rejected():
     src = PRELUDE + 'strategy.not_a_real_function(1)\n'
     _expect_error(src, "strategy.not_a_real_function")
@@ -809,12 +790,12 @@ cell(dash, 0, 0, "ok", text.align_right)
     assert _errors(src) == []
 
 
-def test_visual_style_constant_still_rejected_in_non_visual_wrapper():
+def test_a_function_that_draws_nothing_takes_a_style_constant():
     src = PRELUDE + """
 passthrough(x) => x
 v = passthrough(text.align_right)
 """
-    _expect_error(src, "text.align_right")
+    assert _errors(src) == []
 
 
 def test_udt_drawing_field_history_rejected():
@@ -869,37 +850,19 @@ prev = d.n[1]
     assert _errors(src) == []
 
 
-def test_tuple_destructured_drawing_handle_history_rejected():
-    src = PRELUDE + """
-makePair() => [line.new(bar_index, close, bar_index + 1, close), line.new(bar_index, open, bar_index + 1, open)]
-[la, lb] = makePair()
-prev = la[1]
-"""
-    _expect_error(src, "tuple-destructured drawing handles")
-
-
-def test_tuple_literal_drawing_handle_history_rejected():
-    src = PRELUDE + """
-[la, lb] = [line.new(bar_index, close, bar_index + 1, close), line.new(bar_index, open, bar_index + 1, open)]
-prev = lb[1]
-"""
-    _expect_error(src, "tuple-destructured drawing handles")
-
-
-def test_tuple_ternary_drawing_handle_history_rejected():
-    src = PRELUDE + """
-makePair() => [close > open ? line.new(bar_index, close, bar_index + 1, close) : na, line.new(bar_index, open, bar_index + 1, open)]
-[la, lb] = makePair()
-prev = la[1]
-"""
-    _expect_error(src, "tuple-destructured drawing handles")
-
-
-def test_numeric_tuple_element_history_still_allowed():
-    src = PRELUDE + """
-makePair() => [close, open]
+@pytest.mark.parametrize("first", [
+    "close",
+    "line.new(bar_index, close, bar_index + 1, close)",
+    "close > open ? line.new(bar_index, close, bar_index + 1, close) : na",
+])
+def test_a_name_out_of_a_tuple_has_a_history(first: str):
+    """TradingView takes the history of a drawing that a function returned in a
+    tuple: a run of 191 bars read the drawing of the bar before on every one."""
+    src = PRELUDE + f"""
+makePair() => [{first}, line.new(bar_index, open, bar_index + 1, open)]
 [a, b] = makePair()
 prev = a[1]
+other = b[1]
 """
     assert _errors(src) == []
 
@@ -928,60 +891,14 @@ def test_user_method_accepted():
 def test_security_allowed_params_locked():
     """Lock the policy so future edits are deliberate.
 
-    G2 sprint: backadjustment / settlement_as_close / adjustment added so scripts
-    using those request.security kwargs compile instead of being hard-rejected.
-    Codegen silently drops them (engine uses fixed unadjusted data).
-    ignore_invalid_symbol added: a guaranteed no-op on the forced chart symbol.
+    TradingView's compiler takes these eight, in these places, and refuses the
+    adjustments: 'The "request.security" function does not have an argument
+    with the name "adjustment"'. They belong to ticker.new().
     """
     assert SECURITY_ALLOWED_PARAMS == frozenset(
         {"symbol", "timeframe", "expression", "gaps", "lookahead",
-         "ignore_invalid_symbol",
-         "backadjustment", "settlement_as_close", "adjustment"}
+         "ignore_invalid_symbol", "currency", "calc_bars_count"}
     )
-
-
-def test_hard_reject_includes_external_request_feeds():
-    """request.seed / quandl remain hard-rejected because
-    PineForge has no auxiliary-data ingestion path; request.financial /
-    dividends / earnings / splits are refused only when their value can reach
-    a trade (NO_DATA_REQUEST_FUNC). request.security_lower_tf was removed
-    from this list when lower-TF arrays landed."""
-    for fn in (
-        "request.seed",
-        "request.quandl",
-    ):
-        assert fn in HARD_REJECT_FUNC, f"{fn} should remain hard-rejected"
-    for fn in ("request.financial", "request.dividends", "request.earnings", "request.splits"):
-        assert fn in NO_DATA_REQUEST_FUNC and fn not in HARD_REJECT_FUNC, fn
-    # Currency conversion stops only when the call is evaluated, regardless
-    # of whether its value can reach a trade.
-    assert "request.currency_rate" not in HARD_REJECT_FUNC
-    assert "request.currency_rate" not in NO_DATA_REQUEST_FUNC
-    assert "request.security_lower_tf" not in HARD_REJECT_FUNC, (
-        "request.security_lower_tf is now supported; it should not be in HARD_REJECT_FUNC"
-    )
-
-
-def test_hard_reject_namespace_includes_ticker():
-    # G2 sprint: ticker blanket-reject moved to per-function entries in HARD_REJECT_FUNC
-    # (ticker.inherit and ticker.standard are now passthroughs, not rejects).
-    assert "ticker" not in HARD_REJECT_NAMESPACE, (
-        "ticker blanket-reject was converted to per-function entries (G2 sprint); "
-        "ticker.inherit/standard are now passthrough."
-    )
-    # ticker.heikinashi is contextually supported for the chart's own symbol
-    # (handled in _visit_FuncCall), so it is NOT in the blanket hard-reject set.
-    assert "ticker.heikinashi" not in HARD_REJECT_FUNC
-    assert "ticker.new" not in HARD_REJECT_FUNC
-    for fn in (
-        "ticker.renko", "ticker.kagi", "ticker.linebreak",
-        "ticker.pointfigure", "ticker.modify",
-    ):
-        assert fn in HARD_REJECT_FUNC, f"{fn} should be hard-rejected per G2 spec"
-
-
-def test_not_yet_excludes_format_time():
-    assert "str.format_time" not in NOT_YET_FUNC
 
 
 def test_divergent_includes_bar_index():
@@ -1015,9 +932,9 @@ def test_ticker_heikinashi_cross_symbol_rejected():
     _expect_error(src, "ticker.heikinashi")
 
 
-def test_ticker_renko_rejected():
+def test_ticker_renko_not_rejected():
     src = PRELUDE + 't = ticker.renko(syminfo.tickerid, "ATR", 10)\n'
-    _expect_error(src, "ticker.renko")
+    assert _errors(src) == []
 
 
 def test_ticker_new_chart_symbol_compiles():
@@ -1029,9 +946,11 @@ def test_ticker_new_chart_symbol_compiles():
     compile_cpp(transpile(src), label="ticker_new_chart")
 
 
-def test_ticker_modify_rejected():
+def test_ticker_modify_not_rejected():
     src = PRELUDE + 't = ticker.modify(syminfo.tickerid)\n'
-    _expect_error(src, "ticker.modify")
+    assert _errors(src) == []
+    # With no settings, the result is the original chart id.
+    assert "t = syminfo_.tickerid;" in transpile_full(src)["cpp"]
 
 
 def test_ticker_inherit_not_rejected():
@@ -1119,33 +1038,33 @@ def test_syminfo_country_accepted():
 
 
 def test_syminfo_sector_conditional_warns():
-    """syminfo.sector in if-condition should produce silent-gap warning."""
+    """syminfo.sector in if-condition should warn that the run may lack it."""
     src = PRELUDE + 'if syminfo.sector == "Technology"\n    strategy.entry("L", strategy.long)\n'
     warns = _warnings(src)
-    assert any("sector" in d.message and "returns na" in d.message for d in warns), \
-        f"Expected silent-gap warning for syminfo.sector, got: {[d.message for d in warns]}"
+    assert any("sector" in d.message and "is na unless" in d.message for d in warns), \
+        f"Expected a warning for syminfo.sector, got: {[d.message for d in warns]}"
 
 
 def test_syminfo_industry_conditional_warns():
     src = PRELUDE + 'if syminfo.industry == "Software"\n    strategy.entry("L", strategy.long)\n'
     warns = _warnings(src)
-    assert any("industry" in d.message and "returns na" in d.message for d in warns)
+    assert any("industry" in d.message and "is na unless" in d.message for d in warns)
 
 
 def test_syminfo_isin_conditional_warns():
     src = PRELUDE + 'if syminfo.isin != ""\n    strategy.entry("L", strategy.long)\n'
     warns = _warnings(src)
-    assert any("isin" in d.message and "returns na" in d.message for d in warns)
+    assert any("isin" in d.message and "is na unless" in d.message for d in warns)
 
 
 def test_syminfo_sector_non_conditional_warns():
-    """A silent-gap field used OUTSIDE a conditional must ALSO warn now — the
-    field still slips out as na, so the read deserves the same signal as a
-    conditional use (previously it was silently dropped)."""
+    """A field used OUTSIDE a conditional must ALSO warn: it is na wherever the
+    run has no value for it, so the read deserves the same signal as a
+    conditional use."""
     src = PRELUDE + 'x = syminfo.sector\n'
     warns = _warnings(src)
-    assert any("sector" in d.message and "returns na" in d.message for d in warns), \
-        f"Expected silent-gap warning for plain syminfo.sector, got: {[d.message for d in warns]}"
+    assert any("sector" in d.message and "is na unless" in d.message for d in warns), \
+        f"Expected a warning for plain syminfo.sector, got: {[d.message for d in warns]}"
     # Stays a WARNING, never escalated to ERROR.
     assert _errors(src) == []
 

@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import pytest
 
-from pineforge_codegen import transpile
-from pineforge_codegen.collection_history import NA_ARRAY_MESSAGE, NA_MATRIX_MESSAGE
-from pineforge_codegen.errors import CompileError
+from pineforge_codegen import transpile, transpile_full
+from pineforge_codegen.collection_history import (
+    HISTORICAL_CHANGE_MESSAGE, NA_ARRAY_MESSAGE, NA_MATRIX_MESSAGE,
+)
 from tests._compile import compile_cpp
 from tests._e2e import (
     Build, assert_run_stopped_with, chart_feed_head, execute_all, ok,
@@ -22,6 +23,21 @@ if bar_index == 0 and not na(b)
 if bar_index == 20
     strategy.close_all()
 """
+DELAYED_ARRAY = """var array<float> a = na
+if bar_index == 3
+    a := array.new<float>(1, close)
+b = a[1]
+"""
+
+
+def test_only_na_reads_the_previous_collection():
+    result = transpile_full(HEADER + DELAYED_ARRAY + """if na(b[1])
+    strategy.entry("L", strategy.long)
+""")
+    # Both offsets count bars. Neither asks for element 1 of the single item.
+    assert "_pf_collection_hist_a.reference(1)" in result["cpp"]
+    assert "_pf_collection_hist_b.is_na(1)" in result["cpp"]
+    assert not {"PF-W5010", "PF-W5012"} & {d.code for d in result["diagnostics"]}
 
 
 def witness(body: str) -> str:
@@ -68,6 +84,10 @@ b = a[1]
 c = b[1]
 valid = bar_index < 2 ? na(c) : not na(c) and c.get(0) == bar_index - 2
 """), 1),
+    # a first exists on bar 3, b on bar 4, and b[1] on bar 5. The witness
+    # enters once on bar 3 and checks the missing ID on every bar.
+    "array_history_only_na": (witness(DELAYED_ARRAY +
+        "valid = na(b[1]) == (bar_index < 5)\n"), 1),
     "matrix_float": (witness("""a = matrix.new<float>(1, 1, float(bar_index))
 b = a[1]
 far = a[bar_index + 10]
@@ -77,6 +97,12 @@ valid = na(far) and (bar_index == 0 ? na(b) : not na(b) and b.get(0, 0) == bar_i
 b = a[1]
 far = a[100]
 valid = na(far) and (bar_index == 0 ? na(b) : not na(b) and matrix.get(b, 0, 0) == bar_index - 1)
+"""), 1),
+    "map": (witness("""a = map.new<string, int>()
+a.put("bar", bar_index)
+b = a[1]
+far = a[bar_index + 10]
+valid = na(far) and (bar_index == 0 ? na(b) : not na(b) and b.get("bar") == bar_index - 1)
 """), 1),
     "udt": (witness("""type Cell
     int value
@@ -144,6 +170,16 @@ b = a[1]
 c = bar_index == 0 ? b : a
 valid = bar_index == 0 ? na(c) : not na(c) and c.get(0) == bar_index
 """), 1),
+    # Nothing but na() at zero reads the name, and the other arm shows that
+    # it is an array: a[1] is na on the first bar, a itself never is.
+    "array_if_na": (witness("""a = array.from(float(bar_index))
+b = a[1]
+c = if bar_index < 2
+    b
+else
+    a
+valid = bar_index == 0 ? na(c[0]) : not na(c[0])
+"""), 1),
     "legacy_assignment": (witness("""a = array.from(1.0, 2.0)
 a[1] := 3.0
 valid = a.get(1) == 3
@@ -162,15 +198,6 @@ for element, value, expected in (
     ), 1)
 
 
-for helper_name, binding, argument in (
-    ("array_helper", "b = a[1]\n", "b"),
-    ("array_direct_helper", "", "a[1]"),
-):
-    SUCCESS[helper_name] = (witness(
-        "read(array<float> x) => x.size()\na = array.from(close)\n"
-        + binding + f"r = read({argument})\nvalid = r == (bar_index == 0 ? 0 : 1)\n"), 1)
-
-
 ERRORS = {
     "array_direct_method": (HEADER + "var a = array.new<float>()\nr = (a[1]).size()\n", NA_ARRAY_MESSAGE),
     "array_bound_method": (HEADER + "var a = array.new<float>()\nb = a[1]\nr = b.size()\n", NA_ARRAY_MESSAGE),
@@ -179,9 +206,24 @@ ERRORS = {
     "array_bound_na_branch": (HEADER + "var a = array.new<float>()\nb = a[1]\nr = na(b) ? b.size() : 0\n", NA_ARRAY_MESSAGE),
     "matrix_direct": (HEADER + "a = matrix.new<float>(1, 1, close)\nr = (a[1]).get(0, 0)\n", NA_MATRIX_MESSAGE),
     "matrix_bound": (HEADER + "a = matrix.new<int>(1, 1, bar_index)\nb = a[20]\nr = b.get(0, 0)\n", NA_MATRIX_MESSAGE),
+    # Not recorded on TradingView: the text is the one of any map that is na here, and
+    # a change to a map's past stops the run as one to an array's does.
+    "map_direct": (HEADER + "a = map.new<string, int>()\nr = (a[1]).size()\n", "map operation on na ID"),
+    "map_bound": (HEADER + "a = map.new<string, int>()\nb = a[20]\nr = b.get(\"k\")\n", "map operation on na ID"),
+    "map_change": (HEADER + "a = map.new<string, int>()\nif bar_index > 0\n    (a[1]).put(\"k\", 1)\n", HISTORICAL_CHANGE_MESSAGE),
     "udt_field": (HEADER + "type Cell\n    int value\na = Cell.new(bar_index)\nb = a[20]\nr = b.value\n", "UDT access on na"),
     "legacy_assignment_missing": (HEADER + "a = array.new<float>()\na[20] := 3.0\n", "Array history element index is out of bounds."),
 }
+# On the first bar a[1] is na. Passing that ID on is safe, but TradingView
+# stops at x.size() inside the function, just as it does at the call site.
+for helper_name, binding, argument in (
+    ("array_helper", "b = a[1]\n", "b"),
+    ("array_direct_helper", "", "a[1]"),
+):
+    ERRORS[helper_name] = (
+        HEADER + "read(array<float> x) => x.size()\na = array.from(close)\n"
+        + binding + f"r = read({argument})\n", NA_ARRAY_MESSAGE)
+
 # The engine failure code each case stops with (read off a run against a built
 # library): the run ends with the engine's own code, it does not crash.
 FAILURE_CODES = {
@@ -190,8 +232,14 @@ FAILURE_CODES = {
     "array_bound_namespace": "pine_na_reference",
     "array_bound_far": "pine_na_reference",
     "array_bound_na_branch": "pine_na_reference",
+    # The helper makes the same call on the same missing ID.
+    "array_helper": "pine_na_reference",
+    "array_direct_helper": "pine_na_reference",
     "matrix_direct": "pine_na_reference",
     "matrix_bound": "pine_na_reference",
+    "map_direct": "pine_na_reference",
+    "map_bound": "pine_na_reference",
+    "map_change": "pine_array_error",
     "udt_field": "pine_na_reference",
     "legacy_assignment_missing": "pine_array_error",
 }
@@ -200,12 +248,7 @@ FAILURE_CODES = {
 @pytest.mark.parametrize("name", sorted(SUCCESS))
 def test_success_shapes_transpile_and_compile(name):
     cpp = transpile(SUCCESS[name][0])
-    if name in ("array_helper", "array_direct_helper"):
-        # A history that reaches a user function's parameter stays the copy
-        # it was (a ``std::vector&`` holds no na array).
-        assert "_pf_collection_hist_a.value(1)" in cpp
-        assert "_pf_collection_hist_a.reference(1)" not in cpp
-    elif name.startswith("array") or name in ("probe", "empty_array"):
+    if name.startswith("array") or name in ("probe", "empty_array"):
         assert "_PFArrayHistoryValue<std::vector<" in cpp
         assert "b = a[1];" not in cpp
     compile_cpp(cpp, label=name)
@@ -213,7 +256,12 @@ def test_success_shapes_transpile_and_compile(name):
 
 @pytest.mark.parametrize("name", sorted(ERRORS))
 def test_runtime_error_shapes_transpile_and_compile(name):
-    compile_cpp(transpile(ERRORS[name][0]), label=name)
+    cpp = transpile(ERRORS[name][0])
+    if name in ("array_helper", "array_direct_helper"):
+        # The prior array's ID, including na, reaches the parameter.
+        assert "_pf_collection_hist_a.reference(1)" in cpp
+        assert "_pf_collection_hist_a.value(1)" not in cpp
+    compile_cpp(cpp, label=name)
 
 
 def test_success_witnesses_run_without_signals(tmp_path):
@@ -241,8 +289,3 @@ def test_na_methods_raise_instead_of_signalling(tmp_path):
 
 def test_every_error_case_names_its_failure_code():
     assert set(FAILURE_CODES) == set(ERRORS)
-
-
-def test_map_history_remains_refused_before_codegen():
-    with pytest.raises(CompileError, match="History references on map IDs"):
-        transpile(HEADER + 'a = map.new<string, float>()\nb = a[1]\nr = na(b)\n')

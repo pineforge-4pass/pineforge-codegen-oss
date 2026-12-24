@@ -1,0 +1,256 @@
+//@version=6
+strategy("Clocks of the functions, 2", overlay = true, initial_capital = 100000000, default_qty_type = strategy.fixed, default_qty_value = 1, pyramiding = 1, margin_long = 0, margin_short = 0, commission_type = strategy.commission.percent, commission_value = 0, slippage = 0, process_orders_on_close = false, calc_on_order_fills = false, calc_on_every_tick = false)
+g1(int i) => (i * i * 11 + i * 17) % 101 + 1.0
+g2(int i) => (i * i * 5 + i * 41) % 97 + 2.0
+gk(int i) => (i * i * 3 + i) % 7 < 3
+bool reached = (bar_index * 7) % 11 < 5
+var int c = -1
+if reached
+    c += 1
+float other = (bar_index % 2 == 0 ? 1.0 : -1.0) * (200.0 + (bar_index * 13) % 17)
+float src = reached ? g1(c) : other
+float src2 = reached ? g2(c) : 5.5 - other
+float srcf = reached ? (c % 3 == 1 ? na : g1(c)) : other
+bool cond = reached ? gk(c) : bar_index % 3 == 0
+float G = g1(bar_index)
+float G2 = g2(bar_index)
+float GF = bar_index % 3 == 1 ? na : g1(bar_index)
+bool GK = gk(bar_index)
+var float held = na
+var float held2 = na
+var float heldf = na
+var bool heldk = false
+if reached
+    held := src
+    held2 := src2
+    heldf := srcf
+    heldk := cond
+float hole = reached ? src : na
+float hole2 = reached ? src2 : na
+float holef = reached ? srcf : na
+bool holek = reached and cond
+eq(float a, float b) => na(a) and na(b) or not na(a) and not na(b) and math.abs(a - b) <= 1e-9 * math.max(1.0, math.abs(b))
+digit(float v, float x1, float x2, float x4, float x8) =>
+    int m = (eq(v, x1) ? 1 : 0) + (eq(v, x2) ? 2 : 0) + (eq(v, x4) ? 4 : 0) + (eq(v, x8) ? 8 : 0)
+    str.substring("0123456789abcdef", m, m + 1) + (m == 0 ? "<" + (na(v) ? "n" : str.tostring(v, "0.######")) + ">" : "")
+float v01 = reached ? ta.change(src) : na
+float c01 = ta.change(G)
+float h01 = ta.change(held)
+float e01 = ta.change(src)
+float n01 = ta.change(hole)
+var array<float> a01 = array.new<float>()
+a01.push(c01)
+float v02 = reached ? ta.roc(src, 3) : na
+float c02 = ta.roc(G, 3)
+float h02 = ta.roc(held, 3)
+float e02 = ta.roc(src, 3)
+float n02 = ta.roc(hole, 3)
+var array<float> a02 = array.new<float>()
+a02.push(c02)
+float v03 = reached ? (ta.rising(src, 2) ? 1.0 : 0.0) : na
+float c03 = ta.rising(G, 2) ? 1.0 : 0.0
+float h03 = ta.rising(held, 2) ? 1.0 : 0.0
+float e03 = ta.rising(src, 2) ? 1.0 : 0.0
+float n03 = ta.rising(hole, 2) ? 1.0 : 0.0
+var array<float> a03 = array.new<float>()
+a03.push(c03)
+float v04 = reached ? (ta.falling(src, 2) ? 1.0 : 0.0) : na
+float c04 = ta.falling(G, 2) ? 1.0 : 0.0
+float h04 = ta.falling(held, 2) ? 1.0 : 0.0
+float e04 = ta.falling(src, 2) ? 1.0 : 0.0
+float n04 = ta.falling(hole, 2) ? 1.0 : 0.0
+var array<float> a04 = array.new<float>()
+a04.push(c04)
+float v05 = reached ? ta.highest(src, 5) : na
+float c05 = ta.highest(G, 5)
+float h05 = ta.highest(held, 5)
+float e05 = ta.highest(src, 5)
+float n05 = ta.highest(hole, 5)
+var array<float> a05 = array.new<float>()
+a05.push(c05)
+float v06 = reached ? ta.lowest(src, 5) : na
+float c06 = ta.lowest(G, 5)
+float h06 = ta.lowest(held, 5)
+float e06 = ta.lowest(src, 5)
+float n06 = ta.lowest(hole, 5)
+var array<float> a06 = array.new<float>()
+a06.push(c06)
+float v07 = reached ? ta.highestbars(src, 5) : na
+float c07 = ta.highestbars(G, 5)
+float h07 = ta.highestbars(held, 5)
+float e07 = ta.highestbars(src, 5)
+float n07 = ta.highestbars(hole, 5)
+var array<float> a07 = array.new<float>()
+a07.push(c07)
+float v08 = reached ? ta.lowestbars(src, 5) : na
+float c08 = ta.lowestbars(G, 5)
+float h08 = ta.lowestbars(held, 5)
+float e08 = ta.lowestbars(src, 5)
+float n08 = ta.lowestbars(hole, 5)
+var array<float> a08 = array.new<float>()
+a08.push(c08)
+float v09 = reached ? ta.pivothigh(src, 2, 2) : na
+float c09 = ta.pivothigh(G, 2, 2)
+float h09 = ta.pivothigh(held, 2, 2)
+float e09 = ta.pivothigh(src, 2, 2)
+float n09 = ta.pivothigh(hole, 2, 2)
+var array<float> a09 = array.new<float>()
+a09.push(c09)
+float v10 = reached ? ta.pivotlow(src, 2, 2) : na
+float c10 = ta.pivotlow(G, 2, 2)
+float h10 = ta.pivotlow(held, 2, 2)
+float e10 = ta.pivotlow(src, 2, 2)
+float n10 = ta.pivotlow(hole, 2, 2)
+var array<float> a10 = array.new<float>()
+a10.push(c10)
+float v11 = reached ? ta.cum(src) : na
+float c11 = ta.cum(G)
+float h11 = ta.cum(held)
+float e11 = ta.cum(src)
+float n11 = ta.cum(hole)
+var array<float> a11 = array.new<float>()
+a11.push(c11)
+float v12 = reached ? ta.max(src) : na
+float c12 = ta.max(G)
+float h12 = ta.max(held)
+float e12 = ta.max(src)
+float n12 = ta.max(hole)
+var array<float> a12 = array.new<float>()
+a12.push(c12)
+float v13 = reached ? ta.min(src) : na
+float c13 = ta.min(G)
+float h13 = ta.min(held)
+float e13 = ta.min(src)
+float n13 = ta.min(hole)
+var array<float> a13 = array.new<float>()
+a13.push(c13)
+float v14 = reached ? math.sum(src, 5) : na
+float c14 = math.sum(G, 5)
+float h14 = math.sum(held, 5)
+float e14 = math.sum(src, 5)
+float n14 = math.sum(hole, 5)
+var array<float> a14 = array.new<float>()
+a14.push(c14)
+float v15 = reached ? fixnan(srcf) : na
+float c15 = fixnan(GF)
+float h15 = fixnan(heldf)
+float e15 = fixnan(srcf)
+float n15 = fixnan(holef)
+var array<float> a15 = array.new<float>()
+a15.push(c15)
+float v16 = reached ? ta.bbw(src, 5, 2) : na
+float c16 = ta.bbw(G, 5, 2)
+float h16 = ta.bbw(held, 5, 2)
+float e16 = ta.bbw(src, 5, 2)
+float n16 = ta.bbw(hole, 5, 2)
+var array<float> a16 = array.new<float>()
+a16.push(c16)
+float v17 = reached ? ta.correlation(src, src2, 5) : na
+float c17 = ta.correlation(G, G2, 5)
+float h17 = ta.correlation(held, held2, 5)
+float e17 = ta.correlation(src, src2, 5)
+float n17 = ta.correlation(hole, hole2, 5)
+var array<float> a17 = array.new<float>()
+a17.push(c17)
+float v18 = reached ? (ta.cross(src, src2) ? 1.0 : 0.0) : na
+float c18 = ta.cross(G, G2) ? 1.0 : 0.0
+float h18 = ta.cross(held, held2) ? 1.0 : 0.0
+float e18 = ta.cross(src, src2) ? 1.0 : 0.0
+float n18 = ta.cross(hole, hole2) ? 1.0 : 0.0
+var array<float> a18 = array.new<float>()
+a18.push(c18)
+float v19 = reached ? (ta.crossover(src, src2) ? 1.0 : 0.0) : na
+float c19 = ta.crossover(G, G2) ? 1.0 : 0.0
+float h19 = ta.crossover(held, held2) ? 1.0 : 0.0
+float e19 = ta.crossover(src, src2) ? 1.0 : 0.0
+float n19 = ta.crossover(hole, hole2) ? 1.0 : 0.0
+var array<float> a19 = array.new<float>()
+a19.push(c19)
+float v20 = reached ? (ta.crossunder(src, src2) ? 1.0 : 0.0) : na
+float c20 = ta.crossunder(G, G2) ? 1.0 : 0.0
+float h20 = ta.crossunder(held, held2) ? 1.0 : 0.0
+float e20 = ta.crossunder(src, src2) ? 1.0 : 0.0
+float n20 = ta.crossunder(hole, hole2) ? 1.0 : 0.0
+var array<float> a20 = array.new<float>()
+a20.push(c20)
+float v21 = reached ? ta.barssince(cond) : na
+float c21 = ta.barssince(GK)
+float h21 = ta.barssince(heldk)
+float e21 = ta.barssince(cond)
+float n21 = ta.barssince(holek)
+var array<float> a21 = array.new<float>()
+a21.push(c21)
+float v22 = reached ? ta.valuewhen(cond, src, 0) : na
+float c22 = ta.valuewhen(GK, G, 0)
+float h22 = ta.valuewhen(heldk, held, 0)
+float e22 = ta.valuewhen(cond, src, 0)
+float n22 = ta.valuewhen(holek, hole, 0)
+var array<float> a22 = array.new<float>()
+a22.push(c22)
+float v23 = reached ? ta.valuewhen(cond, src, 1) : na
+float c23 = ta.valuewhen(GK, G, 1)
+float h23 = ta.valuewhen(heldk, held, 1)
+float e23 = ta.valuewhen(cond, src, 1)
+float n23 = ta.valuewhen(holek, hole, 1)
+var array<float> a23 = array.new<float>()
+a23.push(c23)
+[v24_1, v24_2, v24_3] = if reached
+    ta.bb(src, 5, 2)
+else
+    [float(na), float(na), float(na)]
+[c24_1, c24_2, c24_3] = ta.bb(G, 5, 2)
+[h24_1, h24_2, h24_3] = ta.bb(held, 5, 2)
+[e24_1, e24_2, e24_3] = ta.bb(src, 5, 2)
+[n24_1, n24_2, n24_3] = ta.bb(hole, 5, 2)
+var array<float> a24_1 = array.new<float>()
+a24_1.push(c24_1)
+var array<float> a24_2 = array.new<float>()
+a24_2.push(c24_2)
+var array<float> a24_3 = array.new<float>()
+a24_3.push(c24_3)
+[v25_1, v25_2, v25_3] = if reached
+    ta.macd(src, 3, 5, 4)
+else
+    [float(na), float(na), float(na)]
+[c25_1, c25_2, c25_3] = ta.macd(G, 3, 5, 4)
+[h25_1, h25_2, h25_3] = ta.macd(held, 3, 5, 4)
+[e25_1, e25_2, e25_3] = ta.macd(src, 3, 5, 4)
+[n25_1, n25_2, n25_3] = ta.macd(hole, 3, 5, 4)
+var array<float> a25_1 = array.new<float>()
+a25_1.push(c25_1)
+var array<float> a25_2 = array.new<float>()
+a25_2.push(c25_2)
+var array<float> a25_3 = array.new<float>()
+a25_3.push(c25_3)
+if reached
+    string s = ""
+    s += digit(v01, a01.get(c), h01, e01, n01)
+    s += digit(v02, a02.get(c), h02, e02, n02)
+    s += digit(v03, a03.get(c), h03, e03, n03)
+    s += digit(v04, a04.get(c), h04, e04, n04)
+    s += digit(v05, a05.get(c), h05, e05, n05)
+    s += digit(v06, a06.get(c), h06, e06, n06)
+    s += digit(v07, a07.get(c), h07, e07, n07)
+    s += digit(v08, a08.get(c), h08, e08, n08)
+    s += digit(v09, a09.get(c), h09, e09, n09)
+    s += digit(v10, a10.get(c), h10, e10, n10)
+    s += digit(v11, a11.get(c), h11, e11, n11)
+    s += digit(v12, a12.get(c), h12, e12, n12)
+    s += digit(v13, a13.get(c), h13, e13, n13)
+    s += digit(v14, a14.get(c), h14, e14, n14)
+    s += digit(v15, a15.get(c), h15, e15, n15)
+    s += digit(v16, a16.get(c), h16, e16, n16)
+    s += digit(v17, a17.get(c), h17, e17, n17)
+    s += digit(v18, a18.get(c), h18, e18, n18)
+    s += digit(v19, a19.get(c), h19, e19, n19)
+    s += digit(v20, a20.get(c), h20, e20, n20)
+    s += digit(v21, a21.get(c), h21, e21, n21)
+    s += digit(v22, a22.get(c), h22, e22, n22)
+    s += digit(v23, a23.get(c), h23, e23, n23)
+    s += digit(v24_1, a24_1.get(c), h24_1, e24_1, n24_1)
+    s += digit(v24_2, a24_2.get(c), h24_2, e24_2, n24_2)
+    s += digit(v24_3, a24_3.get(c), h24_3, e24_3, n24_3)
+    s += digit(v25_1, a25_1.get(c), h25_1, e25_1, n25_1)
+    s += digit(v25_2, a25_2.get(c), h25_2, e25_2, n25_2)
+    s += digit(v25_3, a25_3.get(c), h25_3, e25_3, n25_3)
+    strategy.order("W", c % 2 == 0 ? strategy.long : strategy.short, qty = 1, comment = "b=" + str.tostring(bar_index) + " c=" + str.tostring(c) + " D=" + s)

@@ -8,6 +8,7 @@ from pineforge_codegen.errors import CompileError, Level, Phase
 from pineforge_codegen.library_inline import inline_libraries
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
+from tests.test_computed_request_timeframe import HOUR, _assert_rows
 
 
 SOURCE = '''//@version=6
@@ -118,17 +119,18 @@ def test_method_timeframe_alias_chain_registers_the_callers_values():
 
 
 def test_reassigned_method_timeframe_is_not_a_parameter_at_registration():
-    source = '''//@version=6
+    # expectation corrected: refused -> the hour that the method sets, because a request uses
+    # the timeframe that the script has set, also with dynamic requests off where it can be
+    # worked out before the first bar.
+    _assert_rows('''//@version=6
 strategy("Fixed requests", dynamic_requests=false)
 method read(int tag, string tf) =>
     string span = tf
     span := tag > 0 ? "60" : "30"
-    request.security(syminfo.tickerid, span, bar_index)
+    request.security(syminfo.tickerid, span, close)
 int key = 1
 result = key.read("15")
-'''
-    with pytest.raises(CompileError, match="timeframe 'span' cannot be resolved before the first bar"):
-        transpile(source)
+''', {"result": HOUR})
 
 
 def test_receiver_style_call_counts_as_a_use():

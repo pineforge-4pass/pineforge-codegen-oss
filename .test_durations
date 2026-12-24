@@ -9907,7 +9907,6 @@
  "tests/test_e2e_security_helper_var_length.py::test_another_family_is_refused_naming_the_local[ta.rsi(close, c)-c := c % 5 + 1]": 0.023,
  "tests/test_e2e_security_helper_var_length.py::test_another_family_is_refused_naming_the_local[ta.sma(close, c)-c += 1]": 0.021,
  "tests/test_e2e_security_helper_var_length.py::test_another_family_is_refused_naming_the_local[ta.sma(close, c)-c := c % 5 + 1]": 0.027,
- "tests/test_e2e_security_helper_var_length.py::test_every_field_but_lookahead_on_replays_without_the_projection": 0.001,
  "tests/test_e2e_security_helper_var_length.py::test_the_helper_var_length_tape_replays": 0.001,
  "tests/test_e2e_security_helper_var_length.py::test_the_requested_copies_read_the_helper_state": 0.546,
  "tests/test_e2e_security_history_index.py::test_helper_ta_length_reads_its_input_through_the_getter": 0.001,

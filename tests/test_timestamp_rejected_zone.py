@@ -16,21 +16,11 @@ MISSPELLED_ZONE_MESSAGE = (
     '(e.g. "America/New_York").'
 )
 
-# These tests require the typed timezone stop (PINEFORGE_HAS_TIMEZONE_STOP_V1).
 # The engine puts its own bar prefix before the text that the generated code passes:
 # "Error on bar N: " while a bar is running, "Error before the first bar: " when
-# none is. The generated code passes the text without it. The driver prints which
-# arm it was built with; require the typed marker and one complete prefix on every
-# thrown line before dropping exactly one prefix for message comparison.
+# none is. The generated code passes the text without it. Require one complete
+# prefix on every thrown line before dropping exactly one for message comparison.
 _ENGINE_BAR_PREFIX = re.compile(r"Error on bar [0-9]+: |Error before the first bar: ")
-
-_ARM_MARKER = r'''
-#ifdef PINEFORGE_HAS_TIMEZONE_STOP_V1
-static const char* const arm_marker = "ARM typed\n";
-#else
-static const char* const arm_marker = "ARM fallback\n";
-#endif
-'''
 
 
 def _drop_engine_prefix(text: str) -> str:
@@ -41,11 +31,9 @@ def _drop_engine_prefix(text: str) -> str:
 
 
 def _compare_form(output: str) -> str:
-    """Require the typed arm and one engine prefix per throw before comparison."""
-    marker, _, body = output.partition("\n")
-    assert marker == "ARM typed", output
+    """Require one engine prefix per throw before comparison."""
     lines = []
-    for line in body.splitlines():
+    for line in output.splitlines():
         if line.startswith("THROWN "):
             line = "THROWN " + _drop_engine_prefix(line[len("THROWN "):])
         lines.append(line + "\n")
@@ -75,7 +63,6 @@ static int observe_setenv(const char* name, const char* value, int overwrite) {
 }
 #define setenv observe_setenv
 int main() {
-    std::cout << arm_marker;
     prime_timezone();
     struct { std::string timezone; } syminfo_{ZONE};
     auto evaluate = [&]() -> int64_t { return (TIMESTAMP_LAMBDA); };
@@ -96,10 +83,7 @@ int main() {
     driver = driver.replace("ZONE", f"std::string({json.dumps(zone)})")
     driver = driver.replace("TIMESTAMP_LAMBDA", bodies[1 if exchange else 0])
     driver = driver.replace("REPETITIONS", str(repetitions))
-    # The marker is added after the replacements: its macro name contains "ZONE".
-    output = run_emitted_tu(
-        cpp, _ARM_MARKER + driver, opt="-O0", label="timestamp rejected zone",
-    )
+    output = run_emitted_tu(cpp, driver, opt="-O0", label="timestamp rejected zone")
     print(output, end="")
     return _compare_form(output)
 
@@ -200,7 +184,7 @@ def test_missing_or_other_prefix_is_rejected(prefix):
     text = prefix + MISSPELLED_ZONE_MESSAGE
     with pytest.raises(AssertionError, match="missing complete engine bar prefix"):
         _compare_form(
-            "ARM typed\nTHROWN Error on bar 3: " + MISSPELLED_ZONE_MESSAGE + "\n"
+            "THROWN Error on bar 3: " + MISSPELLED_ZONE_MESSAGE + "\n"
             "THROWN " + text + "\nWRITES 0\n"
         )
 
@@ -208,12 +192,3 @@ def test_missing_or_other_prefix_is_rejected(prefix):
 def test_only_one_prefix_is_dropped():
     second = "Error on bar 4: " + MISSPELLED_ZONE_MESSAGE
     assert _drop_engine_prefix("Error on bar 3: " + second) == second
-
-
-def test_the_prefix_is_dropped_only_in_the_typed_arm():
-    thrown = "THROWN Error on bar 3: " + MISSPELLED_ZONE_MESSAGE + "\nWRITES 0\n"
-    assert _compare_form("ARM typed\n" + thrown) == (
-        "THROWN " + MISSPELLED_ZONE_MESSAGE + "\nWRITES 0\n"
-    )
-    with pytest.raises(AssertionError, match="ARM fallback"):
-        _compare_form("ARM fallback\n" + thrown)

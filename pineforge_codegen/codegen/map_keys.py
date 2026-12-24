@@ -1,16 +1,20 @@
 """Carry scalar Pine keys through the runtime's string-keyed maps."""
 
 from ..symbols import TypeSpec
+from .value_types import ENUM_ELEMENT, VALUE_TYPES
 
 
-KEY_CPP = {"int": "int64_t", "float": "double", "bool": "bool", "color": "int64_t"}
 KEY_ARGUMENT = frozenset({"put", "get", "remove", "contains"})
 
 
 def encoded_key_type(spec: TypeSpec | None) -> str | None:
-    if spec is None or spec.kind != "map" or spec.key is None or spec.key.kind != "primitive":
+    if spec is None or spec.kind != "map" or spec.key is None:
         return None
-    return KEY_CPP.get("int" if spec.key.name == "int64" else spec.key.name)
+    if spec.key.kind != "primitive":
+        # Of the types a script declares, an enum alone can be a key.
+        return ENUM_ELEMENT.key
+    held = VALUE_TYPES.get("int" if spec.key.name == "int64" else spec.key.name)
+    return held.key if held is not None else None
 
 
 def codec(gen, key_type: str) -> str:

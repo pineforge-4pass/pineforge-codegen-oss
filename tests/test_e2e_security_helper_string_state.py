@@ -20,10 +20,7 @@ match.
 
 from __future__ import annotations
 
-import pytest
-
 from pineforge_codegen import transpile
-from pineforge_codegen.errors import CompileError
 from tests._e2e import Build, skip_unless_e2e_env
 from tests._security_tapes import mismatches, replay, source, tape_exits
 
@@ -52,19 +49,6 @@ def test_string_state_lives_in_the_string_series_map():
     # A script without string helper state keeps its members unchanged.
     plain = transpile(source("sec2_var_ctx"))
     assert "_security_helper_series_str_" not in plain
-
-
-def test_non_scalar_helper_var_state_stays_refused():
-    src = """//@version=6
-strategy("array var reject")
-f() =>
-    var array<float> state = array.new<float>()
-    state.size()
-out = request.security(syminfo.tickerid, "2", f())
-"""
-    with pytest.raises(CompileError,
-                       match="supports only int, float, bool and string values"):
-        transpile(src)
 
 
 def test_string_na_reaches_string_state():

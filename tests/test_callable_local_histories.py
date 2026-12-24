@@ -262,7 +262,7 @@ plot(cell.opened() + cell.count())
 
 
 def test_shared_method_history_in_a_request_gets_a_name_of_its_own():
-    cpp = cpp_code_only(transpile("""//@version=6
+    written = transpile("""//@version=6
 strategy("Method history in a request")
 method prior(float self) =>
     mark = self
@@ -272,9 +272,15 @@ read() => mark
 before = request.security(syminfo.tickerid, "60", close.prior())
 seen = read()
 plot(before + seen)
-"""))
-    evaluator = cpp[cpp.index("void _eval_security_0("):cpp.index("void evaluate_security(")]
-    assert re.search(r"_req_sec_0 = _udt_float_prior(_cs\d+)?\(bar\.close\);", evaluator)
+""")
+    evaluator = written[
+        written.index("void _eval_security_0("):written.index("void evaluate_security(")]
+    # The method runs on the requested bar: its ``mark`` is that bar's close, and
+    # the request reads what it was one requested bar back.
+    own, = set(re.findall(r'"(_sec0_float_prior_\d+_mark__pfhist1)"', evaluator))
+    assert re.search(rf'"{own}".*\.push\(bar\.close\);', evaluator)
+    assert re.search(rf'_req_sec_0 = .*"{own}".*\[1\]', evaluator)
+    cpp = cpp_code_only(written)
     assert _mark_histories(cpp) == {"mark__pfhist1"}
     # The script's variable is a plain value, which read() returns.
     assert "double mark = 0.0;" in cpp
@@ -288,10 +294,10 @@ def test_a_note_calls_a_private_history_by_its_written_name():
     assert authored_callable_text(program, "mark__pfhist1[1]") == "mark[1]"
 
 
-# Wherever a declaration stands, its history has a buffer of its own. In a
-# block it counts the runs of the block, not the bars
-# (docs/reference/support-contracts.md, "Array and matrix history"). This block
-# runs once a bar, so one run back is one bar back.
+# Wherever a declaration stands, its history has a buffer of its own. It goes by
+# the chart's bars, and a bar that skips the block shows the value given last
+# (docs/PUBLIC_CONTRACT.md; test_variable_history_by_bars.py skips bars). This
+# block runs once a bar.
 @pytest.mark.parametrize("value,read,held,expected", [
     pytest.param("bar_index", "nz(mark[1])", "int64_t", "1.0", id="whole-number"),
     pytest.param("close", "nz(mark[1])", "double", "25.0", id="float"),
@@ -299,7 +305,7 @@ def test_a_note_calls_a_private_history_by_its_written_name():
     pytest.param("close < 30", "mark[1] ? 1.0 : 0.0", "bool", "1.0", id="bool"),
     pytest.param("str.tostring(open)", "nz(str.tonumber(mark[1]))", "std::string",
                  "2.0", id="string"),
-    # One run back the close was 25, below 30. The red of that color is 0x19 = 25.
+    # One bar back the close was 25, below 30. The red of that color is 0x19 = 25.
     pytest.param("close < 30 ? #190000 : #230000",
                  "na(mark[1]) ? 0.0 : color.r(mark[1])", "int64_t", "25.0",
                  id="color"),
@@ -360,8 +366,9 @@ two = right()
 plot(one + two)
 """, {"mark__pfhist1": "double", "mark__pfhist2": "double"},
                  ["one", "two"], "25.0 2.0\n", id="blocks-of-two-functions"),
-    # The first arm runs on the first bar and on the third: one run back is 15.
-    # The other arm runs once, so it has nothing one run back.
+    # The first arm runs on the first bar and on the third: one bar back its
+    # variable still holds 15. The other arm runs once, so its variable has
+    # nothing one bar back.
     pytest.param("""var float one = 0.0
 var float two = 0.0
 if bar_index % 2 == 0
@@ -528,6 +535,104 @@ plot(one)
 ])
 def test_each_declaration_keeps_a_history_of_its_own(source, buffers, outputs, values):
     cpp = transpile(_CELL + source)
+    assert _mark_buffers(cpp) == buffers
+    assert _compile_and_run(cpp + _driver(outputs, split_ohlc=True)) == values
+
+
+# The sums of the opens are 1, 3 and 6, so one bar back stands nothing, 1, 3.
+_SUM_IN_A_BLOCK = """if close > open
+    var float mark = 0.0
+    mark += open
+    seen := seen * 100 + nz(mark[1])
+"""
+_SUM_IN_A_METHOD = """method total(Cell this) =>
+    var float mark = 0.0
+    mark += this.value
+    mark[1]
+cell = Cell.new(open)
+prior = cell.total()
+seen := seen * 100 + nz(prior)
+"""
+_SUM_IN_A_FUNCTIONS_BLOCK = """total(float step) =>
+    float prior = na
+    if step > 0
+        var float mark = 0.0
+        mark += step
+        prior := mark[1]
+    prior
+one = total(open)
+seen := seen * 100 + nz(one)
+"""
+_MAP = """var mark = map.new<string, float>()
+mark.put("held", 7.0)
+two = mark.get("held")
+plot(two)
+"""
+
+
+# A ``var`` keeps a history of its own too (docs/PUBLIC_CONTRACT.md). ``seen``
+# holds what every one of the three bars reads one bar back, two digits a bar:
+# 103 is 00, 01 and 03.
+@pytest.mark.parametrize("source,buffers,outputs,values", [
+    pytest.param("mark = close\n" + _SUM_IN_A_BLOCK + "plot(mark)\n",
+                 {"mark__pfhist1": "double"}, ["seen", "mark"], "103.0 35.0\n",
+                 id="block-over-a-variable"),
+    # The script's own sums are 11, 13 and 16.
+    pytest.param("var float mark = 10.0\nmark += open\n" + _SUM_IN_A_BLOCK
+                 + "two = mark[1]\nplot(two)\n",
+                 {"mark": "double", "mark__pfhist1": "double"},
+                 ["seen", "two"], "103.0 13.0\n", id="block-over-a-var"),
+    # The text is 1, 11 and 111: 00, 01 and 11.
+    pytest.param("""mark = close
+if close > open
+    var string mark = ""
+    mark += "1"
+    seen := seen * 100 + nz(str.tonumber(mark[1]))
+plot(mark)
+""", {"mark__pfhist1": "std::string"}, ["seen", "mark"], "111.0 35.0\n",
+                 id="text-in-a-block"),
+    # The second written call sums the closes, 15, 40 and 75, in a copy of its own.
+    pytest.param("mark = close\n" + _SUM_IN_A_FUNCTIONS_BLOCK
+                 + "two = total(close)\nplot(two + mark)\n",
+                 {"mark__pfhist1": "double", "mark__pfhist1_cs1": "double"},
+                 ["seen", "two", "mark"], "103.0 40.0 35.0\n",
+                 id="block-of-a-function"),
+    pytest.param("mark = close\n" + _SUM_IN_A_METHOD + "plot(mark)\n",
+                 {"mark__pfhist1": "double"}, ["seen", "mark"], "103.0 35.0\n",
+                 id="method-over-a-variable"),
+    pytest.param(_MAP + _SUM_IN_A_BLOCK, {"mark__pfhist1": "double"},
+                 ["seen", "two"], "103.0 7.0\n", id="block-over-a-map"),
+    pytest.param(_MAP + _SUM_IN_A_METHOD, {"mark__pfhist1": "double"},
+                 ["seen", "two"], "103.0 7.0\n", id="method-over-a-map"),
+    pytest.param(_SUM_IN_A_FUNCTIONS_BLOCK + _MAP, {"mark__pfhist1": "double"},
+                 ["seen", "two"], "103.0 7.0\n", id="block-of-a-function-above-a-map"),
+    # A parameter keeps the written name, and the map gives way. One bar back
+    # the close was nothing, 15 and 25; the map holds the open.
+    pytest.param("""prior(float mark) => mark[1]
+keep(float now) =>
+    var mark = map.new<string, float>()
+    mark.put("held", now)
+    mark.get("held")
+one = prior(close)
+two = keep(open)
+seen := seen * 100 + nz(one)
+plot(two)
+""", {"mark": "double"}, ["seen", "two"], "1525.0 3.0\n", id="parameter-beside-a-map"),
+    pytest.param("""prior(float mark) => mark[1]
+method keep(Cell this) =>
+    var mark = map.new<string, float>()
+    mark.put("held", this.value)
+    mark.get("held")
+cell = Cell.new(open)
+one = prior(close)
+two = cell.keep()
+seen := seen * 100 + nz(one)
+plot(two)
+""", {"mark": "double"}, ["seen", "two"], "1525.0 3.0\n",
+                 id="parameter-beside-a-map-of-a-method"),
+])
+def test_a_var_keeps_a_history_of_its_own(source, buffers, outputs, values):
+    cpp = transpile(_CELL + "var float seen = 0.0\n" + source)
     assert _mark_buffers(cpp) == buffers
     assert _compile_and_run(cpp + _driver(outputs, split_ohlc=True)) == values
 

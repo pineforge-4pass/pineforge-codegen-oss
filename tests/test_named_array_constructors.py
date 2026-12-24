@@ -10,7 +10,7 @@ import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
 from tests._compile import run_emitted_tu
-from tests._legacy_cpp import legacy_close_sites, legacy_tickerid_cpp
+from tests._legacy_cpp import legacy_close_sites, legacy_tickerid_cpp, without_exit_percent
 from tests._number_format_cpp import NumberFormatCase, with_number_formatter
 from tests._numeric_expected import prior_array_index_checks
 from tests._slice_identity import assert_slice_cpp
@@ -389,21 +389,23 @@ _REFERENCE_SPELLING = {
 # The currency conversion case (#376). Its script declares no
 # account currency, so exactly two lines of its C++ differ from the reference:
 # the assignment `x = (current_bar_.close);` becomes the _NEW_TO_ACCOUNT call
-# of the warning host helper, whose account currency operand is
-# syminfo_.currency; and the one receipt line that lists host_reads gains
-# strategy_convert_identity_or_warn, plus syminfo_ (read by that operand) if
-# and only if the reference does not already list it, each in sorted position.
+# of the warning host helper, whose account currency operand is the host's
+# chart_currency(); and the one receipt line that lists host_reads gains
+# strategy_convert_identity_or_warn in its sorted position.
+# expectation corrected: chart_currency stands in that list, too -> it doesn't,
+# because the list has the engine's names that a variable of the script could
+# hide, and this one is called by its full name.
 # Everything else, the other three receipts included, is held to the reference.
 _CONVERSION_BODY = (
     "strategy.cancel(\"L\")\nstrategy.cancel_all()\nx = strategy.convert_to_account(close)\n"
 )
 _CONVERSION_HELPER = "strategy_convert_identity_or_warn"
-_CONVERSION_OPERAND_HOST = "syminfo_"
 _OLD_TO_ACCOUNT = re.compile(r"^([ \t]*)x = \(current_bar_\.close\);$", re.M)
 _NEW_TO_ACCOUNT = (
     "x = strategy_convert_identity_or_warn((current_bar_.close), "
     "pineforge::source::PineStrategyHost::CurrencyConversionDirection::to_account, "
-    "/*call_site=*/0, syminfo_.currency, current_bar_.timestamp);"
+    "/*call_site=*/0, pineforge::source::PineStrategyHost::chart_currency(), "
+    "current_bar_.timestamp);"
 )
 # The emission makes four checked-settings receipt calls whose first argument
 # is a JSON document in a C++ string literal. Exactly one of them lists
@@ -451,10 +453,7 @@ def _expected_conversion_cpp(reference_cpp):
     assert _CONVERSION_HELPER not in reference_cpp
     calls, documents, selected = _literal_receipts(reference_cpp)
     names = documents[selected]["host_reads"]
-    added = [_CONVERSION_HELPER]
-    if _CONVERSION_OPERAND_HOST not in names:
-        added.append(_CONVERSION_OPERAND_HOST)
-    wanted = sorted(names + added)
+    wanted = sorted([*names, _CONVERSION_HELPER])
     payload = calls[selected].group(1)
     assert payload.count(_render_host_reads(names)) == 1, "host_reads is not spelled as parsed"
     changed = payload.replace(_render_host_reads(names), _render_host_reads(wanted))
@@ -484,14 +483,10 @@ def _assert_matches_reference(body, previous, current):
     cpp = prior_array_index_checks(legacy_tickerid_cpp(current["cpp"]))
     # derived from the rule; the old value had no TradingView reading
     current = dict(current, cpp=legacy_close_sites(cpp, HEADER + body))
+    if "strategy.exit(" in body:
+        previous = dict(previous, cpp=without_exit_percent(previous["cpp"]))
     if body != _CONVERSION_BODY:
-        # The stop exit and both market closes now have two distinct shapes.
-        # Change only that orders field in the reference, keeping the full comparison.
-        expected_cpp = previous["cpp"].replace(
-            r'\"orders\":[\"close:market\",\"strategy.close (unproven order shape)\",\"strategy.exit (unproven order shape)\"]',
-            r'\"orders\":[\"close:market\",\"exit:stop\"]',
-        )
-        assert current == dict(previous, cpp=expected_cpp)
+        assert current == previous
         return
     expected = dict(previous, cpp=_expected_conversion_cpp(previous["cpp"]))
     assert set(current) == set(expected)

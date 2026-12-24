@@ -1,0 +1,238 @@
+//@version=6
+strategy("Clocks of the functions, 1", overlay = true, initial_capital = 100000000, default_qty_type = strategy.fixed, default_qty_value = 1, pyramiding = 1, margin_long = 0, margin_short = 0, commission_type = strategy.commission.percent, commission_value = 0, slippage = 0, process_orders_on_close = false, calc_on_order_fills = false, calc_on_every_tick = false)
+g1(int i) => (i * i * 11 + i * 17) % 101 + 1.0
+g2(int i) => (i * i * 5 + i * 41) % 97 + 2.0
+gk(int i) => (i * i * 3 + i) % 7 < 3
+bool reached = (bar_index * 7) % 11 < 5
+var int c = -1
+if reached
+    c += 1
+float other = (bar_index % 2 == 0 ? 1.0 : -1.0) * (200.0 + (bar_index * 13) % 17)
+float src = reached ? g1(c) : other
+float src2 = reached ? g2(c) : 5.5 - other
+float srcf = reached ? (c % 3 == 1 ? na : g1(c)) : other
+bool cond = reached ? gk(c) : bar_index % 3 == 0
+float G = g1(bar_index)
+float G2 = g2(bar_index)
+float GF = bar_index % 3 == 1 ? na : g1(bar_index)
+bool GK = gk(bar_index)
+var float held = na
+var float held2 = na
+var float heldf = na
+var bool heldk = false
+if reached
+    held := src
+    held2 := src2
+    heldf := srcf
+    heldk := cond
+float hole = reached ? src : na
+float hole2 = reached ? src2 : na
+float holef = reached ? srcf : na
+bool holek = reached and cond
+eq(float a, float b) => na(a) and na(b) or not na(a) and not na(b) and math.abs(a - b) <= 1e-9 * math.max(1.0, math.abs(b))
+digit(float v, float x1, float x2, float x4, float x8) =>
+    int m = (eq(v, x1) ? 1 : 0) + (eq(v, x2) ? 2 : 0) + (eq(v, x4) ? 4 : 0) + (eq(v, x8) ? 8 : 0)
+    str.substring("0123456789abcdef", m, m + 1) + (m == 0 ? "<" + (na(v) ? "n" : str.tostring(v, "0.######")) + ">" : "")
+float v01 = reached ? ta.sma(src, 5) : na
+float c01 = ta.sma(G, 5)
+float h01 = ta.sma(held, 5)
+float e01 = ta.sma(src, 5)
+float n01 = ta.sma(hole, 5)
+var array<float> a01 = array.new<float>()
+a01.push(c01)
+float v02 = reached ? ta.ema(src, 5) : na
+float c02 = ta.ema(G, 5)
+float h02 = ta.ema(held, 5)
+float e02 = ta.ema(src, 5)
+float n02 = ta.ema(hole, 5)
+var array<float> a02 = array.new<float>()
+a02.push(c02)
+float v03 = reached ? ta.rma(src, 5) : na
+float c03 = ta.rma(G, 5)
+float h03 = ta.rma(held, 5)
+float e03 = ta.rma(src, 5)
+float n03 = ta.rma(hole, 5)
+var array<float> a03 = array.new<float>()
+a03.push(c03)
+float v04 = reached ? ta.wma(src, 5) : na
+float c04 = ta.wma(G, 5)
+float h04 = ta.wma(held, 5)
+float e04 = ta.wma(src, 5)
+float n04 = ta.wma(hole, 5)
+var array<float> a04 = array.new<float>()
+a04.push(c04)
+float v05 = reached ? ta.swma(src) : na
+float c05 = ta.swma(G)
+float h05 = ta.swma(held)
+float e05 = ta.swma(src)
+float n05 = ta.swma(hole)
+var array<float> a05 = array.new<float>()
+a05.push(c05)
+float v06 = reached ? ta.hma(src, 9) : na
+float c06 = ta.hma(G, 9)
+float h06 = ta.hma(held, 9)
+float e06 = ta.hma(src, 9)
+float n06 = ta.hma(hole, 9)
+var array<float> a06 = array.new<float>()
+a06.push(c06)
+float v07 = reached ? ta.alma(src, 5, 0.85, 6) : na
+float c07 = ta.alma(G, 5, 0.85, 6)
+float h07 = ta.alma(held, 5, 0.85, 6)
+float e07 = ta.alma(src, 5, 0.85, 6)
+float n07 = ta.alma(hole, 5, 0.85, 6)
+var array<float> a07 = array.new<float>()
+a07.push(c07)
+float v08 = reached ? ta.linreg(src, 5, 0) : na
+float c08 = ta.linreg(G, 5, 0)
+float h08 = ta.linreg(held, 5, 0)
+float e08 = ta.linreg(src, 5, 0)
+float n08 = ta.linreg(hole, 5, 0)
+var array<float> a08 = array.new<float>()
+a08.push(c08)
+float v09 = reached ? ta.rsi(src, 5) : na
+float c09 = ta.rsi(G, 5)
+float h09 = ta.rsi(held, 5)
+float e09 = ta.rsi(src, 5)
+float n09 = ta.rsi(hole, 5)
+var array<float> a09 = array.new<float>()
+a09.push(c09)
+float v10 = reached ? ta.cmo(src, 5) : na
+float c10 = ta.cmo(G, 5)
+float h10 = ta.cmo(held, 5)
+float e10 = ta.cmo(src, 5)
+float n10 = ta.cmo(hole, 5)
+var array<float> a10 = array.new<float>()
+a10.push(c10)
+float v11 = reached ? ta.cog(src, 5) : na
+float c11 = ta.cog(G, 5)
+float h11 = ta.cog(held, 5)
+float e11 = ta.cog(src, 5)
+float n11 = ta.cog(hole, 5)
+var array<float> a11 = array.new<float>()
+a11.push(c11)
+float v12 = reached ? ta.stdev(src, 5) : na
+float c12 = ta.stdev(G, 5)
+float h12 = ta.stdev(held, 5)
+float e12 = ta.stdev(src, 5)
+float n12 = ta.stdev(hole, 5)
+var array<float> a12 = array.new<float>()
+a12.push(c12)
+float v13 = reached ? ta.variance(src, 5) : na
+float c13 = ta.variance(G, 5)
+float h13 = ta.variance(held, 5)
+float e13 = ta.variance(src, 5)
+float n13 = ta.variance(hole, 5)
+var array<float> a13 = array.new<float>()
+a13.push(c13)
+float v14 = reached ? ta.dev(src, 5) : na
+float c14 = ta.dev(G, 5)
+float h14 = ta.dev(held, 5)
+float e14 = ta.dev(src, 5)
+float n14 = ta.dev(hole, 5)
+var array<float> a14 = array.new<float>()
+a14.push(c14)
+float v15 = reached ? ta.median(src, 5) : na
+float c15 = ta.median(G, 5)
+float h15 = ta.median(held, 5)
+float e15 = ta.median(src, 5)
+float n15 = ta.median(hole, 5)
+var array<float> a15 = array.new<float>()
+a15.push(c15)
+float v16 = reached ? ta.mode(math.floor(src / 20), 5) : na
+float c16 = ta.mode(math.floor(G / 20), 5)
+float h16 = ta.mode(math.floor(held / 20), 5)
+float e16 = ta.mode(math.floor(src / 20), 5)
+float n16 = ta.mode(math.floor(hole / 20), 5)
+var array<float> a16 = array.new<float>()
+a16.push(c16)
+float v17 = reached ? ta.range(src, 5) : na
+float c17 = ta.range(G, 5)
+float h17 = ta.range(held, 5)
+float e17 = ta.range(src, 5)
+float n17 = ta.range(hole, 5)
+var array<float> a17 = array.new<float>()
+a17.push(c17)
+float v18 = reached ? ta.percentrank(src, 5) : na
+float c18 = ta.percentrank(G, 5)
+float h18 = ta.percentrank(held, 5)
+float e18 = ta.percentrank(src, 5)
+float n18 = ta.percentrank(hole, 5)
+var array<float> a18 = array.new<float>()
+a18.push(c18)
+float v19 = reached ? ta.percentile_linear_interpolation(src, 5, 50) : na
+float c19 = ta.percentile_linear_interpolation(G, 5, 50)
+float h19 = ta.percentile_linear_interpolation(held, 5, 50)
+float e19 = ta.percentile_linear_interpolation(src, 5, 50)
+float n19 = ta.percentile_linear_interpolation(hole, 5, 50)
+var array<float> a19 = array.new<float>()
+a19.push(c19)
+float v20 = reached ? ta.percentile_nearest_rank(src, 5, 50) : na
+float c20 = ta.percentile_nearest_rank(G, 5, 50)
+float h20 = ta.percentile_nearest_rank(held, 5, 50)
+float e20 = ta.percentile_nearest_rank(src, 5, 50)
+float n20 = ta.percentile_nearest_rank(hole, 5, 50)
+var array<float> a20 = array.new<float>()
+a20.push(c20)
+float v21 = reached ? ta.tsi(src, 3, 5) : na
+float c21 = ta.tsi(G, 3, 5)
+float h21 = ta.tsi(held, 3, 5)
+float e21 = ta.tsi(src, 3, 5)
+float n21 = ta.tsi(hole, 3, 5)
+var array<float> a21 = array.new<float>()
+a21.push(c21)
+float v22 = reached ? ta.rci(src, 5) : na
+float c22 = ta.rci(G, 5)
+float h22 = ta.rci(held, 5)
+float e22 = ta.rci(src, 5)
+float n22 = ta.rci(hole, 5)
+var array<float> a22 = array.new<float>()
+a22.push(c22)
+float v23 = reached ? ta.mom(src, 3) : na
+float c23 = ta.mom(G, 3)
+float h23 = ta.mom(held, 3)
+float e23 = ta.mom(src, 3)
+float n23 = ta.mom(hole, 3)
+var array<float> a23 = array.new<float>()
+a23.push(c23)
+float v24 = reached ? ta.change(src, 3) : na
+float c24 = ta.change(G, 3)
+float h24 = ta.change(held, 3)
+float e24 = ta.change(src, 3)
+float n24 = ta.change(hole, 3)
+var array<float> a24 = array.new<float>()
+a24.push(c24)
+float v25 = reached ? ta.cci(src, 5) : na
+float c25 = ta.cci(G, 5)
+float h25 = ta.cci(held, 5)
+float e25 = ta.cci(src, 5)
+float n25 = ta.cci(hole, 5)
+var array<float> a25 = array.new<float>()
+a25.push(c25)
+if reached
+    string s = ""
+    s += digit(v01, a01.get(c), h01, e01, n01)
+    s += digit(v02, a02.get(c), h02, e02, n02)
+    s += digit(v03, a03.get(c), h03, e03, n03)
+    s += digit(v04, a04.get(c), h04, e04, n04)
+    s += digit(v05, a05.get(c), h05, e05, n05)
+    s += digit(v06, a06.get(c), h06, e06, n06)
+    s += digit(v07, a07.get(c), h07, e07, n07)
+    s += digit(v08, a08.get(c), h08, e08, n08)
+    s += digit(v09, a09.get(c), h09, e09, n09)
+    s += digit(v10, a10.get(c), h10, e10, n10)
+    s += digit(v11, a11.get(c), h11, e11, n11)
+    s += digit(v12, a12.get(c), h12, e12, n12)
+    s += digit(v13, a13.get(c), h13, e13, n13)
+    s += digit(v14, a14.get(c), h14, e14, n14)
+    s += digit(v15, a15.get(c), h15, e15, n15)
+    s += digit(v16, a16.get(c), h16, e16, n16)
+    s += digit(v17, a17.get(c), h17, e17, n17)
+    s += digit(v18, a18.get(c), h18, e18, n18)
+    s += digit(v19, a19.get(c), h19, e19, n19)
+    s += digit(v20, a20.get(c), h20, e20, n20)
+    s += digit(v21, a21.get(c), h21, e21, n21)
+    s += digit(v22, a22.get(c), h22, e22, n22)
+    s += digit(v23, a23.get(c), h23, e23, n23)
+    s += digit(v24, a24.get(c), h24, e24, n24)
+    s += digit(v25, a25.get(c), h25, e25, n25)
+    strategy.order("W", c % 2 == 0 ? strategy.long : strategy.short, qty = 1, comment = "b=" + str.tostring(bar_index) + " c=" + str.tostring(c) + " D=" + s)

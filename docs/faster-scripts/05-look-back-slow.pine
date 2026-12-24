@@ -1,0 +1,17 @@
+//@version=6
+strategy("Look back (slow)", overlay = true, default_qty_type = strategy.fixed, default_qty_value = 1)
+
+period = input.timeframe("D", "Period")
+bool begins = timeframe.change(period)
+
+// Walk back to the first bar of the period and read its open.
+int age = 0
+while age < bar_index and not begins[age]
+    age += 1
+float periodOpen = open[age]
+
+// Buy half a percent above the open of the period, leave below it.
+if age >= 15 and close > periodOpen * 1.005
+    strategy.entry("Long", strategy.long)
+if close < periodOpen
+    strategy.close("Long")

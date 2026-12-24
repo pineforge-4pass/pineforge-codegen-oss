@@ -3,11 +3,12 @@
 Covers:
 1. Pre-call replay of a non-var script-level declaration whose indicator
    length is written after the request (#554, #754).
-2. Top-level loop replay refusing loops that mutate arrays, maps, or UDT
-   fields without writing a replay target, emitting PF-W2010 instead of
-   omitting the mutation (#555).
-3. Analyzer and emitter sharing the same control-flow replay allowance when a
-   top-level loop writes both a call-held name and a later-store name (#555).
+2. Top-level loop replay taking along the arrays that the loop changes. It
+   leaves out a loop that changes a map or an object's field: a request in a
+   function, which counts the lines below it too, then runs the lines above its
+   call on its own bars, with the change (#555).
+3. A loop that writes two names, above the request or below it, where only one
+   of them or neither is read from it (#555).
 4. Control row pinning top-level ``if`` replay with a branch-local variable
    (#555).
 """
@@ -18,7 +19,6 @@ import re
 
 from pineforge_codegen import transpile_full
 from pineforge_codegen.analyzer import Analyzer
-from pineforge_codegen.errors import Level
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from tests.test_issue_520_requested_string_history import (
@@ -61,15 +61,15 @@ plot(htf)
 
 _SCRIPT_WHILE_ARRAY_MUTATION = """\
 //@version=6
-strategy("while loop mutating array with later store")
+strategy("while loop mutating array beside a string that a store reads")
 arr = array.new_float()
 string a = "seed"
 while array.size(arr) < 3
     array.push(arr, close)
     a := str.tostring(close)
 var string held = ""
-v = request.security(syminfo.tickerid, "240", str.length(held[2]))
 held := a
+v = request.security(syminfo.tickerid, "240", str.length(held[2]))
 plot(v)
 """
 
@@ -82,8 +82,9 @@ while map.size(m) < 3
     map.put(m, str.tostring(map.size(m)), close)
     a := str.tostring(close)
 var string held = ""
-v = request.security(syminfo.tickerid, "240", str.length(held[2]))
+past() => request.security(syminfo.tickerid, "240", str.length(held[2]))
 held := a
+v = past()
 plot(v)
 """
 
@@ -98,12 +99,13 @@ while c.n < 3
     c.n += 1
     a := str.tostring(close)
 var string held = ""
-v = request.security(syminfo.tickerid, "240", str.length(held[2]))
+past() => request.security(syminfo.tickerid, "240", str.length(held[2]))
 held := a
+v = past()
 plot(v)
 """
 
-_SCRIPT_LOOP_SHARED_CALL_HELD_AND_LATER_STORE = """\
+_SCRIPT_LOOP_BELOW_THE_REQUEST = """\
 //@version=6
 strategy("loop writing both call-held string history read and later-store name")
 string a = "seed"
@@ -117,7 +119,7 @@ held := a
 plot(v)
 """
 
-_SCRIPT_LOOP_SHARED_VAR_HELD_AND_LATER_STORE = """\
+_SCRIPT_LOOP_ABOVE_STORE_BELOW = """\
 //@version=6
 strategy("loop writing both var call-held name and later-store name")
 var float heldNum = 0.0
@@ -154,62 +156,44 @@ def test_pre_call_declaration_with_a_length_written_later_replays_without_pf_w20
     assert len(values) == 3
 
 
-def test_while_loop_mutating_array_warns_pf_w2010_without_watchdog_stop():
-    assert _replayed_names(_SCRIPT_WHILE_ARRAY_MUTATION) == [("held",)]
+def test_while_loop_mutating_array_replays_with_its_array():
+    # Without a copy of the array the loop would never end.
+    assert _replayed_names(_SCRIPT_WHILE_ARRAY_MUTATION) == [("a", "arr", "held")]
     _, warnings = _replay_warnings(_SCRIPT_WHILE_ARRAY_MUTATION, "PF-W2010")
-    assert len(warnings) == 1, warnings
-    warning = warnings[0]
-    assert warning.level == Level.WARNING
-    assert warning.args == {"name": "a", "statement": "while"}
-    assert "while" in warning.message
-    assert "differ from TradingView's" in warning.message
-    assert warning.location is not None and warning.location.line == 5
+    assert warnings == []
     values = _four_hour_values_after_warmup(_SCRIPT_WHILE_ARRAY_MUTATION)
-    assert values == [3, 4, 5], (
-        f"read {values}; while loop with array mutation cannot be replayed so "
-        "held reads the chart value ([3, 4, 5]) without a loop watchdog stop"
+    # Recorded on TradingView: a line above the request (``a = c + 1``) is
+    # worked out on the requested bar.
+    assert values == [1, 2, 3], (
+        f"read {values}; the loop and its array replay on the requested clock ([1, 2, 3])"
     )
 
 
-def test_while_loop_mutating_map_warns_pf_w2010_without_watchdog_stop():
+# expectation corrected in the next two: 3, 4, 5 with PF-W2010 -> 1, 2, 3 without
+# it, because such a request runs the lines above its call on its own bars.
+def test_while_loop_mutating_map_runs_on_the_requested_bars():
     assert _replayed_names(_SCRIPT_WHILE_MAP_MUTATION) == [("held",)]
     _, warnings = _replay_warnings(_SCRIPT_WHILE_MAP_MUTATION, "PF-W2010")
-    assert len(warnings) == 1, warnings
-    warning = warnings[0]
-    assert warning.level == Level.WARNING
-    assert warning.args == {"name": "a", "statement": "while"}
-    assert "while" in warning.message
-    assert "differ from TradingView's" in warning.message
-    assert warning.location is not None and warning.location.line == 5
+    assert warnings == []
+    # Without a copy of the map the loop would never end.
     values = _four_hour_values_after_warmup(_SCRIPT_WHILE_MAP_MUTATION)
-    assert values == [3, 4, 5], (
-        f"read {values}; while loop with map mutation cannot be replayed so "
-        "held reads the chart value ([3, 4, 5]) without a loop watchdog stop"
-    )
+    assert values == [1, 2, 3], f"read {values}; [3, 4, 5] are the chart's values"
 
 
-def test_while_loop_mutating_udt_field_warns_pf_w2010_without_watchdog_stop():
+def test_while_loop_mutating_udt_field_runs_on_the_requested_bars():
     assert _replayed_names(_SCRIPT_WHILE_UDT_FIELD_MUTATION) == [("held",)]
     _, warnings = _replay_warnings(_SCRIPT_WHILE_UDT_FIELD_MUTATION, "PF-W2010")
-    assert len(warnings) == 1, warnings
-    warning = warnings[0]
-    assert warning.level == Level.WARNING
-    assert warning.args == {"name": "a", "statement": "while"}
-    assert "while" in warning.message
-    assert "differ from TradingView's" in warning.message
-    assert warning.location is not None and warning.location.line == 7
+    assert warnings == []
+    # Without a copy of the object the loop would never end.
     values = _four_hour_values_after_warmup(_SCRIPT_WHILE_UDT_FIELD_MUTATION)
-    assert values == [3, 4, 5], (
-        f"read {values}; while loop with UDT field mutation cannot be replayed "
-        "so held reads the chart value ([3, 4, 5]) without a loop watchdog stop"
-    )
+    assert values == [1, 2, 3], f"read {values}; [3, 4, 5] are the chart's values"
 
 
 # A getter in a chart-only store does not block the loop's requested store.
-def test_for_loop_reading_array_replays_later_store_without_pf_w2010():
+def test_for_loop_reading_array_replays_without_pf_w2010():
     source = """\
 //@version=6
-strategy("for loop reading array with later store")
+strategy("for loop reading array beside a string that a store reads")
 arr = array.from(1.0, 2.0, 3.0)
 float b = 0.0
 string a = "seed"
@@ -217,8 +201,8 @@ for i = 0 to 2
     b := b + array.get(arr, i)
     a := str.tostring(close)
 var string held = ""
-v = request.security(syminfo.tickerid, "240", str.length(held[2]))
 held := a
+v = request.security(syminfo.tickerid, "240", str.length(held[2]))
 plot(v)
 plot(b)
 """
@@ -232,33 +216,32 @@ plot(b)
     assert values == expected
 
 
-def test_loop_writing_call_held_and_later_store_shares_one_replay_plan():
-    ctx = _analyze(_SCRIPT_LOOP_SHARED_CALL_HELD_AND_LATER_STORE)
-    call = ctx.security_calls[0]
-    assert call.mutable_globals == ("a", "b", "held")
-    assert call.later_store_mutable_globals == ("a",)
-    assert call.pre_call_globals == ("b",)
-    cpp, warnings = _replay_warnings(_SCRIPT_LOOP_SHARED_CALL_HELD_AND_LATER_STORE, "PF-W2010")
-    assert warnings == []
-    assert "for (" in _evaluator_body(cpp)
-    values = _four_hour_values_after_warmup(_SCRIPT_LOOP_SHARED_CALL_HELD_AND_LATER_STORE)
-    assert values == [5, 6, 7], (
-        f"read {values}; single replay plan replays a on the requested clock "
-        "(4 + [1, 2, 3] == [5, 6, 7]) instead of falling back silently"
+def test_loop_below_the_request_leaves_both_names_their_declared_values():
+    call, = _analyze(_SCRIPT_LOOP_BELOW_THE_REQUEST).security_calls
+    assert call.mutable_globals == ("b", "held")
+    cpp, warnings = _replay_warnings(_SCRIPT_LOOP_BELOW_THE_REQUEST, "PF-W2014")
+    assert [(d.args["name"], d.args["statement"], d.location.line) for d in warnings] == [
+        ("b", "for loop", 7), ("held", "assignment", 10)]
+    assert "for (" not in _evaluator_body(cpp)
+    values = _four_hour_values_after_warmup(_SCRIPT_LOOP_BELOW_THE_REQUEST)
+    # Recorded on TradingView: a request reads the declared value of a name
+    # that only a line below it writes, with var (57 of 57 values) and without
+    # (120 of 120).
+    assert values == [4, 4, 4], (
+        f"read {values}; b[1] is \"init\" and held[2] is \"\", so 4 + 0; "
+        "[5, 6, 7] counts the lines below the request"
     )
 
 
-def test_analyzer_warns_pf_w2010_when_loop_writes_var_call_held_and_later_store():
-    ctx = _analyze(_SCRIPT_LOOP_SHARED_VAR_HELD_AND_LATER_STORE)
-    call = ctx.security_calls[0]
+def test_loop_above_the_request_replays_beside_a_store_below_it():
+    call, = _analyze(_SCRIPT_LOOP_ABOVE_STORE_BELOW).security_calls
     assert call.mutable_globals == ("held", "heldNum")
-    assert call.later_store_mutable_globals == ()
-    warnings = [d for d in ctx.diagnostics if d.code == "PF-W2010"]
-    assert len(warnings) == 1, warnings
-    warning = warnings[0]
-    assert warning.level == Level.WARNING
-    assert warning.args == {"name": "a", "statement": "for"}
-    assert warning.location is not None and warning.location.line == 5
+    _, warnings = _replay_warnings(_SCRIPT_LOOP_ABOVE_STORE_BELOW, "PF-W2010")
+    assert warnings == []
+    values = _four_hour_values_after_warmup(_SCRIPT_LOOP_ABOVE_STORE_BELOW)
+    # The loop stands above the request, so heldNum is the requested close.
+    # held is written only below it and stays "", whose length is 0.
+    assert values == [316.0, 2024.0, 5.0], values
 
 
 def test_top_level_if_replay_includes_branch_local_variable():

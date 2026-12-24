@@ -18,6 +18,16 @@ def _assert_buffer(cpp, member, cpp_type, value):
     assert f"else {member}.update({value});" in cpp
 
 
+def _trace_of_a_whole_number(label, value):
+    """A trace holds decimals. TradingView reads a missing whole number there
+    as na (``uctor_float`` in fixtures/array_history_tv/README.md), so the
+    first bar of a history is traced as a missing number."""
+    return (f'trace(std::string("{label}"), (double)([&](){{ auto _pf_w = ({value}); '
+            "if constexpr (std::is_floating_point_v<decltype(_pf_w)> "
+            "|| std::is_same_v<decltype(_pf_w), bool>) return (double)_pf_w; "
+            "else return is_na(_pf_w) ? na<double>() : (double)_pf_w; }()));")
+
+
 def test_trace_only_scalar_history():
     cpp = transpile(_STRATEGY + '''// @pf-trace prev_time=time[1]
 // @pf-trace prev_bar=bar_index[1]
@@ -32,7 +42,8 @@ def test_trace_only_scalar_history():
         ("prev_hour", "hour", "int", "pine_hour(current_bar_.timestamp, syminfo_.timezone)"),
         ("prev_size", "_strat_position_size", "double", "signed_position_size()"),
     ):
-        assert f'trace(std::string("{label}"), (double)({member}[1]));' in cpp
+        assert (f'trace(std::string("{label}"), (double)({member}[1]));' if cpp_type == "double"
+                else _trace_of_a_whole_number(label, f"{member}[1]")) in cpp
         _assert_buffer(cpp, member, cpp_type, value)
     compile_cpp(cpp, label="trace-only scalar history")
 
@@ -43,7 +54,7 @@ def test_trace_of_body_time_history():
 ''')
     _assert_buffer(cpp, "time", "int64_t", "current_bar_.timestamp")
     assert any("p = " in line and "time[1]" in line for line in cpp.splitlines())
-    assert 'trace(std::string("prev_time"), (double)(p));' in cpp
+    assert _trace_of_a_whole_number("prev_time", "p") in cpp
     compile_cpp(cpp, label="body time history traced through p")
 
 
@@ -53,7 +64,7 @@ def test_trace_of_shadowed_builtin_uses_only_the_declarations_push():
 ''')
     writes = [line for line in cpp.splitlines() if "hour.push(" in line]
     assert len(writes) == 1 and "pine_bar_index()" in writes[0], writes
-    assert 'trace(std::string("previous"), (double)(hour[1]));' in cpp
+    assert _trace_of_a_whole_number("previous", "hour[1]") in cpp
     compile_cpp(cpp, label="history of a variable named hour")
 
 

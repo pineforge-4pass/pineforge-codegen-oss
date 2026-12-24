@@ -7,7 +7,6 @@ import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.analyzer.tables import BUILTIN_VARS
 from pineforge_codegen.codegen.tables import BAR_BUILTINS, BAR_FIELDS, TIME_FIELD_EXPRS
-from pineforge_codegen.codegen.visit_expr import _REALTIME_ONLY_VARS
 from pineforge_codegen.lexer import KEYWORDS
 from pineforge_codegen.signatures import BUILTIN_VARIABLES
 from tests._e2e import reference_codegen, transpile_json
@@ -21,7 +20,7 @@ from tests.test_helper_series_words import (
 CPP_REFERENCE = "7d7681dcef6918f0cb304831320e5d8e5b545285"
 _BARE_BUILTINS = (
     set(BUILTIN_VARS) | set(BAR_BUILTINS) | set(BAR_FIELDS)
-    | set(TIME_FIELD_EXPRS) | set(_REALTIME_ONLY_VARS)
+    | set(TIME_FIELD_EXPRS)
     | {name for name in BUILTIN_VARIABLES if "." not in name}
 )
 # `na` is a literal token, so it cannot declare an identifier. Dotted

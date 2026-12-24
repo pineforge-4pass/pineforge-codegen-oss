@@ -41,9 +41,9 @@ NON_PINE_MEMBERS = (
 )
 
 
-def _assert_codegen_refusal(source: str) -> CompileError:
+def _assert_codegen_refusal(source: str, *, check_support: bool = True) -> CompileError:
     with pytest.raises(CompileError) as excinfo:
-        transpile(source, filename="raw_emit.pine")
+        transpile(source, filename="raw_emit.pine", check_support=check_support)
     diagnostic = excinfo.value.diagnostics[0]
     assert diagnostic.phase == Phase.CODEGEN
     assert "is not implemented in PineForge runtime" in diagnostic.message
@@ -191,8 +191,8 @@ def test_nested_map_element_type_with_a_comma_still_works() -> None:
 
 
 def test_undeclared_array_element_type_in_a_switch_arm_is_refused() -> None:
-    # A switch arm downgrades the support checker's error to a warning; the
-    # emitter's own guard must still refuse the element type.
+    # Without the support check the emitter's own guard must still refuse the
+    # element type.
     source = (
         HEAD
         + "x = 1\n"
@@ -200,7 +200,7 @@ def test_undeclared_array_element_type_in_a_switch_arm_is_refused() -> None:
         + "    1 => array.new<Undeclared>(0)\n"
         + "    => array.new<float>(0)\n"
     )
-    _assert_codegen_refusal(source)
+    _assert_codegen_refusal(source, check_support=False)
 
 
 def test_enum_array_default_is_na_not_the_first_member() -> None:

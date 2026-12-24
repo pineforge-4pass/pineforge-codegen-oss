@@ -4,6 +4,7 @@ tests/test_array_rank_missing_value.py::test_ranked_min_and_max_put_missing_valu
 tests/test_coof_graph_journal.py::test_matrix_mutations_restore_shape_order_and_original_handles[add_col]
 tests/test_coof_graph_journal.py::test_matrix_mutations_restore_shape_order_and_original_handles[add_row]
 tests/test_coof_graph_journal.py::test_matrix_mutations_restore_shape_order_and_original_handles[fill]
+tests/test_coof_graph_journal.py::test_matrix_mutations_restore_shape_order_and_original_handles[fill_part]
 tests/test_coof_graph_journal.py::test_matrix_mutations_restore_shape_order_and_original_handles[remove_col]
 tests/test_coof_graph_journal.py::test_matrix_mutations_restore_shape_order_and_original_handles[remove_row]
 tests/test_coof_graph_journal.py::test_matrix_mutations_restore_shape_order_and_original_handles[reshape]
@@ -52,6 +53,7 @@ tests/test_e2e_session_history.py::test_a_read_reached_through_a_callers_clone_g
 tests/test_e2e_session_history.py::test_a_refused_read_keeps_its_node
 tests/test_e2e_session_history.py::test_a_refused_read_never_takes_a_script_name
 tests/test_e2e_session_history.py::test_a_trace_can_read_a_flag_at_an_offset
+tests/test_e2e_session_history.py::test_a_variable_the_request_does_not_read_refuses_nothing
 tests/test_e2e_session_history.py::test_every_flag_and_place_compiles
 tests/test_e2e_session_history.py::test_function_reads_its_call_sites_calls
 tests/test_e2e_session_history.py::test_generated_member_names_stay_distinct
@@ -85,38 +87,39 @@ tests/test_e2e_session_history.py::test_requested_global_history_by_name[ga73]
 tests/test_e2e_session_history.py::test_requested_global_history_by_name[ga74]
 tests/test_e2e_session_history.py::test_requested_global_history_by_name[ga75]
 tests/test_e2e_session_history.py::test_requested_global_history_by_name[ga76]
+tests/test_e2e_session_history.py::test_requested_session_flag[behind-and]
+tests/test_e2e_session_history.py::test_requested_session_flag[beside-the-chart]
+tests/test_e2e_session_history.py::test_requested_session_flag[function-in-nz]
+tests/test_e2e_session_history.py::test_requested_session_flag[function]
 tests/test_e2e_session_history.py::test_requested_session_flag[ga2a]
 tests/test_e2e_session_history.py::test_requested_session_flag[ga2b]
 tests/test_e2e_session_history.py::test_requested_session_flag[ga2c]
 tests/test_e2e_session_history.py::test_requested_session_flag[ga2d]
+tests/test_e2e_session_history.py::test_requested_session_flag[ga2e]
+tests/test_e2e_session_history.py::test_requested_session_flag[ga2f]
+tests/test_e2e_session_history.py::test_requested_session_flag[method-of-an-object-in-a-variable]
+tests/test_e2e_session_history.py::test_requested_session_flag[method-of-an-object]
+tests/test_e2e_session_history.py::test_requested_session_flag[method]
+tests/test_e2e_session_history.py::test_requested_session_flag[two-calls]
+tests/test_e2e_session_history.py::test_requested_session_flag[written-variable]
 tests/test_e2e_session_history.py::test_scripts_without_a_read_keep_their_cpp[a script name spelled like a generated history member]
 tests/test_e2e_session_history.py::test_top_level_reads_share_one_series_per_flag
 tests/test_e2e_session_history.py::test_unsupported_places_are_refused_at_the_read[a function a UDT field default calls]
-tests/test_e2e_session_history.py::test_unsupported_places_are_refused_at_the_read[a function a mutable global's statements call, the global's name shadowed]
-tests/test_e2e_session_history.py::test_unsupported_places_are_refused_at_the_read[a function a request.security expression calls]
-tests/test_e2e_session_history.py::test_unsupported_places_are_refused_at_the_read[a function an unresolved method calls]
-tests/test_e2e_session_history.py::test_unsupported_places_are_refused_at_the_read[a function called inside nz() in the expression]
-tests/test_e2e_session_history.py::test_unsupported_places_are_refused_at_the_read[a method a wrapper calls on the chart too]
-tests/test_e2e_session_history.py::test_unsupported_places_are_refused_at_the_read[a method called on a receiver PineForge cannot type]
-tests/test_e2e_session_history.py::test_unsupported_places_are_refused_at_the_read[a method called through an untyped loop wrapper]
-tests/test_e2e_session_history.py::test_unsupported_places_are_refused_at_the_read[a method of a float]
 tests/test_e2e_session_ismarket.py::test_legacy_predicates_missed_the_pinned_bars[cgim-flags-eth-60-24x7@0000-0000]
 tests/test_e2e_session_ismarket.py::test_legacy_predicates_missed_the_pinned_bars[cgim-flags-eth-60-24x7@0000-2400]
 tests/test_e2e_session_ismarket.py::test_legacy_predicates_missed_the_pinned_bars[cgim-flags-eth-60-24x7@24x7]
 tests/test_e2e_session_ismarket.py::test_legacy_predicates_missed_the_pinned_bars[hm-g236-eth-60-24x7@0000-0000]
 tests/test_e2e_session_ismarket.py::test_legacy_predicates_missed_the_pinned_bars[hm-g236-eth-60-24x7@0000-2400]
 tests/test_e2e_session_ismarket.py::test_legacy_predicates_missed_the_pinned_bars[hm-g236-eth-60-24x7@24x7]
+tests/test_e2e_session_ismarket.py::test_market_flags_are_the_hosts_for_the_bar_that_is_read
 tests/test_e2e_session_ismarket.py::test_pine_names_of_the_emitted_helpers_stay_distinct
 tests/test_e2e_session_ismarket.py::test_regular_flags_read_the_regular_day
-tests/test_e2e_session_ismarket.py::test_security_payload_prepost_warning_names_no_break
-tests/test_e2e_session_ismarket.py::test_security_payload_session_read_warns_once_per_site
 tests/test_e2e_session_ismarket.py::test_session_flags_are_tradingviews[cgim-flags-eth-60-24x7@0000-0000]
 tests/test_e2e_session_ismarket.py::test_session_flags_are_tradingviews[cgim-flags-eth-60-24x7@0000-2400]
 tests/test_e2e_session_ismarket.py::test_session_flags_are_tradingviews[cgim-flags-eth-60-24x7@24x7]
 tests/test_e2e_session_ismarket.py::test_session_flags_are_tradingviews[hm-g236-eth-60-24x7@0000-0000]
 tests/test_e2e_session_ismarket.py::test_session_flags_are_tradingviews[hm-g236-eth-60-24x7@0000-2400]
 tests/test_e2e_session_ismarket.py::test_session_flags_are_tradingviews[hm-g236-eth-60-24x7@24x7]
-tests/test_e2e_session_ismarket.py::test_session_market_is_emitted_once_when_read
 tests/test_e2e_session_ismarket.py::test_tapes_are_the_recorded_exports
 tests/test_e2e_strategy_defaults.py::test_a_script_that_declares_every_default_is_unchanged[tvd-cap-x1m-v6-eth15]
 tests/test_e2e_strategy_defaults.py::test_a_script_that_declares_every_default_is_unchanged[tvd-qty-fixed1-v6-eth15]

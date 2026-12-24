@@ -43,9 +43,13 @@ _ROWS = [
     # base.py:6290: "pi": "M_PI", "e": "M_E", "phi": "1.618033988749895",
     ('enabled ? int(math.pi) : 10',
      ('get_input_bool("Enabled", true) ? int(M_PI) : 10',)),
-    # base.py:6273: "period": "script_tf_",
+    # base.py:6273: "period": "script_tf_", in the text TradingView, recorded,
+    # gives it in version 6.
     ('timeframe.period == mode ? 5 : 10',
-     ('script_tf_ == get_input_string("Mode", std::string("a"))',)),
+     ('::_pf_period_text(script_tf_) == get_input_string("Mode", std::string("a"))',)),
+    # The chart's period under its other name, in the same text.
+    ('timeframe.main_period == mode ? 5 : 10',
+     ('::_pf_period_text(main_period()) == get_input_string("Mode", std::string("a"))',)),
     # pine_string_literal normalizes single quotes; the literal and stays text.
     (
         "mode == 'buy and hold' and enabled ? 5 : 10",

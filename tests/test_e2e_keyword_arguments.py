@@ -28,7 +28,7 @@ from datetime import datetime, timezone
 import pytest
 
 from pineforge_codegen import transpile
-from pineforge_codegen.errors import CompileError
+from pineforge_codegen.errors import CompileError, Level
 from tests._e2e import Build, chart_feed_head, execute_all, skip_unless_e2e_env
 
 BARS = 1500
@@ -183,6 +183,6 @@ def test_a_keyword_no_parameter_has_is_refused_with_the_typed_code(name, line):
     source = HEADER.format(options="") + line + "plot(x)\n"
     with pytest.raises(CompileError) as caught:
         transpile(source)
-    codes = [d.code for d in caught.value.diagnostics]
+    codes = [d.code for d in caught.value.diagnostics if d.level is Level.ERROR]
     assert codes == ["PF-E2027"], codes
     assert name in caught.value.diagnostics[0].message

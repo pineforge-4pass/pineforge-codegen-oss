@@ -118,6 +118,9 @@ def method_receiver_type_name(spec: TypeSpec | None) -> str | None:
 
     if spec is None:
         return None
+    if spec.kind == "enum":
+        # An ordinal selects methods of its own enum, not of Pine int.
+        return spec.name
     if spec.kind in {"primitive", "udt"}:
         # A wide (epoch-millisecond) element is still Pine ``int`` to the
         # source: a user method declared on ``array<int>`` binds to it.

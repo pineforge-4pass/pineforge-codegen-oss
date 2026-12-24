@@ -1,0 +1,547 @@
+//@version=6
+strategy("A history mark on a call, 1", overlay = true, initial_capital = 100000000, default_qty_type = strategy.fixed, default_qty_value = 1, pyramiding = 1, margin_long = 0, margin_short = 0, commission_type = strategy.commission.percent, commission_value = 0, slippage = 0, process_orders_on_close = false, calc_on_order_fills = false, calc_on_every_tick = false)
+g1(int i) => (i * i * 11 + i * 17) % 101 + 1.0
+g2(int i) => (i * i * 5 + i * 41) % 97 + 2.0
+gk(int i) => (i * i * 3 + i) % 7 < 3
+int phase = (bar_index * 7) % 11
+bool a = phase < 8
+bool b = phase < 5
+bool reached = phase < 5
+bool yes = close > 0
+var int c = -1
+if reached
+    c += 1
+float other = (bar_index % 2 == 0 ? 1.0 : -1.0) * (200.0 + (bar_index * 13) % 17)
+float src = reached ? g1(c) : other
+float src2 = reached ? g2(c) : 5.5 - other
+bool cond = reached ? gk(c) : bar_index % 3 == 0
+var float held = na
+var float held2 = na
+var bool heldk = false
+if reached
+    held := src
+    held2 := src2
+    heldk := cond
+float hole = reached ? src : na
+float hole2 = reached ? src2 : na
+bool holek = reached and cond
+eq(float p, float q) => na(p) and na(q) or not na(p) and not na(q) and math.abs(p - q) <= 1e-9 * math.max(1.0, math.abs(q))
+digit(float v, float x1, float x2, float x4, float x8) =>
+    int m = (eq(v, x1) ? 1 : 0) + (eq(v, x2) ? 2 : 0) + (eq(v, x4) ? 4 : 0) + (eq(v, x8) ? 8 : 0)
+    str.substring("0123456789abcdef", m, m + 1) + (m == 0 ? "<" + (na(v) ? "n" : str.tostring(v, "0.######")) + ">" : "")
+back(array<float> a, int k) =>
+    int n = array.size(a)
+    n > k ? array.get(a, n - 1 - k) : na
+float va1 = reached ? ta.sma(src, 5) : na
+float ea1 = ta.sma(src, 5)
+var float hold1 = na
+var array<float> calls1 = array.new_float()
+if reached
+    hold1 := va1
+    array.push(calls1, va1)
+float t1_1 = reached ? ta.sma(src, 5)[1] : na
+bool a1_1 = reached and ta.sma(src, 5)[1] > 50.0
+float b1_1 = na
+if reached
+    b1_1 := ta.sma(src, 5)[1]
+float c1_1 = va1[1]
+float h1_1 = hold1[1]
+float e1_1 = ea1[1]
+float t3_1 = reached ? ta.sma(src, 5)[3] : na
+bool a3_1 = reached and ta.sma(src, 5)[3] > 50.0
+float b3_1 = na
+if reached
+    b3_1 := ta.sma(src, 5)[3]
+float c3_1 = va1[3]
+float h3_1 = hold1[3]
+float e3_1 = ea1[3]
+float w1 = na
+if reached
+    w1 := ta.sma(src, 5)
+float o1 = w1[1]
+float va2 = reached ? ta.ema(src, 5) : na
+float ea2 = ta.ema(src, 5)
+var float hold2 = na
+var array<float> calls2 = array.new_float()
+if reached
+    hold2 := va2
+    array.push(calls2, va2)
+float t1_2 = reached ? ta.ema(src, 5)[1] : na
+bool a1_2 = reached and ta.ema(src, 5)[1] > 50.0
+float b1_2 = na
+if reached
+    b1_2 := ta.ema(src, 5)[1]
+float c1_2 = va2[1]
+float h1_2 = hold2[1]
+float e1_2 = ea2[1]
+float t3_2 = reached ? ta.ema(src, 5)[3] : na
+bool a3_2 = reached and ta.ema(src, 5)[3] > 50.0
+float b3_2 = na
+if reached
+    b3_2 := ta.ema(src, 5)[3]
+float c3_2 = va2[3]
+float h3_2 = hold2[3]
+float e3_2 = ea2[3]
+float w2 = na
+if reached
+    w2 := ta.ema(src, 5)
+float o2 = w2[1]
+float va3 = reached ? ta.mom(src, 3) : na
+float ea3 = ta.mom(src, 3)
+var float hold3 = na
+var array<float> calls3 = array.new_float()
+if reached
+    hold3 := va3
+    array.push(calls3, va3)
+float t1_3 = reached ? ta.mom(src, 3)[1] : na
+bool a1_3 = reached and ta.mom(src, 3)[1] > 0.0
+float b1_3 = na
+if reached
+    b1_3 := ta.mom(src, 3)[1]
+float c1_3 = va3[1]
+float h1_3 = hold3[1]
+float e1_3 = ea3[1]
+float t3_3 = reached ? ta.mom(src, 3)[3] : na
+bool a3_3 = reached and ta.mom(src, 3)[3] > 0.0
+float b3_3 = na
+if reached
+    b3_3 := ta.mom(src, 3)[3]
+float c3_3 = va3[3]
+float h3_3 = hold3[3]
+float e3_3 = ea3[3]
+float w3 = na
+if reached
+    w3 := ta.mom(src, 3)
+float o3 = w3[1]
+float va4 = reached ? ta.alma(src, 5, 0.85, 6) : na
+float ea4 = ta.alma(src, 5, 0.85, 6)
+var float hold4 = na
+var array<float> calls4 = array.new_float()
+if reached
+    hold4 := va4
+    array.push(calls4, va4)
+float t1_4 = reached ? ta.alma(src, 5, 0.85, 6)[1] : na
+bool a1_4 = reached and ta.alma(src, 5, 0.85, 6)[1] > 50.0
+float b1_4 = na
+if reached
+    b1_4 := ta.alma(src, 5, 0.85, 6)[1]
+float c1_4 = va4[1]
+float h1_4 = hold4[1]
+float e1_4 = ea4[1]
+float t3_4 = reached ? ta.alma(src, 5, 0.85, 6)[3] : na
+bool a3_4 = reached and ta.alma(src, 5, 0.85, 6)[3] > 50.0
+float b3_4 = na
+if reached
+    b3_4 := ta.alma(src, 5, 0.85, 6)[3]
+float c3_4 = va4[3]
+float h3_4 = hold4[3]
+float e3_4 = ea4[3]
+float w4 = na
+if reached
+    w4 := ta.alma(src, 5, 0.85, 6)
+float o4 = w4[1]
+float va5 = reached ? ta.barssince(cond) : na
+float ea5 = ta.barssince(cond)
+var float hold5 = na
+var array<float> calls5 = array.new_float()
+if reached
+    hold5 := va5
+    array.push(calls5, va5)
+float t1_5 = reached ? ta.barssince(cond)[1] : na
+bool a1_5 = reached and ta.barssince(cond)[1] > 0.0
+float b1_5 = na
+if reached
+    b1_5 := ta.barssince(cond)[1]
+float c1_5 = va5[1]
+float h1_5 = hold5[1]
+float e1_5 = ea5[1]
+float t3_5 = reached ? ta.barssince(cond)[3] : na
+bool a3_5 = reached and ta.barssince(cond)[3] > 0.0
+float b3_5 = na
+if reached
+    b3_5 := ta.barssince(cond)[3]
+float c3_5 = va5[3]
+float h3_5 = hold5[3]
+float e3_5 = ea5[3]
+float w5 = na
+if reached
+    w5 := ta.barssince(cond)
+float o5 = w5[1]
+float va6 = reached ? ta.dev(src, 5) : na
+float ea6 = ta.dev(src, 5)
+var float hold6 = na
+var array<float> calls6 = array.new_float()
+if reached
+    hold6 := va6
+    array.push(calls6, va6)
+float t1_6 = reached ? ta.dev(src, 5)[1] : na
+bool a1_6 = reached and ta.dev(src, 5)[1] > 22.0
+float b1_6 = na
+if reached
+    b1_6 := ta.dev(src, 5)[1]
+float c1_6 = va6[1]
+float h1_6 = hold6[1]
+float e1_6 = ea6[1]
+float t3_6 = reached ? ta.dev(src, 5)[3] : na
+bool a3_6 = reached and ta.dev(src, 5)[3] > 22.0
+float b3_6 = na
+if reached
+    b3_6 := ta.dev(src, 5)[3]
+float c3_6 = va6[3]
+float h3_6 = hold6[3]
+float e3_6 = ea6[3]
+float w6 = na
+if reached
+    w6 := ta.dev(src, 5)
+float o6 = w6[1]
+float va7 = reached ? ta.cog(src, 5) : na
+float ea7 = ta.cog(src, 5)
+var float hold7 = na
+var array<float> calls7 = array.new_float()
+if reached
+    hold7 := va7
+    array.push(calls7, va7)
+float t1_7 = reached ? ta.cog(src, 5)[1] : na
+bool a1_7 = reached and ta.cog(src, 5)[1] > -3.0
+float b1_7 = na
+if reached
+    b1_7 := ta.cog(src, 5)[1]
+float c1_7 = va7[1]
+float h1_7 = hold7[1]
+float e1_7 = ea7[1]
+float t3_7 = reached ? ta.cog(src, 5)[3] : na
+bool a3_7 = reached and ta.cog(src, 5)[3] > -3.0
+float b3_7 = na
+if reached
+    b3_7 := ta.cog(src, 5)[3]
+float c3_7 = va7[3]
+float h3_7 = hold7[3]
+float e3_7 = ea7[3]
+float w7 = na
+if reached
+    w7 := ta.cog(src, 5)
+float o7 = w7[1]
+float va8 = reached ? ta.highest(src, 5) : na
+float ea8 = ta.highest(src, 5)
+var float hold8 = na
+var array<float> calls8 = array.new_float()
+if reached
+    hold8 := va8
+    array.push(calls8, va8)
+float t1_8 = reached ? ta.highest(src, 5)[1] : na
+bool a1_8 = reached and ta.highest(src, 5)[1] > 90.0
+float b1_8 = na
+if reached
+    b1_8 := ta.highest(src, 5)[1]
+float c1_8 = va8[1]
+float h1_8 = hold8[1]
+float e1_8 = ea8[1]
+float t3_8 = reached ? ta.highest(src, 5)[3] : na
+bool a3_8 = reached and ta.highest(src, 5)[3] > 90.0
+float b3_8 = na
+if reached
+    b3_8 := ta.highest(src, 5)[3]
+float c3_8 = va8[3]
+float h3_8 = hold8[3]
+float e3_8 = ea8[3]
+float w8 = na
+if reached
+    w8 := ta.highest(src, 5)
+float o8 = w8[1]
+float va9 = reached ? ta.highestbars(src, 5) : na
+float ea9 = ta.highestbars(src, 5)
+var float hold9 = na
+var array<float> calls9 = array.new_float()
+if reached
+    hold9 := va9
+    array.push(calls9, va9)
+float t1_9 = reached ? ta.highestbars(src, 5)[1] : na
+bool a1_9 = reached and ta.highestbars(src, 5)[1] > -4.0
+float b1_9 = na
+if reached
+    b1_9 := ta.highestbars(src, 5)[1]
+float c1_9 = va9[1]
+float h1_9 = hold9[1]
+float e1_9 = ea9[1]
+float t3_9 = reached ? ta.highestbars(src, 5)[3] : na
+bool a3_9 = reached and ta.highestbars(src, 5)[3] > -4.0
+float b3_9 = na
+if reached
+    b3_9 := ta.highestbars(src, 5)[3]
+float c3_9 = va9[3]
+float h3_9 = hold9[3]
+float e3_9 = ea9[3]
+float w9 = na
+if reached
+    w9 := ta.highestbars(src, 5)
+float o9 = w9[1]
+float va10 = reached ? (ta.rising(src, 2) ? 1.0 : 0.0) : na
+float ea10 = (ta.rising(src, 2) ? 1.0 : 0.0)
+var float hold10 = na
+var array<float> calls10 = array.new_float()
+if reached
+    hold10 := va10
+    array.push(calls10, va10)
+float t1_10 = reached ? (ta.rising(src, 2)[1] ? 1.0 : 0.0) : na
+bool a1_10 = reached and ta.rising(src, 2)[1]
+float b1_10 = na
+if reached
+    b1_10 := (ta.rising(src, 2)[1] ? 1.0 : 0.0)
+float c1_10 = va10[1]
+float h1_10 = hold10[1]
+float e1_10 = ea10[1]
+float t3_10 = reached ? (ta.rising(src, 2)[3] ? 1.0 : 0.0) : na
+bool a3_10 = reached and ta.rising(src, 2)[3]
+float b3_10 = na
+if reached
+    b3_10 := (ta.rising(src, 2)[3] ? 1.0 : 0.0)
+float c3_10 = va10[3]
+float h3_10 = hold10[3]
+float e3_10 = ea10[3]
+float w10 = na
+if reached
+    w10 := (ta.rising(src, 2) ? 1.0 : 0.0)
+float o10 = w10[1]
+float va11 = reached ? ta.linreg(src, 5, 0) : na
+float ea11 = ta.linreg(src, 5, 0)
+var float hold11 = na
+var array<float> calls11 = array.new_float()
+if reached
+    hold11 := va11
+    array.push(calls11, va11)
+float t1_11 = reached ? ta.linreg(src, 5, 0)[1] : na
+bool a1_11 = reached and ta.linreg(src, 5, 0)[1] > 50.0
+float b1_11 = na
+if reached
+    b1_11 := ta.linreg(src, 5, 0)[1]
+float c1_11 = va11[1]
+float h1_11 = hold11[1]
+float e1_11 = ea11[1]
+float t3_11 = reached ? ta.linreg(src, 5, 0)[3] : na
+bool a3_11 = reached and ta.linreg(src, 5, 0)[3] > 50.0
+float b3_11 = na
+if reached
+    b3_11 := ta.linreg(src, 5, 0)[3]
+float c3_11 = va11[3]
+float h3_11 = hold11[3]
+float e3_11 = ea11[3]
+float w11 = na
+if reached
+    w11 := ta.linreg(src, 5, 0)
+float o11 = w11[1]
+float va12 = reached ? ta.rci(src, 5) : na
+float ea12 = ta.rci(src, 5)
+var float hold12 = na
+var array<float> calls12 = array.new_float()
+if reached
+    hold12 := va12
+    array.push(calls12, va12)
+float t1_12 = reached ? ta.rci(src, 5)[1] : na
+bool a1_12 = reached and ta.rci(src, 5)[1] > 0.0
+float b1_12 = na
+if reached
+    b1_12 := ta.rci(src, 5)[1]
+float c1_12 = va12[1]
+float h1_12 = hold12[1]
+float e1_12 = ea12[1]
+float t3_12 = reached ? ta.rci(src, 5)[3] : na
+bool a3_12 = reached and ta.rci(src, 5)[3] > 0.0
+float b3_12 = na
+if reached
+    b3_12 := ta.rci(src, 5)[3]
+float c3_12 = va12[3]
+float h3_12 = hold12[3]
+float e3_12 = ea12[3]
+float w12 = na
+if reached
+    w12 := ta.rci(src, 5)
+float o12 = w12[1]
+float va13 = reached ? (ta.cross(src, src2) ? 1.0 : 0.0) : na
+float ea13 = (ta.cross(src, src2) ? 1.0 : 0.0)
+var float hold13 = na
+var array<float> calls13 = array.new_float()
+if reached
+    hold13 := va13
+    array.push(calls13, va13)
+float t1_13 = reached ? (ta.cross(src, src2)[1] ? 1.0 : 0.0) : na
+bool a1_13 = reached and ta.cross(src, src2)[1]
+float b1_13 = na
+if reached
+    b1_13 := (ta.cross(src, src2)[1] ? 1.0 : 0.0)
+float c1_13 = va13[1]
+float h1_13 = hold13[1]
+float e1_13 = ea13[1]
+float t3_13 = reached ? (ta.cross(src, src2)[3] ? 1.0 : 0.0) : na
+bool a3_13 = reached and ta.cross(src, src2)[3]
+float b3_13 = na
+if reached
+    b3_13 := (ta.cross(src, src2)[3] ? 1.0 : 0.0)
+float c3_13 = va13[3]
+float h3_13 = hold13[3]
+float e3_13 = ea13[3]
+float w13 = na
+if reached
+    w13 := (ta.cross(src, src2) ? 1.0 : 0.0)
+float o13 = w13[1]
+float va14 = reached ? ta.wma(src, 5) : na
+float ea14 = ta.wma(src, 5)
+var float hold14 = na
+var array<float> calls14 = array.new_float()
+if reached
+    hold14 := va14
+    array.push(calls14, va14)
+float t1_14 = reached ? ta.wma(src, 5)[1] : na
+bool a1_14 = reached and ta.wma(src, 5)[1] > 50.0
+float b1_14 = na
+if reached
+    b1_14 := ta.wma(src, 5)[1]
+float c1_14 = va14[1]
+float h1_14 = hold14[1]
+float e1_14 = ea14[1]
+float t3_14 = reached ? ta.wma(src, 5)[3] : na
+bool a3_14 = reached and ta.wma(src, 5)[3] > 50.0
+float b3_14 = na
+if reached
+    b3_14 := ta.wma(src, 5)[3]
+float c3_14 = va14[3]
+float h3_14 = hold14[3]
+float e3_14 = ea14[3]
+float w14 = na
+if reached
+    w14 := ta.wma(src, 5)
+float o14 = w14[1]
+float va15 = reached ? ta.valuewhen(cond, src, 1) : na
+float ea15 = ta.valuewhen(cond, src, 1)
+var float hold15 = na
+var array<float> calls15 = array.new_float()
+if reached
+    hold15 := va15
+    array.push(calls15, va15)
+float t1_15 = reached ? ta.valuewhen(cond, src, 1)[1] : na
+bool a1_15 = reached and ta.valuewhen(cond, src, 1)[1] > 50.0
+float b1_15 = na
+if reached
+    b1_15 := ta.valuewhen(cond, src, 1)[1]
+float c1_15 = va15[1]
+float h1_15 = hold15[1]
+float e1_15 = ea15[1]
+float t3_15 = reached ? ta.valuewhen(cond, src, 1)[3] : na
+bool a3_15 = reached and ta.valuewhen(cond, src, 1)[3] > 50.0
+float b3_15 = na
+if reached
+    b3_15 := ta.valuewhen(cond, src, 1)[3]
+float c3_15 = va15[3]
+float h3_15 = hold15[3]
+float e3_15 = ea15[3]
+float w15 = na
+if reached
+    w15 := ta.valuewhen(cond, src, 1)
+float o15 = w15[1]
+if reached
+    string s = ""
+    s += digit(t1_1, c1_1, h1_1, e1_1, back(calls1, 1))
+    s += digit(a1_1 ? 1.0 : 0.0, (c1_1 > 50.0 ? 1.0 : 0.0), (h1_1 > 50.0 ? 1.0 : 0.0), (e1_1 > 50.0 ? 1.0 : 0.0), (back(calls1, 1) > 50.0 ? 1.0 : 0.0))
+    s += digit(b1_1, c1_1, h1_1, e1_1, back(calls1, 1))
+    s += digit(t3_1, c3_1, h3_1, e3_1, back(calls1, 3))
+    s += digit(a3_1 ? 1.0 : 0.0, (c3_1 > 50.0 ? 1.0 : 0.0), (h3_1 > 50.0 ? 1.0 : 0.0), (e3_1 > 50.0 ? 1.0 : 0.0), (back(calls1, 3) > 50.0 ? 1.0 : 0.0))
+    s += digit(b3_1, c3_1, h3_1, e3_1, back(calls1, 3))
+    s += digit(o1, c1_1, h1_1, e1_1, back(calls1, 1))
+    s += digit(t1_2, c1_2, h1_2, e1_2, back(calls2, 1))
+    s += digit(a1_2 ? 1.0 : 0.0, (c1_2 > 50.0 ? 1.0 : 0.0), (h1_2 > 50.0 ? 1.0 : 0.0), (e1_2 > 50.0 ? 1.0 : 0.0), (back(calls2, 1) > 50.0 ? 1.0 : 0.0))
+    s += digit(b1_2, c1_2, h1_2, e1_2, back(calls2, 1))
+    s += digit(t3_2, c3_2, h3_2, e3_2, back(calls2, 3))
+    s += digit(a3_2 ? 1.0 : 0.0, (c3_2 > 50.0 ? 1.0 : 0.0), (h3_2 > 50.0 ? 1.0 : 0.0), (e3_2 > 50.0 ? 1.0 : 0.0), (back(calls2, 3) > 50.0 ? 1.0 : 0.0))
+    s += digit(b3_2, c3_2, h3_2, e3_2, back(calls2, 3))
+    s += digit(o2, c1_2, h1_2, e1_2, back(calls2, 1))
+    s += digit(t1_3, c1_3, h1_3, e1_3, back(calls3, 1))
+    s += digit(a1_3 ? 1.0 : 0.0, (c1_3 > 0.0 ? 1.0 : 0.0), (h1_3 > 0.0 ? 1.0 : 0.0), (e1_3 > 0.0 ? 1.0 : 0.0), (back(calls3, 1) > 0.0 ? 1.0 : 0.0))
+    s += digit(b1_3, c1_3, h1_3, e1_3, back(calls3, 1))
+    s += digit(t3_3, c3_3, h3_3, e3_3, back(calls3, 3))
+    s += digit(a3_3 ? 1.0 : 0.0, (c3_3 > 0.0 ? 1.0 : 0.0), (h3_3 > 0.0 ? 1.0 : 0.0), (e3_3 > 0.0 ? 1.0 : 0.0), (back(calls3, 3) > 0.0 ? 1.0 : 0.0))
+    s += digit(b3_3, c3_3, h3_3, e3_3, back(calls3, 3))
+    s += digit(o3, c1_3, h1_3, e1_3, back(calls3, 1))
+    s += digit(t1_4, c1_4, h1_4, e1_4, back(calls4, 1))
+    s += digit(a1_4 ? 1.0 : 0.0, (c1_4 > 50.0 ? 1.0 : 0.0), (h1_4 > 50.0 ? 1.0 : 0.0), (e1_4 > 50.0 ? 1.0 : 0.0), (back(calls4, 1) > 50.0 ? 1.0 : 0.0))
+    s += digit(b1_4, c1_4, h1_4, e1_4, back(calls4, 1))
+    s += digit(t3_4, c3_4, h3_4, e3_4, back(calls4, 3))
+    s += digit(a3_4 ? 1.0 : 0.0, (c3_4 > 50.0 ? 1.0 : 0.0), (h3_4 > 50.0 ? 1.0 : 0.0), (e3_4 > 50.0 ? 1.0 : 0.0), (back(calls4, 3) > 50.0 ? 1.0 : 0.0))
+    s += digit(b3_4, c3_4, h3_4, e3_4, back(calls4, 3))
+    s += digit(o4, c1_4, h1_4, e1_4, back(calls4, 1))
+    s += digit(t1_5, c1_5, h1_5, e1_5, back(calls5, 1))
+    s += digit(a1_5 ? 1.0 : 0.0, (c1_5 > 0.0 ? 1.0 : 0.0), (h1_5 > 0.0 ? 1.0 : 0.0), (e1_5 > 0.0 ? 1.0 : 0.0), (back(calls5, 1) > 0.0 ? 1.0 : 0.0))
+    s += digit(b1_5, c1_5, h1_5, e1_5, back(calls5, 1))
+    s += digit(t3_5, c3_5, h3_5, e3_5, back(calls5, 3))
+    s += digit(a3_5 ? 1.0 : 0.0, (c3_5 > 0.0 ? 1.0 : 0.0), (h3_5 > 0.0 ? 1.0 : 0.0), (e3_5 > 0.0 ? 1.0 : 0.0), (back(calls5, 3) > 0.0 ? 1.0 : 0.0))
+    s += digit(b3_5, c3_5, h3_5, e3_5, back(calls5, 3))
+    s += digit(o5, c1_5, h1_5, e1_5, back(calls5, 1))
+    s += digit(t1_6, c1_6, h1_6, e1_6, back(calls6, 1))
+    s += digit(a1_6 ? 1.0 : 0.0, (c1_6 > 22.0 ? 1.0 : 0.0), (h1_6 > 22.0 ? 1.0 : 0.0), (e1_6 > 22.0 ? 1.0 : 0.0), (back(calls6, 1) > 22.0 ? 1.0 : 0.0))
+    s += digit(b1_6, c1_6, h1_6, e1_6, back(calls6, 1))
+    s += digit(t3_6, c3_6, h3_6, e3_6, back(calls6, 3))
+    s += digit(a3_6 ? 1.0 : 0.0, (c3_6 > 22.0 ? 1.0 : 0.0), (h3_6 > 22.0 ? 1.0 : 0.0), (e3_6 > 22.0 ? 1.0 : 0.0), (back(calls6, 3) > 22.0 ? 1.0 : 0.0))
+    s += digit(b3_6, c3_6, h3_6, e3_6, back(calls6, 3))
+    s += digit(o6, c1_6, h1_6, e1_6, back(calls6, 1))
+    s += digit(t1_7, c1_7, h1_7, e1_7, back(calls7, 1))
+    s += digit(a1_7 ? 1.0 : 0.0, (c1_7 > -3.0 ? 1.0 : 0.0), (h1_7 > -3.0 ? 1.0 : 0.0), (e1_7 > -3.0 ? 1.0 : 0.0), (back(calls7, 1) > -3.0 ? 1.0 : 0.0))
+    s += digit(b1_7, c1_7, h1_7, e1_7, back(calls7, 1))
+    s += digit(t3_7, c3_7, h3_7, e3_7, back(calls7, 3))
+    s += digit(a3_7 ? 1.0 : 0.0, (c3_7 > -3.0 ? 1.0 : 0.0), (h3_7 > -3.0 ? 1.0 : 0.0), (e3_7 > -3.0 ? 1.0 : 0.0), (back(calls7, 3) > -3.0 ? 1.0 : 0.0))
+    s += digit(b3_7, c3_7, h3_7, e3_7, back(calls7, 3))
+    s += digit(o7, c1_7, h1_7, e1_7, back(calls7, 1))
+    s += digit(t1_8, c1_8, h1_8, e1_8, back(calls8, 1))
+    s += digit(a1_8 ? 1.0 : 0.0, (c1_8 > 90.0 ? 1.0 : 0.0), (h1_8 > 90.0 ? 1.0 : 0.0), (e1_8 > 90.0 ? 1.0 : 0.0), (back(calls8, 1) > 90.0 ? 1.0 : 0.0))
+    s += digit(b1_8, c1_8, h1_8, e1_8, back(calls8, 1))
+    s += digit(t3_8, c3_8, h3_8, e3_8, back(calls8, 3))
+    s += digit(a3_8 ? 1.0 : 0.0, (c3_8 > 90.0 ? 1.0 : 0.0), (h3_8 > 90.0 ? 1.0 : 0.0), (e3_8 > 90.0 ? 1.0 : 0.0), (back(calls8, 3) > 90.0 ? 1.0 : 0.0))
+    s += digit(b3_8, c3_8, h3_8, e3_8, back(calls8, 3))
+    s += digit(o8, c1_8, h1_8, e1_8, back(calls8, 1))
+    s += digit(t1_9, c1_9, h1_9, e1_9, back(calls9, 1))
+    s += digit(a1_9 ? 1.0 : 0.0, (c1_9 > -4.0 ? 1.0 : 0.0), (h1_9 > -4.0 ? 1.0 : 0.0), (e1_9 > -4.0 ? 1.0 : 0.0), (back(calls9, 1) > -4.0 ? 1.0 : 0.0))
+    s += digit(b1_9, c1_9, h1_9, e1_9, back(calls9, 1))
+    s += digit(t3_9, c3_9, h3_9, e3_9, back(calls9, 3))
+    s += digit(a3_9 ? 1.0 : 0.0, (c3_9 > -4.0 ? 1.0 : 0.0), (h3_9 > -4.0 ? 1.0 : 0.0), (e3_9 > -4.0 ? 1.0 : 0.0), (back(calls9, 3) > -4.0 ? 1.0 : 0.0))
+    s += digit(b3_9, c3_9, h3_9, e3_9, back(calls9, 3))
+    s += digit(o9, c1_9, h1_9, e1_9, back(calls9, 1))
+    s += digit(t1_10, c1_10, h1_10, e1_10, back(calls10, 1))
+    s += digit(a1_10 ? 1.0 : 0.0, (c1_10 == 1.0 ? 1.0 : 0.0), (h1_10 == 1.0 ? 1.0 : 0.0), (e1_10 == 1.0 ? 1.0 : 0.0), (back(calls10, 1) == 1.0 ? 1.0 : 0.0))
+    s += digit(b1_10, c1_10, h1_10, e1_10, back(calls10, 1))
+    s += digit(t3_10, c3_10, h3_10, e3_10, back(calls10, 3))
+    s += digit(a3_10 ? 1.0 : 0.0, (c3_10 == 1.0 ? 1.0 : 0.0), (h3_10 == 1.0 ? 1.0 : 0.0), (e3_10 == 1.0 ? 1.0 : 0.0), (back(calls10, 3) == 1.0 ? 1.0 : 0.0))
+    s += digit(b3_10, c3_10, h3_10, e3_10, back(calls10, 3))
+    s += digit(o10, c1_10, h1_10, e1_10, back(calls10, 1))
+    s += digit(t1_11, c1_11, h1_11, e1_11, back(calls11, 1))
+    s += digit(a1_11 ? 1.0 : 0.0, (c1_11 > 50.0 ? 1.0 : 0.0), (h1_11 > 50.0 ? 1.0 : 0.0), (e1_11 > 50.0 ? 1.0 : 0.0), (back(calls11, 1) > 50.0 ? 1.0 : 0.0))
+    s += digit(b1_11, c1_11, h1_11, e1_11, back(calls11, 1))
+    s += digit(t3_11, c3_11, h3_11, e3_11, back(calls11, 3))
+    s += digit(a3_11 ? 1.0 : 0.0, (c3_11 > 50.0 ? 1.0 : 0.0), (h3_11 > 50.0 ? 1.0 : 0.0), (e3_11 > 50.0 ? 1.0 : 0.0), (back(calls11, 3) > 50.0 ? 1.0 : 0.0))
+    s += digit(b3_11, c3_11, h3_11, e3_11, back(calls11, 3))
+    s += digit(o11, c1_11, h1_11, e1_11, back(calls11, 1))
+    s += digit(t1_12, c1_12, h1_12, e1_12, back(calls12, 1))
+    s += digit(a1_12 ? 1.0 : 0.0, (c1_12 > 0.0 ? 1.0 : 0.0), (h1_12 > 0.0 ? 1.0 : 0.0), (e1_12 > 0.0 ? 1.0 : 0.0), (back(calls12, 1) > 0.0 ? 1.0 : 0.0))
+    s += digit(b1_12, c1_12, h1_12, e1_12, back(calls12, 1))
+    s += digit(t3_12, c3_12, h3_12, e3_12, back(calls12, 3))
+    s += digit(a3_12 ? 1.0 : 0.0, (c3_12 > 0.0 ? 1.0 : 0.0), (h3_12 > 0.0 ? 1.0 : 0.0), (e3_12 > 0.0 ? 1.0 : 0.0), (back(calls12, 3) > 0.0 ? 1.0 : 0.0))
+    s += digit(b3_12, c3_12, h3_12, e3_12, back(calls12, 3))
+    s += digit(o12, c1_12, h1_12, e1_12, back(calls12, 1))
+    s += digit(t1_13, c1_13, h1_13, e1_13, back(calls13, 1))
+    s += digit(a1_13 ? 1.0 : 0.0, (c1_13 == 1.0 ? 1.0 : 0.0), (h1_13 == 1.0 ? 1.0 : 0.0), (e1_13 == 1.0 ? 1.0 : 0.0), (back(calls13, 1) == 1.0 ? 1.0 : 0.0))
+    s += digit(b1_13, c1_13, h1_13, e1_13, back(calls13, 1))
+    s += digit(t3_13, c3_13, h3_13, e3_13, back(calls13, 3))
+    s += digit(a3_13 ? 1.0 : 0.0, (c3_13 == 1.0 ? 1.0 : 0.0), (h3_13 == 1.0 ? 1.0 : 0.0), (e3_13 == 1.0 ? 1.0 : 0.0), (back(calls13, 3) == 1.0 ? 1.0 : 0.0))
+    s += digit(b3_13, c3_13, h3_13, e3_13, back(calls13, 3))
+    s += digit(o13, c1_13, h1_13, e1_13, back(calls13, 1))
+    s += digit(t1_14, c1_14, h1_14, e1_14, back(calls14, 1))
+    s += digit(a1_14 ? 1.0 : 0.0, (c1_14 > 50.0 ? 1.0 : 0.0), (h1_14 > 50.0 ? 1.0 : 0.0), (e1_14 > 50.0 ? 1.0 : 0.0), (back(calls14, 1) > 50.0 ? 1.0 : 0.0))
+    s += digit(b1_14, c1_14, h1_14, e1_14, back(calls14, 1))
+    s += digit(t3_14, c3_14, h3_14, e3_14, back(calls14, 3))
+    s += digit(a3_14 ? 1.0 : 0.0, (c3_14 > 50.0 ? 1.0 : 0.0), (h3_14 > 50.0 ? 1.0 : 0.0), (e3_14 > 50.0 ? 1.0 : 0.0), (back(calls14, 3) > 50.0 ? 1.0 : 0.0))
+    s += digit(b3_14, c3_14, h3_14, e3_14, back(calls14, 3))
+    s += digit(o14, c1_14, h1_14, e1_14, back(calls14, 1))
+    s += digit(t1_15, c1_15, h1_15, e1_15, back(calls15, 1))
+    s += digit(a1_15 ? 1.0 : 0.0, (c1_15 > 50.0 ? 1.0 : 0.0), (h1_15 > 50.0 ? 1.0 : 0.0), (e1_15 > 50.0 ? 1.0 : 0.0), (back(calls15, 1) > 50.0 ? 1.0 : 0.0))
+    s += digit(b1_15, c1_15, h1_15, e1_15, back(calls15, 1))
+    s += digit(t3_15, c3_15, h3_15, e3_15, back(calls15, 3))
+    s += digit(a3_15 ? 1.0 : 0.0, (c3_15 > 50.0 ? 1.0 : 0.0), (h3_15 > 50.0 ? 1.0 : 0.0), (e3_15 > 50.0 ? 1.0 : 0.0), (back(calls15, 3) > 50.0 ? 1.0 : 0.0))
+    s += digit(b3_15, c3_15, h3_15, e3_15, back(calls15, 3))
+    s += digit(o15, c1_15, h1_15, e1_15, back(calls15, 1))
+    strategy.order("W", c % 2 == 0 ? strategy.long : strategy.short, qty = 1, comment = "b=" + str.tostring(bar_index) + " c=" + str.tostring(c) + " D=" + s)

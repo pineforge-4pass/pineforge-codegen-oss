@@ -6,7 +6,8 @@ import pytest
 
 from pineforge_codegen import transpile, transpile_full, transpile_with_request_inventory
 from pineforge_codegen.errors import CompileError
-from tests.test_security_series_timeframe import member_body, requested_body
+from tests.test_issue_520_requested_string_history import _run_requested
+from tests.test_security_series_timeframe import member_body
 
 
 HEAD = '//@version=6\nstrategy("Request values")\n'
@@ -59,47 +60,45 @@ def test_named_string_cast_in_a_timeframe_arm():
     f"noGaps, {ON}",
     f"gaps=(1 > 2 ? barmerge.gaps_on : barmerge.gaps_off), lookahead={ON}",
 ])
-def test_default_gaps_and_explicit_off_publish_the_same_close(merge):
+def test_default_gaps_and_explicit_off_register_the_same_close(merge):
     default = _close()
     explicit = _close(merge=merge, prefix="noGaps = barmerge.gaps_off\n")
     assert default == explicit
-    assert "register_security_chart_eval(" in explicit
+    assert 'register_security_eval(0, "D", input_tf_, true, false);' in explicit
 
 
-def test_close_alias_uses_the_same_publisher():
+def test_close_alias_registers_like_close():
     direct = _close()
     alias = _close(price="sourcePrice", prefix="price = close\nsourcePrice = price\n")
     assert direct == alias
-    assert "register_security_chart_eval(" in alias
+    assert 'register_security_eval(0, "D", input_tf_, true, false);' in alias
 
 
-def test_chart_publication_follows_reads_of_the_request_result():
+def test_registration_does_not_follow_reads_of_the_request_result():
     source = (HEAD + f'price = request.security(syminfo.tickerid, "240", close, lookahead={ON})\n'
               'identity(float price) => price\n')
     unused = _registration(transpile(source + "plot(identity(close))\n"))
     plotted = _registration(transpile(source + "plot(identity(price))\n"))
     traced = _registration(transpile(source + "// @pf-trace observed=price\n"))
-    assert 'register_security_eval(0, "240", input_tf_, true, false);' in unused
-    assert "register_security_chart_eval(" not in unused
-    assert plotted == traced
-    assert 'register_security_chart_eval(0, "240", input_tf_, true, false, false);' in plotted
+    assert unused == plotted == traced
+    assert 'register_security_eval(0, "240", input_tf_, true, false);' in plotted
 
 
-def test_trace_of_a_global_shadowed_in_a_function_keeps_its_publication():
+def test_trace_of_a_global_shadowed_in_a_function_keeps_its_registration():
     source = (HEAD + f'price = request.security(syminfo.tickerid, "240", close, lookahead={ON})\n'
               "twice() =>\n    price = close * 2\n    price\nplot(twice())\n")
     traced = _registration(transpile(source + "// @pf-trace observed=price\n"))
-    assert 'register_security_chart_eval(0, "240", input_tf_, true, false, false);' in traced
+    assert 'register_security_eval(0, "240", input_tf_, true, false);' in traced
 
 
-def test_global_written_later_keeps_its_publication_with_or_without_a_trace():
+def test_global_written_later_keeps_its_registration_with_or_without_a_trace():
     source = (HEAD + f'price = request.security(syminfo.tickerid, "240", close, lookahead={ON})\n'
               "if close > open\n    price := close\nplot(close)\n")
     untraced = _registration(transpile(source))
     traced = _registration(transpile(source + "// @pf-trace observed=price\n"))
     # A later write keeps the request's result in use, whatever a trace names.
     assert untraced == traced
-    assert 'register_security_chart_eval(0, "240", input_tf_, true, false, false);' in traced
+    assert 'register_security_eval(0, "240", input_tf_, true, false);' in traced
 
 
 @pytest.mark.parametrize("call", ['readClose("W")', 'readClose(tf="W")'])
@@ -109,7 +108,7 @@ def test_weekly_period_forwarded_by_a_helper(call):
         HEAD + f'readClose(tf) => request.security(syminfo.tickerid, tf, close, lookahead={ON})\n'
         f'result = {call}\nplot(result)\n'))
     assert direct == forwarded
-    assert "register_security_chart_eval(" in forwarded
+    assert 'register_security_eval(0, "W", input_tf_, true, false);' in forwarded
 
 
 @pytest.mark.parametrize("symbol, period, mode", [
@@ -123,7 +122,7 @@ def test_named_chart_request_resolves_immutable_arguments(symbol, period, mode):
         f"expression=close, lookahead={mode}, symbol={symbol}, timeframe={period}",
         f'sym = syminfo.tickerid\nperiod = "D"\nmode = {ON}\n'))
     assert direct == named
-    assert "register_security_chart_eval(" in named
+    assert 'register_security_eval(0, "D", input_tf_, true, false);' in named
 
 
 @pytest.mark.parametrize("flag", ["islast", "islastconfirmedhistory"])
@@ -142,12 +141,14 @@ def test_record_field_in_a_history_offset_survives_a_rename():
         cpp = _request(
             f'syminfo.tickerid, "60", close[{name}.isrealtime ? 1 : 0]',
             "type Flags\n    bool isrealtime\n"
-            "pair() =>\n    [Flags.new(close > open), open]\n"
+            "pair() =>\n    [Flags.new(close > 7), open]\n"
             f"[{name}, _] = pair()\n")
-        evaluator = requested_body(cpp, 0)
-        return "_sec0_hist_close" in evaluator, ".isrealtime" in evaluator
+        return [row.value for row in _run_requested(cpp)["chart15"] if row.complete]
 
-    assert reads("flags") == reads("barstate") == (True, True)
+    # expectation corrected: the names in the evaluator -> the values, because the
+    # request runs the lines above it for itself. The hours close at 3, 6, 9, 12
+    # and 15. The field is true from 9 on: then it is the close of the hour before.
+    assert reads("flags") == reads("barstate") == [3, 6, 6, 9, 12]
 
 
 def test_weekly_request_registers_once_like_its_computed_period():
@@ -155,22 +156,21 @@ def test_weekly_request_registers_once_like_its_computed_period():
         return re.findall(r"(register_security\w*_eval)\(", _close(period))
 
     assert evaluators('"W"') == evaluators("timeframe.from_seconds(604800)") == [
-        "register_security_chart_eval"]
+        "register_security_eval"]
 
 
 def test_chart_period_comparison_is_independent_of_day_spelling():
     def dispatch(period):
         setup = _close(period)
-        return "register_security_chart_eval(" in setup, "input_tf_ ==" in setup
+        return "register_security_eval(" in setup, "input_tf_ ==" in setup
 
     assert dispatch('"1W"') == dispatch('"1" + "W"') == (True, False)
 
 
 @pytest.mark.parametrize("tf", ["H", "1H", "4H"])
 def test_hour_period_keeps_main_request_spelling(tf):
-    # 6bdbf0ab: support_checker.py:95,2951-2964 lets the string through.
-    # request_discovery.py:258,276,288 and codegen/security.py:1284 keep it;
-    # codegen/emit_top.py:2133-2136,2177 uses that exact feed key.
+    # An input's text stays as written in the feed key and the registration: the run can set
+    # another one, and the engine refuses the one it uses.
     def foreign(period):
         result = transpile_with_request_inventory(
             HEAD + f'c = request.security("SYNTH:OTHER", {period}, close)\n'
@@ -179,10 +179,14 @@ def test_hour_period_keeps_main_request_spelling(tf):
         entry, = result["request_feed_inventory"]["entries"]
         return request["timeframe"], entry, _registration(result["cpp"])
 
-    literal, feed, setup = foreign(f'"{tf}"')
-    assert literal == {"kind": "literal", "value": tf}
-    assert feed == {"kind": "unknown"}
-    assert f'register_security_eval(0, _pf_symbol, "{tf}", input_tf_' in setup
+    # expectation corrected: registered as written -> refused, because TradingView stops the
+    # run at an hour letter: "Invalid value of the 'timeframe' argument ('4H') in the
+    # 'security' function."
+    for written in (foreign, _close):
+        with pytest.raises(CompileError) as caught:
+            written(f'"{tf}"')
+        assert [d.code for d in caught.value.diagnostics if d.code.startswith("PF-E")] == [
+            "PF-E1098"]
 
     supplied, feed, setup = foreign(f'input.timeframe("{tf}", "Interval")')
     assert supplied == {"kind": "input", "title": "Interval", "default": tf}
@@ -190,20 +194,9 @@ def test_hour_period_keeps_main_request_spelling(tf):
     getter = f'get_input_string("Interval", std::string("{tf}"))'
     assert f'register_security_eval(0, _pf_symbol, {getter}, input_tf_' in setup
 
-    # 6bdbf0ab codegen/security.py:2627 uses the plain evaluator for these periods.
-    assert f'register_security_eval(0, "{tf}", input_tf_, true, false);' in _close(f'"{tf}"')
+    # The plain evaluator, as for every text that is no timeframe.
     chart = _close("period", prefix=f'period = input.timeframe("{tf}", "Interval")\n')
     assert f'register_security_eval(0, {getter}, input_tf_, true, false);' in chart
-
-
-@pytest.mark.parametrize("option, member", [
-    ("adjustment", "none"), ("backadjustment", "off"), ("settlement_as_close", "inherit"),
-])
-def test_noop_adjustment_alias(option, member):
-    args = f'syminfo.tickerid, "60", close, {option}='
-    direct = _request(args + f"{option}.{member}")
-    alias = _request(args + "mode", f"initial = {option}.{member}\nmode = initial\n")
-    assert _registration(direct) == _registration(alias)
 
 
 def test_record_ticker_does_not_become_the_chart_after_a_rename():

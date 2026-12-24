@@ -22,7 +22,8 @@ from pathlib import Path
 
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError, Phase
-from tests._compile import compile_cpp
+from tests._compile import compile_cpp, run_emitted_tu
+from tests._series_sma_oracle import per_bar_driver, per_bar_rows
 
 FIXTURES = Path(__file__).parent / "fixtures" / "udt_history_tv"
 
@@ -454,45 +455,72 @@ def test_history_of_a_value_field_is_refused(spelling):
     assert "(c[1]).v" in (diag.hint or "")
 
 
-def test_history_of_a_changed_chart_point_is_refused():
-    # A zero offset reads the updated point, even when the offset is
-    # computed. Only the previous bar needs a separate history value.
-    # PineForge holds a chart.point as a value: the history of a point the
-    # script changes a field of would read the old value.
-    error = _refusal(
+def test_the_past_of_a_changed_chart_point_is_the_point_as_it_is_now():
+    # A point is an object, and the history of an object holds the object
+    # itself: ``acc.total - (acc[1]).total`` is 0 on TradingView for an object
+    # changed on every bar (udth_ref, d1). So the point of the bar before has
+    # the price this bar gave it.
+    cpp = transpile(
         "//@version=6\n"
         'strategy("cp", overlay = true)\n'
         "var p = chart.point.from_index(0, 0)\n"
         "p.price := close\n"
-        "float r = 0.0\n"
+        "float r = -1.0\n"
         "if bar_index > 0\n"
         "    r := (p[1]).price - close\n"
         "if r == 0\n"
         '    strategy.entry("L", strategy.long)\n')
-    [diag] = [d for d in error.diagnostics if "chart.point" in d.message]
-    assert diag.location.line == 7
+    output = run_emitted_tu(cpp, per_bar_driver(("r",), closes=(10, 20, 30)), opt="-O1")
+    assert per_bar_rows(output, 1, 3) == [(-1,), (0,), (0,)]
 
 
-@pytest.mark.parametrize("payload, helper", [
-    ("na(c[1]) ? 0.0 : (c[1]).v", ""),
-    ("f()", "f() =>\n    k = Cell.new(v = close)\n    na(k[1]) ? 0.0 : (k[1]).v\n"),
-    ("na(mk()[1]) ? 0.0 : 1.0", "mk() =>\n    Cell.new(v = close)\n"),
-])
-def test_reference_history_in_a_request_is_refused(payload, helper):
-    # TradingView reads the references the variable held on the requested
-    # timeframe's bars, which PineForge does not keep; the payload read the
-    # chart's history (and never compiled).
-    error = _refusal(
-        "//@version=6\n"
-        'strategy("s", overlay = true)\n'
-        "type Cell\n    float v\n"
-        "c = Cell.new(v = close)\n"
-        f"{helper}"
-        f'r = request.security(syminfo.tickerid, "60", {payload})\n'
-        "if r > 0\n"
+def test_a_point_kept_as_a_series_is_read_and_changed():
+    # p[0] is the point as its field was written last (recorded on
+    # TradingView: 42 through p[0] and through p[1 - 1]).
+    members = ("keptPrice", "namedPrice", "currentPrice", "foldedPrice",
+               "raisedPrice", "chosenPrice", "livePrice", "earlierPrice")
+    cpp = transpile(
+        '//@version=6\nstrategy("points")\n'
+        "var p = chart.point.from_index(0, 1)\n"
+        "keptPrice = p.price\n"
+        "p.price := close\n"
+        "namedPrice = p.price\n"
+        "currentPrice = (p[0]).price\n"
+        "foldedPrice = (p[1 - 1]).price\n"
+        "p.price += 1\n"
+        "raisedPrice = p.price\n"
+        "p.price := if bar_index == 1\n    7.0\nelse\n    p.price\n"
+        "chosenPrice = p.price\n"
+        "q = chart.point.from_index(bar_index, close)\n"
+        "livePrice = q.price\n"
+        "earlierPrice = bar_index > 0 ? (q[1]).price : -1.0\n"
+        f"if {' + '.join(members)} < 0\n"
         '    strategy.entry("L", strategy.long)\n')
-    [diag] = [d for d in error.diagnostics if "request.security" in d.message]
-    assert "Cell reference" in diag.message
+    output = run_emitted_tu(cpp, per_bar_driver(members, closes=(10, 20, 30)), opt="-O1")
+    assert per_bar_rows(output, len(members), 3) == [
+        (1, 10, 10, 10, 11, 11, 10, -1),
+        (11, 20, 20, 20, 21, 7, 20, 10),
+        (7, 30, 30, 30, 31, 31, 30, 20),
+    ]
+
+
+def test_a_function_changes_the_point_whose_history_it_reads():
+    # The function is given the caller's point itself, as every object: both
+    # read the new price.
+    cpp = transpile(
+        "//@version=6\n"
+        'strategy("cp", overlay = true)\n'
+        "lift(chart.point given) =>\n"
+        "    given.price := close\n"
+        "    (given[0]).price\n"
+        "p = chart.point.from_index(0, 0)\n"
+        "lifted = lift(p)\n"
+        "callers = p.price\n"
+        "if lifted + callers == 0\n"
+        '    strategy.entry("L", strategy.long)\n')
+    output = run_emitted_tu(
+        cpp, per_bar_driver(("lifted", "callers"), closes=(10, 20, 30)), opt="-O1")
+    assert per_bar_rows(output, 2, 3) == [(10, 10), (20, 20), (30, 30)]
 
 
 def test_a_requested_field_value_still_compiles():
@@ -544,8 +572,9 @@ def test_a_request_requires_an_expression(arguments):
         '    strategy.entry("L", strategy.long)\n')
     [diag] = error.diagnostics
     assert diag.phase is Phase.ANALYZER
-    assert diag.code == "PF-E2025"
-    assert "request.security" in diag.message and "expression" in diag.message
+    assert diag.code == "PF-E1088"
+    assert ('No value assigned to the "expression" parameter in request.security()'
+            in diag.message)
     assert (diag.location.line, diag.location.col) == (3, 5)
 
 

@@ -17,13 +17,48 @@ unread local gradient) costs nothing, or an
 unused Series in a function cloned for another read. One it leaves out that
 the codegen does emit finds no Series and is refused, never given shared
 state.
+The same walk finds the calls of ``timeframe.change``: each place keeps the
+bar it saw last, so a function that holds one is emitted once per call site.
+It finds the past of every other built-in variable with a dot too
+(``ta.tr[1]``): the script's own scope has one Series for each such name.
 """
 
 from __future__ import annotations
 
 from .ast_nodes import FuncCall, Identifier, MemberAccess, NaLiteral, Subscript
 from .limits import iter_ast_nodes, syntax_children
-from .signatures import SESSION_FLAG_MEMBERS, STRATEGY_EXIT_ALERT_TEXTS, get_param_names
+from .pine_spelling import member_path
+from .signatures import (
+    SESSION_FLAG_MEMBERS, STRATEGY_EXIT_ALERT_TEXTS, get_param_names,
+    get_sizing_constant, get_variable_type_spec,
+)
+
+
+def builtin_variable(node) -> str | None:
+    """The built-in variable with a dot that ``node`` reads (``ta.tr``,
+    ``strategy.equity``), else None. A name of ``ta`` that stands without a
+    call is always one; a constant such as ``strategy.long`` is none."""
+    from .analyzer.value_bindings import ValueBindings
+
+    if not isinstance(node, MemberAccess):
+        return None
+    root = node.object
+    while isinstance(root, MemberAccess):
+        root = root.object
+    if ValueBindings.namespace_name(root) is None:
+        return None
+    path = member_path(node)
+    namespace, _, member = path.rpartition(".")
+    if namespace != "ta" and (
+            get_variable_type_spec(namespace, member) is None
+            or get_sizing_constant(namespace, member) is not None):
+        return None
+    return path
+
+
+def is_builtin_history(node) -> bool:
+    """Whether ``node`` reads the past of such a variable (``ta.tr[1]``)."""
+    return isinstance(node, Subscript) and builtin_variable(node.object) is not None
 
 
 def is_session_history(node) -> bool:
@@ -113,22 +148,39 @@ def _dropped_arguments(call: FuncCall) -> list:
     return [arg for arg in unread if not _may_have_an_effect(arg)]
 
 
-def emitted_session_reads(root, skip: frozenset[int] | set[int] = frozenset()) -> list[Subscript]:
-    """Every ``session.<flag>[k]`` under ``root`` the codegen emits, leaving
-    out the subtrees whose node id is in ``skip`` (a request.security
-    expression, whose reads keep the requested clock's history)."""
-    reads: list[Subscript] = []
+def emitted_nodes(root, skip: frozenset[int] | set[int] = frozenset()):
+    """Every node under ``root`` the codegen emits, leaving out the subtrees
+    whose node id is in ``skip`` (a request.security expression, whose reads
+    keep the requested clock's history)."""
     stack = [root]
     while stack:
         node = stack.pop()
         if node is None or id(node) in skip:
             continue
-        if is_session_history(node):
-            reads.append(node)
+        yield node
         children = list(syntax_children(node))
         if isinstance(node, FuncCall):
             dropped = {id(arg) for arg in _dropped_arguments(node)}
             if dropped:
                 children = [child for child in children if id(child) not in dropped]
         stack.extend(children)
-    return reads
+
+
+def emitted_session_reads(root, skip: frozenset[int] | set[int] = frozenset()) -> list[Subscript]:
+    """Every ``session.<flag>[k]`` among those nodes."""
+    return [node for node in emitted_nodes(root, skip) if is_session_history(node)]
+
+
+def emitted_builtin_histories(root, skip: frozenset[int] | set[int] = frozenset()) -> list[Subscript]:
+    """Every read of a built-in variable's past among those nodes."""
+    return [node for node in emitted_nodes(root, skip) if is_builtin_history(node)]
+
+
+def is_timeframe_change(node) -> bool:
+    """Whether ``node`` calls ``timeframe.change``, which compares a bar with
+    the one that this same place saw last."""
+    from .analyzer.value_bindings import ValueBindings
+
+    return (isinstance(node, FuncCall) and isinstance(node.callee, MemberAccess)
+            and node.callee.member == "change"
+            and ValueBindings.call_namespace(node) == "timeframe")

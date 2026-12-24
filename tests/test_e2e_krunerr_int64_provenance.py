@@ -1,26 +1,14 @@
 """A Pine ``int`` holding an epoch keeps all 64 bits wherever it is copied.
 
-The codegen stored a Pine ``int`` in a C++ ``int`` unless the slot's own
-initializer or a reassignment was an epoch builtin (``time``, ``timestamp``,
-...), so the width stopped at the first copy. ``int sel = switch k => E2`` over
-``const int E2 = timestamp(...)``, ``alias = firstT`` and ``copy := firstT``
-over ``firstT := time``, and a declared ``int`` parameter called with ``time``
-all narrowed to 32 bits: 1743468300000 read -288422176, and ``time == sel``
-never held. The oracle probes pf-probe-quant-roc-admission-e2/e4/e5 select
-their event bar exactly that way (``int selectedEventTime = switch ...``) and
-stopped at their own "expected exactly one selected UTC event" check; the
-stateful-roc probes narrowed their saved event times the same way.
+A ``switch`` can select a ``timestamp()`` for comparison with ``time``.
+If ``sel`` holds only 32 bits, ``time == sel`` misses the selected bar.
+The full millisecond value must survive each assignment, function argument
+and return, even when the original timestamp is several copies away.
 
-The width now travels with the value: a name is wide when a declaration or
-reassignment gives it a wide value, a wide name read anywhere is a wide value,
-and an integer parameter a written call feeds a wide value is wide, fixed
-point. TradingView's tape of the probe (``fixtures/krunerr_tv``) is replayed
-end to end: every entry id -- the switch, the ternary, the alias, the copy,
-the parameter and the returned ``t + 1`` -- equals TradingView's Signal.
-
-``str.tostring(chart.is_standard)`` rides along: the chart-type reads are
-Pine bools, and TradingView spells them "true" (the env-facts tape) where the
-codegen printed the numeric "1".
+``fixtures/krunerr_tv/int64_provenance.pine`` records the switch, ternary,
+alias, copy, parameter and returned ``t + 1`` in TradingView's entry signals.
+``fixtures/krunerr_tv/env_facts.pine`` records the spelling of chart flags:
+``str.tostring(chart.is_standard)`` gives "true" on a standard chart.
 """
 
 from __future__ import annotations
@@ -101,11 +89,9 @@ def test_int_cast_of_an_epoch_keeps_it(runs):
 def test_chart_type_reads_spell_true(runs):
     engine, feed, base, outcomes = runs
     ok(outcomes, "env")
-    # The other two entries spell the lane's syminfo (the harness runs the
-    # engine defaults); the chart-type entry depends on nothing else. The
-    # probe declares its 0.01 size: at the Pine v6 default of 100% of equity
-    # TradingView fills all three entries and margin-calls them, where the
-    # engine refuses the second and third (fixtures/krunerr_tv/README.md).
+    # Only the chart-type entry is independent of the symbol settings.
+    # The fixture uses a fixed size of 0.01 so all three orders can fill
+    # with the engine defaults (fixtures/krunerr_tv/README.md).
     tape = [s for s in _entry_signals("env_facts_tv_trades.csv") if s.startswith("tf=")]
     assert tape == ["tf=15|m=15|min=true|d=false|std=true"]
     trades = closed_trades(engine, base / "env", feed)

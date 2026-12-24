@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from pineforge_codegen import transpile, transpile_full
+from pineforge_codegen.errors import CompileError
 from tests.test_source_host_config_codegen import _constructor
 from tests.test_strategy_capabilities import emitted_receipt
 
@@ -79,20 +80,21 @@ def test_zero_or_absent_fill_limits_assumption_emits_nothing_new(declaration):
     assert emitted_receipt(zero_source)["declarations"]["backtest_fill_limits_assumption"] == 0
 
 
+# TradingView's compiler: 'Invalid value "-1" ... It must be between 0 and
+# 1000000', and for a fraction 'An argument of "literal float" type was used but
+# a "const int" is expected'.
 @pytest.mark.parametrize(
-    "value",
+    ("value", "reason"),
     [
-        pytest.param("-1", id="negative-one"),
-        pytest.param("-3", id="negative-three"),
-        pytest.param("1.5", id="non-integer-positive"),
-        pytest.param("-0.5", id="non-integer-negative"),
+        pytest.param("-1", "between 0 and 1000000", id="negative-one"),
+        pytest.param("-3", "between 0 and 1000000", id="negative-three"),
+        pytest.param("1.5", 'a "const int" is expected', id="non-integer-positive"),
+        pytest.param("-0.5", 'a "const int" is expected', id="non-integer-negative"),
     ],
 )
-def test_negative_or_non_integer_fill_limits_assumption_keeps_existing_handling(value):
-    source = _source(
-        f'strategy("Fill limits", backtest_fill_limits_assumption={value})'
-    )
-    cpp = transpile(source)
-    assert "cfg.backtest_fill_limits_assumption" not in _constructor(cpp)
-    assert "cfg.backtest_fill_limits_assumption" not in cpp
-    assert "backtest_fill_limits_assumption" in emitted_receipt(source)["unresolved"]
+def test_negative_or_non_integer_fill_limits_assumption_is_refused(value, reason):
+    with pytest.raises(CompileError) as refused:
+        transpile(_source(
+            f'strategy("Fill limits", backtest_fill_limits_assumption={value})'
+        ))
+    assert reason in str(refused.value)

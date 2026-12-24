@@ -29,8 +29,8 @@ What each tape shows:
 - `xa2_source_payload`: payloads reading `src = input.source(close, "Src")`
   and `hs = input.source(hl2, "HL Src")` on the requested bars: `src` and
   `src[1]` on 60 minutes, `logeq(src, n)` with `logeq(_s, _l) =>
-  ta.change(_s, _l) / _s[_l]` and `n = input.int(2, "N")` on 240 minutes
-  (job-1361's shape), `ta.sma(hs, 3)`, a multi-statement helper's
+  ta.change(_s, _l) / _s[_l]` and `n = input.int(2, "N")` on 240 minutes,
+  `ta.sma(hs, 3)`, a multi-statement helper's
   `ta.rsi(_s, 5) - 50` of `src`, and `nz(hs[2]) - src` on 60 minutes. Exit
   Signals: `a` ... `f`, four decimals.
 - `xa2_source_payload_high`: the same probe with the defaults `high` and

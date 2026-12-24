@@ -43,6 +43,7 @@ from pathlib import Path
 import pytest
 
 from tests import _compile as compile_env
+from tests._legacy_cpp import without_order_forms
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -105,17 +106,24 @@ _GLUE_MAIN = (
 
 
 def transpile_json(pine: Path, root: Path = REPO_ROOT,
-                   extra_env: dict[str, str] | None = None) -> dict:
+                   extra_env: dict[str, str] | None = None, *,
+                   order_forms: bool = False) -> dict:
     """``transpile_json`` of the glue and codegen under ``root`` (this checkout
     by default, or a ``reference_codegen`` tree), with ``extra_env`` (e.g. the
-    library environment ``pine_libraries`` reads) in its environment."""
+    library environment ``pine_libraries`` reads) in its environment.
+
+    An earlier tree also lists the script's order forms in its confirmed-bar
+    receipt; the list is taken out of its C++ unless ``order_forms`` asks for it."""
     env = dict(os.environ, PYTHONPATH=str(root), **(extra_env or {}))
     proc = subprocess.run(
         [sys.executable, "-c", _GLUE_MAIN, str(root / "gate"), str(pine)],
         capture_output=True, text=True, env=env, cwd=root)
     if proc.returncode != 0:
         raise RuntimeError(f"transpile_json crashed on {pine}:\n{proc.stderr}")
-    return json.loads(proc.stdout)
+    result = json.loads(proc.stdout)
+    if root != REPO_ROOT and not order_forms and result.get("cpp"):
+        result["cpp"] = without_order_forms(result["cpp"])
+    return result
 
 
 _REFERENCE_TREES: dict[str, Path | None] = {}

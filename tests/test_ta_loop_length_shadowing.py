@@ -24,7 +24,7 @@ def test_percentile_loop_length_uses_the_counter(input_name, expression):
     for counter in (input_name, "iteration"):
         script = source(counter)
         cpp = transpile(script)
-        assert "pineforge::source::SeriesPercentileNearestRank" in cpp
+        assert "pineforge::source::SeriesPercentileNearest " in cpp
         line = next(
             line for line in cpp.splitlines()
             if "_ta_percentile_nearest_rank_" in line and ".compute(" in line

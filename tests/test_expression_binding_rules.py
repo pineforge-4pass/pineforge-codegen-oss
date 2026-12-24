@@ -68,6 +68,8 @@ observed = observe(Counter.new())
 
 def test_field_write_does_not_mark_another_point_with_the_same_name():
     # A write to the local point leaves the global point's history readable.
+    # A script that writes a field holds its points by name, as objects are held
+    # (fixtures/udt_history_tv, udth_ref), and ``now()`` reads what one holds.
     cpp = transpile("""//@version=6
 strategy("Independent points")
 edit() =>
@@ -79,4 +81,4 @@ adjusted = edit()
 earlier = (p[1]).price
 plot(earlier - adjusted)
 """)
-    assert any("earlier = " in line and "[1].price" in line for line in cpp.splitlines())
+    assert any("earlier = " in line and "[1].now().price" in line for line in cpp.splitlines())

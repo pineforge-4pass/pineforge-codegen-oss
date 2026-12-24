@@ -16,6 +16,10 @@
   "final": {
    "counts_tsv_sha256": "7114fec04c2fd3d6229d25b8319d8868debf86ea3c258c579eb0623421dbfebf",
    "record": "RECORD-final.md 1123e6448e3cd02a008b99bd83d2dcef7f63be45ebe816cbee080ecc0e2c903e"
+  },
+  "exact_end": {
+   "trades_csv_sha256": "73db7eb21634fc69899bd05a1cd5e78868556ce240781c9a62fdb8a434de0e82",
+   "record": "recorded on TradingView in December 2026: the script writes the number of iterations into the comment of an order"
   }
  },
  "tapes": [
@@ -593,6 +597,38 @@
    "start": "0.0",
    "end": "0.29999999990010007",
    "step": "0.1",
+   "tv_count": 4
+  },
+  {
+   "name": "exact_up_to_minus_1e-10",
+   "stage": "exact_end",
+   "start": "-1.0",
+   "end": "-1e-10",
+   "step": "0.25",
+   "tv_count": 5
+  },
+  {
+   "name": "exact_down_to_1e-10",
+   "stage": "exact_end",
+   "start": "1.0",
+   "end": "1e-10",
+   "step": "0.25",
+   "tv_count": 5
+  },
+  {
+   "name": "exact_up_to_minus_1.0001e-10",
+   "stage": "exact_end",
+   "start": "-1.0",
+   "end": "-1.0001e-10",
+   "step": "0.25",
+   "tv_count": 4
+  },
+  {
+   "name": "exact_down_to_1.0001e-10",
+   "stage": "exact_end",
+   "start": "1.0",
+   "end": "1.0001e-10",
+   "step": "0.25",
    "tv_count": 4
   }
  ]

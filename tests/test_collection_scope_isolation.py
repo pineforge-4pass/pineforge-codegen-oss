@@ -7,12 +7,19 @@ scaffold or exception wrappers; test_checked_settings tests actual emissions.
 from __future__ import annotations
 
 from hashlib import sha256
+import re
 
 import pytest
 
 from tests._legacy_cpp import legacy_cpp, legacy_tickerid_cpp
 from tests._list_memory import without_list_memory
+from tests._numeric_expected import require_numeric_hunk
 from pineforge_codegen import transpile
+from pineforge_codegen.analyzer import Analyzer
+from pineforge_codegen.errors import CompileError
+from pineforge_codegen.lexer import Lexer
+from pineforge_codegen.parser import Parser
+from pineforge_codegen.symbols import TypeSpec
 from tests._compile import compile_cpp
 
 
@@ -36,6 +43,14 @@ def _body(cpp: str, signature: str) -> str:
     start = cpp.index(signature)
     end = cpp.index("\n    }", start) + len("\n    }")
     return without_list_memory(cpp[start:end])
+
+
+def _asks_the_outer_map(body: str) -> bool:
+    """Whether ``slot.contains("k")`` asks the script's map, not the new local."""
+    # expectation corrected: slot.contains( -> .contains( behind the receiver (slot), because
+    # each method of a map takes the map and then its key once, as put and remove do.
+    return re.search(
+        r'\.contains\(\w+\); \}\(\(std::string\("k"\)\)\); \}\(\(slot\)\)', body) is not None
 
 
 def _pair_source(family: str, reverse: bool) -> str:
@@ -155,15 +170,17 @@ def test_callable_local_collection_specs_are_lexically_isolated(
         assert ".count(" not in arrayed
     elif family == "map-matrix":
         mapped = _body(cpp, "double kind_map(")
-        matrixed = _body(cpp, "int kind_matrix(")
+        # Recorded on TradingView: a whole number has 64 bits, in a map too.
+        # A map and a matrix always hold it so, here and below.
+        matrixed = _body(cpp, "int64_t kind_matrix(")
         assert ".get(" in mapped
-        assert "PineGenericMatrix<int> slot" in matrixed
+        assert "PineGenericMatrix<int64_t> slot" in matrixed
         assert "slot.get((int)(0), (int)(0))" in matrixed
         assert "slot.count(" not in matrixed
     else:
-        ints = _body(cpp, "int matrix_int(")
+        ints = _body(cpp, "int64_t matrix_int(")
         bools = _body(cpp, "bool matrix_bool(")
-        assert "PineGenericMatrix<int> slot" in ints
+        assert "PineGenericMatrix<int64_t> slot" in ints
         assert "PineGenericMatrix<bool> slot" in bools
         assert "#include <pineforge/generic_matrix.hpp>" in cpp
 
@@ -235,9 +252,9 @@ def _udf_method_source(reverse: bool) -> str:
 @pytest.mark.parametrize("reverse", [False, True])
 def test_udf_and_udt_method_collection_locals_are_isolated(reverse: bool) -> None:
     cpp = transpile(_udf_method_source(reverse))
-    matrixed = _body(cpp, "int plain_matrix(")
+    matrixed = _body(cpp, "int64_t plain_matrix(")
     mapped = _body(cpp, "double _udt_Holder_read_float(")
-    assert "PineGenericMatrix<int> slot" in matrixed
+    assert "PineGenericMatrix<int64_t> slot" in matrixed
     assert "slot.get((int)(0), (int)(0))" in matrixed
     assert "slot.count(" not in matrixed
     assert "PineMap<std::string, double> slot" in mapped
@@ -271,9 +288,9 @@ def test_function_var_collection_members_and_clones_keep_exact_types() -> None:
     for name in ("ints", "ints_cs1"):
         assert f"std::vector<int> {name};" in cpp
     for name in ("weights", "weights_cs1"):
-        assert f"PineMap<std::string, int> {name};" in cpp
+        assert f"PineMap<std::string, int64_t> {name};" in cpp
     for name in ("grid", "grid_cs1"):
-        assert f"PineGenericMatrix<int> {name};" in cpp
+        assert f"PineGenericMatrix<int64_t> {name};" in cpp
     compile_cpp(cpp, label="collection_scope_persistent_clones")
 
 
@@ -313,10 +330,15 @@ observed = alias.size()
 
 def test_top_level_collection_alias_keeps_live_registry_inference() -> None:
     cpp = transpile(_TOP_LEVEL_ALIAS_SOURCE)
-    assert "std::vector<int> seed;" in cpp
-    assert "std::vector<int> alias;" in cpp
+    # Both names stand for one array, so the push reaches ``seed`` too: the
+    # tape cgs2_udt_array_fields in tests/fixtures/silent2_tv.
+    assert "_PFSliceArray<int> seed;" in cpp
+    assert "_PFSliceArray<int> alias;" in cpp
     assert "alias = seed;" in cpp
-    assert "alias.push_back(2);" in without_list_memory(cpp)
+    # expectation corrected: alias.push_back(2); -> the push on the receiver (alias), because
+    # an array that two names share is taken once, before the method's arguments.
+    assert ("auto&& __pf_array_receiver_0 = (alias); return __pf_array_receiver_0.push_back(2);"
+            in without_list_memory(cpp))
     compile_cpp(cpp, label="collection_scope_top_level_alias")
 
 
@@ -350,10 +372,10 @@ def test_sibling_blocks_keep_exact_collection_bindings(
 ) -> None:
     cpp = transpile(_sibling_branch_source(reverse, matrix))
     body = _body(cpp, "int mixed_branch(")
-    assert "PineMap<std::string, int> slot" in body
+    assert "PineMap<std::string, int64_t> slot" in body
     assert ".put(" in body
     if matrix:
-        assert "PineGenericMatrix<int> slot" in body
+        assert "PineGenericMatrix<int64_t> slot" in body
         assert "slot.set((int)(0), (int)(0), 8)" in body
         assert "#include <pineforge/generic_matrix.hpp>" in cpp
     else:
@@ -386,44 +408,47 @@ matrix_result = temporal_matrix()
 def test_callable_binding_activates_after_declaration_rhs() -> None:
     cpp = transpile(_TEMPORAL_SOURCE)
     arrayed = _body(cpp, "double temporal_array(")
-    matrixed = _body(cpp, "int temporal_matrix(")
+    matrixed = _body(cpp, "int64_t temporal_matrix(")
     assert ".put(" in arrayed
     assert ".remove(" in arrayed
     assert "std::vector<int> slot" in arrayed
     assert "slot.push_back(2)" in arrayed
     assert ".put(" in matrixed
-    assert "auto& _pf_outer_slot_0 = this->slot" in matrixed
-    assert ".contains(" in matrixed
-    assert "PineGenericMatrix<int> slot" in matrixed
+    # A local whose own value reads its namesake has a name of its own.
+    assert _asks_the_outer_map(matrixed)
+    assert "PineGenericMatrix<int64_t> slot__pfhist1 = " in matrixed
     compile_cpp(cpp, label="collection_scope_temporal_activation")
 
 
-_GLOBAL_REASSIGN_SOURCE = '''//@version=6
-strategy("scope global reassignment")
+_GLOBAL_CHANGE_SOURCE = '''//@version=6
+strategy("scope global change")
 var slot = map.new<string, string>()
-method_reset() =>
-    slot := map.new<string, string>()
+method_change() =>
     slot.put("method", "ok")
     slot.remove("method")
-functional_reset() =>
-    slot := map.new<string, string>()
+functional_change() =>
     map.put(slot, "functional", "ok")
     map.remove(slot, "functional")
-method_result = method_reset()
-functional_result = functional_reset()
+method_result = method_change()
+functional_result = functional_change()
 '''
 
 
-def test_global_collection_reassignment_is_not_a_local_shadow() -> None:
-    cpp = transpile(_GLOBAL_REASSIGN_SOURCE)
-    method = _body(cpp, "std::string method_reset(")
-    functional = _body(cpp, "std::string functional_reset(")
-    assert "slot = PineMap<std::string, std::string>::new_()" in method
+def test_a_function_changes_a_global_collection_but_cannot_replace_it() -> None:
+    cpp = transpile(_GLOBAL_CHANGE_SOURCE)
+    method = _body(cpp, "std::string method_change(")
+    functional = _body(cpp, "std::string functional_change(")
     assert ".put(" in method
     assert ".remove(" in method
     assert ".put(" in functional
     assert ".remove(" in functional
-    compile_cpp(cpp, label="collection_scope_global_reassignment")
+    compile_cpp(cpp, label="collection_scope_global_change")
+    # TradingView: "Cannot modify global variable '...' in function" (CE10088).
+    replaced = _GLOBAL_CHANGE_SOURCE.replace(
+        "method_change() =>\n",
+        "method_change() =>\n    slot := map.new<string, string>()\n", 1)
+    with pytest.raises(CompileError, match="Cannot modify global variable 'slot' in function"):
+        transpile(replaced)
 
 
 _NESTED_SHADOW_SOURCE = '''//@version=6
@@ -456,9 +481,10 @@ def test_nested_scalar_and_collection_shadows_restore_outer_binding() -> None:
     cpp = transpile(_NESTED_SHADOW_SOURCE)
     local = _body(cpp, "double restore_local(")
     globally = _body(cpp, "std::string restore_global(")
-    assert "PineMap<std::string, int> slot" in local
-    assert 'std::string slot = std::string("scalar")' in local
-    assert "std::string copied = slot" in local
+    # Each local of the two blocks below the function's has a name of its own.
+    assert "PineMap<std::string, int64_t> slot__pfhist1 = " in local
+    assert 'std::string slot__pfhist2 = std::string("scalar")' in local
+    assert "std::string copied = slot__pfhist2" in local
     assert "slot.push_back(2)" in local
     assert 'std::string shared = std::string("scalar")' in globally
     assert "std::string copied = shared" in globally
@@ -498,9 +524,9 @@ def test_block_scoped_persistent_collections_keep_exact_clone_types() -> None:
     for name in ("ints", "ints_cs1"):
         assert f"std::vector<int> {name};" in cpp
     for name in ("weights", "weights_cs1"):
-        assert f"PineMap<std::string, int> {name};" in cpp
+        assert f"PineMap<std::string, int64_t> {name};" in cpp
     for name in ("grid", "grid_cs1"):
-        assert f"PineGenericMatrix<int> {name};" in cpp
+        assert f"PineGenericMatrix<int64_t> {name};" in cpp
     assert "#include <pineforge/generic_matrix.hpp>" in cpp
     compile_cpp(cpp, label="collection_scope_block_persistent")
 
@@ -547,23 +573,23 @@ def test_callable_drawing_collection_specs_enable_runtime_header() -> None:
     compile_cpp(cpp, label="collection_scope_callable_drawing_header")
 
 
-_PARAM_ALIAS_COLLISION_SOURCE = '''//@version=6
-strategy("scope param alias collision")
+_PARAM_NAME_COLLISION_SOURCE = '''//@version=6
+strategy("scope param name collision")
 var slot = map.new<string, string>()
-param_alias(_pf_outer_slot_0) =>
-    slot = matrix.new<int>(slot.contains("k"), 1, _pf_outer_slot_0)
+param_name(slot__pfhist1) =>
+    slot = matrix.new<int>(slot.contains("k"), 1, slot__pfhist1)
     slot.get(0, 0)
-result = param_alias(7)
+result = param_name(7)
 '''
 
 
-def test_temporal_outer_alias_avoids_callable_parameter_name() -> None:
-    cpp = transpile(_PARAM_ALIAS_COLLISION_SOURCE)
-    body = _body(cpp, "int param_alias(")
-    assert "int _pf_outer_slot_0" in body
-    assert "auto& _pf_outer_slot_1 = this->slot" in body
-    assert ".contains(" in body
-    compile_cpp(cpp, label="collection_scope_param_alias_collision")
+def test_the_name_of_a_local_avoids_a_parameter_name() -> None:
+    cpp = transpile(_PARAM_NAME_COLLISION_SOURCE)
+    body = _body(cpp, "int64_t param_name(")
+    assert "int slot__pfhist1" in body
+    assert "PineGenericMatrix<int64_t> slot__pfhist2 = " in body
+    assert _asks_the_outer_map(body)
+    compile_cpp(cpp, label="collection_scope_param_name_collision")
 
 
 _NESTED_EXACT_ARRAY_SOURCE = '''//@version=6
@@ -581,10 +607,12 @@ result = nested_exact(true)
 def test_nested_same_name_array_keeps_analyzer_element_spec() -> None:
     cpp = transpile(_NESTED_EXACT_ARRAY_SOURCE)
     body = _body(cpp, "double nested_exact(")
-    assert "auto& _pf_outer_slot_0 = slot" in body
     assert "std::vector<int> slot = std::vector<int>" in body
+    # The sum may not fit in 32 bits. Recorded on TradingView: a whole number
+    # isn't cut there, and not in an array.
+    assert "std::vector<int64_t> slot__pfhist1 = std::vector<int64_t>" in body
     assert "std::vector<double> slot" not in body
-    assert "slot.push_back(2)" in body
+    assert "slot__pfhist1.push_back(2)" in body
     compile_cpp(cpp, label="collection_scope_nested_exact_array")
 
 
@@ -604,7 +632,7 @@ result = param_block(param_arg, true)
 def test_block_local_collection_shadows_collection_parameter() -> None:
     cpp = transpile(_PARAM_BLOCK_SHADOW_SOURCE)
     body = _body(cpp, "int param_block(")
-    assert "PineMap<std::string, int> slot" in body
+    assert "PineMap<std::string, int64_t> slot" in body
     assert ".put(" in body
     assert ".get(" in body
     compile_cpp(cpp, label="collection_scope_parameter_block_shadow")
@@ -702,6 +730,140 @@ def test_nonpersistent_local_collection_cannot_retype_global_scalar_member() -> 
     compile_cpp(cpp, label="collection_scope_global_scalar_local_collection")
 
 
+@pytest.mark.parametrize("function, call", [
+    pytest.param("""last() =>
+    lines = array.from(line.new(bar_index, close, bar_index, close))
+    {local} = lines.get(0)
+    {local}.get_y1()""", "last()", id="line"),
+    pytest.param("""type Sample
+    float value
+last() =>
+    samples = array.from(Sample.new(close))
+    {local} = samples.get(0)
+    {local}.value""", "last()", id="user-type"),
+    pytest.param("""last() =>
+    labels = map.new<string, label>()
+    labels.put("a", label.new(bar_index, close))
+    if labels.contains("a")
+        {local} = labels.get("a")
+        {local}.get_y()
+    else
+        close""", "last()", id="map-in-block"),
+    pytest.param("""last() =>
+    lines = array.from(line.new(bar_index, close, bar_index, close))
+    result = 0.0
+    for {local} in lines
+        result := {local}.get_y1()
+    result""", "last()", id="loop"),
+    pytest.param("last(line {local}) => {local}.get_y1()",
+                 "last(line.new(bar_index, close, bar_index, close))", id="parameter"),
+])
+@pytest.mark.parametrize("reverse", [False, True], ids=["var-first", "function-first"])
+def test_script_var_keeps_its_initializer_beside_a_local_object(
+    function: str, call: str, reverse: bool,
+) -> None:
+    def emit(local: str) -> str:
+        return transpile(_ordered_source(
+            "Two names x", "var x = close", function.format(local=local),
+            f'if x > 0\n    strategy.entry("L", strategy.long, comment = str.tostring({call}))\n',
+            reverse,
+        ))
+
+    # Pine evaluates `var x = close` once at first reach. Renaming a local
+    # cannot change the script's assignment or the condition that reads it.
+    twin = emit("item")
+    expected = _body(twin, "void on_source_bar(")
+    assert expected.count("x = current_bar_.close;") == 1
+    assert (expected.index("if (!_pf_var_init_x) {") < expected.index("x = current_bar_.close;")
+            < expected.index("_pf_var_init_x = true;"))
+    actual = emit("x")
+    assert _body(actual, "void on_source_bar(") == expected
+    for cpp in (twin, actual):
+        assert "double x = na<double>();" in cpp
+
+
+def _analyze(source: str):
+    return Analyzer(Parser(Lexer(source).tokenize(), source=source).parse()).analyze()
+
+
+@pytest.mark.parametrize("collection", ["array<float>", "map<string,float>", "matrix<float>"])
+def test_local_object_leaves_the_script_collection_type_intact(collection: str) -> None:
+    context = _analyze(f'''//@version=6
+strategy("Two types")
+var {collection} x = na
+read() =>
+    lines = array.from(line.new(bar_index, close, bar_index, close))
+    x = lines.get(0)
+    x.get_y1()
+value = read()
+''')
+    # The script declares the collection explicitly. Only the local takes
+    # the element type of `lines`, even after the function scope closes.
+    assert str(context.collection_types["x"]) == collection
+    local = context.func_infos[0].node.body[1]
+    assert context.callable_name_types[id(local)][1] == TypeSpec.udt("line")
+
+
+def test_a_map_in_a_separate_function_does_not_rename_a_local_history() -> None:
+    context = _analyze('''//@version=6
+strategy("Two locals")
+type Bag
+    map<string, float> values
+count_items() =>
+    x = Bag.new(map.new<string, float>())
+    x.values.size()
+previous() =>
+    x = close
+    x[1]
+items = count_items()
+prior = previous()
+''')
+    # Only `previous` keeps a history. There is no script map whose
+    # storage would require a private name for this local.
+    assert "x" not in context.collection_types
+    assert "x" in context.func_series_vars["previous"]
+
+
+@pytest.mark.parametrize("owner", ["script", "function"])
+def test_persistent_map_keeps_its_type_beside_a_local_object(owner: str) -> None:
+    declaration = "var x = map.new<string, string>()"
+    start = (f"{declaration}\nread_map() =>" if owner == "script"
+             else f"read_map() =>\n    {declaration}")
+    cpp = transpile(f'''//@version=6
+strategy("Map beside a line")
+{start}
+    x.put("a", "text")
+    x.remove("a")
+height() =>
+    lines = array.from(line.new(bar_index, close, bar_index, close))
+    x = lines.get(0)
+    x.get_y1()
+message = read_map()
+level = height()
+''')
+    # Both declarations of the persistent map take string keys and values.
+    # The other function's line has no persistent storage.
+    assert "PineMap<std::string, std::string> x;" in cpp
+    assert ".remove(" in _body(cpp, "std::string read_map")
+    compile_cpp(cpp, label=f"map_beside_line_{owner}")
+
+
+def test_inferred_array_keeps_its_nullable_id_beside_a_local_object() -> None:
+    cpp = transpile('''//@version=6
+strategy("Array beside a line")
+items = array.from(close)
+x = bar_index == 0 ? items : na
+height() =>
+    lines = array.from(line.new(bar_index, close, bar_index, close))
+    x = lines.get(0)
+    x.get_y1()
+value = na(x) ? height() : x.get(0)
+''')
+    # The selection can give `x` a missing array ID as well as a live one.
+    assert any(line.startswith("    _PFArrayHistoryValue<") and line.endswith("> x;")
+               for line in cpp.splitlines())
+
+
 _LOOP_SHADOW_SOURCE = '''//@version=6
 strategy("scope loop shadow")
 var slot = map.new<string, string>()
@@ -795,7 +957,14 @@ def test_loop_binder_specs_match_array_from_declaration(case: str) -> None:
         ) in cpp
         assert 'slot.push_back(std::string("y"))' in without_list_memory(cpp)
     else:
-        assert "std::vector<int> slot = std::vector<int>" in cpp
+        # A local whose own value reads its namesake has a name of its own.
+        name = "slot" if case == "for-in-int-direct" else "slot__pfhist1"
+        # So has an array that holds the sum of two elements.
+        # expectation corrected: double -> int64_t in the loop over an array, because both
+        # numbers stand in arrays of 32 bits, and 64 hold their sum exactly. A map keeps 64
+        # bits: nothing bounds that sum, and TradingView works it out with 53, like a double.
+        width = {"for-in-int-outer": "int64_t", "map-pair": "double"}.get(case, "int")
+        assert f"std::vector<{width}> {name} = std::vector<{width}>" in cpp
     if case == "map-pair":
         assert "auto __pf_map_iter_0 = pairs;" in cpp
         assert "for (auto key : __pf_map_iter_0.keys())" in cpp
@@ -803,34 +972,33 @@ def test_loop_binder_specs_match_array_from_declaration(case: str) -> None:
     compile_cpp(cpp, label=f"collection_scope_loop_binder_{case}")
 
 
-_OUTER_ALIAS_COLLISION_SOURCE = '''//@version=6
-strategy("scope outer alias collision")
+_OUTER_NAME_COLLISION_SOURCE = '''//@version=6
+strategy("scope outer name collision")
 var slot = array.from(4.0)
 outer_subscript() =>
-    _pf_outer_slot_0 = 99
+    slot__pfhist1 = 99
     slot = array.from(slot.get(0))
     slot.size()
 result = outer_subscript()
 '''
 
 
-def test_temporal_outer_alias_avoids_user_name_and_routes_the_read() -> None:
-    cpp = transpile(_OUTER_ALIAS_COLLISION_SOURCE)
+def test_the_name_of_a_local_avoids_a_written_name_and_its_value_reads_the_outer() -> None:
+    cpp = transpile(_OUTER_NAME_COLLISION_SOURCE)
     body = _body(cpp, "double outer_subscript(")
-    assert "int _pf_outer_slot_0 = 99" in body
-    assert "auto& _pf_outer_slot_1 = this->slot" in body
-    assert "((_pf_outer_slot_1))};" in body
-    compile_cpp(cpp, label="collection_scope_outer_alias_collision")
+    assert "int slot__pfhist1 = 99" in body
+    assert "std::vector<double> slot__pfhist2 = " in body
+    assert "(slot)" in body
+    compile_cpp(cpp, label="collection_scope_outer_name_collision")
 
 
 def test_an_array_history_as_an_element_of_array_from_is_refused() -> None:
     # ``slot[0]`` is the array itself, which TradingView refuses as an
-    # element of array.from (CE10122, checked 2026-10-01); this test's
-    # outer alias used to read it as the array's element 0.
+    # element of array.from (CE10122, checked 2026-10-01).
     from pineforge_codegen.errors import CompileError
 
     with pytest.raises(CompileError) as exc:
-        transpile(_OUTER_ALIAS_COLLISION_SOURCE.replace("slot.get(0)", "slot[0]"))
+        transpile(_OUTER_NAME_COLLISION_SOURCE.replace("slot.get(0)", "slot[0]"))
     assert any("CE10122" in d.message for d in exc.value.diagnostics)
 
 
@@ -857,6 +1025,14 @@ def test_unique_local_collection_output_hash_is_stable() -> None:
     # probe's strategy() declares no capital or quantity, so its constructor
     # now carries TradingView's three Pine v6 defaults and nothing else moved.
     cpp = legacy_cpp(legacy_tickerid_cpp(transpile(_IDENTITY_SOURCE)))
+    # expectation corrected: double -> int for the size of a map, because TradingView's
+    # reference gives map.size() as an int. The rest is the text that was pinned.
+    for older, today in (
+        ("    double map_result = 0.0;", "    int map_result = 0;"),
+        ("        this->map_result = 0.0;", "        this->map_result = 0;"),
+        ("    double map_probe() {", "    int map_probe() {"),
+    ):
+        cpp = require_numeric_hunk(cpp, older, today)
     assert len(cpp) == 14356
     assert sha256(cpp.encode()).hexdigest() == (
         "db0f5383d1d03c10a06ff8bb164777e9a98e48dc0777a2dac02839d4f70ac488"

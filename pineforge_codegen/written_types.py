@@ -16,22 +16,19 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 
 from .ast_nodes import (
-    Assignment, ASTNode, ExprStmt, ForInStmt, ForStmt, FuncCall, FuncDef,
+    Assignment, ASTNode, EnumDecl, ExprStmt, ForInStmt, ForStmt, FuncCall, FuncDef,
     Identifier, IfStmt, MemberAccess, MethodDef, Program, Subscript, SwitchStmt,
     Ternary, TupleAssign, TupleLiteral, TypeDecl, VarDecl, WhileStmt,
 )
 from .limits import iter_ast_nodes
+from .signatures import ELEMENT, SAME, method_result
+from .symbols import TypeSpec
 
 
 # Types whose values the function ``<type>.new`` draws.
 DRAWN_TYPES = frozenset({"table", "line", "box", "label", "linefill", "polyline"})
 NEVER_PASSED = ""
 _COLLECTIONS = frozenset({"array", "map", "matrix"})
-_ELEMENT_READS = frozenset({
-    "first", "get", "last", "pop", "put", "remove", "shift",
-})
-_SAME_COLLECTION = frozenset({"concat", "copy", "slice"})
-_ELEMENT_ARRAYS = frozenset({"col", "row", "values"})
 
 
 def compact_type(text: str | None) -> str | None:
@@ -96,6 +93,7 @@ class WrittenTypes:
         self._functions: dict[str, list[FuncDef]] = {}
         self._methods: dict[tuple[str | None, str], list[MethodDef]] = {}
         self._fields: dict[str, dict[str, str | None]] = {}
+        self._enum_members: dict[str, set[str]] = {}
         # Calls by the name they spell: ``f(x)`` and ``x.f()``.
         self._calls: dict[str, list[FuncCall]] = {}
         # The names declared as a table or a drawing, with their type.
@@ -116,6 +114,8 @@ class WrittenTypes:
                 self._fields[node.name] = {
                     item.name: compact_type(item.type_name) for item in node.fields
                 }
+            elif isinstance(node, EnumDecl):
+                self._enum_members[node.name] = set(node.members)
             elif isinstance(node, FuncCall):
                 if isinstance(node.callee, Identifier):
                     self._calls.setdefault(node.callee.name, []).append(node)
@@ -232,6 +232,8 @@ class WrittenTypes:
             return self.type_of(node.object)  # An earlier value has the same type.
         if isinstance(node, MemberAccess):
             namespace = self._namespace(node.object)
+            if node.member in self._enum_members.get(namespace, ()):
+                return namespace
             if namespace in DRAWN_TYPES and node.member == "all":
                 return f"array<{namespace}>"
             return self._fields.get(self.type_of(node.object), {}).get(node.member)
@@ -285,11 +287,9 @@ class WrittenTypes:
         element = element_type(owner)
         if element is None:
             return None
-        if member in _ELEMENT_READS:
-            return element
-        if member in _ELEMENT_ARRAYS:
-            return f"array<{element}>"
-        return owner if member in _SAME_COLLECTION else None
+        return {
+            ELEMENT: element, TypeSpec.array(ELEMENT): f"array<{element}>", SAME: owner,
+        }.get(method_result(owner.partition("<")[0], member))
 
     def _collection_type(self, kind: str, call: FuncCall) -> str | None:
         """``array.new<T>()``, ``array.new_T()``, ``array.from(...)`` and the

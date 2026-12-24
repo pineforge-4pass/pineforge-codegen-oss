@@ -5,6 +5,7 @@ import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.analyzer.tables import SKIP_FUNCS
 from pineforge_codegen.codegen.tables import SKIP_FUNC_NAMES
+from pineforge_codegen.errors import CompileError
 from tests._compile import skip_if_no_engine_lib
 from tests._e2e import build_strategy_library, closed_trades, engine_root
 
@@ -32,8 +33,10 @@ def test_bound_function_supplies_the_direct_and_nested_value(name):
     call = f"{name}(3.0)"
     # The declared function gets a private name; the built-in keeps its own.
     bound = f"pf_user_{call}"
-    # The analyzer visits this statement before registering the definition.
-    source = _source(name, call).replace(HEADER, HEADER + f"{name}(close)\n", 1)
+    # The analyzer visits this statement before registering the definition. The built-in
+    # is held to its arguments: a bar needs four prices.
+    prices = "open, high, low, close" if name == "plotbar" else "close"
+    source = _source(name, call).replace(HEADER, HEADER + f"{name}({prices})\n", 1)
     cpp = transpile(source)
     assert f"{name}(current_bar_.close)" not in cpp
     assert f"direct = {bound};" in cpp
@@ -49,9 +52,10 @@ def test_array_element_before_the_definition_keeps_the_builtin():
         + f'{name}() => "bound"\n'
         + "observed = readValue()\n"
     )
-    calls = [line.strip() for line in transpile(source).splitlines()
-             if f"pf_user_{name}(" in line and not line.rstrip().endswith("{")]
-    assert calls == []
+    # expectation corrected: converted without a call of the script's function -> refused,
+    # because the built-in is held to its arguments, and TradingView asks for a series here.
+    with pytest.raises(CompileError, match=f"{name} is missing its argument 'series'"):
+        transpile(source)
 
 
 def test_array_element_after_the_definition_uses_the_declared_function():

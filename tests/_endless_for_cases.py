@@ -15,6 +15,9 @@ OMITTED_RUNS = [
 FUNCTION_RUNS = [
     name for name, row in TV["runs"].items() if row.get("loop_action") == "unchanged"
 ]
+# ``for i = 0 to n`` with ``n += 1`` in its body, on another chart.
+MOVING_END = TV["moving_end"]
+MEASURED = {**TV["runs"], **TV["stops"], **MOVING_END["runs"], **MOVING_END["stops"]}
 
 
 def source(body, tail="plot(acc)\n"):

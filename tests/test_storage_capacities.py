@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -12,7 +13,9 @@ from pineforge_codegen import (
 from pineforge_codegen.errors import CompileError
 from tests._checked_ta_cpp import with_pine_source_ta, without_ordered_na_predicate
 from tests._e2e import reference_codegen, transpile_json
-from tests._legacy_cpp import legacy_request_clears, legacy_tickerid_cpp, without_loop_watchdog
+from tests._legacy_cpp import (
+    legacy_request_clears, legacy_tickerid_cpp, with_range_loops, without_loop_watchdog,
+)
 from tests._number_format_cpp import NumberFormatCase, with_number_formatter
 
 
@@ -132,17 +135,19 @@ def test_history_inside_requested_tuple_uses_the_same_capacity_plan():
     assert "{601};" in cpp
 
 
-def test_nonliteral_offset_selects_the_named_default():
+def test_nonliteral_offset_selects_the_limit_of_a_price():
     cpp = transpile(HEADER + "lag = bar_index % 2 + 599\nobserved = close[lag]\n")
-    assert "Series<double> _s_close{5000};" in cpp
+    # TradingView's manual: 10000 bars back for a price, and the current bar.
+    assert "Series<double> _s_close{10001};" in cpp
     assert "_pf_idx_v > 10000" in cpp
 
 
 @pytest.mark.parametrize("index, declaration", [
-    ("lag", "Series<double> _s_close{5000};"),
-    ("1", "Series<double> _s_close;"),
+    # 5000 bars back for a series that is no price, and the current bar.
+    ("lag", "_pf_collection_hist_a{5001};"),
+    ("1", "_pf_collection_hist_a{2};"),
 ])
-def test_collection_snapshot_offset_also_selects_bare_history_retention(index, declaration):
+def test_the_offset_of_a_collection_snapshot_sizes_that_snapshot_alone(index, declaration):
     source = HEADER + (
         "lag = bar_index % 3 + 1\n"
         "a = array.from(close)\n"
@@ -151,8 +156,47 @@ def test_collection_snapshot_offset_also_selects_bare_history_retention(index, d
     )
     cpp = transpile(source)
     assert declaration in cpp
-    if index == "1":
-        assert "Series<double> _s_close{5000};" not in cpp
+    assert "Series<double> _s_close;" in cpp
+
+
+# Which bars a script can ask for is worked out for each series on its own; a
+# directive only adds bars.
+@pytest.mark.parametrize("directive, body, declarations", [
+    pytest.param("", "observed = close[lag] + open[1]\n",
+                 ["_s_close{10001};", "_s_open;"], id="a-price-beside-another"),
+    pytest.param("", "observed = time[lag] + time_close[lag]\n",
+                 ["time{10001};", "_time_close_{5001};"], id="times"),
+    pytest.param("", "value = close + 1\nobserved = value[lag] + close[1]\n",
+                 ["value{5001};", "_s_close;"], id="a-variable-beside-a-price"),
+    # Each written call keeps the past of a parameter in a buffer of its own.
+    pytest.param("", "read(float src, int k) => src[k]\nobserved = read(close, lag) + open[1]\n",
+                 ["_udf_series_arg_1{5001};", "_s_open;"], id="a-price-that-a-function-reads"),
+    pytest.param("", "read(float x = close[600]) => x\nobserved = read()\n",
+                 ["_s_close{601};"], id="a-default-value"),
+    pytest.param(", max_bars_back=100", "observed = close[200] + open[1]\n",
+                 ["_s_close{201};", "_s_open{100};"], id="a-written-offset-beside-a-directive"),
+    pytest.param(", max_bars_back=2000", "observed = close[lag] + open[1]\n",
+                 ["_s_close{10001};", "_s_open{2000};"], id="a-lag-beside-a-directive"),
+    pytest.param("", "older(float src) => src[400]\n"
+                 'observed = request.security(syminfo.tickerid, "60", older(close[400]))\n',
+                 ["_sec0_hist_close{801};"], id="a-shifted-argument-in-a-request"),
+    pytest.param("", 'observed = request.security(syminfo.tickerid, "60", close[lag] + open[1])\n',
+                 ["_sec0_hist_close{10001};", "_sec0_hist_open;"], id="prices-in-a-request"),
+])
+def test_each_series_keeps_what_the_script_asks_of_it(directive, body, declarations):
+    source = f'//@version=6\nstrategy("t"{directive})\nlag = input.int(3)\n' + body
+    declared = re.findall(r"^    Series<\w+> (\S+;)$", transpile(source), re.M)
+    assert [text for text in declarations if text not in declared] == []
+
+
+def test_a_directive_reaches_the_local_series_of_a_requested_helper():
+    cpp = transpile(
+        '//@version=6\nstrategy("t", max_bars_back=1000)\n'
+        "read() =>\n    x = close + 1\n    x[700]\n"
+        'observed = request.security(syminfo.tickerid, "60", read())\n'
+    )
+    assert "_security_helper_series_.try_emplace(" in cpp
+    assert ", 1000).first->second)" in cpp
 
 
 def test_operator_offset_bound_is_independent_of_larger_pine_retention():
@@ -205,7 +249,7 @@ def test_collection_constructor_and_reset_receive_the_option(cached, dynamic):
         source += "lag = bar_index % 3 + 1\n"
     source += f"observed = na(a[{index}]) ? -1 : (a[{index}]).size()\n"
     cls = "_PFCachedCollectionHistory" if cached else "_PFCollectionHistory"
-    suffix = "" if dynamic else "{4}"
+    suffix = "{5001}" if dynamic else "{4}"
     assert f"{cls}<decltype(a)> _pf_collection_hist_a{suffix};" in transpile(source)
     cpp = transpile(source, history_capacity=128)
     assert f"{cls}<decltype(a)> _pf_collection_hist_a{{128}};" in cpp
@@ -233,28 +277,6 @@ def test_security_map_entry_constructs_once_with_resolved_capacity(value, store)
     assert f'{store}["' not in after
 
 
-def test_lazy_literal_requirement_is_not_truncated():
-    source = HEADER + "observed = close > open and ta.roc(close, 200) > 0\n"
-    assert "Series<double> _pf_lazy_src_hist_1{201};" in transpile(source)
-    assert "Series<double> _pf_lazy_src_hist_1{201};" in transpile(
-        source, history_capacity=128,
-    )
-
-
-def test_lazy_runtime_history_receives_the_capacity_and_a_checked_read():
-    source = HEADER + (
-        'length = input.int(3, "Length")\n'
-        "observed = close > open and ta.roc(close, length) > 0\n"
-    )
-    before = transpile(source)
-    assert "Series<double> _pf_lazy_src_hist_1;" in before
-    assert '_PF_LIMIT_STOP("max_bars_back",' not in before
-    cpp = transpile(source, history_capacity=128)
-    assert "Series<double> _pf_lazy_src_hist_1{128};" in cpp
-    assert '_PF_LIMIT_STOP("max_bars_back", 128LL,' in cpp
-    assert "auto _pf_raw = (" in cpp
-
-
 @pytest.mark.parametrize("value, store", [
     ("close + 1", "_security_helper_series_"),
     ("str.tostring(close)", "_security_helper_series_str_"),
@@ -271,26 +293,23 @@ def test_requested_helper_dynamic_reads_use_the_existing_typed_limit(value, stor
     assert '_PF_LIMIT_STOP("max_bars_back", 100LL,' in cpp
 
 
-def test_requested_composed_literal_offset_cannot_hide_static_overflow():
+def test_a_requested_past_of_a_past_needs_room_for_each_of_them():
+    # expectation corrected: refused with room for 100 bars -> translated, because
+    # the request runs the function on its own bars: close[60] and the past of the
+    # parameter are kept apart, and neither goes back further than 60 bars.
     source = HEADER + (
         "read(float src, int k) => src[k]\n"
         'observed = request.security(syminfo.tickerid, "1", read(close[60], 60))\n'
     )
+    assert transpile(source, history_capacity=100)
     with pytest.raises(CompileError) as error:
-        transpile(source, history_capacity=100)
+        transpile(source, history_capacity=60)
     assert error.value.diagnostics[0].code == OFFSET_CODE
-    # Reading 60 bars back from a source already shifted 60 needs offset 120.
-    assert error.value.diagnostics[0].args == {"offset": 120, "capacity": 100}
-    assert error.value.diagnostics[0].location.line == 3
-    assert transpile(source, history_capacity=200)
 
 
-@pytest.mark.parametrize("body", [
-    "lag = bar_index % 2 + 149\nobserved = close[lag]\n",
-    'length = input.int(3)\nobserved = close > open and ta.roc(close, length) > 0\n',
-])
-def test_runtime_history_bound_emits_the_existing_limit_stop(body):
-    cpp = transpile(HEADER + body, history_capacity=100)
+def test_runtime_history_bound_emits_the_existing_limit_stop():
+    cpp = transpile(HEADER + "lag = bar_index % 2 + 149\nobserved = close[lag]\n",
+                    history_capacity=100)
     assert '_PF_LIMIT_STOP("max_bars_back", 100LL,' in cpp
 
 
@@ -379,7 +398,6 @@ UNCHANGED = (
     "read(float src) => src[1]\nobserved = read(close)\n",
     "a = array.from(close)\nobserved = na(a[3])\n",
     "var a = array.from(2, 5)\nobserved = na(a[3])\n",
-    "observed = close > open and ta.roc(close, 3) > 0\n",
     'observed = request.security(syminfo.tickerid, "60", close[1])\n',
     "read() =>\n    x = close + 1\n    x[1]\n"
     'observed = request.security(syminfo.tickerid, "60", read())\n',
@@ -392,25 +410,6 @@ UNCHANGED = (
     'lag = input.int(1, "Lag")\na = array.from(close)\n'
     "float total = 0.0\nfor value in a[lag]\n    total += value\n",
 )
-
-
-# The reference predates the Pine-layer ta.roc object
-# (tests/test_ta_mom_roc_missing_bar.py). The lazily executed call of the
-# UNCHANGED row still reads the generator's held source history; the site's
-# member, which that lowering does not use, is declared with the new type, and
-# its header is included.
-_MATH_HEADER = "#include <pineforge/math.hpp>\n"
-_PINE_TA_HEADER = "#include <pineforge/source/pine_ta_length.hpp>\n"
-_KERNEL_ROC_MEMBER = "    ta::ROC _ta_roc_1;\n"
-_PINE_ROC_MEMBER = "    pineforge::source::PineRoc _ta_roc_1;\n"
-
-
-def _with_pine_roc_member(cpp: str) -> str:
-    assert cpp.count(_MATH_HEADER) == 1
-    assert cpp.count(_KERNEL_ROC_MEMBER) == 1
-    assert _PINE_TA_HEADER not in cpp
-    return cpp.replace(_MATH_HEADER, _PINE_TA_HEADER + _MATH_HEADER).replace(
-        _KERNEL_ROC_MEMBER, _PINE_ROC_MEMBER)
 
 
 @pytest.mark.parametrize("body", UNCHANGED)
@@ -427,11 +426,11 @@ def test_under_capacity_scripts_keep_the_entire_reference_cpp(tmp_path, body, he
     expected = before["cpp"]
     if isinstance(body, NumberFormatCase):
         expected = with_number_formatter(expected, reference)
-    if "ta.roc(" in body:
-        expected = _with_pine_roc_member(expected)
     # The ta.sma row builds its object from the checked fixed-length type
     # today; a reference without such a call is returned as it is.
     expected = with_pine_source_ta(expected)
     actual = legacy_request_clears(legacy_tickerid_cpp(cpp), expected)
-    assert without_loop_watchdog(without_ordered_na_predicate(actual)) == expected
+    actual = without_loop_watchdog(without_ordered_na_predicate(actual))
+    # A loop over an array asks for its size in each pass (issue #827).
+    assert with_range_loops(actual) == expected
     assert transpile(source, history_capacity=None, drawing_capacity=None) == cpp

@@ -84,7 +84,8 @@ probes' `-1` placeholders):
   a function's local array and of a call's new array is the previous call's,
   as a copy (`a1`: `bar_index - 1`; `a2`: a `var` array passed every bar reads
   one element fewer through `x[1]`; `l1`, `m1`, `c1`); an if block's local
-  array reads its block's previous run (`blk`).
+  array reads its block's previous run (`blk`). Each of them reads one bar
+  back, and a bar that skipped the scope shows the copy left last.
 - `ahist_method`: a method's array receiver: `this[1]` is the receiver of the
   previous call (`m1`), at a call on every other bar too (`k1`).
 - `ahist_sibling`: two sibling if blocks that each declare an array `x` keep a

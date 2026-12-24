@@ -28,7 +28,7 @@ units = input.int(3, "Units")
 bias = input.float(0.5, "Bias")
 {declaration} =>
     [count * 7 + 2, price * 2.0 + bias, count > 0,
-     count > 0 ? "up" : "down", stamp + count, stamp * 8192 + count]
+     count > 0 ? "up" : "down", stamp + count, stamp * 4 + count]
 [wholePart, fractionPart, isPositive, sideName, epochValue, exactValue] = {call}
 [selectedEpoch, selectedExact] = if isPositive
     [epochValue, exactValue]
@@ -115,7 +115,7 @@ int main() {
         fraction = close * 2 + bias
         side = "up" if units > 0 else "down"
         epoch = stamp + units
-        exact = stamp * 8192 + units
+        exact = stamp * 4 + units
         assert int(cells[0]) == whole
         assert float(cells[1]) == fraction
         assert int(cells[2]) == int(units > 0)
