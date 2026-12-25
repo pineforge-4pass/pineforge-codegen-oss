@@ -802,12 +802,8 @@ class DrawingVisitor:
                      else "current_bar_.close")
             if vals.get("price") is not None:
                 price = self._coerce_int_slot(price, vals["price"], "double")
-            # The expression of a request has a bar_index of its own.
-            frame, index = self._security_fallback_frame, "pine_bar_index()"
-            if frame is not None and frame["args"][0] in self._security_bar_index_secs:
-                index = self._security_bar_index_member(frame["args"][0])
             return self._new_point(
-                f".index=(int64_t)({index}), "
+                ".index=(int64_t)(pine_bar_index()), "
                 f".time=(int64_t)current_bar_.timestamp, .price=({price})")
         if func_name == "from_index":
             vals = self._merge_drawing_args(node, ["index", "price"])

@@ -192,21 +192,6 @@ def test_a_chart_bar_that_is_calculated_again_adds_nothing(name):
         twice * value(HOURS[:place // 4 + 1])], nan_ok=True) for place in range(20)}
 
 
-@pytest.mark.parametrize("timeframe", ['"60"', 'str.tostring(60 + 0 * bar_index)'],
-                         ids=["an hour", "an hour that only the run knows"])
-def test_a_bar_that_is_calculated_again_changes_a_requested_object_once(timeframe):
-    # The chart adds 1 to the object of the last hour on each of its four bars. What a
-    # calculation has added goes back before the next one.
-    calculations = _shown(
-        "type Row\n    float price\n    int bars = 0\n"
-        f"Row last = request.security(syminfo.tickerid, {timeframe}, Row.new(close))\n"
-        "if not na(last)\n    last.bars += 1\nseen = na(last) ? -1 : last.bars\n",
-        ["place", "seen"], HOURS, parts=4, chart="15", head=CALCULATED_AGAIN)
-    last = {int(place): seen for place, seen in calculations}
-    assert len(calculations) > len(last) == 20
-    assert last == {place: (place + 1) % 4 + 1 if place > 2 else -1 for place in range(20)}
-
-
 # The scripts that were recorded: each function adds 1 to something that the
 # script keeps, and the script never calls it outside its requests.
 COUNTS = """type Box

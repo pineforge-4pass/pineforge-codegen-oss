@@ -72,6 +72,9 @@ from .symbols import SCALAR_TYPE_NAMES, TypeSpec, is_collection_count, method_re
 # evaluator owns and validates the array snapshot).
 COLLECTION_HISTORY_ANNOTATION = "pf_collection_history"
 HISTORY_CONCAT_ANNOTATION = "pf_history_concat"
+# Set on what a text is made of where the past of an array or a matrix reaches it.
+# A text in a function has it for every call, also for one that hands over what is na by itself.
+HISTORY_TEXT_ANNOTATION = "pf_history_text"
 
 SUPPORTED = "supported"
 LEGACY = "legacy"
@@ -422,6 +425,11 @@ def has_history_concat(node) -> bool:
     return bool((getattr(node, "annotations", None) or {}).get(HISTORY_CONCAT_ANNOTATION))
 
 
+def is_text_of_the_past(node) -> bool:
+    """Whether ``node``, of which a text is made, can be the past of an array or a matrix."""
+    return bool((getattr(node, "annotations", None) or {}).get(HISTORY_TEXT_ANNOTATION))
+
+
 def literal_offset(node: Subscript) -> int | None:
     """The offset of ``node`` when it is an integer literal, else None."""
     index = node.index
@@ -529,7 +537,8 @@ class NameUses:
     """The uses a value reaches, summed up: the first that needs the
     collection (``collection``), that an element fits (``element``: ``na``,
     ``str.tostring``), that changes it (``change``), that TradingView
-    refuses (``reject``) and any other (``other``)."""
+    refuses (``reject``) and any other (``other``); and the nodes that are
+    written as a text (``texts``)."""
     collection: Use | None = None
     element: Use | None = None
     change: Use | None = None
@@ -538,6 +547,7 @@ class NameUses:
     crosses_parameter: bool = False
     consumers: set[str] = field(default_factory=set)
     concat_calls: set[int] = field(default_factory=set)
+    texts: set[int] = field(default_factory=set)
     other_write: bool = False
 
     def merge(self, other: "NameUses | None") -> None:
@@ -545,6 +555,7 @@ class NameUses:
             return
         self.crosses_parameter |= other.crosses_parameter
         self.concat_calls.update(other.concat_calls)
+        self.texts.update(other.texts)
         self.other_write |= other.other_write
         for key in ("collection", "element", "change", "reject", "other"):
             if getattr(self, key) is None and getattr(other, key) is not None:
@@ -565,6 +576,8 @@ class NameUses:
                 self.concat_calls.add(id(use.concat_call))
         elif how in ("na", "render"):
             self.merge(NameUses(element=use))
+            if how == "render":
+                self.texts.add(id(use.node))
         elif how == "reject":
             self.merge(NameUses(reject=use))
         elif how == "slice":
@@ -664,9 +677,10 @@ class CollectionHistoryChecker:
         self._nodes_by_id: dict[int, object] = {}
         self._program = program
         for node, _depth in iter_ast_nodes(program):
-            if has_history_concat(node):
-                node.annotations = dict(node.annotations)
-                del node.annotations[HISTORY_CONCAT_ANNOTATION]
+            if has_history_concat(node) or is_text_of_the_past(node):
+                node.annotations = {
+                    key: value for key, value in node.annotations.items()
+                    if key not in (HISTORY_CONCAT_ANNOTATION, HISTORY_TEXT_ANNOTATION)}
             self._nodes_by_id[id(node)] = node
             for child in syntax_children(node):
                 self._parent[id(child)] = node
@@ -717,6 +731,7 @@ class CollectionHistoryChecker:
         self._emitted = self._emitted_callables()
         self._decisions: dict[int, Decision] = {}
         self.concat_calls: set[int] = set()
+        self.past_texts: set[int] = set()
         self._uses: dict[tuple, Use] = {}
         self._name_uses: dict[tuple, NameUses] = {}
         self._in_progress: set[tuple] = set()
@@ -1486,6 +1501,8 @@ class CollectionHistoryChecker:
             return Decision(LEGACY)
         why = self._scope_refusal(read, use)
         if why is None:
+            if literal_offset(read.node) != 0:  # ``a[0]`` is the array itself.
+                self.past_texts.update(uses.texts)
             return self._decide_kept(read, use, uses, label)
         return Decision(REFUSED, node=read.node, message=why)
 
@@ -1551,6 +1568,9 @@ class CollectionHistoryChecker:
             for key in (*self.concat_calls, id(self._program)):
                 site = self._nodes_by_id[key]
                 site.annotations = {**(site.annotations or {}), HISTORY_CONCAT_ANNOTATION: True}
+        for key in self.past_texts:
+            written = self._nodes_by_id[key]
+            written.annotations = {**(written.annotations or {}), HISTORY_TEXT_ANNOTATION: True}
         keyed: list[tuple[dict, tuple]] = []
         for read in reads:
             decision = self._decisions.get(id(read.node))

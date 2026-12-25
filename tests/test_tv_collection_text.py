@@ -118,29 +118,28 @@ map.put(entries, "one", 1234567)
 def test_the_text_of_an_earlier_array_or_matrix():
     # ``prices[1]`` is the array that ``prices`` was on the bar before
     # (fixtures/array_history_tv/README.md), so the text is that array's. The
-    # first bar has none, and its text would stop the run: such a row begins with "-".
+    # first bar has none. TradingView's manual gives "NaN" for a value that is na.
     # Each bar changes the array, the texts and the matrix below the lines that read
     # their past, and the next bar's text has what the bar left.
     rows = [
-        ("str.tostring(prices[1])", ["-", "[1.5, 0.1875, -1.5]", "[2, 0.25, -2]"]),
-        ('str.tostring(prices[1], "#.##")', ["-", "[1.5, 0.19, -1.5]", "[2, 0.25, -2]"]),
+        ("str.tostring(prices[1])", ["NaN", "[1.5, 0.1875, -1.5]", "[2, 0.25, -2]"]),
+        ('str.tostring(prices[1], "#.##")', ["NaN", "[1.5, 0.19, -1.5]", "[2, 0.25, -2]"]),
         ('str.format("{0}", prices[1])',
-         ["-", "[1.5, 0.1875, -1.5]", "[2.0, 0.25, -2.0]"]),
-        ("str.tostring(words[1])", ["-", "[b, 1.5]", "[b, 2]"]),
-        ("str.tostring(grid[1])", ["-", "[1.5, -1.5]", "[2, -2]"]),
+         ["NaN", "[1.5, 0.1875, -1.5]", "[2.0, 0.25, -2.0]"]),
+        ("str.tostring(words[1])", ["NaN", "[b, 1.5]", "[b, 2]"]),
+        ("str.tostring(grid[1])", ["NaN", "[1.5, -1.5]", "[2, -2]"]),
         # The same array through a name, a function and a copy.
-        ("str.tostring(before)", ["-", "[1.5, 0.1875, -1.5]", "[2, 0.25, -2]"]),
-        ("show(prices[1])", ["-", "[1.5, 0.1875, -1.5]", "[2, 0.25, -2]"]),
-        ("str.tostring(array.copy(prices[1]))",
+        ("str.tostring(before)", ["NaN", "[1.5, 0.1875, -1.5]", "[2, 0.25, -2]"]),
+        ("show(prices[1])", ["NaN", "[1.5, 0.1875, -1.5]", "[2, 0.25, -2]"]),
+        ('bar_index == 0 ? "-" : str.tostring(array.copy(prices[1]))',
          ["-", "[1.5, 0.1875, -1.5]", "[2, 0.25, -2]"]),
         # What else is asked of it makes no difference.
         ('na(before) ? "none" : str.tostring(before)',
          ["none", "[1.5, 0.1875, -1.5]", "[2, 0.25, -2]"]),
         ('missing(under[1]) ? "none" : "there"', ["none", "there", "there"]),
         # The array that the choice gave on the bar before: ``under`` on the first bar.
-        ("str.tostring((close > 1.7 ? prices : under)[1])", ["-", "[-1.5]", "[2, 0.25, -2]"]),
+        ("str.tostring((close > 1.7 ? prices : under)[1])", ["NaN", "[-1.5]", "[2, 0.25, -2]"]),
     ]
-    calls = [f'bar_index == 0 ? "-" : {call}' if texts[0] == "-" else call for call, texts in rows]
     result = transpile_full(HEADER + """\
 prices = array.from(close, close / 8)
 under = array.from(-close)
@@ -149,7 +148,7 @@ grid = matrix.new<float>(1, 2, close)
 before = prices[1]
 show(v) => str.tostring(v)
 missing(v) => na(v)
-""" + "".join(f"row{n} = {call}\n" for n, call in enumerate(calls)) + """\
+""" + "".join(f"row{n} = {call}\n" for n, (call, _) in enumerate(rows)) + """\
 prices.push(-close)
 words.set(0, "b")
 grid.set(0, 1, -close)

@@ -3,8 +3,7 @@
 Each class names its members for that, and the strategy's class has two calls
 more, or three (codegen/saved_state.py). A script computes the same with and
 without them, so an earlier text is compared with today's text without them. What
-they do is tested in ``test_saved_state.py``. The end of a bar has the earlier text
-there, too (``with_copy_at_the_end_of_a_bar``).
+they do is tested in ``test_saved_state.py``.
 """
 
 import re
@@ -39,27 +38,10 @@ _TAKEN_ANEW = re.compile(
     r"    \}\n", re.M)
 _IN_THE_RECEIPT = re.compile(
     r'\\"(?:load_runtime_request|(?:load|save)_(?:runtime_security_cursor|script_state))\\",')
-# At the end of a bar the copy of the script's state goes, and its records end. An
-# earlier text took one more copy there, which nobody went back to.
-_COPY_GOES = re.compile(
-    r"^(    void commit_script_state\(\) override \{\n(?:        this->\w+\.clear\(\);\n)?)"
-    r"        _pf_script_state_checkpoint_\.reset\(\);\n"
-    r"(?:        this->\w+\.(?:reset_for_run|bar_over)\(\);\n)*", re.M)
-_RECORDS_END = re.compile(
-    r"^    // Nothing goes back to the checkpoint any more\.\n"
-    r"    void bar_over\(\) \{\n(?:.*\n)*?    \}\n", re.M)
-
-
-def with_copy_at_the_end_of_a_bar(cpp: str) -> str:
-    """An earlier text stays as it is."""
-    cpp = _RECORDS_END.sub("", _COPY_GOES.sub(r"\1        snapshot_script_state();\n", cpp))
-    return cpp.replace("        if (!_pf_coordinator_->active()) return;\n",
-                       "        if (!_pf_checkpoint_active_) return;\n")
 
 
 def without_saved_state(cpp: str) -> str:
     """An earlier text stays as it is."""
-    cpp = with_copy_at_the_end_of_a_bar(cpp)
     for pattern in (_CALLS, _CALLS_OF_A_REQUEST, _LINE_INSIDE, _ONE_LINE, _IN_THE_RECEIPT,
                     _TAKEN_ANEW):
         cpp = pattern.sub("", cpp)

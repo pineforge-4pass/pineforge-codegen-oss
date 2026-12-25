@@ -641,7 +641,6 @@ CPP_EMITTER_NAMES = frozenset("""
     _pf_text_repeat_room _pf_text_replace_room _pf_text_replace_all_room _pf_text_put
     _pf_collection_history_changed kLoopTimeLimitMs kTvFloatStepEnd
     _PFRequestedBar _PFRequestedRun _pf_requested_bar_ _pf_requested_value_ _pf_timeframe_
-    _pf_values_given_
     _PFOutside _pf_in_request_
     checked_settings trace is_na na nz fixnan
 """.split())

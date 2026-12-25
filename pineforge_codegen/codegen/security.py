@@ -113,7 +113,6 @@ from .request_sources import RequestSources
 from .run_stops import list_room, request_stop
 from .saved_state import saved_request_lines
 from .setup_values import setup_cpp, setup_text
-from ..request_objects import VALUE_NUMBER
 from ..session_reads import emitted_session_reads, is_builtin_history
 from ..security_contexts import (
     GLOBAL_ANNOTATION, HEIKINASHI_CANDLES, OBJECT_PARTS_ANNOTATION, PLAIN_CANDLES,
@@ -1546,8 +1545,6 @@ class SecurityEmitter:
         written tuple, or for a value by itself, its part 0. The requested bars
         keep a point, a map or a matrix of their own, which nothing that the
         chart writes reaches."""
-        if index in self._value_numbers(self._security_calls[sec_id]):
-            return "static_cast<double>(++_pf_values_given_)"
         cpp_type = self._request_part_cpp_types.get((sec_id, index))
         if self._points_have_names and cpp_type == "ChartPoint":
             return f"this->_pf_points_.copy({value})"
@@ -1555,15 +1552,6 @@ class SecurityEmitter:
             return ("[](auto _pf_v) { return _pf_v.is_na() ? _pf_v : _pf_v.copy(); }"
                     f"({value})")
         return value
-
-    @staticmethod
-    def _value_numbers(item: dict) -> list[int]:
-        """The parts by which the chart tells one value of the request ``item`` from the
-        next one (``request_objects``). All requests count in one member, so a request in a
-        loop gives no two of its symbols or timeframes the same number."""
-        notes = getattr(item["expr_node"], "annotations", None) or {}
-        return [place for place, kind in notes.get(OBJECT_PARTS_ANNOTATION, {}).items()
-                if kind.startswith(VALUE_NUMBER)]
 
     def _emit_runtime_security_evaluator(self, item: dict, lines: list[str]) -> None:
         sec_id = item["sec_id"]
@@ -10499,14 +10487,39 @@ class SecurityEmitter:
                         plan["binding_stack"],
                     )
                 else:
-                    # Every line of the function counts, also one in a block,
-                    # and so does what the call gives it.
-                    frames = plan["binding_stack"][len(helper_binding_stack or ()):]
-                    depends = not self._security_referenced_globals(
-                        plan["func_info"].node.body).isdisjoint(security_mutable_names) or any(
-                        self._expr_depends_on_security_mutables(
-                            argument, security_mutable_names, resolving, frame.caller_stack)
-                        for frame in frames for argument in frame.values())
+                    local_ast_bindings: dict[str, ASTNode] = {}
+                    linear_stack = plan["binding_stack"] + (local_ast_bindings,)
+                    depends = False
+                    for stmt in plan["body"][:-1]:
+                        if isinstance(stmt, (VarDecl, Assignment, TupleAssign)):
+                            value = stmt.value
+                        elif isinstance(stmt, ExprStmt):
+                            value = stmt.expr
+                        else:
+                            value = None
+                        if value is not None and self._expr_depends_on_security_mutables(
+                            value,
+                            security_mutable_names,
+                            resolving,
+                            linear_stack,
+                        ):
+                            depends = True
+                            break
+                        if isinstance(stmt, VarDecl):
+                            target_name = stmt.name
+                        elif isinstance(stmt, Assignment):
+                            target_name = self._get_target_name(stmt.target)
+                        else:
+                            target_name = None
+                        if target_name is not None and value is not None:
+                            local_ast_bindings[target_name] = value
+                    if not depends:
+                        depends = self._expr_depends_on_security_mutables(
+                            plan["expr"],
+                            security_mutable_names,
+                            resolving,
+                            linear_stack,
+                        )
                 resolving.remove(call_key)
                 return depends
 
@@ -13325,19 +13338,6 @@ class SecurityEmitter:
                 post_rebind_ta_indices.append(idx)
             else:
                 pre_rebind_ta_indices.append(idx)
-        # These are computed behind the lines that write what they read. One
-        # that such a line reads itself, on every bar, would take a sample there
-        # too. Only the script's own lines have it at its place
-        # (``_needs_requested_lines``).
-        behind = {(idx, variant["signature"]) for idx in post_rebind_ta_indices
-                  for variant in prologue_variants(idx)} - lazy_ta_keys.keys()
-        if any((idx, signature) in behind
-               for stmt in self._security_relevant_top_level_stmts(
-                   info.get("mutable_globals") or [], info.get("lines_above") or {})
-               for idx, read in self._collect_security_ta_binding_stacks(
-                   stmt, set(self._global_mutable_infos)).items()
-               for signature in read):
-            self._security_eval_info[sec_id]["misses_a_line"] = True
 
         def register_sample(samples, idx, variant):
             samples[idx, variant["signature"]] = variant
@@ -17411,12 +17411,9 @@ class SecurityEmitter:
     def _security_reads_bar_index(
         self, expr_node, mutable_names=(), above: dict[str, int] | None = None,
     ) -> bool:
-        """Whether a payload reads ``bar_index``, or takes it with
-        ``chart.point.now()``."""
-        return any(
-            self._security_is_bar_index(node) or isinstance(node, FuncCall)
-            and self._is_chart_point_callee(node.callee) and node.callee.member == "now"
-            for node in self._security_nodes_behind(expr_node, mutable_names, above))
+        """Whether a payload reads ``bar_index``."""
+        return any(map(self._security_is_bar_index,
+                       self._security_nodes_behind(expr_node, mutable_names, above)))
 
     def _security_nodes_behind(self, expr_node, mutable_names, above):
         """The nodes a payload is worked out from: its own, the globals it

@@ -19,10 +19,10 @@ constructor is marked (``NOT_GIVEN_ANNOTATION``): the emitter makes that
 object ``na`` and keeps its fields readable (``codegen/base.py``).
 
 Here the payload is the constructor itself. A field takes a plain value
-(``int``, ``float``, ``bool``, ``string`` or ``color``), a ``chart.point``, an
-array, a matrix or a map of these, a member of an enum, a literal, or an object made
-the same way; a field left out takes its default, on the requested bars too. A
-literal is the same on every bar and stays in the constructor.
+(``int``, ``float``, ``bool``, ``string`` or ``color``), an array, a matrix or
+a map of such values, a literal, or an object made the same way; a field left
+out takes its default, on the requested bars too. A literal is the same on every
+bar and stays in the constructor.
 
 Any other expression that gives an object, such as a variable, a function or a
 choice, is worked out by lines of the script on the requested bars
@@ -62,36 +62,6 @@ for the request puts the list of the objects together::
                  lo__pfreq5.get(at__pfreq7)) : na
             list__pfreq10.push(one__pfreq9)
         list__pfreq10
-
-An array of objects in a field goes the same way. Functions made for the request list
-each field of theirs on the requested bars, and the chart puts the objects together
-from these lists::
-
-    hi__pfreq6(array<R> source__pfreq4) =>
-        list__pfreq5 = array.new<float>()
-        for one__pfreq1 in source__pfreq4
-            list__pfreq5.push(na(one__pfreq1) ? na : one__pfreq1.hi)
-        list__pfreq5
-
-An array that can be ``na`` stays as it is, since the chart would get an empty one
-(``LISTS_OBJECTS_ANNOTATION``).
-
-What the script writes into an object of a request stays in it until the request's next
-value, as on TradingView. So a script that changes an object or a list, or looks for one in
-a list, keeps the object in a variable. A part more, the number of the value, tells it when
-to make the next one::
-
-    [hi__pfreq1, lo__pfreq2, given__pfreq3, number__pfreq4] =
-         request.security(symbol, "60", [high, low, true, 1.0])
-    var R kept__pfreq5 = na
-    var float last__pfreq6 = 0.0
-    if given__pfreq3 and number__pfreq4 != last__pfreq6
-        kept__pfreq5 := R.new(hi__pfreq1, lo__pfreq2)
-        last__pfreq6 := number__pfreq4
-    given__pfreq3 ? kept__pfreq5 : R.new(na, na)
-
-Where that ``1.0`` stands the C++ of the requests counts the values that all of them give
-(``VALUE_NUMBER``). No other script can tell whether it has the object of the bar before.
 """
 
 from __future__ import annotations
@@ -101,12 +71,11 @@ from itertools import count
 
 from .analyzer.value_bindings import ValueBindings
 from .ast_nodes import (
-    ASTNode, Assignment, BinOp, BoolLiteral, EnumDecl, ExprStmt, ForInStmt, FuncCall, FuncDef,
-    Identifier, IfStmt, MemberAccess, MethodDef, NaLiteral, NumberLiteral, Program, Ternary,
-    TupleAssign, TupleLiteral, TypeDecl, UnaryOp, VarDecl,
+    ASTNode, BoolLiteral, ExprStmt, ForInStmt, FuncCall, FuncDef, Identifier, MemberAccess,
+    MethodDef, NaLiteral, Program, Ternary, TupleAssign, TupleLiteral, TypeDecl, UnaryOp, VarDecl,
 )
 from .block_locals import _names
-from .requested_lines import _tuple_size, _written_into
+from .requested_lines import _tuple_size
 from .security_contexts import (
     NEEDS_LINES_ANNOTATION, OBJECT_PARTS_ANNOTATION, PayloadNames, ScriptIndex, _LITERALS,
     _reached, _request_name, _request_payload, _walk, replace_nodes, request_argument, request_key,
@@ -116,16 +85,8 @@ from .written_types import compact_type, element_type
 # On the constructor that stands for the object of a request that has given
 # none yet.
 NOT_GIVEN_ANNOTATION = "pf_object_not_given"
-# On a function that lists a field of the objects in the array it is given.
-LISTS_OBJECTS_ANNOTATION = "pf_lists_objects"
-# Among the types of an object's parts: the number of the value that the request gives.
-VALUE_NUMBER = "the number of a value"
-# The same, with the object's type behind it, where a line that asks for several symbols or
-# timeframes in turn is refused.
-VALUE_NUMBER_OF_ONE = VALUE_NUMBER + " of one symbol and timeframe, "
 
 _PLAIN_FIELDS = frozenset({"int", "float", "bool", "string", "color"})
-_POINT = "chart.point"
 # What a parameter of a function made here is declared as, or the elements of a
 # list. A number has its type from the call: a quotient of whole numbers keeps its
 # fraction, and a list of times is wider than one of other whole numbers.
@@ -133,7 +94,6 @@ _HINTS = {kind: kind for kind in ("bool", "string", "color")}
 # Types in types can have any number of fields. One with more stays as it is.
 _MOST_FIELDS = 1000
 _BODIES = ("body", "else_body", "default_body")
-_LOOKS_FOR = frozenset({"includes", "indexof", "lastindexof"})
 
 
 def lower_requested_objects(program: Program, payloads: PayloadNames) -> None:
@@ -153,9 +113,8 @@ def lower_requested_objects(program: Program, payloads: PayloadNames) -> None:
         taken.add(new)
         return new
 
-    enums = {stmt.name for stmt in program.body if isinstance(stmt, EnumDecl)}
     index = ScriptIndex(program)
-    reached, kept = _reached(index), _tells_objects_apart(index)
+    reached = _reached(index)
     # The functions made here, each with the statement that it stands behind.
     functions: list[tuple] = []
     changed = False
@@ -176,7 +135,7 @@ def lower_requested_objects(program: Program, payloads: PayloadNames) -> None:
             continue
         if stmt is body[-1] and body is not program.body:
             names = None  # The value of a function or a block is this declaration's.
-        parts = _Parts(types, enums, fresh, names, request.loc, listed, finer=listed, kept=kept)
+        parts = _Parts(types, fresh, names, request.loc, listed)
         values = payload.elements if isinstance(payload, TupleLiteral) else [payload]
         shown = parts.take(values, kinds, made=True) if len(values) == len(kinds) else None
         # A function stands behind the types that it names.
@@ -185,7 +144,7 @@ def lower_requested_objects(program: Program, payloads: PayloadNames) -> None:
         if shown is not None:
             asked = TupleLiteral(elements=parts.values, loc=payload.loc)
         else:
-            parts = _Parts(types, enums, fresh, names, request.loc, listed, finer=listed, kept=kept)
+            parts = _Parts(types, fresh, names, request.loc, listed)
             held, params, given, lines = _held(index, payload, kinds, fresh)
             shown = parts.take(held, kinds, made=False)
             if shown is None:
@@ -206,18 +165,17 @@ def lower_requested_objects(program: Program, payloads: PayloadNames) -> None:
             asked = FuncCall(callee=Identifier(name=reader.name, loc=payload.loc), args=given,
                              loc=payload.loc)
             request.annotations = {**(request.annotations or {}), NEEDS_LINES_ANNOTATION: True}
-        asked.annotations = {OBJECT_PARTS_ANNOTATION: parts.own}
+        asked.annotations = {OBJECT_PARTS_ANNOTATION: frozenset(parts.own)}
         replace_nodes(request, {id(payload): asked})
         functions += ((behind, function) for function in parts.functions)
         changed = True
         if names is not None:
-            _declare_objects(index, body, stmt, kinds, shown, parts)
+            _declare_objects(index, body, stmt, kinds, shown, parts.names)
             continue
         replace_nodes(stmt, {id(request): TupleLiteral(elements=shown, loc=request.loc)
                              if size else shown[0]})
-        place = _place(body, stmt)
-        body[place:place] = [
-            TupleAssign(names=parts.names, value=request, loc=request.loc), *parts.keeping]
+        body.insert(_place(body, stmt), TupleAssign(
+            names=parts.names, value=request, loc=request.loc))
     if not changed:
         return
     for stmt in program.body:
@@ -238,19 +196,10 @@ def _can_be_no_list(request: FuncCall) -> bool:
     return ignores is not None and not (isinstance(ignores, BoolLiteral) and not ignores.value)
 
 
-def _tells_objects_apart(index: ScriptIndex) -> bool:
-    """Whether the script can tell an object that it has kept from one that is made anew: it
-    changes an object or a list, a map or a matrix, or looks for a value in a list."""
-    return any(
-        _written_into(index, node) is not None
-        or isinstance(node, FuncCall) and isinstance(node.callee, MemberAccess)
-        and node.callee.member in _LOOKS_FOR for node in _walk(index.program))
-
-
 def _declare_objects(index: ScriptIndex, body: list, stmt: TupleAssign, kinds: list,
-                     shown: list, parts: _Parts) -> None:
-    """Let the declaration ``stmt`` take the parts of its request. A line of its own
-    behind it declares each object, ``shown``."""
+                     shown: list, names: list) -> None:
+    """Let the declaration ``stmt`` take the parts of its request, ``names``. A
+    line of its own behind it declares each object, ``shown``."""
     objects = [VarDecl(name=name, value=value, loc=stmt.loc)
                for name, kind, value in zip(stmt.names, kinds, shown)
                if kind is not None and name != "_"]
@@ -258,9 +207,9 @@ def _declare_objects(index: ScriptIndex, body: list, stmt: TupleAssign, kinds: l
     for read in _walk(index.program):
         if isinstance(read, Identifier) and (made := declared.get(index.refs.get(id(read)))):
             ValueBindings.follow_declaration(read, id(made), made.name)
-    stmt.names = parts.names
+    stmt.names = names
     place = _place(body, stmt) + 1
-    body[place:place] = [*parts.keeping, *objects]
+    body[place:place] = objects
 
 
 def _held(index: ScriptIndex, payload, kinds: list, fresh) -> tuple[list, list, list, list]:
@@ -291,25 +240,18 @@ def _held(index: ScriptIndex, payload, kinds: list, fresh) -> tuple[list, list, 
 class _Parts:
     """The parts one request hands over, and the objects made from them."""
 
-    def __init__(self, types: dict, enums: set, fresh, names: list | None, loc,
-                 listed: bool, *, finer: bool = False, kept: bool = False) -> None:
+    def __init__(self, types: dict, fresh, names: list | None, loc, listed: bool) -> None:
         self._types = types
-        self._enums = enums
         self._fresh = fresh
         self._declared = names
         self._loc = loc
-        # Whether the chart gets a list for each part, and whether the request makes
-        # it of finer bars.
-        self._listed, self._finer = listed, finer
-        # Whether the chart keeps an object until the next value, and the lines behind the
-        # request that do so.
-        self._kept = kept
-        self.keeping: list = []
+        # Whether the request gives a list for each part.
+        self._listed = listed
         self.names: list[str] = []
         self.values: list = []
         # The places of those that are a part of an object, with their types.
         self.own: dict[int, str] = {}
-        # The functions that make lists of objects, or of a field of theirs.
+        # The functions that make lists of objects.
         self.functions: list[FuncDef] = []
 
     def take(self, values: list, kinds: list, *, made: bool) -> list | None:
@@ -330,40 +272,11 @@ class _Parts:
                 return None
             there = BoolLiteral(value=True, loc=value.loc) if made else _is_there(value)
             given = self._part(self._fresh("given"), there, "bool")
-            if self._listed:
-                shown.append(self._list_of(kind, found[0], range(first, len(self.values))))
-                continue
-            shown.append(Ternary(
-                condition=given, false_val=found[1], loc=self._loc,
-                true_val=self._keep(kind, given.name, found[0]) if self._kept else found[0]))
+            shown.append(
+                self._list_of(kind, found[0], range(first, len(self.values))) if self._listed
+                else Ternary(condition=given, true_val=found[0], false_val=found[1],
+                             loc=self._loc))
         return shown
-
-    def _keep(self, kind: str, given: str, made: FuncCall) -> Identifier:
-        """The chart's variable that holds the object ``made`` until the next value."""
-        loc = self._loc
-        # A line that asks for several symbols or timeframes in turn gets a new object at each
-        # turn. It isn't recorded whether TradingView keeps one for each of them, so the line is
-        # refused (``settle_requested_objects``). One of plain values has run before and goes on.
-        refused = self.functions or any(
-            part in self._enums or _POINT in part for part in self.own.values())
-        number = self._part(
-            self._fresh("number"), NumberLiteral(value=1.0, loc=loc),
-            VALUE_NUMBER_OF_ONE + kind if refused else VALUE_NUMBER).name
-        kept, last = self._fresh("kept"), self._fresh("last")
-
-        def read(name: str) -> Identifier:
-            return Identifier(name=name, loc=loc)
-
-        self.keeping += [
-            VarDecl(name=kept, value=NaLiteral(loc=loc), is_var=True, type_hint=kind, loc=loc),
-            VarDecl(name=last, value=NumberLiteral(value=0.0, loc=loc), is_var=True,
-                    type_hint="float", loc=loc),
-            IfStmt(
-                condition=BinOp(left=read(given), op="and", loc=loc, right=BinOp(
-                    left=read(number), op="!=", right=read(last), loc=loc)),
-                body=[Assignment(target=read(kept), value=made, loc=loc),
-                      Assignment(target=read(last), value=read(number), loc=loc)], loc=loc)]
-        return read(kept)
 
     def _part(self, name: str, value, kind: str | None = None) -> Identifier:
         """The chart's read of the part ``value``, known as ``name`` there. A
@@ -375,62 +288,40 @@ class _Parts:
         return Identifier(name=name, loc=value.loc)
 
     def _list_of(self, kind: str, made: FuncCall, places: range) -> FuncCall:
-        """The list of the objects ``made`` of the finer bars or of an array there, put
-        together from the lists of their parts at ``places``. The last of these tells for
-        each place in the list whether it has an object."""
+        """The list of the objects ``made`` of the finer bars, put together from
+        the lists of their parts at ``places``. The last of these tells for each
+        bar whether it has an object."""
         loc, names = self._loc, [self.names[place] for place in places]
         lists = {name: self._fresh(name.rpartition("__pfreq")[0]) for name in names}
-        at, there, one = map(self._fresh, ("at", "there", "one"))
+        at, there, one, all_of_them = map(self._fresh, ("at", "there", "one", "list"))
+
+        def read(name: str) -> Identifier:
+            return Identifier(name=name, loc=loc)
+
+        def call(owner: str, method: str, *args, notes=None) -> FuncCall:
+            return FuncCall(callee=MemberAccess(
+                object=read(owner), member=method, loc=loc, annotations=notes),
+                args=list(args), loc=loc)
+
         item = VarDecl(name=one, type_hint=kind, loc=loc, value=Ternary(
-            condition=Identifier(name=there, loc=loc), true_val=made,
-            false_val=NaLiteral(loc=loc), loc=loc))
+            condition=read(there), true_val=made, false_val=NaLiteral(loc=loc), loc=loc))
         replace_nodes(item, {
-            id(part): _call(lists[part.name], "get", loc, Identifier(name=at, loc=loc))
-            for part in _walk(made) if isinstance(part, Identifier) and part.name in lists})
+            id(part): call(lists[part.name], "get", read(at)) for part in _walk(made)
+            if isinstance(part, Identifier) and part.name in lists})
         hints = [_HINTS.get(self.own[place]) for place in places]
-        lister = self._lister(
-            kind, {name: hint and f"array<{hint}>" for name, hint in zip(lists.values(), hints)},
-            ForInStmt(vars=[at, there], iterable=Identifier(name=lists[names[-1]], loc=loc),
-                      loc=loc, body=[item]),
-            kind, Identifier(name=one, loc=loc))
-        return FuncCall(callee=Identifier(name=lister.name, loc=loc),
-                        args=[Identifier(name=name, loc=loc) for name in names], loc=loc)
-
-    def _array_of(self, kind: str, value, holders: tuple) -> FuncCall | None:
-        """The chart's array of the objects of the type ``kind`` that the array ``value``
-        holds on the requested bars, empty where one of ``holders`` is ``na``. None as in
-        ``read``."""
-        loc = self._loc
-        listed = _Parts(self._types, self._enums, self._fresh, None, loc, True)
-        one = self._fresh("one")
-        made = listed.take([Identifier(name=one, loc=loc)], [kind], made=False)
-        if made is None:
-            return None
-        for place, (name, part) in enumerate(zip(listed.names, listed.values)):
-            item, source = listed.own[place], self._fresh("source")
-            lister = self._lister(
-                name.rpartition("__pfreq")[0], {source: f"array<{kind}>"},
-                ForInStmt(var=one, iterable=Identifier(name=source, loc=loc), loc=loc, body=[]),
-                item, part)
-            lister.annotations[LISTS_OBJECTS_ANNOTATION] = True
-            fields = FuncCall(callee=Identifier(name=lister.name, loc=loc),
-                              args=[copy.deepcopy(value)], loc=loc)
-            self._part(name, _unless_na(fields, _new_array(item, loc), holders), f"array<{item}>")
-        self.functions += listed.functions
-        return made[0]
-
-    def _lister(self, stem: str, params: dict, loop: ForInStmt, kind: str, value) -> FuncDef:
-        """A new function, with ``params`` and their types, that lists ``value``, which has
-        the type ``kind``, at the end of each pass of ``loop``."""
-        loc, made = self._loc, self._fresh("list")
-        loop.body.append(ExprStmt(expr=_call(made, "push", loc, value), loc=loc))
         self.functions.append(FuncDef(
-            name=self._fresh(stem), params=list(params), loc=loc,
-            body=[VarDecl(name=made, loc=loc, value=_new_array(kind, loc)), loop,
-                  ExprStmt(expr=Identifier(name=made, loc=loc), loc=loc)],
-            annotations={"param_type_hints": list(params.values()),
-                         "param_defaults": [None] * len(params)}))
-        return self.functions[-1]
+            name=self._fresh(kind), params=list(lists.values()), loc=loc,
+            body=[
+                VarDecl(name=all_of_them, loc=loc, value=call(
+                    "array", "new", notes={"template_args": [kind]})),
+                ForInStmt(vars=[at, there], iterable=read(lists[names[-1]]), loc=loc, body=[
+                    item, ExprStmt(expr=call(all_of_them, "push", read(one)), loc=loc)]),
+                ExprStmt(expr=read(all_of_them), loc=loc)],
+            annotations={
+                "param_type_hints": [hint and f"array<{hint}>" for hint in hints],
+                "param_defaults": [None] * len(hints)}))
+        return FuncCall(callee=read(self.functions[-1].name), args=[read(name) for name in names],
+                        loc=loc)
 
     def objects(self, call: FuncCall) -> tuple[FuncCall, FuncCall] | None:
         """The object ``call`` makes, built from the parts, and the one that
@@ -459,7 +350,7 @@ class _Parts:
             if value is None:
                 continue
             if not isinstance(value, _LITERALS):
-                if not hands_over(field.type_name, self._enums, self._listed, self._finer):
+                if not hands_over(field.type_name, self._listed):
                     return None
                 value = self._part(self._fresh(field.name), value, field.type_name)
             given[field.name] = value
@@ -471,26 +362,19 @@ class _Parts:
     def read(self, kinds: tuple, holders: tuple) -> tuple[FuncCall, FuncCall] | None:
         """``objects`` for an object that the requested bars hold: the last of
         ``holders``, each of which is a field of the one before it, of the last
-        of the types ``kinds``. None when a field is neither a part of its own nor
-        an object or an array of objects, when a type holds itself, or when there
-        are too many."""
+        of the types ``kinds``. None when a field is neither a part of its own
+        nor an object, when a type holds itself, or when there are too many."""
         given: dict[str, ASTNode] = {}
         missing: dict[str, ASTNode] = {}
         loc = self._loc
         for field in self._types[kinds[-1]]:
             name, nothing = field.name, _nothing(field, loc)
             value = MemberAccess(object=copy.deepcopy(holders[-1]), member=name, loc=loc)
-            if len(self.values) >= _MOST_FIELDS:
+            if len(self.values) == _MOST_FIELDS:
                 return None
-            if hands_over(field.type_name, self._enums, self._listed, self._finer):
+            if hands_over(field.type_name, self._listed):
                 given[name] = self._field(name, value, field.type_name, nothing, holders)
                 missing[name] = nothing
-                continue
-            item = None if self._listed else listed_type(field.type_name, self._types)
-            if item is not None:
-                given[name], missing[name] = self._array_of(item, value, holders), nothing
-                if given[name] is None:
-                    return None
                 continue
             if field.type_name not in self._types or field.type_name in kinds:
                 return None
@@ -510,53 +394,32 @@ class _Parts:
     def _field(self, name: str, value, kind: str, nothing, holders: tuple) -> Identifier:
         """The chart's read of ``value``, a field of the last of ``holders`` with
         the type ``kind``: ``nothing`` where one of them is ``na``."""
-        return self._part(self._fresh(name), _unless_na(value, nothing, holders), kind)
+        for holder in reversed(holders):
+            value = Ternary(condition=_is_na(holder), true_val=copy.deepcopy(nothing),
+                            false_val=value, loc=holder.loc)
+        return self._part(self._fresh(name), value, kind)
 
 
-def hands_over(type_name: str, enums, listed: bool, finer: bool) -> bool:
-    """Whether a request can give a value of this type as a part of a tuple, or, if
-    ``listed``, an array of such values: also a member of one of the script's ``enums``.
-    The arrays that ``finer`` bars fill hold no points."""
+def hands_over(type_name: str, listed: bool) -> bool:
+    """Whether a request can give a value of this type as a part of a tuple. One
+    that gives a list for each part (``listed``) gives no lists of lists."""
     kind = compact_type(type_name)
-    return kind in _PLAIN_FIELDS or kind in enums or not finer and (
-        kind == _POINT or not listed and element_type(kind) in {*_PLAIN_FIELDS, _POINT})
+    return kind in _PLAIN_FIELDS or not listed and element_type(kind) in _PLAIN_FIELDS
 
 
-def listed_type(type_name: str | None, types) -> str | None:
-    """The type of the script whose objects an array of this type holds."""
-    kind = compact_type(type_name)
-    item = element_type(kind)
-    return item if item in types and kind.startswith("array<") else None
-
-
-def field_left(types: dict, enums, kind: str, can_be_na, listed: bool, finer: bool,
-               above: tuple = ()) -> tuple | None:
-    """The first field that a request can't hand over, of the type ``kind`` or of an
-    object in it, also of one in an array: the names that lead to it, the field, and
-    whether its type alone doesn't say it, since ``can_be_na(type, field)``. An object in
-    one of its own type, ``above`` it, is such a field."""
+def field_left(types: dict, kind: str, taken, above: tuple = ()) -> tuple | None:
+    """The first field for which ``taken(type, field)`` is false, of the type
+    ``kind`` or of an object in it, behind the names that lead to it. An object
+    in one of its own type, ``above`` it, is asked for like any other field."""
     above = (*above, kind)
     for field in types[kind]:
-        missing = can_be_na(kind, field)
-        item = None if listed else listed_type(field.type_name, types)
-        inside = item or field.type_name
-        if not missing and inside in types and inside not in above:
-            left = field_left(types, enums, inside, can_be_na, listed or item is not None,
-                              finer, above)
-            if left is not None:
-                return f"{field.name}.{left[0]}", *left[1:]
-        elif missing or not hands_over(field.type_name, enums, listed, finer):
-            return field.name, field, missing and (
-                item is not None or hands_over(field.type_name, enums, listed, finer))
+        if field.type_name in types and field.type_name not in above:
+            inner = field_left(types, field.type_name, taken, above)
+            if inner is not None:
+                return f"{field.name}.{inner[0]}", inner[1]
+        elif not taken(kind, field):
+            return field.name, field
     return None
-
-
-def _unless_na(value, nothing, holders: tuple):
-    """``value``, and ``nothing`` where one of ``holders`` is ``na``."""
-    for holder in reversed(holders):
-        value = Ternary(condition=_is_na(holder), true_val=copy.deepcopy(nothing),
-                        false_val=value, loc=holder.loc)
-    return value
 
 
 def _is_na(value) -> FuncCall:
@@ -575,20 +438,10 @@ def _nothing(field, loc) -> ASTNode:
     which the requested bars could not hand it over."""
     kind = compact_type(field.type_name)
     if kind.startswith("array<"):
-        return _new_array(element_type(kind), loc)
+        return FuncCall(loc=loc, callee=MemberAccess(
+            object=Identifier(name="array", loc=loc), member="new", loc=loc,
+            annotations={"template_args": [element_type(kind)]}))
     return BoolLiteral(value=False, loc=loc) if kind == "bool" else NaLiteral(loc=loc)
-
-
-def _new_array(kind: str, loc) -> FuncCall:
-    """An empty array for values of the type ``kind``."""
-    made = _call("array", "new", loc)
-    made.callee.annotations = {"template_args": [kind]}
-    return made
-
-
-def _call(owner: str, method: str, loc, *args) -> FuncCall:
-    return FuncCall(callee=MemberAccess(object=Identifier(name=owner, loc=loc), member=method,
-                                        loc=loc), args=list(args), loc=loc)
 
 
 def _built_type(value, types: dict) -> str | None:

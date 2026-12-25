@@ -8254,10 +8254,7 @@ class TypeInferer:
                 cpp_type = self._infer_type(node)
                 if (cpp_type not in ("bool", "int", "double", "std::string")
                         and not cpp_type.startswith("std::vector")):
-                    # A choice can give a map, a matrix or a point, too.
-                    chosen = self._type_spec_from_expr(node)
-                    cpp_type = (self._type_spec_to_cpp(chosen) if requested_whole(chosen)
-                                else "double")
+                    cpp_type = "double"
         if cpp_type in NA_PRESERVING_INT_TYPES and self._may_hold_fraction(node):
             cpp_type = "double"
         return self._index_int_type(cpp_type, self._index_int_place(node))
