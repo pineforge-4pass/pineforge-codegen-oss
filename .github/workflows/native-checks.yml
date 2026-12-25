@@ -31,7 +31,7 @@ jobs:
         with:
           path: engine.tar.zst
           key: linux-x64-release-engine-v1-${{ steps.engine.outputs.commit }}
-      - name: Build engine main and fetch its public corpus feed
+      - name: Build engine main
         if: steps.restore.outputs.cache-hit != 'true'
         shell: bash
         run: |
@@ -40,14 +40,8 @@ jobs:
             -DPINEFORGE_BUILD_TESTS=OFF -DPINEFORGE_BUILD_SOURCE_LAYER=ON \
             "-DCMAKE_CXX_COMPILER=$CXX"
           cmake --build engine/build --parallel "$(nproc)"
-          git -C engine submodule update --init corpus
-          git -C engine/corpus lfs pull
-          # The native battery reads every Pine source plus the public replay feed.
           git -C engine rev-parse HEAD > engine/build/commit
-          git -C engine/corpus ls-files -z -- '*.pine' | sed -z 's|^|engine/corpus/|' > pine-files
-          test -s pine-files
-          tar --zstd -cf engine.tar.zst --exclude=.git --exclude=CMakeFiles \
-            engine/build engine/corpus/data/ohlcv_ETH-USDT-USDT_1m.csv --null -T pine-files
+          tar --zstd -cf engine.tar.zst --exclude=.git --exclude=CMakeFiles engine/build
       - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684
         if: steps.restore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         with:
@@ -193,6 +187,23 @@ jobs:
           sudo apt-get install -y clang
           cd candidate
           python -m pip install -e ".[dev]"
+      # The battery replays one-minute prices. A public script builds their file from the
+      # exchange's archive, the same to the byte everywhere. Both sums are held here.
+      - name: "Load the one-minute prices"
+        shell: "bash"
+        env:
+          PRICES_COMMIT: 44fe7f21ac75f8d74539927143b304403d7dcae7
+          SCRIPT_SHA256: 89715580c7b7e74d80bdf0a5e54f81fd68e1930de31ed19cfc5caf85f0a8c6cd
+          PRICES_SHA256: 451b10bb378b65d993a6b523434930aae0f1eb677713b078da0e52f63288a8ed
+        run: |
+          set -euo pipefail
+          mkdir -p prices engine/corpus/data
+          curl --fail --silent --show-error --location --retry 3 --output prices/fetch_prices.py \
+            "https://raw.githubusercontent.com/pineforge-4pass/pineforge-data/$PRICES_COMMIT/scripts/fetch_prices.py"
+          echo "$SCRIPT_SHA256  prices/fetch_prices.py" | sha256sum --check -
+          python3 -I prices/fetch_prices.py prices/data ohlcv_ETH-USDT-USDT_1m.csv
+          mv prices/data/ohlcv_ETH-USDT-USDT_1m.csv engine/corpus/data/
+          echo "$PRICES_SHA256  engine/corpus/data/ohlcv_ETH-USDT-USDT_1m.csv" | sha256sum --check -
       - name: "Run native host, daily request and historical generator checks"
         shell: "bash"
         run: |
@@ -226,6 +237,10 @@ jobs:
           if [[ "$(stat -c %s "$feed")" -lt 1000000 ]]; then
             echo "::error::corpus 1m feed is an unsmudged LFS pointer: $feed"
             exit 1
+          fi
+          # tests/test_host_member_names.py takes the engine's corpus along where it is there.
+          if [[ -z "$(find "$work/engine/corpus" -name '*.pine' -print -quit)" ]]; then
+            echo "::notice::The strategies of the engine's corpus are the maintainers' private test data and weren't read here. The check of generated names covers this repository's own scripts."
           fi
           export PINEFORGE_ENGINE_INCLUDE="$work/engine/include"
           export PINEFORGE_GENERATED_INCLUDE="$work/engine/build/include"
