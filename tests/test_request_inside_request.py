@@ -360,6 +360,120 @@ def test_an_inner_request_reads_the_bars_of_each_symbol(body, reads):
                           label="request of another symbol inside a request").split() == reads.split()
 
 
+# With dynamic_requests = false TradingView evaluates every request on its own and hands the value
+# of the inner one on ("Nested requests" on its page on other timeframes and data). So the inner
+# one asks for the chart's symbol and timeframe, whatever stands around it.
+FIXED = HEADER.replace('")', '", dynamic_requests = false)')
+# Each hour ends with the chart's fourth, eighth and twelfth bar. The bar before closes at:
+BEFORE_THE_LAST = "na na na 3 3 3 3 7 7 7 7 11"
+OF_THE_CHART = 'b = request.security(syminfo.tickerid, timeframe.period, close[1])\n'
+# The first two hours end with the eighth bar, and so do their last hour and its last half.
+INSIDE_THREE = (BEFORE + 'half() => request.security(syminfo.tickerid, "30", before())\n'
+                'last() => request.security(syminfo.tickerid, "60", half())\n'
+                'v = request.security(syminfo.tickerid, "120", last())\n')
+
+
+@pytest.mark.parametrize("body, reads", [
+    pytest.param('v = request.security(syminfo.tickerid, "60",'
+                 ' request.security(syminfo.tickerid, timeframe.period, close[1]))\n',
+                 BEFORE_THE_LAST, id="written in place"),
+    pytest.param(BEFORE + 'v = request.security(syminfo.tickerid, "60", before())\n',
+                 BEFORE_THE_LAST, id="without a timeframe, in a function"),
+    pytest.param('before(string frame) => request.security(syminfo.tickerid, frame, close[1])\n'
+                 'v = request.security(syminfo.tickerid, "60", before(timeframe.period))\n',
+                 BEFORE_THE_LAST, id="through a parameter"),
+    # The chart has 15 minutes, the request around it 60.
+    pytest.param('v = request.security(syminfo.tickerid, "60", request.security(syminfo.tickerid,'
+                 ' timeframe.multiplier < 30 ? timeframe.period : "30", close[1]))\n',
+                 BEFORE_THE_LAST, id="through a choice"),
+    pytest.param('pick = input.int(2)\n'
+                 'frame = switch pick\n    1 => "30"\n    => timeframe.period\n'
+                 'v = request.security(syminfo.tickerid, "60",'
+                 ' request.security(syminfo.tickerid, frame, close[1]))\n',
+                 BEFORE_THE_LAST, id="through a switch"),
+    pytest.param('frame = input.timeframe("")\n'
+                 'v = request.security(syminfo.tickerid, "60",'
+                 ' request.security(syminfo.tickerid, frame, close[1]))\n',
+                 BEFORE_THE_LAST, id="through an input"),
+    # A timeframe of its own stays: the last half hour of each hour, and the one before it.
+    pytest.param('v = request.security(syminfo.tickerid, "60",'
+                 ' request.security(syminfo.tickerid, "30", close[1]))\n',
+                 "na na na 2 2 2 2 6 6 6 6 10", id="with a timeframe of its own"),
+    pytest.param('frame = timeframe.period\n'
+                 'b = request.security(syminfo.tickerid, frame, close[1])\n'
+                 'v = request.security(syminfo.tickerid, "60", b) * 100 + b\n',
+                 "na na na 303 304 305 306 707 708 709 710 1111",
+                 id="in a variable, beside the chart's"),
+    pytest.param(BEFORE + 'last() => request.security(syminfo.tickerid, "60", before())\n'
+                 'v = request.security(syminfo.tickerid, "120", last())\n',
+                 "na na na na na na na 7 7 7 7 7", id="inside two"),
+    pytest.param(INSIDE_THREE, "na na na na na na na 7 7 7 7 7", id="inside three"),
+    # The hours have 3, 7 and 11, which the expression around it adds up, keeps and compares.
+    pytest.param('added(float x) =>\n    var float total = 0.0\n    total += nz(x)\n    total\n'
+                 + OF_THE_CHART + 'v = request.security(syminfo.tickerid, "60", added(b))\n',
+                 "na na na 3 3 3 3 10 10 10 10 21", id="in what a function keeps"),
+    pytest.param(OF_THE_CHART + 'v = request.security(syminfo.tickerid, "60", b[1] * 100 + b)\n',
+                 "na na na na na na na 307 307 307 307 711", id="beside its past"),
+    pytest.param(OF_THE_CHART + 'v = request.security(syminfo.tickerid, "60",'
+                 ' ta.change(b) * 100 + ta.sma(close, 2))\n',
+                 "na na na na na na na 406 406 406 406 410", id="in an indicator"),
+    pytest.param(OF_THE_CHART + '[a, c] = request.security(syminfo.tickerid, "60", [b, close])\n'
+                 'v = a * 100 + c\n',
+                 "na na na 304 304 304 304 708 708 708 708 1112", id="in a tuple"),
+    # The hour's close and open, added up in a loop, which the script's own lines do on its bars.
+    pytest.param('pick = input.bool(true)\n'
+                 'b = request.security(syminfo.tickerid,'
+                 ' pick ? timeframe.period : "30", close[1])\n'
+                 'both(float x) =>\n    float s = 0.0\n    for e in array.from(x, open)\n'
+                 '        s += e\n    s\n'
+                 'v = request.security(syminfo.tickerid, "60", nz(both(close)) + 100 * nz(b))\n',
+                 "na na na 305 305 305 305 713 713 713 713 1121",
+                 id="beside a function with a loop"),
+    pytest.param(BEFORE + f'v = request.security({CANDLES}, "60", before())\n',
+                 BEFORE_THE_LAST, id="in Heikin-Ashi bars"),
+])
+def test_without_dynamic_requests_an_inner_request_asks_for_the_charts_timeframe(body, reads):
+    result = transpile_full(FIXED + body + TAPE)
+    assert not [d.code for d in result["diagnostics"] if str(d.code).startswith("PF-W30")]
+    assert run_emitted_tu(result["cpp"], DRIVER, opt="-O0",
+                          label="request on the chart inside a request").split() == reads.split()
+
+
+@pytest.mark.parametrize("body, reads", [
+    # The close of the hour before.
+    pytest.param(BEFORE + 'v = request.security(syminfo.tickerid, "60", before())\n',
+                 "na na na na na na na 4 4 4 4 8", id="inside one"),
+    # The close of the half hour before.
+    pytest.param(INSIDE_THREE, "na na na na na na na 6 6 6 6 6", id="inside three"),
+])
+def test_with_dynamic_requests_written_out_it_asks_for_the_outer_timeframe(body, reads):
+    cpp = transpile_full(FIXED.replace("false", "true") + body + TAPE)["cpp"]
+    assert run_emitted_tu(cpp, DRIVER, opt="-O0",
+                          label="request inside a request, with the word").split() == reads.split()
+
+
+@pytest.mark.parametrize("body, reads", [
+    pytest.param(BEFORE + 'v = request.security("PF:A", "60", before())\n',
+                 BEFORE_THE_LAST, id="in another symbol"),
+    # The averages of three quarters are 3, 7 and 11, and those of two of them 5 and 9.
+    pytest.param('b = request.security(syminfo.tickerid, timeframe.period, ta.sma(close, 3))\n'
+                 'v = request.security("PF:A", "60", ta.sma(b, 2))\n',
+                 "na na na na na na na 5 5 5 5 9", id="in another symbol, in an indicator"),
+    pytest.param('v = request.security("PF:A", "60", request.security("", "",'
+                 ' syminfo.tickerid == "PF:CHART" and timeframe.period == "15" ? 1 : 0))\n',
+                 "na na na 1 1 1 1 1 1 1 1 1", id="what the inner one knows of itself"),
+    pytest.param('b = request.security("PF:A", timeframe.period, close[1])\n'
+                 'v = request.security(syminfo.tickerid, "60", b)\n',
+                 "na na na 103 103 103 103 107 107 107 107 111", id="another symbol"),
+])
+def test_without_dynamic_requests_an_inner_request_asks_for_the_charts_symbol(body, reads):
+    result = transpile_full(FIXED + body + TAPE)
+    assert not [d.code for d in result["diagnostics"] if str(d.code).startswith("PF-W30")]
+    assert run_emitted_tu(result["cpp"], OTHERS_DRIVER, opt="-O0",
+                          label="request on the chart inside another symbol's").split() \
+        == reads.split()
+
+
 def test_a_copied_read_belongs_to_the_nearest_request():
     # A read that is copied alone belongs to the request that it was written for. One that is
     # copied with its function belongs to the request in that copy.
@@ -473,6 +587,15 @@ if v > 5
 """)
     assert [d.location.line for d in result["diagnostics"] if d.code == "PF-W3016"] == [3]
     compile_cpp(result["cpp"], label="an inner request on the chart's bars")
+
+
+def test_without_dynamic_requests_no_warning_names_an_inner_request_of_the_chart():
+    # The chart is where TradingView evaluates it then.
+    with no_own_lines():
+        result = transpile_full(FIXED + """b = request.security(syminfo.tickerid, "", close[1])
+v = request.security(syminfo.tickerid, "60", nz(b, barstate.isnew ? 0 : 1))
+""" + TAPE)
+    assert "PF-W3016" not in [d.code for d in result["diagnostics"]]
 
 
 @pytest.mark.parametrize("read", ["w", "w[1]"])

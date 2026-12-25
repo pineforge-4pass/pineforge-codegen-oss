@@ -132,7 +132,8 @@ def discover_requests(gen, ctx, sites: list[FuncCall]) -> list[dict]:
         """The symbol and the timeframe of each kind of bars a request runs on."""
         if sec_id not in run_on:
             item = gen._security_calls[sec_id]
-            callers = [pair for outer in item.get("asked_by", ()) for pair in bars(outer, expand)]
+            asked_by = item.get("asked_by", ()) if gen._security_inherits(item) else ()
+            callers = [pair for outer in asked_by for pair in bars(outer, expand)]
             if not callers or item.get("read_by_chart"):
                 callers.append(None)
             run_on[sec_id] = [

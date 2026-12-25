@@ -1113,8 +1113,10 @@ class SecurityEmitter:
         self._security_global_value_cache = {}
 
     def _security_warn_inner_on_chart(self, request: dict) -> None:
-        """Warn once of a request inside another one that the chart's stands for."""
-        if request["sec_id"] in self._security_inner_on_chart:
+        """Warn once of a request inside another one that the chart's stands for,
+        where TradingView's does not (``_security_inherits``)."""
+        if (request["sec_id"] in self._security_inner_on_chart
+                or not self._security_inherits(request)):
             return
         self._security_inner_on_chart.add(request["sec_id"])
         self._codegen_warning(
@@ -1170,14 +1172,23 @@ class SecurityEmitter:
         one that names another symbol itself."""
         return bool(item.get("foreign") and item.get("other_symbol", True))
 
+    def _security_inherits(self, request: dict) -> bool:
+        """Whether ``request``, inside another one, has the symbol, timeframe and
+        candles of that one where it names none. With ``dynamic_requests = false``
+        it has the chart's: TradingView evaluates each call on its own then. An
+        array of lower bars keeps the outer ones, as no recording shows it."""
+        return (self._security_tf_inventory().index.dynamic_requests
+                or bool(request.get("is_lower_tf_array")))
+
     def _security_inner_bars(self, outer: dict, request: dict) -> tuple[frozenset[str], bool]:
         """The candles ``request`` can ask for where ``outer`` makes it, and
         whether its symbol can be another one than the chart's. The outer
-        symbol is its own there."""
+        symbol is its own there (``_security_inherits``)."""
+        inherits = self._security_inherits(request)
         other_symbol = request.setdefault("other_symbol", bool(request.get("foreign")))
-        return (request["candles"][bool(outer.get("heikinashi"))],
+        return (request["candles"][inherits and bool(outer.get("heikinashi"))],
                 not request.get("chart_only")
-                and (other_symbol or self._security_has_feed(outer)))
+                and (other_symbol or inherits and self._security_has_feed(outer)))
 
     def _security_requests_inside(self, outer: dict, request: dict) -> list[dict]:
         """``request`` as ``outer`` makes it, one for each of its candles."""
@@ -1222,7 +1233,7 @@ class SecurityEmitter:
         inside.pop("series_tf_invalid", None)
         # The list of the feeds a run needs still names a fixed timeframe that
         # reaches the request through a function.
-        reads = set(self._security_tf_mutable_reads)
+        reads, self._security_tf_mutable_reads = self._security_tf_mutable_reads, set()
         self._security_tf_request = dict(request)
         try:
             fixed = self._resolve_security_tf(request["tf_node"])
@@ -1230,7 +1241,12 @@ class SecurityEmitter:
             if getattr(error, "limit", False):
                 raise
             fixed = None
-        self._security_tf_mutable_reads = reads
+        written_again, self._security_tf_mutable_reads = self._security_tf_mutable_reads, reads
+        if not (fixed is None or fixed[0] or written_again or self._security_inherits(request)):
+            # A variable that lines write again has its own text at each request.
+            # An evaluator reads script_tf_ as its own timeframe.
+            inside["chart_timeframe"] = self._runtime_security_cpp(
+                fixed[1] or "script_tf_", {"script_tf_": "main_period()"})
         if fixed is not None and fixed[0] is not None:
             inside["tf_node"] = StringLiteral(value=fixed[0], loc=request["tf_node"].loc)
         return inside
@@ -1695,7 +1711,13 @@ class SecurityEmitter:
         symbol, timeframe = _request_args(request)
         foreign = item.get("foreign")
         ticker_id = text("symbol", symbol) if foreign else ""
-        args = [text("timeframe", timeframe) if foreign else value(timeframe)]
+        if (frame := item.get("chart_timeframe")) is None:
+            args = [text("timeframe", timeframe) if foreign else value(timeframe)]
+        else:
+            # As registration works it out, on the chart. An empty text is its timeframe.
+            period = self._numbered_period_cpp("main_period()")
+            args = [period if frame == "main_period()"
+                    else f"(({frame}).empty() ? {period} : ({frame}))"]
         args.extend(value(item[key]) if item.get(key) is not None else "false"
                     for key in ("lookahead_node", "gaps_node"))
         if foreign:

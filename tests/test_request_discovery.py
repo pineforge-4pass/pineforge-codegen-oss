@@ -235,6 +235,14 @@ def test_a_request_inside_others_is_listed_with_what_it_has_from_them(body, feed
     assert resolve(_requests(body + TRADE), "240") == feeds
 
 
+def test_without_dynamic_requests_a_request_inside_another_is_listed_as_the_charts():
+    """Each one is evaluated on its own then. The chart's own symbol needs no feed."""
+    full = transpile_full(HEAD.replace("overlay", "dynamic_requests = false, overlay")
+                          + 'c = request.security("A:X", "60", request.security("A:Y", "", close)'
+                          ' + request.security(syminfo.tickerid, "30", close))\n' + TRADE)
+    assert resolve(full["requests"], "240") == {("A:X", "60"), ("A:Y", "240")}
+
+
 def test_site_lowered_to_na_and_unreached_helper_are_not_listed():
     """A value that reaches plots only is lowered to na (no feed read), and a
     function or a method that nothing calls never runs."""
