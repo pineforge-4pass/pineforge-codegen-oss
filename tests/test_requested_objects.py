@@ -785,6 +785,11 @@ IN_ITS_BLOCK = {
     "an_else_arm": (
         "int v = 0\nif not reached\n    v := 1\nelse\n    v := 2\n    @\n", "v",
         lambda n, c, p, pp: 2),
+    # What only another arm writes never comes to the request. Every hour whose bar comes to that
+    # arm had it, 50 more, in all versions and without a word.
+    "what_only_an_earlier_arm_writes": (
+        "int v = 0\nif not reached\n    v := 50\nelse\n    @\n", "bar_index * 100 + v",
+        lambda n, c, p, pp: 100 * (n - 1)),
     # The same rule for other values and other lines. Not recorded one by one.
     "an_arm_of_a_switch": (
         "int v = 0\nswitch\n    reached =>\n        v := bar_index + 1\n        @\n"
@@ -918,6 +923,33 @@ BELOW_A_LINE = {
     "where_a_later_arm_writes_it_too": (
         "var int w = 0\nasks(int x) => " + AHEAD.format("x") + "\nif reached\n    w += 1\n"
         "    asked := asks(w)\nelse\n    w += 100\n", lambda n: n),
+    # Only another arm writes it: the request has it as it was above the block. TradingView gives
+    # that for an earlier arm. expectation corrected: the warning PF-W3020, with 5 in every hour
+    # that comes to the other arm -> this value, because that answer is recorded by now.
+    "where_only_an_earlier_arm_writes_it": (
+        "asks() => " + AHEAD.format("v")
+        + "\nif not reached\n    v := 5\nelse\n    asked := asks()\n", lambda n: 0),
+    "where_only_a_later_arm_writes_it": (
+        "asks() => " + AHEAD.format("v") + "\nswitch\n    reached =>\n        asked := asks()\n"
+        "    =>\n        v := 5\n", lambda n: 0),
+    # A function that the request itself calls reads it. TradingView gives it so for a ``var``, for
+    # a function beside a number and for the past. expectation corrected: the warning PF-W3020, with
+    # the value by the condition of the block -> this value, because of these recordings.
+    "a_function_reads_a_var": (
+        "var int w = 0\nreads() => w\nif reached\n    w := bar_index + 1\n    asked := "
+        + AHEAD.format("reads()") + "\n", lambda n: n),
+    "a_function_beside_a_number": (
+        "reads() => v\nif reached\n    v := bar_index + 1\n    asked := "
+        + AHEAD.format("bar_index * 100 + reads()") + "\n", lambda n: 100 * (n - 1) + n),
+    "a_function_beside_a_price": (
+        "reads() => v\nif reached\n    v := bar_index + 1\n    asked := "
+        + AHEAD.format("close + reads()") + "\n", lambda n: HOURS[n - 1] + n),
+    "a_function_reads_the_past": (
+        "before() => v[1]\nif reached\n    v := bar_index + 1\n    asked := nz("
+        + AHEAD.format("before()") + ", -2)\n", lambda n: n - 1 if n > 1 else -2),
+    "a_function_reads_what_only_an_earlier_arm_writes": (
+        "int w = bar_index + 1\nreads() => w\nif not reached\n    w := 0\nelse\n    asked := "
+        + AHEAD.format("reads()") + "\n", lambda n: n),
 }
 
 
@@ -972,11 +1004,11 @@ if reached
                     for bar in range(1, 21) for hour in [(bar + 3) // 4]]
 
 
-# The request asks for a call of a function that only reads a variable which the script writes
-# again. No requested bar works that out: it is the chart's own value, on every bar of the chart.
-# Recorded on TradingView on 25 December 2026, with lookahead and without it: 64 of 64 bars in the
-# block that writes it, 192 of 192 below that block, there also behind a second function and for
-# another market. For each row the lines and what the request gives on a bar of the chart.
+# The request asks for a call of a function that only reads a variable without ``var`` which a
+# block of the script has written above it. No requested bar works that out: it is the chart's own
+# value, on every bar of the chart. Recorded on TradingView with lookahead and without it, in the
+# block that writes it and below that block, there also behind a second function and for another
+# market. For each row the lines and what the request gives on a bar of the chart.
 CALLED_BY_THE_REQUEST = {
     # expectation corrected: the number of the hour -> that of the chart's bar, because of that
     # recording.
@@ -1003,13 +1035,22 @@ CALLED_BY_THE_REQUEST = {
         + AHEAD.format("reads()").replace("syminfo.tickerid", '"SYNTH:OTHER"')
         + '\nif asked > 100\n    strategy.entry("L", strategy.long)\n',
         lambda bar: bar if bar % 3 == 1 else -1),
+    # A line outside of every block writes it again behind the block.
+    "behind_a_later_line_outside": (
+        "reads() => v\nif reached\n    v := 50\nv := v + bar_index + 1\nasked := "
+        + AHEAD.format("reads()") + "\n", lambda bar: bar + 50 if bar % 3 == 1 else bar),
     # The same rule for other lines. Not recorded one by one.
-    "a_variable_that_stays": (
-        "var int w = 0\nreads() => w\nif reached\n    w += 1\nasked := "
-        + AHEAD.format("reads()") + "\n", lambda bar: (bar + 2) // 3),
     "beside_numbers": (
         "reads(int times) => v * times + 1\nif reached\n    v := bar_index + 1\nasked := "
         + AHEAD.format("reads(2)") + "\n", lambda bar: 2 * bar + 1 if bar % 3 == 1 else 1),
+    "with_its_body_on_a_line_of_its_own": (
+        "reads() =>\n    v\nif reached\n    v := bar_index + 1\nasked := "
+        + AHEAD.format("reads()") + "\n", lambda bar: bar if bar % 3 == 1 else 0),
+    # The block gives another variable its value.
+    "in_the_value_of_another_variable": (
+        "float x = 0.0\nreads() => v\nx := if reached\n    v := bar_index + 1\n    1.0\n"
+        "else\n    0.0\nasked := " + AHEAD.format("reads()") + "\n",
+        lambda bar: bar if bar % 3 == 1 else 0),
 }
 
 
@@ -1020,12 +1061,62 @@ def test_a_function_that_a_request_calls_gives_the_charts_value_of_a_variable(na
     assert bars == [[value(bar)] for bar in range(1, 21)]
 
 
+# Any other variable is the requested bar's for such a function, as if its name stood in the
+# request: a ``var``, and one that no block above the request writes, but only a line outside of
+# every block, a line below the request or another arm of its ``if``. So are both of two variables
+# where one is of this kind. TradingView gives it for each of these rows. For each the lines, and
+# what the request gives on a bar of the chart in the hour.
+WORKED_OUT_FOR_A_FUNCTION = {
+    "a_var_that_every_bar_writes": (
+        "var int w = 0\nreads() => w\nw += 1\nasked := " + AHEAD.format("reads()") + "\n",
+        lambda bar, hour: hour),
+    "a_variable_that_every_bar_writes": (
+        "reads() => v\nv := bar_index + 1\nasked := " + AHEAD.format("reads()") + "\n",
+        lambda bar, hour: hour),
+    # expectation corrected: the chart's own count, (bar + 2) // 3 -> that of the hours on which the
+    # condition holds, because TradingView's answer is recorded by now.
+    "a_var_that_a_block_above_writes": (
+        "var int w = 0\nreads() => w\nif reached\n    w += 1\nasked := "
+        + AHEAD.format("reads()") + "\n", lambda bar, hour: (hour + 2) // 3),
+    "a_var_that_a_line_below_writes": (
+        "var int w = 0\nreads() => w\nasked := " + AHEAD.format("reads()") + "\nw += 1\n",
+        lambda bar, hour: 0),
+    "a_variable_that_a_later_arm_writes": (
+        "int w = bar_index + 1\nreads() => w\nif reached\n    asked := "
+        + AHEAD.format("reads()") + "\nelse\n    w := 0\n",
+        lambda bar, hour: hour if bar % 3 == 1 else -1),
+    "a_var_that_a_later_arm_writes": (
+        "var int w = 0\nreads() => w\nif reached\n    asked := " + AHEAD.format("reads()")
+        + "\nelse\n    w := bar_index + 1\n", lambda bar, hour: 0 if bar % 3 == 1 else -1),
+    "a_variable_that_a_block_below_writes": (
+        "int w = bar_index + 1\nreads() => w\nasked := " + AHEAD.format("reads()")
+        + "\nif reached\n    w := 50\n", lambda bar, hour: hour),
+    # The hour's bar runs the block where its condition holds, every third hour.
+    "one_of_a_block_and_one_from_outside": (
+        "int w = 0\nreads() => v * 1000 + w\nif reached\n    v := bar_index + 1\n"
+        "w := bar_index + 1\nasked := " + AHEAD.format("reads()") + "\n",
+        lambda bar, hour: 1001 * hour if hour % 3 == 1 else hour),
+}
+
+
+@pytest.mark.parametrize("name", list(WORKED_OUT_FOR_A_FUNCTION))
+def test_a_function_that_a_request_calls_has_any_other_variable_of_the_requested_bar(name):
+    lines, value = WORKED_OUT_FOR_A_FUNCTION[name]
+    bars = _shown(WRITES + lines, ["asked"], HOURS, parts=4, chart="15")
+    assert bars == [[value(bar, (bar + 3) // 4)] for bar in range(1, 21)]
+
+
 @pytest.mark.parametrize("function, asked, hours", [
     # ``v`` of the hour before. There is none before the first one. Recorded on TradingView on
     # 25 December 2026, 192 of 192 bars.
     pytest.param("before() => v[1]\n", "before()", (-2, 1, 0, 0, 4), id="the_past_of_the_variable"),
     # The closes 7, 3, 9, 4 and 10 with ``v``. Not recorded, the value of earlier versions.
     pytest.param("reads() => v\n", "close + reads()", (8, 3, 9, 8, 10), id="beside_a_price"),
+    # Recorded on TradingView: a function that reads more than the variable, and one of two lines.
+    pytest.param("reads() => bar_index * 100 + v\n", "reads()", (1, 100, 200, 304, 400),
+                 id="with_the_number_of_the_bar_in_it"),
+    pytest.param("reads() =>\n    int held = v\n    held + 0\n", "reads()", (1, 0, 0, 4, 0),
+                 id="in_two_lines"),
 ])
 def test_a_function_that_a_request_calls_has_the_variable_by_the_condition_of_the_block(
         function, asked, hours):
@@ -1036,17 +1127,26 @@ def test_a_function_that_a_request_calls_has_the_variable_by_the_condition_of_th
     assert bars == [[hours[bar // 4]] for bar in range(20)]
 
 
-# Every bar comes to a loop that writes ``v`` or fills ``held``, or every third one to the arm that
-# holds the call, and a function stands between that line and the request which reads this. For
-# each row the lines, the call at which the warning stands, and the name in it. Each bar makes the
-# list anew. One that stays is refused in such a loop.
+# Every bar comes to a loop that writes ``v`` or fills ``held``, or every third one to a block that
+# does, and a function stands between that line and the request which reads this. For each row the
+# lines, the call at which the warning stands, and the name in it. Each bar makes the list anew. One
+# that stays is refused in such a loop.
 THROUGH_A_FUNCTION = {
-    # The request itself calls the function that reads ``v``, below the line in a block.
-    **{name: (function + "if reached\n    v := bar_index + 1\n    asked := " + asked + "\n",
-              "request.", "v") for name, function, asked in [
-        ("the_past_of_the_variable", "before() => v[1]\n", AHEAD.format("before()")),
-        ("beside_a_price", "reads() => v\n", AHEAD.format("close + reads()")),
-    ]},
+    # The rows of the requests that the script makes itself below the line are in ``BELOW_A_LINE``
+    # by now, with those where only another arm writes ``v``.
+    "in_a_block_behind_two_functions": (
+        "reads() => v\nasks() => " + AHEAD.format("reads()")
+        + "\nif reached\n    v := bar_index + 1\n    asked := asks()\n", "asks()", "v"),
+    # Without the gaps it would be the chart's own value. Nobody has recorded what they change.
+    "alone_with_gaps": (
+        "reads() => v\nif reached\n    v := bar_index + 1\n    asked := nz("
+        + AHEAD.format("reads(), gaps = barmerge.gaps_on") + ")\n", "request.", "v"),
+    "a_list_that_a_function_of_the_expression_reads": (
+        HELD + "reads() => held.size()\nif reached\n    held.push(close)\n    asked := "
+        + AHEAD.format("reads()") + "\n", "request.", "held"),
+    "a_list_that_only_another_arm_fills": (
+        HELD + "asks() => " + AHEAD.format("held.size()")
+        + "\nif not reached\n    held.push(close)\nelse\n    asked := asks()\n", "asks()", "held"),
     "in_a_loop_behind_two_functions": (
         "reads() => v\nasks() => " + AHEAD.format("reads()")
         + "\nfor turn = 1 to 2\n    v += 1\n    asked := asks()\n", "asks()", "v"),
@@ -1057,13 +1157,6 @@ THROUGH_A_FUNCTION = {
     "a_list_that_a_loop_fills_below": (
         HELD + "asks() => " + AHEAD.format("held.size()")
         + "\nfor turn = 1 to 2\n    asked := asks()\n    held.push(close)\n", "asks()", "held"),
-    # The call stands in one arm, and only another one writes ``v``.
-    "an_earlier_arm_writes_it": (
-        "asks() => " + AHEAD.format("v")
-        + "\nif not reached\n    v := 5\nelse\n    asked := asks()\n", "asks()", "v"),
-    "a_later_arm_writes_it": (
-        "asks() => " + AHEAD.format("v") + "\nswitch\n    reached =>\n        asked := asks()\n"
-        "    =>\n        v := 5\n", "asks()", "v"),
 }
 
 
@@ -1133,8 +1226,8 @@ def test_a_warning_names_a_list_or_an_object_that_a_request_in_a_loop_reads(name
     pytest.param("asks() => " + AHEAD.format("v")
                  + "\nif reached\n    asked := asks()\nelse\n    asked := 0\n",
                  id="no_arm_writes_it"),
-    *(pytest.param(lines, id=name)
-      for name, (lines, _value) in (BELOW_A_LINE | CALLED_BY_THE_REQUEST).items()),
+    *(pytest.param(lines, id=name) for name, (lines, _value) in (
+        BELOW_A_LINE | CALLED_BY_THE_REQUEST | WORKED_OUT_FOR_A_FUNCTION).items()),
 ])
 def test_no_warning_where_the_lines_above_a_request_are_known(lines):
     found = transpile_full(HEAD + WRITES + lines + "plot(asked)\n")["diagnostics"]
