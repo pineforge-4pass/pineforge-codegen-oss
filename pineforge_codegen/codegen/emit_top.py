@@ -1380,7 +1380,7 @@ class TopLevelEmitter:
                         f"        {journal}.validate(_pf_script_state_checkpoint_->_pf_value_{idx}, this->{name});")
             lines.append(f"        {journal}.restore();")
         # Requested evaluators advance independently of chart rollback, like
-        # the engine's requested aggregators. Snapshot/commit still copy all
+        # the engine's requested aggregators. A snapshot still copies all
         # members; those unused requested copies are harmless.
         requested_progression = self._requested_progression_member_names()
         for idx, name in enumerate(members):
@@ -1402,7 +1402,14 @@ class TopLevelEmitter:
         if self._bar_names_cpp is not None:
             # The bar is over, and with it the names.
             lines.append(f"        this->{self._bar_names_cpp}.clear();")
-        lines.append("        snapshot_script_state();")
+        # Nobody goes back to its opening any more. The engine asks for the next
+        # copy where a bar needs one; until then no change is written down, and
+        # objects are freed as in a script without any (_emit_on_bar).
+        lines.append("        _pf_script_state_checkpoint_.reset();")
+        if journal:
+            lines.append(f"        {journal}.reset_for_run();")
+        if getattr(self, "_udt_defs", {}):
+            lines.append(f"        this->{self._udt_undo_coordinator_member_name}.bar_over();")
         lines.append("    }")
 
     def _first_bar_nul_literal(self, name: str) -> str | None:

@@ -85,9 +85,12 @@ def _inventory(cpp: str) -> dict[str, int]:
     else:
         copied = re.findall(r"^\s+(\w+),$", snapshot, re.M)
     assert copied == list(inventory), snapshot
-    assert _hook(cpp, "commit_script_state").split("{", 1)[1].strip() == (
-        "snapshot_script_state();"
-    )
+    # The end of a bar makes no copy (test_calc_on_order_fills_codegen.py). What a list or
+    # a matrix has written down of its changes ends there, too.
+    commit = [line.strip() for line in _hook(cpp, "commit_script_state").splitlines()[1:]]
+    journal = re.search(r"^        (this->\w+)\.begin\(\w+\);$", snapshot, re.M)
+    assert commit == ["_pf_script_state_checkpoint_.reset();",
+                      *([f"{journal[1]}.reset_for_run();"] if journal else [])]
     return inventory
 
 
