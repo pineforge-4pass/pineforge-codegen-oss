@@ -80,8 +80,10 @@ CONTROLS = {
         "    slot.get(0, 0)\n"
         "result = f()\n",
     ),
+    # expectation corrected: 64 bits -> a double, because a map gives na for a key that it
+    # doesn't have (docs/reference/known-codegen-quirks.md, 9).
     "untyped-parameter-takes-the-argument-type": (
-        "pick", "int64_t",
+        "pick", "double",
         "pick(m) =>\n"
         '    m.get("key")\n'
         "observed = pick(map.new<string, int>())\n",

@@ -11,18 +11,20 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 
 from ..ast_nodes import (
-    ASTNode, Assignment, BinOp, EnumDecl, ForInStmt, ForStmt, FuncCall, FuncDef,
-    Identifier, IfStmt, MemberAccess, MethodDef, Program, StrategyDecl, Subscript, SwitchStmt,
-    Ternary, TupleAssign, TypeDecl, UnaryOp, VarDecl, WhileStmt,
+    ArgOrder, ASTNode, Assignment, BinOp, EnumDecl, ForInStmt, ForStmt, FuncCall, FuncDef,
+    Identifier, IfStmt, MemberAccess, MethodDef, NumberLiteral, Program, StrategyDecl, Subscript,
+    SwitchStmt, Ternary, TupleAssign, TypeDecl, UnaryOp, VarDecl, WhileStmt,
 )
 from ..builtin_constants import is_namespace_value
-from ..errors import Phase
+from ..diagnostic_codes import render_diagnostic
+from ..errors import CompileError, Diagnostic, Level, Phase
 from ..library_inline import is_source_form
 from ..limits import TimeBudget, iter_ast_nodes, syntax_children
 from ..namespace_calls import NamespaceCalls, needs_own_name
+from ..pine_spelling import expr_start
 from ..security_contexts import GLOBAL_ANNOTATION
-from ..written_types import WrittenTypes
-from .callable_history_names import AUTHORED_LOCAL_NAMES
+from ..written_types import WrittenTypes, format_arguments, text_argument
+from .callable_history_names import _SCRIPT_NAMES_SEPARATED, AUTHORED_LOCAL_NAMES
 from .diagnostics import DiagnosticsHelper
 from .tables import BUILTIN_VARS
 
@@ -30,8 +32,11 @@ from .tables import BUILTIN_VARS
 _VALUE_USE = "pf_authored_value_use"
 _WRITE_DECL = "pf_write_declaration"
 _RECEIVER_TYPE = "pf_receiver_type"
+_TEXT_ENUM = "pf_text_enum"
+_FORMAT_ENUM = "pf_format_enum"
 _NAMESPACE_CALL = "pf_namespace_call"
 _USED_NAMESPACES = "pf_used_namespaces"
+_OMITTED_ARGUMENT = "pf_omitted_argument"
 # The risk rules of a strategy are written in global scope only.
 _GLOBAL_ONLY_CALLS = frozenset({
     "strategy.risk.allow_entry_in",
@@ -66,6 +71,8 @@ class _Binding:
 class _ValueUse:
     binding: _Binding | None
     refusal: str | None = None
+    # The name stands for a value by itself: no ``math`` of ``math.pi``.
+    alone: bool = False
 
 
 @dataclass
@@ -122,6 +129,36 @@ def _declared_names(node: ASTNode):
     return ()
 
 
+def callables_left_alone(program: Program) -> list[FuncDef | MethodDef]:
+    """The functions and the methods that no line of the script reaches."""
+    definitions: dict[str, list[FuncDef | MethodDef]] = {}
+    pending = []
+    for statement in program.body:
+        if isinstance(statement, (FuncDef, MethodDef)):
+            definitions.setdefault(statement.name, []).append(statement)
+        else:
+            pending.append(statement)
+    while pending:
+        for node, _ in iter_ast_nodes(pending.pop()):
+            if isinstance(node, FuncCall):
+                callee = node.callee
+                name = callee.name if isinstance(callee, Identifier) else getattr(
+                    callee, "member", None)
+                pending += definitions.pop(name, ())
+    return [definition for left in definitions.values() for definition in left]
+
+
+def _is_written_quotient(value: ASTNode | None) -> bool:
+    """Whether ``value`` is the quotient of two written numbers, as ``5 / 2``
+    and ``-1.0 / 7.0`` are."""
+    def number(part: ASTNode) -> bool:
+        return isinstance(part, NumberLiteral) or (
+            isinstance(part, UnaryOp) and part.op in ("-", "+") and number(part.operand))
+
+    return (isinstance(value, BinOp) and value.op == "/"
+            and number(value.left) and number(value.right))
+
+
 class ValueBindings(DiagnosticsHelper):
     """Resolve reads, receivers and writes, and validate built-in call scope.
 
@@ -142,10 +179,10 @@ class ValueBindings(DiagnosticsHelper):
         return (func.annotations or {}).get("copied_history_parameters", ())
 
     @staticmethod
-    def history_kind(read: Subscript) -> tuple[str, str] | None:
-        """What a history read reads, and its name, where TradingView may hold
-        no history values: a loop's own variable, an operation on one, a local
-        of a loop's body or a parameter."""
+    def history_kind(read: Subscript) -> tuple[str, Identifier] | None:
+        """What a history read reads, and the name that decides it, where
+        TradingView may hold no history values: a loop's own variable, the
+        first one in an operation, a local of a loop's body or a parameter."""
         pending = [read.object]
         while pending:
             node = pending.pop()
@@ -157,9 +194,9 @@ class ValueBindings(DiagnosticsHelper):
             if binding is None or binding.history is None:
                 continue
             if node is read.object:
-                return binding.history, node.name
+                return binding.history, node
             if binding.kind == "loop":
-                return "operation", node.name
+                return "operation", node
         return None
 
     def __init__(self, program: Program, filename: str,
@@ -218,6 +255,13 @@ class ValueBindings(DiagnosticsHelper):
         """Whether a namespace-shaped receiver names an authored value."""
         use = (node.annotations or {}).get(_VALUE_USE)
         return isinstance(use, _ValueUse) and use.binding is not None
+
+    @staticmethod
+    def is_no_value(node: Identifier) -> bool:
+        """Whether a value is read by a name that neither the script nor Pine
+        has given to one: ``strategy`` in ``x = strategy``."""
+        use = (node.annotations or {}).get(_VALUE_USE)
+        return isinstance(use, _ValueUse) and use.binding is None and use.alone
 
     @staticmethod
     def receiver_name(node: Identifier) -> str:
@@ -338,8 +382,21 @@ class ValueBindings(DiagnosticsHelper):
         return (getattr(receiver, "annotations", None) or {}).get(_RECEIVER_TYPE)
 
     @staticmethod
+    def text_enum(call: FuncCall) -> str | None:
+        """The enum whose member ``str.tostring`` makes a text of: its title,
+        in whatever way the script writes the member. None for any other value."""
+        return (call.annotations or {}).get(_TEXT_ENUM)
+
+    @staticmethod
+    def format_enum(value: ASTNode) -> str | None:
+        """The enum that a value given to ``str.format`` is a member of, None
+        for any other value."""
+        return (value.annotations or {}).get(_FORMAT_ENUM)
+
+    @staticmethod
     def is_table(receiver) -> bool:
-        """Whether the receiver of a method call is a table."""
+        """Whether the receiver of a method call is a table, or the value that
+        an order reads for an argument it leaves out."""
         return ValueBindings.receiver_type(receiver) == "table"
 
     @staticmethod
@@ -365,6 +422,27 @@ class ValueBindings(DiagnosticsHelper):
             # it already; a formal or local here cannot substitute for it.
             return self.declaration_of(node)
         return self.declaration_bindings.get(id(node))
+
+    def read_omitted_argument(self, call: FuncCall, name: str, binding: _Binding,
+                              scope: _Scope, position: int) -> None:
+        """Let ``call`` read ``binding`` for the argument ``name`` it leaves
+        out, like an argument written there."""
+        read = Identifier(name=binding.name, loc=call.loc, annotations={
+            _VALUE_USE: _ValueUse(binding), _OMITTED_ARGUMENT: True,
+        })
+        call.kwargs = {**call.kwargs, name: read}
+        notes = call.annotations or {}
+        order = notes.get("call_arg_order")
+        if isinstance(order, ArgOrder):
+            call.annotations = {**notes, "call_arg_order": ArgOrder([*order, read])}
+        self.uses.append((read, scope, position, "value"))
+        self.declaration_bindings[id(read)] = (binding.declaration, binding.name)
+        self.receivers.append(read)
+
+    @staticmethod
+    def is_omitted_argument(node) -> bool:
+        """Whether the script leaves this argument out (``read_omitted_argument``)."""
+        return _OMITTED_ARGUMENT in (node.annotations or {})
 
     @staticmethod
     def is_ctor_parameter(node: Identifier) -> bool:
@@ -468,6 +546,38 @@ class ValueBindings(DiagnosticsHelper):
             self._error(
                 f'"{name}" is already defined in this scope. Use another name, '
                 "or write := to change the value of an existing variable.", node.loc)
+
+    def _check_shadowed_built_ins(self) -> None:
+        """TradingView refuses a variable with the name of a built-in one that a
+        line above has read (CE10190).
+
+        That is recorded where both stand among the script's own lines. It isn't
+        for a read in a function or a block, for a variable of a block or of a
+        tuple, for a parameter, and for a read in the variable's own first value:
+        there each name keeps meaning what can be seen from its place."""
+        if (not is_source_form(self.program)
+                or _SCRIPT_NAMES_SEPARATED in (self.program.annotations or {})):
+            return  # The names are no longer those that the script wrote.
+        declarations = {
+            stmt.name: stmt for stmt in self.program.body
+            if isinstance(stmt, VarDecl) and stmt.name in BUILTIN_VARS}
+        read: dict[str, set[int]] = {}
+        for node, scope, _position, role in self.uses if declarations else ():
+            if (role == "value" and scope is self.global_scope
+                    and self.declaration_bindings[id(node)] is None):
+                read.setdefault(node.name, set()).add(id(node))
+        diagnostics = []
+        for name, stmt in declarations.items():
+            own = {id(part) for part, _ in iter_ast_nodes(stmt)}
+            if read.get(name, own) <= own:
+                continue
+            message, hint = render_diagnostic("PF-E2116", {"name": name})
+            diagnostics.append(Diagnostic(
+                level=Level.ERROR, phase=Phase.ANALYZER, location=stmt.loc,
+                message=message, hint=hint,
+            ))
+        if diagnostics:
+            raise CompileError(diagnostics)
 
     def below_a_namesake(self) -> set[tuple[int, str]]:
         """The declarations that stand below a parameter, a local or a loop's
@@ -718,10 +828,18 @@ class ValueBindings(DiagnosticsHelper):
                     None if binding is not None else self._missing(
                         node.name, scope, position, role,
                     ),
+                    role == "value",
                 )
                 node.annotations = {**(node.annotations or {}), _VALUE_USE: origin}
             self.check_use(node)
-        if self.receivers:
+        self._check_shadowed_built_ins()
+        self._check_defaults()
+        from .qualifiers import check_na_declarations
+        check_na_declarations(self, self._filename)
+        # Only a script with an enum can make a text of a member of one.
+        texts = self.calls if any(
+            isinstance(node, EnumDecl) for node in self.program.body) else ()
+        if self.receivers or texts:
             types = WrittenTypes(self.program, self.ctor_binding)
             for receiver in self.receivers:
                 if self.budget is not None:
@@ -729,8 +847,50 @@ class ValueBindings(DiagnosticsHelper):
                 receiver.annotations = {
                     **(receiver.annotations or {}), _RECEIVER_TYPE: types.type_of(receiver),
                 }
-        from .qualifiers import check_na_declarations
-        check_na_declarations(self, self._filename)
+            for call, _scope in texts:
+                value = text_argument(call)
+                noted = [] if value is None else [(call, _TEXT_ENUM, value)]
+                noted += [(value, _FORMAT_ENUM, value) for value in format_arguments(call)]
+                for holder, note, value in noted:
+                    if self.budget is not None:
+                        self.budget.check(call.loc, Phase.ANALYZER)
+                    enum = types.enum_of(value)
+                    # A call that was copied can show less than where it was written.
+                    if enum is not None:
+                        holder.annotations = {**(holder.annotations or {}), note: enum}
+
+    def _check_defaults(self) -> None:
+        """TradingView refuses a variable of the script as the default of a
+        parameter (CE10132), and the quotient of two written numbers as that of
+        a parameter or a field (CE10134).
+
+        A ``const`` variable, a call and any other calculation, ``1 + 2`` too,
+        are taken as before, and so are ``na`` beside a variable of that name
+        and every default of a function that nothing calls: nothing is recorded
+        for them. The names are read here, before a constant can take the place
+        of one."""
+        if (not is_source_form(self.program)
+                or _SCRIPT_NAMES_SEPARATED in (self.program.annotations or {})):
+            return
+        constants = {id(stmt) for stmt in self.program.body if isinstance(stmt, VarDecl)
+                     and (stmt.annotations or {}).get("qualifier") == "const"}
+        left_alone = {id(stmt) for stmt in callables_left_alone(self.program)}
+        for stmt in self.program.body:
+            notes = stmt.annotations or {}
+            if "library" in notes or id(stmt) in left_alone:
+                continue
+            # A field's variable is refused with its calls, where its type is read.
+            is_type = isinstance(stmt, TypeDecl)
+            for default in ([field.default for field in stmt.fields] if is_type
+                            else notes.get("param_defaults", ())):
+                binding = (self.declaration_bindings.get(id(default))
+                           if isinstance(default, Identifier) and default.name != "na"
+                           and not is_type else None)
+                if (binding is not None and binding[0] not in constants
+                        or _is_written_quotient(default)):
+                    self._error(
+                        "The default value cannot be a function, variable or calculation.",
+                        expr_start(default).loc or default.loc)
 
     def _qualifier_binding(self, node: Identifier, binding: _Binding | None,
                            calls: NamespaceCalls, call: FuncCall) -> _Binding | None:

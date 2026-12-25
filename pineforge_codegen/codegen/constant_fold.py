@@ -12,6 +12,7 @@ import math
 import operator
 from collections.abc import Mapping
 from dataclasses import dataclass
+from functools import reduce
 
 from ..ast_nodes import (
     BinOp, BoolLiteral, FuncCall, Identifier, MemberAccess, NaLiteral,
@@ -19,7 +20,7 @@ from ..ast_nodes import (
 )
 from ..builtin_constants import CONSTANTS
 from ..intrinsic_binding import validate_intrinsic_keywords
-from ..limits import MAX_NESTING_DEPTH
+from ..limits import MAX_NESTING_DEPTH, joined_text
 from ..operator_chains import chain_operands, is_long_chain
 from ..signatures import get_intrinsic, get_param_names
 from .helpers import (
@@ -303,6 +304,14 @@ def _compare(expr, left, right, result_type, emits_double):
     return _COMPARISONS[op](left, right)
 
 
+def takes_arm(value, arm) -> bool:
+    """Whether a ``switch`` on the constant ``value`` takes the constant
+    ``arm``: numbers are compared as in ``==`` (``_takes_arm``)."""
+    if {type(value), type(arm)} <= {int, float}:
+        return abs(value - arm) <= PINE_FLOAT_COMPARISON_BAND
+    return type(value) is type(arm) and value == arm
+
+
 def _float_arithmetic(op, left, right):
     left, right = float(left), float(right)
     if op == "/":
@@ -332,7 +341,9 @@ _DECLARATION_FUNCTIONS = {
     "math.min": min, "math.max": max,
     "math.sqrt": math.sqrt,
     "math.sign": lambda value: (value > 0) - (value < 0),
-    "math.avg": lambda values: sum(values) / len(values),
+    # One after the other, as the program adds them. sum() adds floats more
+    # exactly from Python 3.12 on, and the last digit would be another one.
+    "math.avg": lambda values: reduce(operator.add, values, 0) / len(values),
     "math.todegrees": math.degrees, "math.toradians": math.radians,
 }
 _CONSTANT_CALLS = _FUNCTIONS.keys() | _DECLARATION_FUNCTIONS.keys() | _ROUNDING_FUNCTIONS.keys()
@@ -360,8 +371,10 @@ def _call_cpp_types(node):
 
 
 def _stored_value(value, cpp_type, missing=None):
-    """Only an integer destination narrows a double. Its minimum represents na."""
-    if type(value) is not float or cpp_type not in NA_PRESERVING_INT_TYPES:
+    """Only an integer destination narrows a double. Its minimum represents na.
+    A whole number of Pine keeps an infinity, here as on a bar."""
+    if (type(value) is not float or math.isinf(value)
+            or cpp_type not in NA_PRESERVING_INT_TYPES):
         return value
     minimum = _INT_LIMITS[cpp_type]
     if value < minimum:
@@ -596,7 +609,10 @@ def fold_constant_binding(node, known_values: Mapping[str, object],
             if left is None or right is None:
                 return None
             if expr.op == "+" and isinstance(left, str) and isinstance(right, str):
-                return left + right
+                text = joined_text(left, right)
+                if text is None:
+                    raise ValueError("not a bounded constant text")
+                return text
             left, right = numeric(left), numeric(right)
             # As in emitted arithmetic, promote before dividing or taking a
             # remainder. A relation can observe the resulting infinity.

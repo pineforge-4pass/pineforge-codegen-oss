@@ -31,7 +31,7 @@ HELPERS = (
     "_pf_invariant_at", "_pf_setting_failure_info_",
     "_pf_setting_error_base", "_pf_latched_setting_error",
     "_PFText", "_pf_text_end", "_pf_text_units", "_pf_text_check", "_pf_text_room",
-    "_pf_text_repeat_room", "_pf_text_replace_room", "_pf_text_replace_all_room",
+    "_pf_text_repeat_room", "_pf_text_replace_room", "_pf_text_replace_all_room", "_pf_text_put",
 )
 SHIMS = (
     "_PF_NO_DATA_STOP", "_PF_OTHER_SYMBOL_STOP", "_PF_ARRAY_STOP",
@@ -414,15 +414,37 @@ def test_a_faulty_format_pattern_or_argument_stops_the_run():
         ('text := str.format("{ 0}", 7)', "stop: can't parse argument number:  0"),
         ('text := str.format("{0 }", 7)', "stop: can't parse argument number: 0 "),
         ('text := str.format("{0,unknown}", 7)', "stop: unknown format type: unknown"),
+        # Number patterns that Java refuses (24 December 2026).
+        ('text := str.tostring(1.234, "#.#0")',
+         'stop: Incorrect `format` used in `str.tostring()`: "#.#0".'),
+        ('text := str.tostring(1.234, "0#")',
+         'stop: Incorrect `format` used in `str.tostring()`: "0#".'),
+        ('text := str.tostring(1.234, "#,")',
+         'stop: Incorrect `format` used in `str.tostring()`: "#,".'),
+        ('text := str.format("{0,number,#.#0}", 1.25)', 'stop: Malformed pattern "#.#0"'),
         # Derived from Java's MessageFormat, not recorded.
+        ('text := str.format("{0} {1,number,0#}", 7)', 'stop: Malformed pattern "0#"'),
+        # A missing number is never asked for its places.
+        ('text := str.tostring(float(na), "0#")', "text: NaN"),
         ('text := str.format("{-1}", 7)', "stop: negative argument number: -1"),
         ('text := str.format("{0,number}", true)',
          "stop: Cannot format given Object as a Number"),
         ('text := str.format("{0,time}", "text")',
          "stop: Cannot format given Object as a Date"),
+        ('text := str.format("{0,choice,0#a}", "text")',
+         "stop: Cannot format given Object as a Number"),
+        # A choice without a number in front of its sign, with a word there, with limits
+        # that don't grow and with a sign inside a text.
+        *((f'text := str.format("{{0,choice,{choices}}}", 7)',
+           f"stop: Choice Pattern incorrect: {choices}")
+          for choices in ("#a", "x#a", "1#a|1#b", "0#a#b")),
+        ('text := str.format("{0,choice}", 7)', "stop: Index 0 out of bounds for length 0"),
+        # The text that is taken is a pattern, too.
+        ('text := str.format("{0,choice,0#{x}}", 7)', "stop: can't parse argument number: x"),
         # TradingView's manual: with arguments, log.*() formats as str.format()
         # does. A message alone is no pattern.
         ('log.error("{0} {", 7)', "stop: Unmatched braces in the pattern."),
+        ('log.warning("{0,choice,#a}", 7)', "stop: Choice Pattern incorrect: #a"),
         ('log.error("{0} {")', "text: "),
     ]
     cpp = transpile(PRELUDE + 'string text = ""\n' + "".join(
@@ -443,6 +465,55 @@ int main() {
 '''.replace("ROWS", str(len(rows)))
     output = run_emitted_tu(cpp, driver, opt="-O2", label="format patterns")
     assert output.splitlines() == [expected for _, expected in rows]
+
+
+# TradingView printed a number with each of these (recorded on 23 December 2026, the last one
+# a day later).
+READ_PATTERNS = (
+    "", "x", "Price: ", "#", "#.", "0.", ".##", ".00", "#.00", "#.##", "00", "000.0", "00.00",
+    "0,0", "0,000", "00,0000", "0,000.0", "#,###", "#,####", "#,##0.00", "#,##0.0##", "#,##,##0.00",
+    "#,###.00", "#00.##", "#.1", "#.##1", "#.#2", "$#,##0.00", "¤#.##", "x #.## y", "#.## USD",
+    "%#.##", "#.##%", "0.0000%", "‰", "#.##‰", "#.##'%'", "#.## o''clock", "#.##'x''y'",
+    "'a;b' #.##", "#E0", "#.##E0", "0.00E00", "0.##E0 USD", "##0.##E0", "00.#E00",
+    "x#.##;", "x#.##;x#.##", "#.##;neg", "#.00;-0", "#.##;(#.##%)", "+0.0%;-0.0%",
+    "#,##0.00;(#,##0.00)", "up 0.00;down 0.0", "0 0",
+)
+# Java takes these, too: the places behind a text go on counting.
+PLACES_BEHIND_A_TEXT = ("# ##0.00", "0.00 of 100", "#, ##0")
+# What Java's DecimalFormat says of the others. TradingView shows its words in str.format: recorded
+# for the first (24 December 2026), and that the next two, "0 o'clock", "0.00EUR" and "0%%" stop
+# the run.
+REFUSED_PATTERNS = {
+    "#.#0": "Malformed", "0#": "Malformed", "#,": "Malformed",
+    # A place that may stay empty stands on the wrong side.
+    "0#.0": "Unexpected '0' in", "0#0": "Unexpected '0' in", "0.0#0": "Unexpected '0' in",
+    "0#.#": "Malformed", "#.##0": "Malformed",
+    # A comma without a place behind it in front of the point, and a quote that stays open.
+    "#,.00": "Malformed", "0.0,0": "Malformed", "0 o'clock": "Malformed",
+    "0.0.0": "Multiple decimal separators in",
+    # An E behind the places asks for the places of an exponent.
+    "0.00EUR": "Malformed exponential", "#E": "Malformed exponential",
+    "0%%": "Too many percent/per mille characters in",
+    "%0‰": "Too many percent/per mille characters in",
+    ";0": "Unquoted special character ';' in", "0;-0;x": "Unquoted special character ';' in",
+    # The places behind a text count with those in front of it. Recorded for the first, that it
+    # stops the run.
+    "#.## pts.": "Multiple decimal separators in", "#.## of 100": "Malformed", "0 #": "Malformed",
+    "0E0 0E0": "Multiple exponential symbols in",
+}
+
+
+def test_a_number_pattern_is_refused_where_java_refuses_it():
+    cpp = transpile(PRELUDE + 'text = str.tostring(close, "#")\n')
+    read = (*READ_PATTERNS, *PLACES_BEHIND_A_TEXT)
+    patterns = (*read, *REFUSED_PATTERNS)
+    driver = ("#include <iostream>\nint main() {\n    for (const std::string pattern : {"
+              + ", ".join(map(json.dumps, patterns))
+              + '})\n        std::cout << _pf_tv_pattern_fault(pattern) << "\\n";\n}\n')
+    said = run_emitted_tu(cpp, driver, opt="-O0", label="number patterns").split("\n")
+    assert dict(zip(patterns, said)) == {
+        **dict.fromkeys(read, ""),
+        **{pattern: f'{words} pattern "{pattern}"' for pattern, words in REFUSED_PATTERNS.items()}}
 
 
 @pytest.mark.parametrize("body, english", [

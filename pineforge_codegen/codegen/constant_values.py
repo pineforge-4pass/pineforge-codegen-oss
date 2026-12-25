@@ -37,12 +37,20 @@ SCALAR_CONSTANTS = {
 class ConstantValue:
     pine_type: PineType
     value: object
+    cut: bool = False  # a color of which a part lay outside 0 to 255
+
+
+def _color_literal(value, loc=None):
+    return ColorLiteral(value=f"#{value & 0xFFFFFF:06x}{value >> 24:02x}", loc=loc)
 
 
 _LITERALS = {
     PineType.INT: NumberLiteral, PineType.FLOAT: NumberLiteral,
     PineType.BOOL: BoolLiteral, PineType.STRING: StringLiteral,
+    PineType.COLOR: _color_literal,
 }
+# The questions that also follow the result of a script function.
+_THROUGH_FUNCTIONS = ("round", "color")
 _OPERANDS = {
     UnaryOp: ("operand",), BinOp: ("left", "right"),
     Ternary: ("condition", "true_val", "false_val"),
@@ -58,7 +66,7 @@ def input_default_contract(call):
     return None
 
 
-def constant_number(owner, program, expr) -> int | float | None:
+def constant_number(owner, program, expr, contract="number") -> int | float | None:
     """A proven numeric value at this lexical read, never an input default."""
     if expr is None:
         return None
@@ -66,7 +74,7 @@ def constant_number(owner, program, expr) -> int | float | None:
     if resolver is None:
         resolver = owner._constant_default_resolver = ConstantResolver(
             program, getattr(owner, "_budget", None))
-    return resolver.numeric_value(expr, contract="number")
+    return resolver.numeric_value(expr, contract=contract)
 
 
 class ConstantResolver:
@@ -116,7 +124,7 @@ class ConstantResolver:
         self._immutable_sources = {}
         self._results = {}
         self._calling = set()
-        self._rounding = None
+        self._found = {}
 
     @classmethod
     def for_program(cls, owner, program):
@@ -166,6 +174,12 @@ class ConstantResolver:
         """The constant text that ``expr`` is where it stands."""
         proof = self.expression(expr, contract="held")
         return proof.value if proof is not None and proof.pine_type == PineType.STRING else None
+
+    def given(self, read: Identifier):
+        """The statement that gave ``read``, a variable of the script, the value
+        it holds there (``_given``)."""
+        binding = self.index.refs[id(read)]
+        return self._given(binding, self.index.decls[binding], read)
 
     def _given(self, binding, declaration, read):
         """The statement that gave a name the value it holds at ``read``.
@@ -229,31 +243,51 @@ class ConstantResolver:
         value = self._scalar(call, 0, contract="round")
         return None if value is None else self._literal(value, call.loc)
 
+    def cut_color(self, call):
+        """The color that a script function makes of constants, as a literal, or None.
+
+        Only one with a part outside 0 to 255: the function's own C++ gives any other.
+        """
+        if not self._is_script_call(call) or call.callee.name not in self._holders(self._is_rgb):
+            return None
+        value = self._scalar(call, 0, contract="color")
+        return self._literal(value, call.loc) if value is not None and value.cut else None
+
     def rounds_to_digits(self, call):
         """Whether a call rounds to digits, itself or in a script function it goes through."""
         if not self._is_script_call(call):
             return self._is_digit_round(call)
-        if self._rounding is None:
+        return call.callee.name in self._holders(self._is_digit_round)
+
+    def _holders(self, wanted):
+        """The script functions with a ``wanted`` call in their body or in a function they call."""
+        if wanted.__name__ not in self._found:
             pending = [
                 name for name, definition in self.index.funcs.items()
-                if any(self._is_digit_round(node) for statement in definition.body
+                if any(wanted(node) for statement in definition.body
                        for node, _ in iter_ast_nodes(statement))]
-            self._rounding = set(pending)
+            found = self._found[wanted.__name__] = set(pending)
             while pending:
                 for inner in self.index.calls.get(pending.pop(), ()):
                     self.budget.check(inner.loc)
                     caller = self.index.owner[id(inner)]
-                    if caller is not None and caller not in self._rounding:
-                        self._rounding.add(caller)
+                    if caller is not None and caller not in found:
+                        found.add(caller)
                         pending.append(caller)
-        return call.callee.name in self._rounding
+        return self._found[wanted.__name__]
+
+    def _is_builtin_call(self, node, namespace, member):
+        return (isinstance(node, FuncCall) and isinstance(node.callee, MemberAccess)
+                and node.callee.member == member and isinstance(node.callee.object, Identifier)
+                and node.callee.object.name == namespace
+                and id(node.callee.object) not in self.index.refs)
 
     def _is_digit_round(self, node):
-        return (isinstance(node, FuncCall) and isinstance(node.callee, MemberAccess)
-                and node.callee.member == "round" and isinstance(node.callee.object, Identifier)
-                and node.callee.object.name == "math"
-                and id(node.callee.object) not in self.index.refs
+        return (self._is_builtin_call(node, "math", "round")
                 and len(node.args) + len(node.kwargs) == 2)
+
+    def _is_rgb(self, node):
+        return self._is_builtin_call(node, "color", "rgb")
 
     def _is_script_call(self, node):
         return (isinstance(node, FuncCall) and isinstance(node.callee, Identifier)
@@ -272,7 +306,7 @@ class ConstantResolver:
             value = ConstantValue(PineType.FLOAT, float(value.value))
         return value if value.pine_type.value == type_hint else None
 
-    def _call(self, call, depth, frame):
+    def _call(self, call, depth, frame, contract):
         """A script function's result, where every argument and all that its body reads is constant.
 
         The number of lines doesn't matter, and a call for an effect is no constant.
@@ -292,20 +326,21 @@ class ConstantResolver:
         body_frame = {}
         for parameter, argument in zip(definition.params, arguments):
             value = self._in_slot(
-                self._scalar(argument, depth + 1, contract="round", frame=frame), hints.get(parameter))
+                self._scalar(argument, depth + 1, contract=contract, frame=frame), hints.get(parameter))
             if value is None:
                 return None
             body_frame["param", name, parameter] = value
-        key = (name, *((value.pine_type, repr(value.value)) for value in body_frame.values()))
+        key = (contract, name,
+               *((value.pine_type, repr(value.value)) for value in body_frame.values()))
         if key not in self._results:
             self._calling.add(name)
             try:
-                self._results[key] = self._body(definition.body, depth + 1, body_frame)
+                self._results[key] = self._body(definition.body, depth + 1, body_frame, contract)
             finally:
                 self._calling.remove(name)
         return self._results[key]
 
-    def _body(self, statements, depth, frame):
+    def _body(self, statements, depth, frame, contract):
         """The value of a block of plain declarations and values, or None."""
         value = None
         for statement in statements:
@@ -315,18 +350,20 @@ class ConstantResolver:
                 if binding is None or binding in self.index.unstable:
                     return None
                 value = self._in_slot(
-                    self._statement(statement.value, depth, frame), statement.type_hint)
+                    self._statement(statement.value, depth, frame, contract), statement.type_hint)
                 frame[binding] = value
             else:
                 value = self._statement(
-                    statement.expr if isinstance(statement, ExprStmt) else statement, depth, frame)
+                    statement.expr if isinstance(statement, ExprStmt) else statement,
+                    depth, frame, contract)
             if value is None:
                 return None
         return value
 
-    def _statement(self, node, depth, frame):
+    def _statement(self, node, depth, frame, contract):
         if not isinstance(node, (IfStmt, SwitchStmt)):
-            return self._scalar(node, depth, contract="round", frame=frame)
+            worked_out = self.expression if contract == "color" else self._scalar
+            return worked_out(node, depth, contract=contract, frame=frame)
         if isinstance(node, IfStmt):
             arms = [(node.condition, node.body), (None, node.else_body)]
         else:
@@ -337,8 +374,8 @@ class ConstantResolver:
         chosen, values = None, []
         for condition, body in arms:
             taken = condition is None or self._scalar(
-                condition, depth + 1, contract="round", frame=frame)
-            value = self._body(body, depth + 1, frame)
+                condition, depth + 1, contract=contract, frame=frame)
+            value = self._body(body, depth + 1, frame, contract)
             if (value is None or taken is None
                     or (taken is not True and taken.pine_type != PineType.BOOL)):
                 return None
@@ -349,21 +386,21 @@ class ConstantResolver:
             return self._in_slot(chosen, "float")
         return chosen
 
-    def _with_results(self, node, depth, frame):
+    def _with_results(self, node, depth, frame, contract):
         """``node`` with the constant result of each script call in the call's place, or None."""
         if depth > MAX_NESTING_DEPTH:
             return None
         if self._is_script_call(node):
-            value = self._call(node, depth + 1, frame)
+            value = self._call(node, depth + 1, frame, contract)
             return None if value is None else self._literal(value, node.loc)
         if isinstance(node, FuncCall):
-            args = [self._with_results(arg, depth + 1, frame) for arg in node.args]
-            kwargs = {key: self._with_results(arg, depth + 1, frame)
+            args = [self._with_results(arg, depth + 1, frame, contract) for arg in node.args]
+            kwargs = {key: self._with_results(arg, depth + 1, frame, contract)
                       for key, arg in node.kwargs.items()}
             if None in args or None in kwargs.values():
                 return None
             return replace(node, args=args, kwargs=kwargs)
-        operands = {name: self._with_results(getattr(node, name), depth + 1, frame)
+        operands = {name: self._with_results(getattr(node, name), depth + 1, frame, contract)
                     for name in _OPERANDS.get(type(node), ())}
         if None in operands.values():
             return None
@@ -393,7 +430,7 @@ class ConstantResolver:
         explicit = qualifier == "const" and declaration.type_hint is not None
         inferred = (self.declaration_counts[binding] == 1 and (
             (contract == "input" and not qualifier and binding[0] == "global")
-            or (contract in ("number", "round", "held") and qualifier in (None, "const"))
+            or (contract in ("number", "round", "color", "held") and qualifier in (None, "const"))
         ))
         if given is None or id(given) in self.active or not (explicit or inferred):
             return None
@@ -446,11 +483,11 @@ class ConstantResolver:
     def _scalar(self, expr, depth, *, contract="const", declaration=None, frame=None):
         if expr is None or depth > MAX_NESTING_DEPTH:
             return None
-        if contract == "round":
+        if contract in _THROUGH_FUNCTIONS:
             if self._is_script_call(expr):
-                return self._call(expr, depth + 1, frame)
+                return self._call(expr, depth + 1, frame, contract)
             if any(self._is_script_call(node) for node, _ in iter_ast_nodes(expr)):
-                expr = self._with_results(expr, depth, frame)
+                expr = self._with_results(expr, depth, frame, contract)
                 if expr is None:
                     return None
         known = {}
@@ -478,12 +515,12 @@ class ConstantResolver:
         kind = known_scalar_pine_type(value)
         return ConstantValue(kind, value) if kind is not None else None
 
-    def expression(self, expr, depth=0, *, contract="const", declaration=None):
+    def expression(self, expr, depth=0, *, contract="const", declaration=None, frame=None):
         if depth > MAX_NESTING_DEPTH or expr is None:
             return None
         self.budget.check(expr.loc)
         if isinstance(expr, Identifier):
-            return self._binding(expr, depth, contract=contract)
+            return self._binding(expr, depth, contract=contract, frame=frame)
         if isinstance(expr, ColorLiteral):
             return ConstantValue(PineType.COLOR, literal_color_value(expr))
         if (isinstance(expr, MemberAccess) and isinstance(expr.object, Identifier)
@@ -492,9 +529,9 @@ class ConstantResolver:
             if value is not None:
                 return ConstantValue(PineType.COLOR, value)
         if isinstance(expr, Ternary):
-            condition = self._scalar(expr.condition, depth + 1, contract=contract)
-            left = self.expression(expr.true_val, depth + 1, contract=contract)
-            right = self.expression(expr.false_val, depth + 1, contract=contract)
+            condition = self._scalar(expr.condition, depth + 1, contract=contract, frame=frame)
+            left = self.expression(expr.true_val, depth + 1, contract=contract, frame=frame)
+            right = self.expression(expr.false_val, depth + 1, contract=contract, frame=frame)
             if (condition is not None and condition.pine_type == PineType.BOOL
                     and left is not None and right is not None
                     and left.pine_type == right.pine_type == PineType.COLOR):
@@ -502,12 +539,10 @@ class ConstantResolver:
                     expr, condition=BoolLiteral(value=condition.value),
                     true_val=NumberLiteral(value=left.value),
                     false_val=NumberLiteral(value=right.value)), {}, {})
-                return ConstantValue(PineType.COLOR, value) if proven else None
-        if (isinstance(expr, FuncCall) and isinstance(expr.callee, MemberAccess)
-                and isinstance(expr.callee.object, Identifier)
-                and expr.callee.object.name == "color"
-                and id(expr.callee.object) not in self.index.refs
-                and expr.callee.member in ("new", "rgb")):
+                if not proven:
+                    return None
+                return left if value == left.value else right
+        if self._is_rgb(expr) or self._is_builtin_call(expr, "color", "new"):
             name = expr.callee.member
             parameters = COLOR_PARAMETERS[name]
             if (len(expr.args) > len(parameters)
@@ -519,21 +554,22 @@ class ConstantResolver:
             if not ((name == "new" and len(arguments) == 2)
                     or (name == "rgb" and len(arguments) in (3, 4))):
                 return None
-            folded = []
+            folded, cut = [], False
             for index, argument in enumerate(arguments):
-                proof = self.expression(argument, depth + 1, contract=contract)
+                proof = self.expression(argument, depth + 1, contract=contract, frame=frame)
                 if proof is None:
                     return None
                 if name == "new" and index == 0:
                     if proof.pine_type != PineType.COLOR:
                         return None
-                    packed = proof.value
-                    folded.append(ColorLiteral(
-                        value=f"#{packed & 0xFFFFFF:06x}{packed >> 24:02x}"))
+                    folded.append(_color_literal(proof.value))
+                    cut = proof.cut
                 else:
                     if proof.pine_type not in (PineType.INT, PineType.FLOAT):
                         return None
                     folded.append(NumberLiteral(value=proof.value))
+                    cut = cut or (name == "rgb" and index < 3 and not -1 < proof.value < 256)
             value = literal_color_value(replace(expr, args=folded, kwargs={}))
-            return ConstantValue(PineType.COLOR, value) if value is not None else None
-        return self._scalar(expr, depth, contract=contract, declaration=declaration)
+            return ConstantValue(PineType.COLOR, value, cut) if value is not None else None
+        return self._scalar(
+            expr, depth, contract=contract, declaration=declaration, frame=frame)

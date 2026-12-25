@@ -116,6 +116,26 @@ def test_named_conversion_emits_its_positional_twin(cast):
     assert transpile(source("x = ")) == transpile(source(""))
 
 
+@pytest.mark.parametrize("cast, argument", (
+    ("int", "3000000000.75"),
+    ("float", "na"),
+    ("bool", "na"),
+))
+def test_named_conversion_in_a_parameter_default_matches_positional(cast, argument):
+    def source(label):
+        return HEADER + (
+            f"readValue({cast} value = {cast}({label}{argument})) => value\n"
+            "result = readValue()\n"
+        )
+
+    expected = transpile(source(""))
+    if cast == "int":
+        # Truncating the fraction gives 3,000,000,000, beyond signed 32 bits. The cast asks
+        # for a missing or an infinite number first (``helpers._int_cast_body``).
+        assert "std::numeric_limits<int64_t>::max() : (int64_t)_pf_v" in expected
+    assert transpile(source("x = ")) == expected
+
+
 def test_named_conversions_keep_missing_values_and_a_scripts_own_int():
     cpp = transpile(HEADER + """whole = int(x = na)
 fraction = float(x = na)

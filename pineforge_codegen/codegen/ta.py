@@ -292,8 +292,12 @@ class TaSiteHelper:
             decl = self._ta_read_declaration(expr)
             if decl is None:
                 return expr.name in self._PRECALC_BAR_IDENTIFIERS
+            # The sweep replays a source input as its declaration reads it on each bar. A var
+            # keeps what it read on its first one, and a later line can give the name another
+            # value.
             return (id(decl) in self._precalc_bar_aliases()
-                    or (id(decl) in self._direct_program_var_decl_nodes
+                    or (id(decl) in self._ordinary_global_var_decl_nodes
+                        and (id(decl), decl.name) not in self._writes_by_decl
                         and isinstance(decl.value, FuncCall)
                         and self._is_source_input(decl.value)))
         if isinstance(expr, MemberAccess):
@@ -1152,6 +1156,24 @@ class TaSiteHelper:
         param = self._ta_ctor_param(site, position)
         return "double" if param is not None and param.pine_type == PineType.FLOAT else "int"
 
+    def _ta_ctor_takes_an_int(self, site: "TACallSite", position: int) -> bool:
+        """Whether the class of ``site`` takes this argument as a C++ ``int``.
+        One that checks it takes any number (``_ta_fixed_type_is_checked``)."""
+        return (self._ta_ctor_slot_type(site, position) == "int"
+                and not self._ta_fixed_type_is_checked(site))
+
+    def _security_int_ctor_cpp(self, sec_id: int, site: "TACallSite", position: int,
+                               cpp: str, stack) -> str:
+        """``cpp``, which the evaluator wrote for an argument of a requested
+        copy, as its constructor slot takes it: C++ has no conversion of a
+        missing double to an ``int``."""
+        if (not self._ta_ctor_takes_an_int(site, position)
+                or position in self._security_fixed_ctor_args(sec_id, site, stack)
+                or not self._security_emits_double(
+                    self._security_ta_ctor_arg_nodes(site)[position], stack)):
+            return cpp
+        return checked_int_length(cpp)
+
     def _ta_run_argument(self, site: "TACallSite", position: int) -> tuple[str, str]:
         """The class member that keeps a constructor argument for the run, and its type."""
         used = self.__dict__.setdefault(
@@ -1574,6 +1596,11 @@ class TaSiteHelper:
                 pos = forced[0]
                 self._refuse_security_ta_ctor_arg(site, pos, ctor_args[pos], nodes[pos], stack)
             return None
+        if plan["kind"] == "first_call":
+            # The constructor takes these as they are, and checks none of them.
+            bound_simple.update({
+                pos: self._security_int_ctor_cpp(sec_id, site, pos, cpp, stack)
+                for pos, cpp in bound_simple.items() if cpp and pos not in refused})
         return {**plan, "site": site, "sec_id": sec_id, "bound_simple": bound_simple,
                 "fixed": fixed}
 
@@ -2175,7 +2202,10 @@ class TaSiteHelper:
             value = (self._ta_ctor_arg_at_line(self._ta_handed_ctor_args(site)[position])
                      if plan.get("sec_id") is None else None)
             if not value:
-                value = self._runtime_ctor_arg_for_reset(arg, pine_type)
+                # The other kinds hand every number to their call as it is.
+                value = self._runtime_ctor_arg_for_reset(
+                    arg, pine_type, plan["kind"] == "first_call"
+                    and self._ta_ctor_takes_an_int(site, position))
             if value is None:
                 resolved = self._resolve_ta_ctor_arg(arg)
                 if self._is_compile_time_value(resolved):

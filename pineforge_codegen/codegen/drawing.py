@@ -52,17 +52,32 @@ struct _PFPolyline {
     friend bool operator!=(const _PFPolyline& _pf_left, const _PFPolyline& _pf_right) {
         return !(_pf_left == _pf_right);
     }
+    PF_SAVED_INSIDE(_PFPolyline) {
+        visit(self.id);
+    }
 };
 struct _PFPolylineRec { bool alive = true; };
+PF_SAVED(_PFPolylineRec, alive);
 """
 
 TABLES_CPP = """\
 // Table handles are numbers. Keep only standing tables, in creation order.
 // A fresh number never revives a handle held in an earlier snapshot.
 class _PFTables {
-    struct Entry { double id; std::string place; };
+    struct Entry {
+        double id;
+        std::string place;
+        PF_SAVED_INSIDE(Entry) {
+            visit(self.id);
+            visit(self.place);
+        }
+    };
     std::vector<Entry> standing_;
     double next_ = 0;
+    PF_SAVED_INSIDE(_PFTables) {
+        visit(self.standing_);
+        visit(self.next_);
+    }
 
     void vacate(const std::string& place, double keep = 0) {
         const auto _pf_at = std::find_if(standing_.begin(), standing_.end(),
@@ -105,8 +120,15 @@ struct _PFPoint {
     struct Held {
         pineforge::ChartPoint fields;
         uint64_t kept_in = 0;
+        PF_SAVED_INSIDE(Held) {
+            visit(self.fields);
+            // not saved: kept_in, it only tells one calculation from the next
+        }
     };
     std::shared_ptr<Held> held;
+    PF_SAVED_INSIDE(_PFPoint) {
+        visit(self.held);
+    }
     pineforge::ChartPoint now() const { return held ? held->fields : pineforge::ChartPoint{}; }
     operator pineforge::ChartPoint() const { return now(); }
     bool is_na() const { return pineforge::is_na(now()); }
@@ -145,6 +167,10 @@ public:
 private:
     std::vector<std::pair<_PFPoint, pineforge::ChartPoint>> before_;
     uint64_t calculation_ = 0;
+    PF_SAVED_INSIDE(_PFPoints) {
+        // not saved: before_, the last calculation has been taken back or stays
+        // not saved: calculation_, it only tells one calculation from the next
+    }
 };
 """
 
@@ -186,6 +212,16 @@ _VOID_BUILTIN_CALLS = frozenset({
     ("log", "info"), ("log", "warning"), ("log", "error"),
     ("runtime", "error"),
 })
+# The same for a collection, by its kind. ``array.concat`` gives its array.
+_VOID_COLLECTION_METHODS = {
+    "array": _ARRAY_VOID_METHODS - {"concat"},
+    "map": _MAP_VOID_METHODS,
+    "matrix": _MATRIX_VOID_METHODS,
+}
+# Built-ins that take each of their arguments as a value.
+_VALUE_NAMESPACES = frozenset({
+    "array", "log", "map", "math", "matrix", "runtime", "str", "ta"})
+_VALUE_FUNCTIONS = frozenset({"bool", "fixnan", "float", "int", "na", "nz", "string"})
 
 # TradingView's drawing lifetime, emitted once per drawing TU after
 # ``using namespace pineforge;``. The engine's arena keeps a deleted record
@@ -476,6 +512,13 @@ class DrawingVisitor:
         if len(args) != (method == "get") or None in args or (
                 method != "get" and arguments.kwargs):
             return None  # The call of an array says what is wrong with it.
+        if any(isinstance(part, FuncCall)
+               and drawing_all_read(part, self._func_info_map) is None
+               and self._may_have_effects(part)
+               for arg in args for part in self._walk_ast(arg)):
+            # The list is read before the index, which can make or delete a
+            # drawing: the call of an array takes its copy first.
+            return None
         # The live order contains only drawings still standing, oldest first.
         # Each read borrows it afresh, so delete/collection is visible to the
         # next read. Every other use of the list takes a separate snapshot.
@@ -614,7 +657,7 @@ class DrawingVisitor:
         """
         params = _POLYLINE_PARAMS.get(method)
         if params is None:
-            raise CodegenInvariantError(node)
+            self._refuse_unknown_function(node)
         args = ([receiver] if receiver is not None else []) + list(node.args)
         if (len(args) > len(params)
                 or any(name not in params or name in params[:len(args)]
@@ -711,7 +754,7 @@ class DrawingVisitor:
             return (f"pf_label_new({arena}, {x}, (double)({y}), "
                     f"{text}, {xloc}, {yloc})")
 
-        return "0"  # unreachable
+        raise CodegenInvariantError(node)
 
     # ------------------------------------------------------------------
     # chart.point — inline aggregate literals (no arena)
@@ -744,9 +787,10 @@ class DrawingVisitor:
         return (f"[&](){{ const int64_t _pf_field = {field}; "
                 "return is_na(_pf_field) ? na<double>() : (double)_pf_field; }()")
 
-    def _emit_chart_point(self, func_name: str, node: FuncCall) -> str:
+    def _emit_chart_point(self, func_name: str, node: FuncCall, receiver=None) -> str:
         if func_name == "copy":
-            source = self._merge_drawing_args(node, ["id"]).get("id")
+            source = (receiver if receiver is not None
+                      else self._merge_drawing_args(node, ["id"]).get("id"))
             self._require_arguments("chart.point.copy", node, ("id",), (source,))
             if self._points_have_names:
                 point = self._visit_rhs_value(source, target_cpp_type="ChartPoint")
@@ -784,7 +828,7 @@ class DrawingVisitor:
             tm = self._coerce_int_slot_with_cast(tm, vals.get("time"), "int64_t")
             price = self._coerce_int_slot(price, vals.get("price"), "double")
             return self._new_point(f".index={idx}, .time={tm}, .price=({price})")
-        return "ChartPoint{}"
+        self._refuse_unknown_function(node)
 
     # ------------------------------------------------------------------
     # Namespace-functional + method-form dispatch
@@ -799,8 +843,12 @@ class DrawingVisitor:
         """Bind the handle from the receiver or the namespace call's id slot."""
         if dtype == "polyline":
             return self._emit_polyline_call(method, node, receiver=receiver)
+        if dtype == "chart.point":
+            return self._emit_chart_point(method, node, receiver=receiver)
         arena = DRAWING_ARENA[dtype]
-        _, noop = DRAWING_METHODS_BY_TYPE[dtype]
+        geometry, noop = DRAWING_METHODS_BY_TYPE[dtype]
+        if method not in geometry and method not in noop:
+            self._refuse_unknown_function(node)
         arg_nodes = node.args
         if method in noop:
             # Every visual setter has just one value after id. Once id is
@@ -827,13 +875,12 @@ class DrawingVisitor:
             return self._emit_linefill_method(method, arena, receiver)
         recv = self._visit_expr(receiver)
         av = [self._visit_expr(a) for a in arg_nodes]
-        if dtype == "line":
-            return self._emit_line_method(method, arena, recv, av, arg_nodes)
-        if dtype == "box":
-            return self._emit_box_method(method, arena, recv, av, arg_nodes)
-        if dtype == "label":
-            return self._emit_label_method(method, arena, recv, av, arg_nodes)
-        return "0"
+        emit = {"line": self._emit_line_method, "box": self._emit_box_method,
+                "label": self._emit_label_method}[dtype]
+        lowered = emit(method, arena, recv, av, arg_nodes)
+        if lowered is None:
+            raise CodegenInvariantError(node)
+        return lowered
 
     # Getters and setters reach the arena through ``_pf_drawing_get`` /
     # ``_pf_drawing_set`` (DRAWING_LIFETIME_CPP): a deleted, collected or na
@@ -848,7 +895,7 @@ class DrawingVisitor:
         extra = "".join(", " + x for x in args)
         return f"_pf_drawing_set({fn}, {a}, {r}{extra})"
 
-    def _emit_line_method(self, m, a, r, av, raw) -> str:
+    def _emit_line_method(self, m, a, r, av, raw) -> str | None:
         get, put = self._live_get, self._live_set
         if m in ("get_x1", "get_x2", "get_y1", "get_y2"):
             return get(f"pf_line_{m}", a, r)
@@ -872,9 +919,9 @@ class DrawingVisitor:
             if self._makes_linefills:
                 return f"_pf_delete_line({a}, {DRAWING_ARENA['linefill']}, {r})"
             return f"pf_line_delete({a}, {r})"
-        return "0"
+        return None
 
-    def _emit_box_method(self, m, a, r, av, raw) -> str:
+    def _emit_box_method(self, m, a, r, av, raw) -> str | None:
         get, put = self._live_get, self._live_set
         if m in ("get_left", "get_right", "get_top", "get_bottom"):
             return get(f"pf_box_{m}", a, r)
@@ -894,9 +941,9 @@ class DrawingVisitor:
             return self._collected("box", f"pf_box_copy({a}, {r})")
         if m == "delete":
             return f"pf_box_delete({a}, {r})"
-        return "0"
+        return None
 
-    def _emit_label_method(self, m, a, r, av, raw) -> str:
+    def _emit_label_method(self, m, a, r, av, raw) -> str | None:
         get, put = self._live_get, self._live_set
         if m in ("get_x", "get_y", "get_text"):
             return get(f"pf_label_{m}", a, r)
@@ -920,11 +967,9 @@ class DrawingVisitor:
             return self._collected("label", f"pf_label_copy({a}, {r})")
         if m == "delete":
             return f"pf_label_delete({a}, {r})"
-        return "0"
+        return None
 
     def _emit_linefill_method(self, method, arena, receiver) -> str:
-        if method not in LINEFILL_METHODS:
-            raise CodegenInvariantError(receiver)
         if method == "delete":
             return f"pf_linefill_delete({arena}, {self._visit_expr(receiver)})"
         # A deleted fill still has a record. A missing fill has none, and
@@ -1077,6 +1122,43 @@ class DrawingVisitor:
             recv_spec = (getattr(self, "_current_func_param_specs", {}).get(receiver.name)
                          or direct_spec)
         return recv_spec is not None and recv_spec.kind == "map" and fits(param_names[1:])
+
+    def _gives_nothing(self, node: FuncCall) -> bool:
+        """Whether ``node`` calls a built-in that gives nothing, in C++ neither.
+
+        ``_call_is_void`` tells how a function or an arm ends. This one can be
+        asked outside the function that holds the call: a receiver has the type
+        of its declaration. ``array.concat`` gives its array.
+        """
+        if not isinstance(node.callee, MemberAccess) or id(node) in self._wide_method_call_bindings():
+            return False
+        receiver, method = node.callee.object, node.callee.member
+        _name, kind = self._effect_builtin_callee(node)
+        if kind is None:
+            spec = (self._declared_type_spec(receiver) if isinstance(receiver, Identifier)
+                    else self._type_spec_from_expr(receiver))
+            if spec is not None:
+                kind = spec.name if spec.kind == "udt" else spec.kind
+        if kind in self._udt_defs:
+            return False
+        if kind in DRAWING_METHODS_BY_TYPE:
+            geometry, noop = DRAWING_METHODS_BY_TYPE[kind]
+            return (method in geometry or method in noop) and (
+                method != "copy" and not method.startswith("get_"))
+        return ((kind, method) in _VOID_BUILTIN_CALLS
+                or method in _VOID_COLLECTION_METHODS.get(kind, ()))
+
+    def _uses_every_argument(self, node: FuncCall) -> bool:
+        """Whether every argument of ``node`` becomes a value in the C++. A plot,
+        an order or a function that never reads a parameter can drop one."""
+        name, namespace = self._effect_builtin_callee(node)
+        if namespace is not None:
+            return namespace in _VALUE_NAMESPACES
+        if name is not None:
+            return name in _VALUE_FUNCTIONS
+        info = self._tuple_call_info(node)
+        return (info is not None and info.node is not None
+                and not self._unread_parameters(info))
 
     # ------------------------------------------------------------------
     # Drawing lifetime: na(), the collection and its pins

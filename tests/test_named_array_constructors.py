@@ -13,6 +13,7 @@ from tests._compile import run_emitted_tu
 from tests._legacy_cpp import legacy_close_sites, legacy_tickerid_cpp, without_exit_percent
 from tests._number_format_cpp import NumberFormatCase, with_number_formatter
 from tests._numeric_expected import prior_array_index_checks
+from tests._reference_hunks import with_hunk
 from tests._slice_identity import assert_slice_cpp
 
 
@@ -472,6 +473,7 @@ def _expected_conversion_cpp(reference_cpp):
 
 
 _COPIED_SLICE_BODY = "values = array.from(time, time + 1)\nb = array.copy(values)\nc = b.slice(0, 1)\n"
+_CALENDAR_BODY = 'values = array.from(year(time), hour(time = time, timezone = "UTC"))\n'
 
 
 def _assert_matches_reference(body, previous, current):
@@ -485,6 +487,14 @@ def _assert_matches_reference(body, previous, current):
     current = dict(current, cpp=legacy_close_sites(cpp, HEADER + body))
     if "strategy.exit(" in body:
         previous = dict(previous, cpp=without_exit_percent(previous["cpp"]))
+    if body == _CALENDAR_BODY:
+        # expectation corrected: a list of decimals -> of whole numbers, because year() and
+        # hour() give whole numbers (test_written_list_kinds.py), and the time of a bar is
+        # never missing.
+        older = with_hunk(previous["cpp"], (
+            "    std::vector<double> values;", "    std::vector<int> values;"), 1)
+        previous = dict(previous, cpp=with_hunk(older, (
+            " values = std::vector<double>{", " values = std::vector<int>{"), 1))
     if body != _CONVERSION_BODY:
         assert current == previous
         return
@@ -518,7 +528,7 @@ _IDENTITY_REFERENCE = "af22f4b7d4db86ffc0d1a78e13ef15167c95552e"
     "m = matrix.new<float>(2, 3, close)\nm.sort(order = order.descending)\n",
     "m = matrix.new<float>(rows = 2, columns = 3, initial_value = close)\n",
     "f() =>\n    matrix.new<float>(2, 3, close)\nm = f()\n",
-    "values = array.from(year(time), hour(time = time, timezone = \"UTC\"))\n",
+    _CALENDAR_BODY,
     "strategy.entry(\"L\", strategy.long, qty = 1)\nstrategy.order(\"O\", strategy.short, qty = 2)\n",
     "strategy.exit(\"X\", \"L\", stop = close)\nstrategy.close(\"L\", immediately = true)\nstrategy.close_all()\n",
     "strategy.cancel(\"L\")\nstrategy.cancel_all()\nx = strategy.convert_to_account(close)\n",

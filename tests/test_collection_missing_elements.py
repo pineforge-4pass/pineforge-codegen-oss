@@ -120,6 +120,34 @@ bool restored = items.get(0) == 9
     assert observed == dict.fromkeys(checks, "1")
 
 
+def test_missing_string_map_key():
+    source = """//@version=6
+strategy("Missing text key")
+notes = map.new<string, int>()
+notes.put(na, 5)
+notes.put("a", 7)
+if bar_index == 0
+    map.put(notes, na, 6)
+else
+    notes.put(value = 6, key = na)
+sizeBefore = notes.size()
+missingValue = notes.get(na)
+hasKey = notes.contains(na)
+otherValue = notes.get("a")
+removedValue = notes.remove(na)
+sizeAfter = notes.size()
+"""
+    checks = ("sizeBefore", "missingValue", "hasKey", "otherValue", "removedValue", "sizeAfter")
+    output = run_emitted_tu(
+        transpile(source), per_bar_driver(checks, closes=(2, 3)),
+        opt="-O0", label="missing text key",
+    )
+    # Pine's put replaces the value at an existing key. TradingView keeps
+    # the last value for repeated numeric na keys; we expect the same for
+    # text keys. Both forms leave two keys, and removing na returns 6 and leaves "a".
+    assert output.splitlines() == ["2 6 1 7 6 1"] * 2
+
+
 def test_missing_integer_history_keeps_its_value_across_storage_widths():
     source = """//@version=6
 strategy("Previous number")

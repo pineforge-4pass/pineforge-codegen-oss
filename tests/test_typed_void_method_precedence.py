@@ -6,6 +6,14 @@ import pytest
 
 from pineforge_codegen import transpile
 from tests._compile import compile_cpp
+from tests._numeric_expected import integer_to_double
+
+
+def _handed_on(receiver: str) -> str:
+    """The whole number that is the receiver of a method, as the method hands it on."""
+    # expectation corrected: as it is -> as a double, because nobody calls the methods below,
+    # so nothing says that their receiver is there (docs/reference/known-codegen-quirks.md, 9).
+    return f"({integer_to_double(receiver)})"
 
 
 CASES = (
@@ -49,7 +57,7 @@ method delegate(int label, label other) => label.set_text(other)
 var label drawing_usage = label.new(bar_index, close, "usage")
 ''',
         "_udt_int_delegate",
-        "return _udt_int_set_text(label, other);",
+        f"return _udt_int_set_text({_handed_on('label')}, other);",
     ),
     (
         "array-shadow",
@@ -59,7 +67,7 @@ method push(int self, array<int> other) => self, 22
 method delegate(int array, array<int> other) => array.push(other)
 ''',
         "_udt_int_delegate",
-        "return _udt_int_push(array, other);",
+        f"return _udt_int_push({_handed_on('array')}, other);",
     ),
     # Recorded on TradingView: beside a value named map, ``map.clear(other)``
     # is the function of the namespace. ``map.put_all`` needs two maps.
@@ -71,7 +79,7 @@ method put_all(int self, map<string, int> other) => self, 23
 method delegate(int map, map<string, int> other) => map.put_all(other)
 ''',
         "_udt_int_delegate",
-        "return _udt_int_put_all(map, other);",
+        f"return _udt_int_put_all({_handed_on('map')}, other);",
     ),
 )
 
@@ -96,6 +104,10 @@ def test_typed_user_method_precedes_void_builtin_classification(
     assert expected_return in body, f"{label}\n{body}"
     assert "return 0;" not in body
     assert "return 0.0;" not in body
+    called = expected_return.removeprefix("return ").split("(", 1)[0]
+    if called.startswith("_udt_int_"):
+        # The called method takes a double as well, so nothing cuts a missing number.
+        assert f"{called}(double self, " in cpp
 
 
 def test_all_typed_precedence_cases_native_compile() -> None:
@@ -159,5 +171,6 @@ method choose(int map, map<string, int> other, int mode) =>
     cpp = transpile(source)
     body = _body(cpp, "_udt_int_choose")
 
-    assert "_func_ret = _udt_int_put_all(map, other);" in body
+    assert f"_func_ret = _udt_int_put_all({_handed_on('map')}, other);" in body
+    assert "_udt_int_put_all(double self, " in cpp
     compile_cpp(cpp, label="typed-void-precedence-terminal-switch")

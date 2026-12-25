@@ -292,7 +292,11 @@ var m = matrix.new<int>(2, 2, 0)
 m := matrix.new<float>(2, 2, 0.0)
 '''
     import pytest
-    with pytest.raises(Exception, match="element type"):
+    # expectation corrected: "element type mismatch on reassignment" -> the sentence for every
+    # variable with a type of its own, because the analyzer refuses the matrix first now
+    # (tests/test_element_types.py).
+    with pytest.raises(Exception, match=(
+            'Cannot assign a value of the "matrix<float>" type to the "m" variable')):
         _emit(src)
 
 

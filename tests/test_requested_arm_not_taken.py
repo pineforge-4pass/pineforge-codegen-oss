@@ -142,7 +142,9 @@ def test_a_bool_element_outlives_the_array_of_its_function():
 
 
 # ``g`` is 1, 2, 3, 4 and 5 on the hours 0 to 4. The hours 1 and 3 end below 5
-# and don't ask for the function, which gives the value of the hour before.
+# and don't ask for the function, which gives ``g`` as its call before saw it:
+# recorded on TradingView, where a function that the hours 0 and 3 of each seven
+# call finds ``x[1]`` 4 and 3 hours old.
 _A_HISTORY = """//@version=6
 strategy("A history behind a condition")
 hours() =>
@@ -158,7 +160,7 @@ plot(row)
 """
 
 
-def test_a_history_behind_a_condition_has_every_requested_bar():
+def test_a_function_behind_a_condition_sees_what_its_call_before_saw():
     """The run "closed" works an hour out once, with its last close. The run
     "open" works it out on each of its four chart bars."""
     rows = {"closed": [], "open": []}
@@ -166,11 +168,11 @@ def test_a_history_behind_a_condition_has_every_requested_bar():
         run, _timestamp, closed, _close, value = line.split()
         if run == "open" or closed == "1":
             rows[run].append(float(value))
-    assert rows["closed"] == pytest.approx([NA, -1, 2, -1, 4], nan_ok=True)
+    assert rows["closed"] == pytest.approx([NA, -1, 1, -1, 3], nan_ok=True)
     assert rows["open"] == pytest.approx([
         -1, NA, -1, NA,
         1, -1, -1, -1,
-        -1, 2, 2, 2,
+        -1, 1, 1, 1,
         3, -1, 3, -1,
-        -1, 4, 4, 4,
+        -1, 3, 3, 3,
     ], nan_ok=True)

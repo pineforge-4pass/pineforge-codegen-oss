@@ -26,6 +26,7 @@ It finds the past of every other built-in variable with a dot too
 from __future__ import annotations
 
 from .ast_nodes import FuncCall, Identifier, MemberAccess, NaLiteral, Subscript
+from .builtin_constants import is_constant
 from .limits import iter_ast_nodes, syntax_children
 from .pine_spelling import member_path
 from .signatures import (
@@ -34,10 +35,9 @@ from .signatures import (
 )
 
 
-def builtin_variable(node) -> str | None:
-    """The built-in variable with a dot that ``node`` reads (``ta.tr``,
-    ``strategy.equity``), else None. A name of ``ta`` that stands without a
-    call is always one; a constant such as ``strategy.long`` is none."""
+def _namespace_member(node) -> tuple[str, str] | None:
+    """The namespace and the name in it that ``node`` reads (``ta.tr``), None
+    where the first word is a name of the script."""
     from .analyzer.value_bindings import ValueBindings
 
     if not isinstance(node, MemberAccess):
@@ -47,13 +47,30 @@ def builtin_variable(node) -> str | None:
         root = root.object
     if ValueBindings.namespace_name(root) is None:
         return None
-    path = member_path(node)
-    namespace, _, member = path.rpartition(".")
+    namespace, _, member = member_path(node).rpartition(".")
+    return namespace, member
+
+
+def builtin_variable(node) -> str | None:
+    """The built-in variable with a dot that ``node`` reads (``ta.tr``,
+    ``strategy.equity``), else None. A name of ``ta`` that stands without a
+    call is always one; a constant such as ``strategy.long`` is none."""
+    read = _namespace_member(node)
+    if read is None:
+        return None
+    namespace, member = read
     if namespace != "ta" and (
             get_variable_type_spec(namespace, member) is None
             or get_sizing_constant(namespace, member) is not None):
         return None
-    return path
+    return f"{namespace}.{member}"
+
+
+def builtin_constant(node) -> str | None:
+    """The built-in constant that ``node`` reads (``strategy.long``,
+    ``color.red``), else None."""
+    read = _namespace_member(node)
+    return ".".join(read) if read is not None and is_constant(*read) else None
 
 
 def is_builtin_history(node) -> bool:

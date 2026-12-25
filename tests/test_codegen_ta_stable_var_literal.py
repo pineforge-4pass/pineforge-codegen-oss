@@ -158,7 +158,8 @@ def test_literal_declaration_cannot_retroactively_authorize_earlier_use(
         "for i = 0 to 2 by p[1]\n    plot(i)",
         "for item in array.from(p[1])\n    plot(item)",
         "// @pf-trace prior=p[1]",
-        "history(int q = p) => q[1]\nprior = history()",
+        # expectation corrected: the two rows with ``int q = p`` are out, because TradingView
+        # refuses a variable as the default of a parameter (CE10132).
         "method history(int self) => self[1]\nprior = p.history()",
         "leaf(int r) => r[1]\nouter(int q) => leaf(q)\nprior = outer(p)",
         (
@@ -173,7 +174,6 @@ def test_literal_declaration_cannot_retroactively_authorize_earlier_use(
             "outer(int q) => q.history()\n"
             "prior = outer(p)"
         ),
-        "identity(int q = p) => q\nprior = identity()",
         "history(int q) => q[1]\n// @pf-trace prior=history(p)",
     ],
     ids=[
@@ -188,12 +188,10 @@ def test_literal_declaration_cannot_retroactively_authorize_earlier_use(
         "for-step",
         "for-in-iterable",
         "post-analyzer-pf-trace",
-        "default-param-transitive-history",
         "primitive-method-receiver-transitive-history",
         "nested-helper-transitive-history",
         "local-alias-sensitive-callee",
         "nested-method-receiver-transitive-history",
-        "nonhistory-default-mask",
         "pf-trace-helper-transitive-history",
     ],
 )

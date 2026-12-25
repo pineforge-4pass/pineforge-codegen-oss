@@ -321,7 +321,7 @@ def test_requested_void_helper_if_is_refused_at_call():
         HEADER
         + "action_v(x) =>\n"
         "    if x > 6 and x % 7 == 3\n"
-        '        strategy.entry("L", strategy.long, qty = 2)\n'
+        '        alert("signal")\n'
         "got_v = request.security(syminfo.tickerid, timeframe.period, action_v(bar_index))\n"
     )
     # Red: a statement-only terminal if cannot supply a request value.
@@ -357,9 +357,13 @@ def test_requested_void_result_is_refused_in_every_value_position(terminal, posi
     )
     # Red where default-valued terminal lowering hid void; other forms pin
     # the same refusal identity rather than a C++ or runtime failure.
+    # expectation corrected: PF-E3102 -> PF-E2120 for an entry in the helper, because
+    # TradingView names the order there and not the missing value (CE10059, recorded).
+    order = position == "helper" and terminal.startswith("strategy.entry")
     with pytest.raises(CompileError) as caught:
         transpile(pine)
-    assert any(d.code == "PF-E3102" for d in caught.value.diagnostics)
+    assert any(d.code == ("PF-E2120" if order else "PF-E3102")
+               for d in caught.value.diagnostics)
 
 
 # Measured on TradingView with our own test scripts (2026-12-03): the four

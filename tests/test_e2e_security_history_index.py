@@ -116,6 +116,9 @@ v = request.security(syminfo.tickerid, "60", bias / 2)
 plot(v)
 """, " ? (1) : ((-1)))) / 2);"),
     # A tuple element's local is ``auto``: here an int.
+    # expectation corrected: the long form that asks whether a side is missing -> a plain
+    # division, because a number that can be missing is a double already, and this one can't be
+    # (quirk 9 in docs/reference/known-codegen-quirks.md).
     ("""//@version=6
 strategy("tuple element division")
 g() => [bar_index, close]
@@ -124,7 +127,7 @@ f() =>
     i
 v = request.security(syminfo.tickerid, "60", f() / 2)
 plot(v)
-""", "using _pf_val_t = decltype(((double)(_pna_l) / (double)(_pna_r)));"),
+""", "_req_sec_0 = ((double)(_sec0_f_2_i) / (double)(2));"),
 ])
 def test_int_division_through_helper_bindings_is_a_float(src, division):
     body = transpile(src)

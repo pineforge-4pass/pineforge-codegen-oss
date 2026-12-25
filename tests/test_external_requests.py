@@ -16,8 +16,10 @@ import pytest
 
 from pineforge_codegen import transpile, transpile_full
 from pineforge_codegen.ast_nodes import ASTNode, FuncCall, MemberAccess
-from pineforge_codegen.errors import CompileError
-from pineforge_codegen.external_requests import LOWERING_ANNOTATION, TradeSlice, _Taint
+from pineforge_codegen.errors import CompileError, Diagnostic, Level, Phase
+from pineforge_codegen.external_requests import (
+    LOWERING_ANNOTATION, OpenedRequests, TradeSlice, _Taint,
+)
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from pineforge_codegen.support_checker import SupportChecker
@@ -75,6 +77,9 @@ def _reason(body: str) -> str | None:
     # The array is never read. The condition only decides whether to draw.
     'arr = array.new_float()\narray.push(arr, other)\n',
     'if other > close\n    label.new(bar_index, high, "x")\n',
+    # A shortened text: a cut from the start cannot stop the run.
+    'alert(str.substring(str.tostring(other), 0, 4))\n'
+    'plot(str.length(str.substring(str.tostring(other), begin_pos = 0)))\n',
 ])
 def test_display_only_values_are_inert(body):
     assert _reason(body + TRADE) is None
@@ -300,6 +305,23 @@ def test_inert_requests_are_lowered_with_a_note():
     assert "register_security_eval" not in result["cpp"]
 
 
+@pytest.mark.parametrize("phase", [Phase.ANALYZER, Phase.CODEGEN], ids=lambda phase: phase.value)
+def test_a_drawn_request_behind_a_name_never_refuses_the_script(phase):
+    """The script translates with na in its place. So a refusal of anything in
+    the request gives the request up."""
+    source = HEAD + ('sym = "AAA:YYY"\nsym := syminfo.tickerid\n'
+                     'plot(request.security(sym, "60", close))\n')
+    program, request = _first_request(source)
+    SupportChecker(program).check()
+    assert request.annotations[LOWERING_ANNOTATION] == "drawn"
+    opened = OpenedRequests()
+    opened.read(program)
+    assert opened.refused(CompileError([Diagnostic(Level.ERROR, phase, request.loc, "refused")]))
+    program, request = _first_request(source)
+    SupportChecker(program, given_up=opened.given_up).check()
+    assert request.annotations[LOWERING_ANNOTATION] == "inert"
+
+
 def test_lowered_helper_tuple_keeps_its_element_types():
     """A watchlist helper returning a bool pair from another symbol lowers to
     ``[false, false]``: its callers still destructure bools."""
@@ -412,7 +434,9 @@ def test_request_reassigned_or_inside_an_expression_stops_where_it_is_evaluated(
         cpp = transpile(HEAD + body + 'strategy.entry("L", strategy.long, qty = x)\n')
         assert cpp.count(PINNED) == 1
         # The stop shim retains the read position without a string wrapper.
-        assert f'{PINNED}"); return na<double>(); }}())' in cpp
+        # expectation corrected: na<double>() -> the same as a float, because a request
+        # without data gives a number, whatever its place holds. The run stops before it.
+        assert f'{PINNED}"); return (double)(na<double>()); }}())' in cpp
 
 
 def test_watchlist_trades_like_the_strategy_without_it(tmp_path_factory):

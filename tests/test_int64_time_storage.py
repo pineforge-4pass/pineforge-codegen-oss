@@ -1,9 +1,12 @@
 """Regression: ``int x = time(...) / time_close(...) / timestamp(...)`` must
-emit ``Series<int64_t>`` (or ``int64_t`` scalar) storage. The Pine ``int``
-type collapses to C++ 32-bit ``int`` by default, but ``pine_time`` returns
-``na<int64_t>() == INT64_MIN`` outside the requested session, and that
-sentinel narrows to ``0`` when stored in ``int`` — silently breaking
-``is_na`` detection in strategy gates.
+not be stored in 32 bits. The Pine ``int`` type collapses to C++ 32-bit
+``int`` by default, but ``pine_time`` returns ``na<int64_t>() == INT64_MIN``
+outside the requested session, and that sentinel narrows to ``0`` when stored
+in ``int`` — silently breaking ``is_na`` detection in strategy gates.
+
+A time that can't be missing is an ``int64_t``. One that can is a ``double``,
+like every number that can be missing (docs/reference/known-codegen-quirks.md,
+9); it holds each time exactly.
 """
 
 from __future__ import annotations
@@ -14,27 +17,29 @@ from pineforge_codegen import transpile
 from tests._compile import run_emitted_tu
 
 
-def test_time_int64_storage():
+def test_time_in_a_session_is_a_double():
     src = """//@version=6
 strategy("t")
 int sessId = time(timeframe.period, "0930-1600", "America/New_York")
 plot(na(sessId) ? na : 1.0)
 """
     cpp = transpile(src)
-    assert "int64_t" in cpp
+    # expectation corrected, here and in the next test: 64 bits -> a double, because the time is
+    # missing outside the session.
+    assert "double sessId = " in cpp
     # No bare ``Series<int>`` / ``int sessId`` slipping through (allow ``int64``).
     assert "Series<int> sessId" not in cpp
     assert "int sessId" not in cpp.replace("int64_t sessId", "")
 
 
-def test_time_close_int64_storage():
+def test_time_close_in_a_session_is_a_double():
     src = """//@version=6
 strategy("t")
 int tc = time_close(timeframe.period, "0930-1600", "America/New_York")
 plot(na(tc) ? na : 1.0)
 """
     cpp = transpile(src)
-    assert "int64_t" in cpp
+    assert "double tc = " in cpp
     assert "Series<int> tc" not in cpp
 
 
@@ -55,7 +60,8 @@ var int firstSess = time(timeframe.period, "0930-1600", "America/New_York")
 plot(na(firstSess) ? na : 1.0)
 """
     cpp = transpile(src)
-    assert "Series<int64_t> firstSess" in cpp or "int64_t firstSess" in cpp
+    # Outside the session the time is missing.
+    assert "double firstSess" in cpp
     assert "Series<int> firstSess" not in cpp
 
 
@@ -67,7 +73,7 @@ var int kept = na
 kept := {name}
 plot(kept)
 """)
-    assert "int64_t kept;" in cpp
+    assert "double kept;" in cpp
 
 
 # An order fills at the next bar's open: the first trade is open from bar 1 to
@@ -100,47 +106,48 @@ int main() {
 
 
 @pytest.mark.parametrize("body, storage, seen", [
+    # A trade that isn't there has no number, so each place is a double.
     # On bar 2 the first trade is closed: it opened with bar 1.
     pytest.param("""opened = strategy.closedtrades.entry_time(0)
 seen = opened[1]
-""", "Series<int64_t> opened;", "1700000060000", id="history"),
+""", "Series<double> opened;", "1700000060000", id="history"),
     # It closed with bar 2.
     pytest.param("""var int seen = na
 if strategy.closedtrades > 0
     seen := strategy.closedtrades.exit_time(0)
-""", "int64_t seen;", "1700000120000", id="var"),
+""", "double seen;", "1700000120000", id="var"),
     pytest.param("""var times = array.new<int>()
 if strategy.closedtrades > 0
     times.push(strategy.closedtrades.entry_time(0))
 seen = times.size() > 0 ? times.first() : na
-""", "std::vector<int64_t> times;", "1700000060000", id="array"),
+""", "std::vector<double> times;", "1700000060000", id="array"),
     pytest.param("""type Stamp
     int t = na
 stamp = Stamp.new(strategy.closedtrades.exit_time(0))
 closed = stamp.t
 seen = closed[1]
-""", "Series<int64_t> closed;", "1700000120000", id="field"),
+""", "Series<double> closed;", "1700000120000", id="field"),
     # The trade that is open on bar 3 opened with it.
     pytest.param("""opened() =>
     int at = strategy.opentrades.entry_time(0)
     at
 seen = opened()
-""", "int64_t at = ", "1700000180000", id="local"),
+""", "double at = ", "1700000180000", id="local"),
     # The script has an at too, so the function's history has its own name.
     pytest.param("""before() =>
     at = strategy.closedtrades.entry_time(0)
     at[1]
 at = close
 seen = before()
-""", "Series<int64_t> at__pfhist1;", "1700000060000", id="local-history"),
+""", "Series<double> at__pfhist1;", "1700000060000", id="local-history"),
     # There is no tenth trade, so its age stays missing.
     pytest.param("""opened = strategy.closedtrades.entry_time(9)
 seen = na(time - opened[1]) ? 1 : 0
-""", "Series<int64_t> opened;", "1", id="no-such-trade"),
+""", "Series<double> opened;", "1", id="no-such-trade"),
     # The number of a bar is no time: the first trade opened on bar 1.
     pytest.param("""opened = strategy.closedtrades.entry_bar_index(0)
 seen = opened[1]
-""", "Series<int> opened;", "1", id="bar-index"),
+""", "Series<double> opened;", "1", id="bar-index"),
 ])
 def test_time_of_a_trade_int64_storage(body, storage, seen):
     cpp = transpile(_TRADES + body + "plot(seen)\n")
@@ -211,8 +218,9 @@ seen = na(opened) and na(time - opened) ? 1 : 0
 """, "1", id="variable"),
     pytest.param("""seen = na((time - strategy.closedtrades.entry_time(9))[1]) ? 1 : 0
 """, "1", id="history-of-a-sum"),
-    # An offset that is na reads na.
-    pytest.param("""seen = na(close[bar_index - strategy.opentrades.entry_bar_index(9)]) ? 1 : 0
+    # expectation corrected: na -> the close of the bar itself, because TradingView
+    # reads it at an offset that is na (recorded).
+    pytest.param("""seen = close[bar_index - strategy.opentrades.entry_bar_index(9)] == close ? 1 : 0
 """, "1", id="offset"),
     # A loop with a bound that is na doesn't run. The last one runs for 1, 2 and 3.
     pytest.param("""int seen = 0
@@ -258,50 +266,51 @@ strategy("A time handed on")
 
 
 @pytest.mark.parametrize("body, storage, seen", [
+    # A place that can hold no time at all is a double, any other has 64 bits.
     # The time of bar 1.
     pytest.param("""var int seen = na
 seen := ta.valuewhen(bar_index == 1, time, 0)
-""", "int64_t seen;", "1700000060000", id="valuewhen"),
+""", "double seen;", "1700000060000", id="valuewhen"),
     pytest.param("""int opened = ta.valuewhen(bar_index == 1, time, 0)
 seen = opened[1]
-""", "Series<int64_t> opened;", "1700000060000", id="history"),
+""", "Series<double> opened;", "1700000060000", id="history"),
     pytest.param("""seen = int(ta.valuewhen(condition = bar_index == 1, source = time, occurrence = 0))
-""", "int64_t seen", "1700000060000", id="cast"),
+""", "double seen", "1700000060000", id="cast"),
     pytest.param("""var int seen = na
 seen := math.max(nz(ta.valuewhen(bar_index == 1, time, 0)), 0)
-""", "int64_t seen;", "1700000060000", id="nested"),
+""", "double seen;", "1700000060000", id="nested"),
     pytest.param("""times = array.new<int>()
 times.push(ta.valuewhen(bar_index == 1, time, 0))
 seen = times.last()
-""", "std::vector<int64_t> times", "1700000060000", id="array"),
+""", "std::vector<double> times", "1700000060000", id="array"),
     # Bar 3 opens two minutes after bar 1.
     pytest.param("""age(int since) => time - since
 seen = age(ta.valuewhen(bar_index == 1, time, 0))
-""", "int64_t since", "120000", id="parameter"),
+""", "double since", "120000", id="parameter"),
     # The source goes from 0 to the time of bar 3.
     pytest.param("""var int seen = na
 seen := ta.change(bar_index < 3 ? 0 : time)
-""", "int64_t seen;", "1700000180000", id="change"),
+""", "double seen;", "1700000180000", id="change"),
     # The time of bar 2.
     pytest.param("""before() => nz(time[1])
 var int seen = na
 seen := before()
-""", "int64_t seen;", "1700000120000", id="function"),
+""", "double seen;", "1700000120000", id="function"),
     pytest.param("""opened(bool skip) => skip ? na : time
 var int seen = na
 seen := opened(bar_index == 0)
-""", "int64_t seen;", "1700000180000", id="function-with-na"),
+""", "double seen;", "1700000180000", id="function-with-na"),
     # The line runs from the time of bar 0 for one minute, and so does the box.
     pytest.param("""var mark = line.new(time, close, time + 60000, close, xloc = xloc.bar_time)
 ends(line drawn) =>
     int last = drawn.get_x2()
     last
 seen = ends(mark)
-""", "int64_t last = ", "1700000060000", id="line"),
+""", "double last = ", "1700000060000", id="line"),
     pytest.param("""var zone = box.new(time, close, time + 60000, close, xloc = xloc.bar_time)
 var int seen = na
 seen := box.get_left(zone)
-""", "int64_t seen;", "1700000000000", id="box"),
+""", "double seen;", "1700000000000", id="box"),
     # The label stands at the time of bar 2.
     pytest.param("""var marks = array.new<label>()
 if bar_index == 2
@@ -310,18 +319,18 @@ starts = array.new<int>()
 for mark in marks
     starts.push(mark.get_x())
 seen = starts.size() > 0 ? starts.last() : 0
-""", "std::vector<int64_t> starts", "1700000120000", id="label"),
+""", "std::vector<double> starts", "1700000120000", id="label"),
     # The number of a bar is no time: the line ends at bar 0 + 3.
     pytest.param("""var mark = line.new(bar_index + 2, close, bar_index + 3, close)
 var int seen = na
 seen := line.get_x2(mark)
-""", "int seen;", "3", id="line-by-bar-number"),
+""", "double seen;", "3", id="line-by-bar-number"),
     pytest.param("""stamp(chart.point at) =>
     int when = at.time
     when
 point = chart.point.from_time(time, close)
 seen = stamp(point)
-""", "int64_t when = ", "1700000180000", id="chart-point"),
+""", "double when = ", "1700000180000", id="chart-point"),
     pytest.param("""times = array.from(time)
 copies = array.new<int>()
 for opened in times
@@ -335,7 +344,7 @@ if bar_index == 1
 var int seen = na
 for [opened, price] in held
     seen := opened
-""", "int64_t seen;", "1700000060000", id="loop-over-keys"),
+""", "double seen;", "1700000060000", id="loop-over-keys"),
     # A field that is written, and read, through the variable of a loop.
     pytest.param("""type Zone
     int last = na
@@ -348,7 +357,7 @@ lasts = array.new<int>()
 for zone in zones
     lasts.push(zone.last)
 seen = lasts.last()
-""", "std::vector<int64_t> lasts", "1700000180000", id="field-in-a-loop"),
+""", "std::vector<double> lasts", "1700000180000", id="field-in-a-loop"),
     pytest.param("""type Zone
     int start
 opened(array<Zone> zones) =>

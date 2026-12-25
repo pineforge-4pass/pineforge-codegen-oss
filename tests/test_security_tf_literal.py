@@ -42,6 +42,11 @@ def _refusal(function: str, tf: str) -> tuple[str, str]:
     if function in REQUESTS:
         return "PF-E1098", (f"Invalid value of the 'timeframe' argument ('{tf}') "
                             f"in the '{function.removeprefix('request.')}' function.")
+    if function == "timeframe.in_seconds":
+        # expectation corrected: PF-E1099 in the words of time() -> PF-E1100, because TradingView
+        # has these words here (recorded for "4H" out of an input).
+        return "PF-E1100", (f"Invalid value of the 'period' argument ('{tf}') "
+                            "in the 'timeframe.in_seconds()' function.")
     return "PF-E1099", f"Cannot parse resolution '{tf}'. - Invalid format"
 
 

@@ -21,6 +21,7 @@ from .ast_nodes import (
     Ternary, TupleAssign, TupleLiteral, TypeDecl, VarDecl, WhileStmt,
 )
 from .limits import iter_ast_nodes
+from .pine_spelling import member_path
 from .signatures import ELEMENT, SAME, method_result
 from .symbols import TypeSpec
 
@@ -47,6 +48,23 @@ def element_type(text: str | None) -> str | None:
     inner = inner[:-1]
     # A map's key is a primitive or an enum, whose text holds no comma.
     return inner.partition(",")[2] if kind == "map" else inner
+
+
+def text_argument(call: FuncCall) -> ASTNode | None:
+    """What ``str.tostring(x)`` or ``string(x)`` makes a text of, None for any
+    other call."""
+    if member_path(call.callee) not in ("str.tostring", "string"):
+        return None
+    return call.args[0] if call.args else call.kwargs.get("value")
+
+
+def format_arguments(call: FuncCall) -> list[ASTNode]:
+    """The values that ``str.format(text, x, y)`` is given for its text, by
+    place or by name, none for any other call."""
+    if member_path(call.callee) != "str.format":
+        return []
+    return [*call.args[1:],
+            *(value for name, value in call.kwargs.items() if name != "formatString")]
 
 
 def _results(value) -> Iterable[ASTNode]:
@@ -135,6 +153,11 @@ class WrittenTypes:
             self._known[key] = self._expression_type(node)
         return self._known[key]
 
+    def enum_of(self, node: ASTNode | None) -> str | None:
+        """The script's enum that an expression's value is a member of."""
+        found = self.type_of(node)
+        return found if found in self._enum_members else None
+
     def _declared(self, declaration: int, value: str | int | None) -> str | None:
         """The type of a value ``declaration`` names. A function's result has
         no name: None is the result, a number one item of a tuple result."""
@@ -220,6 +243,10 @@ class WrittenTypes:
                 types += map(self.type_of, node.elements[index:index + 1])
             elif isinstance(node, FuncCall):
                 types += (self._declared(id(item), index) for item in self._definitions(node))
+                for function, kind in (("security", "{}"), ("security_lower_tf", "array<{}>")):
+                    asked = self._item_type(self._payload(node, function), index)
+                    if asked in self._enum_members:
+                        types.append(kind.format(asked))
         return _agreed(types)
 
     def _expression_type(self, node: ASTNode) -> str | None:
@@ -245,6 +272,14 @@ class WrittenTypes:
         """The name of a qualifier that is no value of the script."""
         if isinstance(node, Identifier) and self._declaration_of(node) is None:
             return node.name
+        return None
+
+    def _payload(self, call: FuncCall, function: str = "security") -> ASTNode | None:
+        """The expression that this function of ``request`` evaluates."""
+        callee = call.callee
+        if (isinstance(callee, MemberAccess) and callee.member == function
+                and self._namespace(callee.object) == "request"):
+            return call.kwargs.get("expression", *call.args[2:3])
         return None
 
     def _definitions(self, call: FuncCall) -> list:
@@ -273,6 +308,15 @@ class WrittenTypes:
         if not isinstance(callee, MemberAccess):
             return None
         namespace, member = self._namespace(callee.object), callee.member
+        if namespace == "input" and member == "enum":
+            # The user picks a member of the enum that the default is one of.
+            return self.type_of(call.args[0] if call.args else call.kwargs.get("defval"))
+        # Of the values a request gives only an enum's type counts here.
+        if (payload := self._payload(call)) is not None:
+            return self.enum_of(payload)
+        if (payload := self._payload(call, "security_lower_tf")) is not None:
+            asked = self.enum_of(payload)
+            return f"array<{asked}>" if asked is not None else None
         if namespace in _COLLECTIONS:
             if member in ("from", "new") or member.startswith("new_"):
                 return self._collection_type(namespace, call)

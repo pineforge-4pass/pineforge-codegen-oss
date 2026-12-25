@@ -91,6 +91,9 @@ def test_never_taken_trade_branch_asks_for_the_rate_in_the_branch():
     _CALL,
     "request.currency_rate('GBP', 'JPY', true)",
     "request.currency_rate('GBP', 'JPY', ignore_invalid_currency = false)",
+    # ``to`` is a word of a loop, and a label here.
+    "request.currency_rate(from = 'GBP', to = 'JPY')",
+    "request.currency_rate(to = 'JPY', from = 'GBP')",
 ])
 def test_evaluated_call_lowers_at_its_assignment(call):
     source = _EVALUATED.replace(_CALL, call)
@@ -124,6 +127,7 @@ def test_argument_effects_stay_in_the_untaken_expression():
     "'EUR', 'USD', false, true",
     "'EUR', 'USD', missing = true",
     "'EUR', 'USD', from = 'GBP'",
+    "from = 'EUR', by = 'USD'",
 ])
 def test_malformed_calls_still_fail_signature_validation(arguments):
     # A well-formed twin must translate; origin/main refuses it with PF-E1025.

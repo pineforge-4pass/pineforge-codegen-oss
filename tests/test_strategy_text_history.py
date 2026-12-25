@@ -1,7 +1,8 @@
 """The history of a text that the strategy reports is itself a text.
 
-The engine's header declares ``std::string position_entry_name() const``, the
-empty text while no position is open. ``[1]`` is the value of one bar earlier.
+The engine lends the name of the position's last entry (``position_entry_name_text()``),
+the empty text while no position is open. The history keeps a text of its own:
+``[1]`` is the value of one bar earlier.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ from tests._compile import run_emitted_tu
 
 
 @pytest.mark.parametrize("member, value", [
-    ("position_entry_name", "position_entry_name()"),
+    ("position_entry_name", "position_entry_name_text()"),
     ("account_currency", 'std::string("USD")'),
 ])
 def test_the_store_keeps_the_text_itself(member, value):

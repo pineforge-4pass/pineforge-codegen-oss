@@ -62,3 +62,23 @@ def timeframe_from_seconds_cpp(name: str) -> str:
     }};
 {branches}
 }}"""
+
+
+TIMEFRAME_SECONDS_NAME = "_pf_timeframe_seconds"
+
+
+def timeframe_seconds_cpp(name: str) -> str:
+    """Emit ``timeframe.in_seconds()`` for a text that only the run knows. An empty
+    one is the chart's own timeframe. One that is no timeframe stops the run, on
+    TradingView in words of its own (recorded): ``time()`` has others."""
+    return f"""static inline int {name}(const std::string& _pf_timeframe,
+                                        const std::string& _pf_chart) {{
+    if (::pineforge::internal::names_timeframe(_pf_timeframe))
+        return ::pineforge::tf_to_seconds(_pf_timeframe.empty() ? _pf_chart : _pf_timeframe);
+    throw ::pineforge::coded<std::runtime_error>(
+        ::pineforge::RunFailureCode::pine_invalid_argument,
+        {{{{"argument", "period"}}, {{"function", "timeframe.in_seconds"}},
+          {{"rule", "unparseable"}}}},
+        ::pineforge::run_error_bar_prefix() + "Invalid value of the 'period' argument ('"
+            + _pf_timeframe + "') in the 'timeframe.in_seconds()' function.");
+}}"""

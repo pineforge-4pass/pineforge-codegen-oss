@@ -1,5 +1,7 @@
 """A parameter and its local copy read the last call at or before bar i - N."""
 
+import re
+
 import pytest
 
 from pineforge_codegen import transpile
@@ -90,6 +92,25 @@ def test_history_counts_bars_across_skipped_calls(context):
         lags = [str(max((j for j in calls if j <= i - offset), default="na"))
                 for offset in (1, 2)]
         assert values == lags + lags, (context, i, values, lags)
+
+
+def _histories(parameter: str, body: str) -> int:
+    """How many histories the C++ keeps for a function with this body."""
+    cpp = transpile('//@version=6\nstrategy("Past of a copy")\n'
+                    f"past({parameter}) =>\n{body}v = past(close * 2.0)\nplot(v)\n")
+    return len(re.findall(r"^\s*Series<\w+> \w+", cpp, re.MULTILINE))
+
+
+def test_a_plain_copy_of_a_number_parameter_keeps_no_history_of_its_own():
+    of_the_parameter = _histories("float x", "    x[1] + x[2]\n")
+    assert of_the_parameter > 0
+    # The copy reads what the parameter keeps, alone and beside it.
+    assert _histories("float x", "    y = x\n    y[1] + y[2]\n") == of_the_parameter
+    assert _histories("float x", "    y = x\n    x[1] + y[2]\n") == of_the_parameter
+    # What a line works out has a past of its own. So has the copy of a parameter
+    # without a written type.
+    assert _histories("float x", "    y = x + 1.0\n    x[1] + y[2]\n") == of_the_parameter + 1
+    assert _histories("x", "    y = x\n    x[1] + y[2]\n") == of_the_parameter + 1
 
 
 @pytest.mark.needs_reference_engine

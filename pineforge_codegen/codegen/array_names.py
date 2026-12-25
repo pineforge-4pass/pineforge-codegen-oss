@@ -25,7 +25,7 @@ from ..ast_nodes import (
     FuncCall, FuncDef, Identifier, IfStmt, ImportStmt, MemberAccess, MethodDef, StrategyDecl,
     Subscript, SwitchStmt, Ternary, TupleAssign, TupleLiteral, TypeDecl, VarDecl, WhileStmt,
 )
-from ..collection_history import literal_offset
+from ..collection_history import history_annotation, literal_offset
 from ..errors import Phase
 from ..limits import iter_ast_nodes, syntax_children
 from ..symbols import TypeSpec
@@ -125,12 +125,16 @@ class _Walk:
         self.waiting = []
         # The names at each ``break`` and ``continue`` of the running loop.
         self.leaving = []
+        # What the marked expressions of the running block gave.
+        self.marked = set()
         # The lines of the running function, None outside of functions.
         self.body = None
         # What a call of a function gives and leaves, by what it begins with.
         self.calls = {}
         # The built-in calls that were asked about, with whether each makes an array.
         self.makes = {}
+        # Whether an array can stay when its bar is calculated again.
+        self.varip_arrays = gen._varip_holds_arrays()
 
     # The names of an array ------------------------------------------------
 
@@ -276,9 +280,11 @@ class _Walk:
         """The value of the last of ``lines``. The names that they declare end
         with them, and so do those in ``ending``."""
         outer, value = self.references, None
+        marked, self.marked = self.marked, set()
         for line in lines:
             value = self.run(line)
-        gone = {*ending, *_declared(lines)}
+        gone = {*ending, *_declared(lines), *self.marked}
+        self.marked = marked
         outlive = self._outlive_together if isinstance(value, tuple) else self._outlive
         value = outlive(value, gone)
         self.shared = _without(self.shared, gone)
@@ -318,7 +324,22 @@ class _Walk:
 
     def _past(self, node):
         value, _ = self._values([node.object, node.index])
-        return value if value is None or literal_offset(node) == 0 else frozenset()
+        offset = literal_offset(node)
+        if value is None or offset == 0:
+            return value
+        gen, annotation = self.gen, history_annotation(node) or {}
+        kept = gen._collection_history_of(annotation)
+        if kept is not None and kept.marked is not None:
+            # ``(c ? a : b)[1]`` is written as if a variable of the block took the
+            # choice. The C++ copies one that can be missing.
+            holder = id(node), kept.name
+            self.marked.add(holder)
+            self._bind(holder, value,
+                       reference=id(node.object) not in gen._array_ids.expressions)
+        # The past is a copy that nothing changes. But an offset that the script
+        # works out can be zero, and then the C++ copies the array itself.
+        given = annotation.get("use") in ("copy", "reference")
+        return frozenset((name, COPY) for name, _ in _parts(value) if offset is None and given)
 
     def _choice(self, node):
         self.run(node.condition)
@@ -435,6 +456,10 @@ class _Walk:
             self._write(receiver)
         if member in ("concat", "slice"):
             shares = gen._uses_array_slice_views
+            if member == "slice" and shares and self.varip_arrays:
+                # What stays must not share its elements with a window that goes back
+                # then, or the other way round. Only names tell the two apart.
+                raise _Missed
             return frozenset((name, SHARED if shares and kind is not COPY else COPY)
                              for name, kind in receiver)
         made = array_result_spec(member, _ANY_ARRAY)

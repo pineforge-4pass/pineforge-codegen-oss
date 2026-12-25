@@ -2,11 +2,11 @@
 
 from dataclasses import dataclass, field
 
-from ..array_binding import array_from_element_type, element_in_every_call
+from ..array_binding import DEFINED_ELEMENT, array_from_element_type, element_in_every_call
 from ..ast_nodes import (
     Assignment, BinOp, ExprStmt, ForInStmt, ForStmt, FuncCall, FuncDef,
     Identifier, IfStmt, MemberAccess, MethodDef, Subscript, SwitchStmt,
-    Ternary, TupleAssign, TupleLiteral, UnaryOp, VarDecl, WhileStmt,
+    Ternary, TupleAssign, UnaryOp, VarDecl, WhileStmt,
 )
 from ..binding_memo import BindingMemo
 from ..block_locals import decl_key
@@ -78,6 +78,7 @@ def prepare_array_widths(gen):
     declarations = {}
     declarations_by_id = {}
     declaration_keys = {}
+    chosen_keys = {}  # of the names of a tuple that an ``if`` or a ``switch`` chooses
     block_declarations = {}
     parameter_keys = {
         (info.name, name)
@@ -86,11 +87,10 @@ def prepare_array_widths(gen):
     }
     for stmt in gen.ctx.ast.body:
         if not isinstance(stmt, (FuncDef, MethodDef)):
-            nodes.extend((child, None) for child in _nodes(gen, stmt))
+            nodes.extend((child, None) for child in gen._walk_ast(stmt))
     for info in gen.ctx.func_infos:
         if info.node is not None:
-            nodes.extend((child, info) for stmt in info.node.body
-                         for child in _nodes(gen, stmt))
+            nodes.extend((child, info) for child in gen._walk_ast_list(info.node.body))
     if (not fields
             and not any(_int_array(spec, include_wide=True)
                         for spec in gen._collection_types.values())
@@ -116,13 +116,15 @@ def prepare_array_widths(gen):
                 ("declaration", id(node), node.names[index])
                 for index in _integer_lower_tf_elements(node.value)
                 if index < len(node.names))
+            written = gen._tuple_literals(node.value, owner)[0]
             for index, name in enumerate(node.names):
                 element = gen._tuple_element_value(node.value, index, owner)
-                if name and name != "_" and element is not None:
+                if name and name != "_" and (element is not None or written):
                     key = (owner.name if owner else "", name)
-                    declarations[key] = element
-                    declaration_keys.setdefault(key, set()).add(
-                        ("declaration", id(node), name))
+                    if element is not None:
+                        declarations[key] = element
+                    keys = declaration_keys if element is not None else chosen_keys
+                    keys.setdefault(key, set()).add(("declaration", id(node), name))
         elif isinstance(node, (ForStmt, ForInStmt)):
             declarations_by_id[id(node)] = (node, owner)
         bodies = []
@@ -137,6 +139,8 @@ def prepare_array_widths(gen):
             for child in body:
                 if isinstance(child, VarDecl):
                     block_declarations[(block_id, child.name)] = child
+    for key, chosen in chosen_keys.items():
+        declaration_keys.setdefault(key, chosen)
 
     def binding(name, owner, expr=None):
         scope = owner.name if owner else ""
@@ -155,9 +159,7 @@ def prepare_array_widths(gen):
         if resolved is not None and resolved[0] in declarations_by_id:
             decl, lexical_owner = declarations_by_id[resolved[0]]
             if isinstance(decl, TupleAssign):
-                index = decl.names.index(expr.name)
-                element = gen._tuple_element_value(decl.value, index, lexical_owner)
-                return element, lexical_owner
+                return part_of(decl, decl.names.index(expr.name), lexical_owner), lexical_owner
             return decl, lexical_owner
         scope = owner.name if owner else ""
         if owner and expr.name in owner.node.params:
@@ -166,11 +168,30 @@ def prepare_array_widths(gen):
             return declarations[(scope, expr.name)], owner
         return declarations.get(("", expr.name)), None
 
+    def parts_of(node, index, owner):
+        """What this part of a tuple declaration can be, each with its function."""
+        return [(literal.elements[index], holder)
+                for literal, holder in gen._tuple_literals(node.value, owner)[0]
+                if index < len(literal.elements)]
+
+    def part_of(node, index, owner):
+        """The one that tells its type: of those that an ``if`` or a ``switch``
+        chooses from, the first array of whole numbers."""
+        part = gen._tuple_element_value(node.value, index, owner)
+        return part or specs_by_binding.read(
+            ("part", id(node), index), lambda: next(
+                (part for part in parts_of(node, index, owner)
+                 if _int_array(spec_of(*part), include_wide=True)), None))
+
     def called(callee):
         """The function and its namespace. The member names a method, also on
         a receiver that is itself a call, a selection or a history read."""
         fn, ns = gen._resolve_callee(callee)
         return fn or getattr(callee, "member", None), ns
+
+    results = {}
+    for (name, _copy), kind in gen.ctx.func_callsite_return_types.items():
+        results.setdefault(name, set()).add(kind.value)
 
     def spec_of(expr, owner):
         if isinstance(expr, Identifier):
@@ -181,7 +202,9 @@ def prepare_array_widths(gen):
             if owner and decl is None and expr.name in owner.node.params:
                 index = owner.node.params.index(expr.name)
                 specs = owner.param_type_specs
-                return specs[index] if index < len(specs) else None
+                return _in_every_copy(
+                    specs[index] if index < len(specs) else None,
+                    {kind.value for kind in gen._given_types(owner.name, index)})
             if decl is not None:
                 key = name, id(lexical_owner)
                 return specs_by_binding.read(
@@ -221,21 +244,32 @@ def prepare_array_widths(gen):
                 return TypeSpec.primitive(fn)
             if gen._expr_is_int64_builtin(expr):
                 return TypeSpec.primitive("int")
+            if (fn, ns) == ("security", "request"):
+                asked = spec_of(gen._security_payload_node(expr), owner)
+                if _int_array(asked, include_wide=True):
+                    return asked
             if ns == "array" and fn == "from" and expr.args:
                 # Width planning can see only part of a lexical scope. Keep
                 # the known elements so a later wide integer still seeds it.
                 known = [(arg, spec) for arg in expr.args
-                         if (spec := spec_of(arg, owner)
-                             or gen._array_from_element_spec(arg)) is not None]
+                         if (spec := gen._listed_element_spec(
+                             arg, spec_of(arg, owner)
+                             or gen._array_from_element_spec(arg))) is not None]
                 if known:
-                    return TypeSpec.array(element_in_every_call(
-                        expr, array_from_element_type(known)))
+                    element = element_in_every_call(expr, array_from_element_type(known))
+                    if owner and element == TypeSpec.primitive("float"):
+                        # A copy that is given whole numbers alone cannot tell.
+                        expr.annotations = {**(expr.annotations or {}), DEFINED_ELEMENT: element}
+                    return TypeSpec.array(element)
             callees = gen._wide_callable_args(expr)
             if callees:
                 info = callees[0][0]
                 if _int_array(info.return_type_spec, include_wide=True):
                     # That of the first call. This one can give another list.
                     return gen._own_result_spec(info, expr) or info.return_type_spec
+                first = info.return_type_spec or TypeSpec.primitive(info.return_type.value)
+                if owner and _in_every_copy(first, results.get(info.name, ())) != first:
+                    return TypeSpec.primitive("float")
                 if info.return_type_spec is not None:
                     return info.return_type_spec
                 if info.udt_return_type:
@@ -255,10 +289,13 @@ def prepare_array_widths(gen):
                 if _int_array(receiver_spec, include_wide=True):
                     return (receiver_spec.element if fn in gen._WIDE_ARRAY_ELEMENT_READS
                             else receiver_spec)
+            for info, _bound in gen._possible_callable_args(expr):
+                if _int_array(info.return_type_spec, include_wide=True):
+                    return info.return_type_spec
         spec = gen._type_spec_from_expr(expr) if expr is not None else None
         if spec is None and isinstance(expr, (Ternary, IfStmt, SwitchStmt)):
             # Every value of a selection is an array when one is.
-            arm = spec_of(_first_value(gen, expr), owner)
+            arm = spec_of(next(gen._chosen_values(expr), None), owner)
             return arm if _int_array(arm, include_wide=True) else None
         return spec
 
@@ -313,7 +350,10 @@ def prepare_array_widths(gen):
         if isinstance(expr, FuncCall):
             result = {("expression", id(expr))}
             connect(result, {("return", info.name)
-                             for info, _bound in gen._wide_callable_args(expr)})
+                             for info, _bound in gen._possible_callable_args(expr)})
+            if called(expr.callee) == ("security", "request"):
+                # The chart gets the very array that the request asks for.
+                connect(result, slots(gen._security_payload_node(expr), owner))
             return result
         return set()
 
@@ -389,24 +429,27 @@ def prepare_array_widths(gen):
                 connect(node_slots, slots(node.value, owner))
             elif isinstance(node, TupleAssign):
                 for index, name in enumerate(node.names):
-                    element = gen._tuple_element_value(node.value, index, owner)
-                    if name and name != "_" and element is not None:
-                        value, lexical_owner = element
-                        target = {("declaration", id(node), name)}
-                        connect(target, slots(value, lexical_owner))
-                        spec = spec_of(value, lexical_owner)
+                    named = name and name != "_"
+                    target = {("declaration", id(node), name) if named
+                              else ("part", id(node), index)}
+                    # C++ gives a part one type in all the tuples that an
+                    # ``if`` or a ``switch`` chooses from.
+                    for part in parts_of(node, index, owner):
+                        connect(target, slots(*part))
+                    element = part_of(node, index, owner) if named else None
+                    if element is not None:
+                        spec = spec_of(*element)
                         if _int_array(spec, include_wide=True):
                             result.bindings[(id(node), name)] = (spec, target)
                             key = (owner.name if owner else "", name)
                             if (key not in parameter_keys
-                                    and len(declaration_keys.get(key, ())) == 1):
+                                    and declaration_keys.get(key) == target):
                                 result.names[key] = target
                                 result.name_specs[key] = spec
             if not isinstance(node, FuncCall):
                 continue
             fn, ns = called(node.callee)
-            callees = gen._wide_callable_args(node)
-            for info, bound in callees:
+            for info, bound in gen._possible_callable_args(node):
                 for index, actual in bound:
                     if index < len(info.param_type_specs) and _int_array(
                             info.param_type_specs[index], include_wide=True):
@@ -421,7 +464,7 @@ def prepare_array_widths(gen):
                             integer_targets.add(parameter)
                         if key not in declaration_keys:
                             result.names.setdefault(key, set()).add(parameter)
-            if callees:
+            if gen._wide_callable_args(node):
                 continue
             if _integer_lower_tf_array(node):
                 # The request evaluator and the chart call share the payload
@@ -596,40 +639,21 @@ def timestamp_array_fields(gen):
             if slot[0] == "field"}
 
 
+def _in_every_copy(first, kinds):
+    """``first``, the type that the first call of a function hands over or gets
+    back. Where the calls have a whole number and something else (``kinds``),
+    no list of whole numbers can be made of it: each copy of the function makes
+    a list of its own, and decimals have room for whole numbers."""
+    if "int" in kinds and not {"float", "bool", "string", "color"}.isdisjoint(kinds):
+        return TypeSpec.primitive("float")
+    return first
+
+
 def _int_array(spec, include_wide=False):
     return (spec is not None and spec.kind == "array"
             and spec.element is not None and spec.element.kind == "primitive"
             and (spec.element.name == "int"
                  or (include_wide and spec.element.name == "int64")))
-
-
-def _nodes(gen, stmt):
-    """Every node of ``stmt`` in source order, with those of a loop's header
-    and of a tuple's parts."""
-    for node in gen._walk_ast(stmt):
-        yield node
-        if isinstance(node, (ForStmt, ForInStmt)):
-            for name in ("iterable", "start", "end", "step"):
-                if (header := getattr(node, name, None)) is not None:
-                    yield from gen._walk_ast(header)
-        elif isinstance(node, TupleLiteral):
-            for part in node.elements:
-                yield from gen._walk_ast(part)
-
-
-def _first_value(gen, node):
-    """The first value but ``na`` that a ``?:``, an ``if`` or a ``switch`` can give."""
-    pending = [node]
-    while pending:
-        current = pending.pop()
-        if isinstance(current, Ternary):
-            pending.extend((current.false_val, current.true_val))
-        elif isinstance(current, (IfStmt, SwitchStmt)):
-            pending.extend(
-                arm for arm, _kind in reversed(gen._selection_leaf_arms(current)))
-        elif not gen._selection_node_is_na(current):
-            return current
-    return None
 
 
 def _integer_lower_tf_array(call):

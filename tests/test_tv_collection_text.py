@@ -2,7 +2,7 @@
 
 import pytest
 
-from pineforge_codegen import transpile
+from pineforge_codegen import transpile, transpile_full
 from pineforge_codegen.errors import CompileError
 from tests._compile import run_emitted_tu
 
@@ -113,6 +113,71 @@ makeValues() => array.from(1, 2, 30)
 entries = map.new<string, int>()
 map.put(entries, "one", 1234567)
 """, TEXTS)
+
+
+def test_the_text_of_an_earlier_array_or_matrix():
+    # ``prices[1]`` is the array that ``prices`` was on the bar before
+    # (fixtures/array_history_tv/README.md), so the text is that array's. The
+    # first bar has none. TradingView's manual gives "NaN" for a value that is na.
+    # Each bar changes the array, the texts and the matrix below the lines that read
+    # their past, and the next bar's text has what the bar left.
+    rows = [
+        ("str.tostring(prices[1])", ["NaN", "[1.5, 0.1875, -1.5]", "[2, 0.25, -2]"]),
+        ('str.tostring(prices[1], "#.##")', ["NaN", "[1.5, 0.19, -1.5]", "[2, 0.25, -2]"]),
+        ('str.format("{0}", prices[1])',
+         ["NaN", "[1.5, 0.1875, -1.5]", "[2.0, 0.25, -2.0]"]),
+        ("str.tostring(words[1])", ["NaN", "[b, 1.5]", "[b, 2]"]),
+        ("str.tostring(grid[1])", ["NaN", "[1.5, -1.5]", "[2, -2]"]),
+        # The same array through a name, a function and a copy.
+        ("str.tostring(before)", ["NaN", "[1.5, 0.1875, -1.5]", "[2, 0.25, -2]"]),
+        ("show(prices[1])", ["NaN", "[1.5, 0.1875, -1.5]", "[2, 0.25, -2]"]),
+        ('bar_index == 0 ? "-" : str.tostring(array.copy(prices[1]))',
+         ["-", "[1.5, 0.1875, -1.5]", "[2, 0.25, -2]"]),
+        # What else is asked of it makes no difference.
+        ('na(before) ? "none" : str.tostring(before)',
+         ["none", "[1.5, 0.1875, -1.5]", "[2, 0.25, -2]"]),
+        ('missing(under[1]) ? "none" : "there"', ["none", "there", "there"]),
+        # The array that the choice gave on the bar before: ``under`` on the first bar.
+        ("str.tostring((close > 1.7 ? prices : under)[1])", ["NaN", "[-1.5]", "[2, 0.25, -2]"]),
+    ]
+    result = transpile_full(HEADER + """\
+prices = array.from(close, close / 8)
+under = array.from(-close)
+words = array.from("a", str.tostring(close))
+grid = matrix.new<float>(1, 2, close)
+before = prices[1]
+show(v) => str.tostring(v)
+missing(v) => na(v)
+""" + "".join(f"row{n} = {call}\n" for n, (call, _) in enumerate(rows)) + """\
+prices.push(-close)
+words.set(0, "b")
+grid.set(0, 1, -close)
+""")
+    driver = r'''
+#include <iostream>
+struct TextStrategy : GeneratedStrategy {
+    void on_source_bar(const Bar& bar) override {
+        GeneratedStrategy::on_source_bar(bar);
+        std::cout << ROWS << '\n';
+    }
+};
+int main() {
+    TextStrategy strategy;
+    Bar bars[] = {{1.5, 1.5, 1.5, 1.5, 1.0, 0},
+                  {2.0, 2.0, 2.0, 2.0, 1.0, 60000},
+                  {3.0, 3.0, 3.0, 3.0, 1.0, 120000}};
+    strategy.run(bars, 3, "1", "1");
+    if (!strategy.last_error().empty()) {
+        std::cerr << strategy.last_error();
+        return 1;
+    }
+}
+'''.replace("ROWS", " << '\\t' << ".join(f"row{n}" for n in range(len(rows))))
+    output = run_emitted_tu(result["cpp"], driver, opt="-O0", label="text of an earlier array")
+    assert [line.split("\t") for line in output.splitlines()] == [
+        list(texts) for texts in zip(*(texts for _, texts in rows))]
+    # A warning would say that an element of today's array was read instead.
+    assert not {"PF-W2003", "PF-W5012"} & {d.code for d in result["diagnostics"]}
 
 
 def test_a_number_placeholder_stops_on_an_array():

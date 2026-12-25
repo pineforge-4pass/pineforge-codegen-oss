@@ -15,8 +15,10 @@ Why a pre-pass?
     keeps a single source of truth for Pine syntax and ensures pragma
     expressions support the full grammar (logical operators, member
     access, function calls, ternaries, ...). A ``ta.*`` or ``math.sum``
-    call inside a pragma has a call site of its own. A request inside one
-    has none and is an error: trace a script variable that holds its value.
+    call inside a pragma has a call site of its own, and so has a request
+    inside such a call or inside a call of the script's own function. Any
+    other request has none and is an error, and so is one for recorded data:
+    trace a script variable that holds its value.
 
 Pragma syntax (kept deliberately strict so unrelated comments are
 untouched)::

@@ -92,7 +92,8 @@ def requested_string_global(ctx, node) -> bool:
 
 def _int_cast_body(v: str, target: str) -> str:
     """Return a captured value in the destination width."""
-    # Keep missing values missing. Stop overflow at the nearest non-missing
+    # Keep missing values missing. No whole number of C++ holds an infinity, so
+    # it is missing here, too. Stop a finite overflow at the nearest non-missing
     # integer so a bad index cannot become a missing or valid array index.
     # The upper bound is exclusive: the largest int64 rounds up as a double.
     limit = 1 << (63 if target == "int64_t" else 31)
@@ -106,8 +107,8 @@ def _int_cast_body(v: str, target: str) -> str:
         )
     return (
         f"if constexpr (std::is_floating_point_v<decltype({v})>) "
-        f"return {v} < -{limit}.0 ? -{maximum} : {v} >= {limit}.0 ? {maximum} "
-        f": !std::isnan({v}) ? ({target}){v} : na<{target}>(); "
+        f"return !std::isfinite({v}) ? na<{target}>() : {v} < -{limit}.0 ? -{maximum} "
+        f": {v} >= {limit}.0 ? {maximum} : ({target}){v}; "
         f"{narrow}else return is_na({v}) ? na<{target}>() : ({target}){v}; "
     )
 
@@ -127,16 +128,23 @@ def na_preserving_int_cast(value_cpp: str, int_cpp_type: str = "int") -> str:
             f"({int_cpp_type})_pf_v; }}()")
 
 
-def int64_array(array_cpp: str) -> str:
-    """A copy of an array of numbers with 64-bit whole numbers in it."""
-    element = na_preserving_int_cast("_pf_item", "int64_t")
+def number_array(array_cpp: str, cpp_type: str) -> str:
+    """A copy of an array of numbers with numbers of a C++ type in it. A missing
+    number stays missing."""
+    element = ("is_na(_pf_item) ? na<double>() : (double)_pf_item" if cpp_type == "double"
+               else na_preserving_int_cast("_pf_item", cpp_type))
     return (
-        "[](const auto& _pf_values) { std::vector<int64_t> _pf_result; "
+        f"[](const auto& _pf_values) {{ std::vector<{cpp_type}> _pf_result; "
         "_pf_result.reserve(_pf_values.size()); "
         "for (auto _pf_item : _pf_values) "
         f"_pf_result.push_back({element}); "
         f"return _pf_result; }}({array_cpp})"
     )
+
+
+def int64_array(array_cpp: str) -> str:
+    """A copy of an array of numbers with 64-bit whole numbers in it."""
+    return number_array(array_cpp, "int64_t")
 
 
 def checked_int_length(value_cpp: str) -> str:
@@ -150,6 +158,17 @@ def checked_int_length(value_cpp: str) -> str:
     )
 
 
+def limit_int_cast(value_cpp: str) -> str:
+    """The double of a count that limits something, as an ``int``. An infinite limit
+    is never reached: the largest whole number stands for it, and the smallest for
+    minus infinity. A missing count stays missing."""
+    return (
+        f"[&](){{ auto _pf_v = ({value_cpp}); "
+        "if (std::isinf(_pf_v)) return _pf_v > 0 ? 2147483647 : -2147483647; "
+        f"{_int_cast_body('_pf_v', 'int')}}}()"
+    )
+
+
 # C++ whose evaluation cannot be observed, so reading it twice -- or once per
 # loop iteration -- is harmless: a literal, a name or member chain (a history
 # read of it at a literal offset included), an na.
@@ -159,6 +178,20 @@ _PLAIN_READ_CPP = re.compile(
     r'|std::string\("(?:[^"\\]|\\.)*"\)'
     r"|na<[\w:]+>\(\)"
 )
+
+
+# A text that is written out in the C++ (``NamingHelper._cpp_std_string``).
+_WRITTEN_TEXT = re.compile(r'std::string(\("(?:[^"\\\r\n]|\\.)*"(?:, \d+)?\))')
+
+
+def compared_text(value_cpp: str) -> str:
+    """The C++ of a text that is only compared or looked for.
+
+    Nobody keeps it, so one that is written out needs no string of its own:
+    the program reads it where it stands. Any other C++ is left as it is.
+    """
+    written = _WRITTEN_TEXT.fullmatch(value_cpp)
+    return f"std::string_view{written.group(1)}" if written else value_cpp
 
 
 def _strip_outer_parens(text: str) -> str:
@@ -177,6 +210,14 @@ def _strip_outer_parens(text: str) -> str:
 def cpp_is_plain_read(value_cpp: str) -> bool:
     """True when evaluating ``value_cpp`` more than once cannot be observed."""
     return _PLAIN_READ_CPP.fullmatch(_strip_outer_parens(value_cpp)) is not None
+
+
+_NUMBER_CPP = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
+
+
+def cpp_is_number(value_cpp: str) -> bool:
+    """Whether ``value_cpp`` is a number written out: never missing, never infinite."""
+    return _NUMBER_CPP.fullmatch(_strip_outer_parens(value_cpp)) is not None
 
 
 def evaluate_args_once(args: list[str], indices, render, token: str) -> str:
@@ -463,7 +504,11 @@ CPP_STANDARD_MACROS = frozenset("""
     PF_NATIVE_RUN_SPEC_EXT_V1_POLICY_SIZE PF_NATIVE_RUN_SPEC_EXT_V1_AUXILIARY_SIZE
     PF_NATIVE_RUN_SPEC_EXT_V1_RETENTION_SIZE PF_NATIVE_CALLBACKS_V1_BASE_SIZE
     PF_NATIVE_CALLBACKS_V1_HOOKS_SIZE PF_NATIVE_CALLBACKS_V1_POLICY_SIZE
+    PF_SAVED PF_SAVED_INSIDE PF_SAVED_BY_HAND PF_SAVED_NOT PF_SAVED_NONE PF_SAVED_BASE
+    PF_NEVER_SAVED PF_SAVED_EACH PF_SAVED_COUNTED
 """.split())
+# save/line.hpp counts the members of a line up to 128.
+CPP_STANDARD_MACROS |= frozenset(f"PF_SAVED_{count}" for count in range(1, 129))
 # math.h spells this complete constant family for these exact formats.
 CPP_STANDARD_MACROS |= frozenset(
     base + suffix
@@ -492,7 +537,8 @@ CPP_EMITTER_NAMES = frozenset("""
     normalize_timezone_for_posix
     on_bar on_source_bar prepare_script_run configure_pine_strategy
     configure_security_evaluators snapshot_script_state restore_script_state
-    commit_script_state set_strategy_override set_input
+    commit_script_state save_script_state load_script_state load_runtime_request
+    set_strategy_override set_input
     set_magnifier_volume_weighted strategy_declares_bar_magnifier fill_report run
     strategy_capabilities_api_version strategy_capabilities_receipt
     strategy_confirmed_bar_api_version strategy_confirmed_bar_receipt
@@ -565,12 +611,13 @@ CPP_EMITTER_NAMES = frozenset("""
     _pf_run_backtest_full_impl _pf_array_id
     _pf_insert_concat_range
     _pf_derive_prefix _pf_derive_ticker
-    _pf_heikinashi_mark _pf_is_heikinashi _pf_plain_id _pf_heikinashi_id _pf_inherit_id
+    _pf_heikinashi_head _pf_heikinashi_tail _pf_is_heikinashi _pf_plain_id _pf_heikinashi_id
+    _pf_inherit_id _pf_standard_id
     _pf_heikinashi_bar
     _pf_tv_trim _pf_tv_increment_digits _pf_tv_digits _pf_tv_round_digits _pf_tv_pattern
-    _PFTvPattern
+    _PFTvPattern _pf_tv_pattern_fault
     _pf_tv_number_style _pf_tv_keyword _pf_tv_time_style _pf_tv_spelling _pf_tv_plain
-    _pf_tv_item _pf_tv_row _pf_tv_array _pf_tv_matrix
+    _pf_tv_limit _pf_tv_choices _pf_tv_item _pf_tv_row _pf_tv_array _pf_tv_matrix
     _pf_u16_length _pf_u16_pos _pf_u16_decode _pf_u16_encode _pf_u16_substr
     _pf_u16_substr_position _pf_u16_substr_checked
     _pf_u16_affix _pf_u16_contains _pf_u16_half_at _pf_u16_has_half _pf_u16_rejoin
@@ -589,9 +636,9 @@ CPP_EMITTER_NAMES = frozenset("""
     _PFKC _PFKCW _PFAnchoredVWAP _PFAnchoredVWAPBands _PFSeriesSma
     _PFPivotPointLevels _PFArrayField _PFTvFormatValue
     _PFCollectionTraits _PFArrayHistoryValue _PFCollectionHistory _PFLocalArrayHistory
-    _PFListRoom
+    _PFListRoom _PFHolds
     _PFText _pf_text_end _pf_text_units _pf_text_check _pf_text_room
-    _pf_text_repeat_room _pf_text_replace_room _pf_text_replace_all_room
+    _pf_text_repeat_room _pf_text_replace_room _pf_text_replace_all_room _pf_text_put
     _pf_collection_history_changed kLoopTimeLimitMs kTvFloatStepEnd
     _PFRequestedBar _PFRequestedRun _pf_requested_bar_ _pf_requested_value_ _pf_timeframe_
     _PFOutside _pf_in_request_
@@ -661,7 +708,7 @@ _ROUNDING_NAMES = frozenset({
 # ``_pf_collection_hist_<n>_<name>``) is reserved the same way: a script
 # variable of that spelling was a second member of one name.
 CPP_TEMPORARY_NAMES = frozenset("""
-    _nz_v _nz_y _fixnan_v _pna_l _pna_r _pfc_l _pfc_r _pfc_eq _hv _hidx _sv
+    _nz_v _nz_y _fixnan_v _pna_l _pna_r _hv _hidx _sv
     _out _func_ret _pf_v _pf_idx_v _pf_idx_t _pf_bool_v _pf_bool_t _pf_round_v
     _pf_color_v _pf_color_t _pf_color_base _pf_color_alpha _pf_sign_v
     _pf_gradient_v _pf_gradient_lo _pf_gradient_hi _pf_gradient_a _pf_gradient_b
@@ -704,7 +751,7 @@ _CPP_TEMPORARY_PATTERN = re.compile(
     r"|_pf_substring_arg\d+|_pf_case_arg\d+|_pf_held_arg\d+"
     r"|_pf_w_+"
     r"|_req_sec_(?:lower_tf_)?\d+(?:_\d+)?|_precalc_\w+|(?:_pf_closed)?_sec\d+_\w+"
-    r"|_pf_(?:sec|rec)_missing_\d+|_pf_sec_(?:missed|larger|currency|rate)_\d+|_eval_security_\d+"
+    r"|_pf_(?:sec|rec)_missing_\d+|_pf_sec_(?:missed|larger|currency|rated?)_\d+|_eval_security_\d+"
     r"|_RuntimeSec\d+|_runtime_(?:feed|request)_\d+"
     r"|_PFRequested(?:State|Kept)_\d+|_pf_requested_(?:now|kept|at|result|lines|collect)_\d+_"
     r"|_ta_\w+_\d+(?:(?:_cs|__ni|_u)\d+)*"
@@ -733,7 +780,7 @@ def is_emitter_temporary(name: str) -> bool:
 # ``_safe_name``, so they are unaffected. Keep in sync with the accessor
 # lowerings if new bare-call accessors are added.
 BUILTIN_ACCESSOR_NAMES = {
-    "signed_position_size", "position_entry_name",
+    "signed_position_size", "position_entry_name", "position_entry_name_text",
     "count_wintrades", "count_losstrades", "eventrades",
     "net_profit", "gross_profit", "gross_loss",
     "grossprofit_percent", "grossloss_percent",
@@ -1048,12 +1095,9 @@ class NamingHelper:
     def _walk_ast(self, node):
         """Yield every node in the subtree rooted at ``node`` (including ``node``).
 
-        Walks every attribute that historically holds an AST child or list
-        of children: ``body``/``else_body``/``cases``/``default_body``,
-        the standard binary/unary/ternary slots, ``args``, ``kwargs``,
-        and ``TypeDecl.fields[*].default``. Order is depth-first; the
-        visit order itself is not part of the public contract — only the
-        set of yielded nodes."""
+        Every node that ``iter_ast_nodes`` finds is among them. Order is
+        depth-first; the visit order itself is not part of the public
+        contract — only the set of yielded nodes."""
         # Resume only the immediate parent. Recursive yield from passes a
         # deep arm through every ancestor for each value it yields.
         stack = [iter((node,))]
@@ -1068,8 +1112,13 @@ class NamingHelper:
 
     @staticmethod
     def _walk_children(node):
-        """The direct children in the emitter's historical order."""
-        for attr in ("body", "else_body"):
+        """The direct children in the emitter's historical order, those of a
+        loop's header ahead of its body."""
+        for attr in ("iterable", "start", "end", "step"):
+            child = getattr(node, attr, None)
+            if child is not None:
+                yield child
+        for attr in ("body", "else_body", "elements"):
             children = getattr(node, attr, None)
             if isinstance(children, list):
                 yield from children
@@ -1089,9 +1138,10 @@ class NamingHelper:
         args = getattr(node, "args", None)
         if isinstance(args, list):
             yield from args
-        kwargs = getattr(node, "kwargs", None)
-        if isinstance(kwargs, dict):
-            yield from kwargs.values()
+        for attr in ("kwargs", "member_values"):
+            children = getattr(node, attr, None)
+            if isinstance(children, dict):
+                yield from children.values()
         fields = getattr(node, "fields", None)
         if isinstance(fields, list):
             for f in fields:

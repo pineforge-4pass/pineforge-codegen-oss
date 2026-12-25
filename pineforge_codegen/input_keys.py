@@ -3,6 +3,7 @@
 from .ast_nodes import ArgOrder, BinOp, Identifier, StringLiteral
 from .binding_memo import BindingMemo
 from .errors import Phase
+from .limits import joined_text
 from .pine_spelling import global_input_calls
 
 
@@ -31,7 +32,7 @@ def assign_input_keys(program, budget=None) -> None:
         if isinstance(node, BinOp) and node.op == "+":
             left = title_value(node.left)
             right = title_value(node.right)
-            return None if left is None or right is None else left + right
+            return None if left is None or right is None else joined_text(left, right)
         if isinstance(node, Identifier):
             if index is None:
                 from .security_contexts import ScriptIndex

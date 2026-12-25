@@ -125,8 +125,7 @@ def test_request_reads_a_pair_that_was_handed_in_by_name():
 
 
 def test_the_first_bar_of_a_request_knows_the_currency_in_a_variable():
-    # That bar is worked out before the script's own lines run. A function that
-    # reads no variable of the script can still be called. The rates are made up.
+    # That bar is worked out before the script's own lines run. The rates are made up.
     rows = _run("""asked = input.string("gbp", "From")
 account = strategy.account_currency
 code(string given) => str.upper(given)

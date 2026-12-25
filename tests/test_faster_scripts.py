@@ -48,7 +48,7 @@ def test_the_page_shows_each_script_once_and_line_for_line():
 
 
 def test_the_slow_loop_over_closed_trades_stays_a_loop():
-    # The converter keeps a plain sum over the closed trades by itself. If it
-    # learns to do so with this loop too, the page has nothing left to say.
+    # If the converter learns to keep this sum by itself, the page has nothing
+    # left to say.
     cpp = transpile(SCRIPTS["01-closed-trades-slow.pine"])
     assert "// closed-trade fold:" not in cpp

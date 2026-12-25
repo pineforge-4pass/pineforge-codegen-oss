@@ -2,10 +2,11 @@
 
 An emitter catch-all used to return a placeholder (``"0"``, ``"false"`` or
 ``"na<double>()"``) for a construct it had no lowering for, so a script
-reached C++ with a made-up value. The expression and call visitors and
-the color literal helper may return one of these strings only as the value
-of a known Pine constant (``KNOWN_CONSTANTS``) or at an open gap whose
-lowering is still missing (``OPEN_GAPS``). Each entry is named by the Pine
+reached C++ with a made-up value. The expression and call visitors, the
+emitters of drawings and inputs and the color literal helper may return one
+of these strings only as the value of a known Pine constant
+(``KNOWN_CONSTANTS``) or at an open gap whose lowering is still missing
+(``OPEN_GAPS``). Each entry is named by the Pine
 member it stands for, not by a line number: a return is matched by its file,
 its function and the condition of the innermost ``if`` around it (``not
 (...)`` in an ``else`` branch). Both arms of a conditional expression
@@ -23,7 +24,7 @@ from pathlib import Path
 from pineforge_codegen.codegen.helpers import cpp_code_only
 
 CODEGEN = Path(__file__).resolve().parents[1] / "pineforge_codegen" / "codegen"
-FILES = ("visit_expr.py", "visit_call.py", "color_constants.py")
+FILES = ("visit_expr.py", "visit_call.py", "drawing.py", "input.py", "color_constants.py")
 PLACEHOLDERS = frozenset({"false", "0", "na<double>()"})
 
 # Pine values the returned constant is: na, a direction, a chart property
@@ -63,6 +64,9 @@ KNOWN_CONSTANTS = {
     "table(na)": (
         "visit_call.py", "_visit_func_call",
         "na_reference_cast_kind(node, ('table',))"),
+    "a method on a parameter without a type, in a function that nothing calls": (
+        "visit_call.py", "_visit_func_call",
+        "recv_spec is None and self._is_uncalled_parameter(obj)"),
 }
 
 # Pine values the emitter cannot yet represent.
@@ -72,10 +76,6 @@ OPEN_GAPS = {
         "ns is None and self._is_omitted_udt_field(node)"),
     "malformed color literal": (
         "color_constants.py", "color_literal_to_int64", "not (digits is not None)"),
-    "ta call with no lowering": (
-        # No script is known that gets there: every function of the table has a
-        # lowering, and a call is copied before the analysis gives it an indicator.
-        "visit_call.py", "_visit_func_call", "namespace == 'ta' and (not own_type)"),
     "visual calls without a stored handle inside an expression": (
         "visit_call.py", "_visit_func_call",
         "namespace in SKIP_NAMESPACES or namespace in SKIP_VAR_TYPES"),

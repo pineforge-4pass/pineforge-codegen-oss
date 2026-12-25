@@ -15,10 +15,12 @@ import re
 
 import pytest
 
-from pineforge_codegen import transpile, transpile_full
+from pineforge_codegen import signatures, transpile, transpile_full
 from pineforge_codegen.errors import CompileError
+from pineforge_codegen.symbols import PineType
 
 from tests._compile import run_emitted_tu
+from tests._numeric_expected import int64_store, whole_part
 
 
 TRUTH_PINE = """//@version=6
@@ -46,12 +48,14 @@ def test_numeric_boolean_boundaries_use_pine_truthiness() -> None:
     assert "if (na<double>())" not in cpp
 
 
-def test_int_na_is_reified_as_integer_sentinel() -> None:
+def test_int_na_is_kept_in_a_double() -> None:
     cpp = transpile(
         "//@version=6\nstrategy(\"na int\")\n"
         "var int slot = int(na)\n"
     )
-    assert "is_na(_pf_v) ? na<int>() : (int)_pf_v" in cpp
+    # A whole number that can be missing is kept in a double (quirk 9 in
+    # docs/reference/known-codegen-quirks.md).
+    assert "slot = std::trunc(na<double>());" in cpp
     assert "(int)(na<double>())" not in cpp
 
 
@@ -75,18 +79,18 @@ def test_na_truth_rows_match_pine_false_semantics() -> None:
 
 
 _INT_DRIVER = r"""
+#include <cmath>
 #include <cstdio>
-#include <limits>
 int main() {
     GeneratedStrategy s;
     pineforge::Bar b{100.0, 101.0, 99.0, 100.0, 1.0, 1743466500000LL};
     s.run(&b, 1);
-    std::printf("%d\n", s.slot == std::numeric_limits<int>::min());
+    std::printf("%d\n", std::isnan(s.slot));
 }
 """
 
 
-def test_int_na_runtime_row_is_integer_na() -> None:
+def test_int_na_runtime_row_is_missing() -> None:
     out = run_emitted_tu(
         transpile(
             "//@version=6\nstrategy(\"na int\")\n"
@@ -109,32 +113,36 @@ def test_int_cast_preserves_wide_integer_na_before_narrowing() -> None:
         'indexed = close[stamp]\n'
     )
     cpp = transpile(pine)
-    assert "int64_t stamp = na<int64_t>();" in cpp
-    # int(stamp) of an epoch slot is itself an epoch (Pine int is 64-bit), so
-    # ``narrowed`` is int64_t too and holds the wide na sentinel.
-    assert "int64_t narrowed;" in cpp
-    # The na test reads the original integer (an int64_t is never converted to
-    # double first, which would erase the sentinel): the integer branch of the
-    # 64-bit cast, behind the floating branch's range check.
-    assert "auto _pf_v = (stamp); if constexpr (std::is_floating_point_v<decltype(_pf_v)>)" in cpp
-    assert "else return is_na(_pf_v) ? na<int64_t>() : (int64_t)_pf_v;" in cpp
-    assert "auto _pf_idx_v = (stamp)" in cpp
+    # Each of the two can be missing: a double keeps a time exactly, and na is
+    # na in it (quirk 9 in docs/reference/known-codegen-quirks.md).
+    assert "double stamp = na<double>();" in cpp
+    assert "double narrowed;" in cpp
+    # No whole number of C++ stands between them, so none can lose the na.
+    # expectation corrected: std::trunc(stamp) -> one that stops at 2 to the 63rd, because
+    # that is the end of int() (the same quirk); an index asked for na in the double itself ->
+    # in the whole number of 64 bits that is made of it, where a missing one is na, too.
+    assert f"narrowed = {whole_part('stamp')};" in cpp
+    # The index asks whether it is missing before it becomes a whole number.
+    # expectation corrected: na -> 0, because TradingView reads the bar itself there (recorded).
+    index = (
+        "([&]() { auto _pf_idx_v = (stamp); "
+        "return (std::is_floating_point_v<decltype(_pf_idx_v)> "
+        "? std::isnan((double)_pf_idx_v) : is_na(_pf_idx_v)) ? 0 : _pf_idx_v; }())")
+    assert f"auto _pf_idx_v = (({int64_store(index)}));" in cpp
     driver = r"""
 #include <cmath>
 #include <cstdio>
-#include <limits>
 int main() {
     GeneratedStrategy s;
     pineforge::Bar b{100.0, 101.0, 99.0, 100.0, 1.0, 1743466500000LL};
     s.run(&b, 1);
-    std::printf("%d %d\n", s.narrowed == std::numeric_limits<int64_t>::min(),
-                std::isnan(s.indexed));
+    std::printf("%d %g\n", std::isnan(s.narrowed), s.indexed);
 }
 """
     out = run_emitted_tu(
         cpp, driver, opt="-O0", label="wide-int-na",
     )
-    assert out.strip() == "1 1"
+    assert out.strip() == "1 100"
 
 
 def test_integer_na_widens_into_timestamp_slot_and_calendar_arg() -> None:
@@ -155,17 +163,20 @@ def test_integer_na_widens_into_timestamp_slot_and_calendar_arg() -> None:
         'nyDayMissing = dayofmonth(int(na), "America/New_York")\n'
         'nyWeekMissing = weekofyear(int(na), "America/New_York")\n'
     )
+    # What a calendar function gives for a time that can be missing is kept in a
+    # double (quirk 9 in docs/reference/known-codegen-quirks.md).
     driver = r"""
 #include <cstdio>
 int main() {
     GeneratedStrategy s;
     pineforge::Bar b{100.0, 101.0, 99.0, 100.0, 1.0, 1743466500000LL};
     s.run(&b, 1);
+    auto whole = [](double value) { return static_cast<int>(value); };
     std::printf("%d %d %d %d %d %d %d %d %d %d %d %d %d\n", is_na(s.stamp),
-                s.yearMissing, s.monthMissing, s.dayMissing,
-                s.weekdayMissing, s.hourMissing, s.minuteMissing,
-                s.secondMissing, s.weekMissing, s.nyYearMissing,
-                s.nyMonthMissing, s.nyDayMissing, s.nyWeekMissing);
+                whole(s.yearMissing), whole(s.monthMissing), whole(s.dayMissing),
+                whole(s.weekdayMissing), whole(s.hourMissing), whole(s.minuteMissing),
+                whole(s.secondMissing), whole(s.weekMissing), whole(s.nyYearMissing),
+                whole(s.nyMonthMissing), whole(s.nyDayMissing), whole(s.nyWeekMissing));
 }
 """
     out = run_emitted_tu(
@@ -238,7 +249,9 @@ def test_percentile_na_rows_match_tradingview() -> None:
 
 
 # A bool variable and a bool field take a number only through bool() on
-# TradingView (CE10173, CE10083, CE10123), recorded on 23 December 2026.
+# TradingView (CE10173, CE10083, CE10123), recorded on 23 December 2026. So do
+# the first value of an array and of a matrix of bools (CE10123, recorded). That
+# matrix.set() does the same follows from them.
 _BOOL_SLOTS_PINE = """//@version=6
 strategy("bool slot na")
 type Holder
@@ -248,9 +261,9 @@ bool plain = bool(src)
 var bool persistent = false
 persistent := bool(src)
 h = Holder.new(bool(src))
-a = array.new_bool(1, src)
-m = matrix.new<bool>(1, 1, src)
-m.set(0, 0, src)
+a = array.new_bool(1, bool(src))
+m = matrix.new<bool>(1, 1, bool(src))
+m.set(0, 0, bool(src))
 """
 
 _BOOL_SLOTS_DRIVER = r"""
@@ -283,6 +296,98 @@ def test_bool_series_history_alias_keeps_bool_storage() -> None:
     assert "Series<bool> flag" in cpp
     assert "bool prior = false;" in cpp
     assert "prior = flag[1];" in cpp
+
+
+# The built-in variables that are true or false: ``session.ismarket``, ``barstate.isfirst``.
+BUILT_IN_FLAGS = sorted(
+    name for table in (signatures.BUILTIN_VARIABLES, signatures.BARSTATE_VARIABLES,
+                       signatures.TIMEFRAME_VARIABLES)
+    for name, kind in table.items() if kind == PineType.BOOL)
+
+
+@pytest.mark.parametrize("flag", BUILT_IN_FLAGS)
+def test_a_built_in_flag_is_a_bool_wherever_it_is_kept(flag) -> None:
+    # A C++ number marks a missing value with another number, which counts as true.
+    cpp = transpile(
+        '//@version=6\nstrategy("built-in flag")\n'
+        f"given() => {flag}\nheld = {flag}\ncopied = held\n"
+        "flagNow = given()\nflagBefore = given()[1]\nflagOlder = copied[1]\n"
+        "signal = flagNow and flagBefore and flagOlder\n"
+    )
+    assert re.search(r"\bbool given\w*\(\)", cpp)
+    assert "Series<bool> copied" in cpp
+    for name in ("flagNow", "flagBefore", "flagOlder"):
+        assert f"bool {name} = false;" in cpp, name
+
+
+_FLAG_PINE = """//@version=6
+strategy("a flag before the first bar")
+given() => session.ismarket
+before = given()[1]
+taken = before ? 1 : 0
+denied = not before ? 1 : 0
+compared = before == false ? 1 : 0
+said = str.tostring(before)
+"""
+
+_FLAG_DRIVER = r"""
+#include <cstdio>
+int main() {
+    GeneratedStrategy s;
+    pineforge::Bar b{100.0, 101.0, 99.0, 100.0, 1.0, 1743466500000LL};
+    s.run(&b, 1);
+    std::printf("%d %d %d %s\n", (int)s.taken, (int)s.denied, (int)s.compared,
+                s.said.c_str());
+}
+"""
+
+
+def test_a_flag_that_a_function_gives_is_false_before_the_first_bar() -> None:
+    # As ``session.ismarket[1]`` is there ("Session flag history" in
+    # docs/reference/support-contracts.md).
+    out = run_emitted_tu(
+        transpile(_FLAG_PINE), _FLAG_DRIVER, opt="-O0", label="flag-before-the-first-bar"
+    )
+    assert out.strip() == "0 1 1 false"
+
+
+# What an indicator gives is kept as a decimal in the past of a variable and in a function's
+# result, and no bar comes before the first one.
+_KEPT_AS_NUMBER_PINE = """//@version=6
+strategy("an indicator's bool before the first bar")
+crossOf() => ta.crossover(close, open)
+cross = ta.crossover(close, open)
+up = close > open
+before = crossOf()[1]
+isFalse = cross[1] == false ? 1 : 0
+notTrue = cross[1] != true ? 1 : 0
+ofAFunction = before == false ? 1 : 0
+twoOfThem = cross[1] == before ? 1 : 0
+besideABool = cross[1] == up[1] ? 1 : 0
+chosen = switch cross[1]
+    true => 1
+    false => 2
+    => 3
+"""
+
+_KEPT_AS_NUMBER_DRIVER = r"""
+#include <cstdio>
+int main() {
+    GeneratedStrategy s;
+    pineforge::Bar b{100.0, 101.0, 99.0, 100.0, 1.0, 1743466500000LL};
+    s.run(&b, 1);
+    std::printf("%d %d %d %d %d %d\n", (int)s.isFalse, (int)s.notTrue, (int)s.ofAFunction,
+                (int)s.twoOfThem, (int)s.besideABool, (int)s.chosen);
+}
+"""
+
+
+def test_a_missing_bool_is_false_in_a_comparison_and_a_switch() -> None:
+    out = run_emitted_tu(
+        transpile(_KEPT_AS_NUMBER_PINE), _KEPT_AS_NUMBER_DRIVER,
+        opt="-O0", label="bool-kept-as-a-number",
+    )
+    assert out.strip() == "1 1 1 1 1 2"
 
 
 _REPEAT_PINE = """//@version=6
@@ -340,13 +445,16 @@ def test_repeat_keyword_count_and_invalid_number_spelling() -> None:
                 in diagnostic.message)
 
 
-def test_collection_history_gap_warns_without_refusing() -> None:
+def test_an_earlier_array_that_nothing_reads_is_kept_without_a_warning() -> None:
+    # expectation corrected: a warning that an element of the present array is read ->
+    # none, because the name holds the array of the bar before, as any other name does
+    # (docs/reference/support-contracts.md, "Array and matrix history").
     result = transpile_full(
         '//@version=6\nstrategy("collection history gap")\n'
         'a = array.from(1.0, 2.0)\nv = a[1]\n'
     )
-    assert any("array history indexing uses the current collection" in d.message
-               for d in result["diagnostics"])
+    assert result["diagnostics"] == []
+    assert "_pf_collection_hist_a.reference(1)" in result["cpp"]
 
 
 _REPLACE_PINE = """//@version=6

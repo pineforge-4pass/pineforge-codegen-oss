@@ -202,6 +202,9 @@ class SecurityCallInfo:
     # The id can name the chart's plain candles or its Heikin-Ashi ones, and
     # only the run can tell which (``useHA ? ticker.heikinashi(id) : id``).
     candles_chosen: bool = False
+    # The candles the id can name on the chart's bars and on Heikin-Ashi ones, where
+    # another request of such bars makes this one (``ScriptIndex.candles``).
+    candles: tuple[frozenset, frozenset] = (frozenset({"plain"}),) * 2
     depends_on_mutable_globals: bool = False
     mutable_globals: tuple[str, ...] = ()
     # Of each variable of the script, how many of the lines that write it stand
@@ -215,6 +218,8 @@ class SecurityCallInfo:
     # The kind of what a scalar payload gives: STRING, COLOR or FLOAT, na until
     # the first requested value; of a lower-timeframe request the payload's own.
     result_type: PineType = PineType.FLOAT
+    # Whether that FLOAT stands for a bool.
+    gives_bool: bool = False
     # The call's symbol argument (None when omitted).
     symbol: Any = None
     # The call sits in a helper no top-level statement reaches: it never runs.
@@ -255,6 +260,9 @@ class SecurityCallInfo:
     # The expression as the script wrote it, where lines of the script work it
     # out (``requested_lines``): ``expression`` then names what they give.
     own_lines: Any = None
+    # The full type of what ``expression`` gives, or of each part of a tuple, None
+    # for each that isn't known.
+    given: tuple = ()
 
 
 @dataclass
@@ -347,6 +355,9 @@ class AnalyzerContext:
     func_call_cs_map: dict = field(default_factory=dict)  # call_node_id -> (func_name, call_site_index)
     # Strict typed-method bindings: (call node id, Type.method) -> BoundMethodArgs.
     method_call_bindings: dict = field(default_factory=dict)
+    # call node id -> every method that call can mean, each as Type.method.
+    # Without a binding, the copy of the function around it tells which one runs.
+    method_call_targets: dict[int, set[str]] = field(default_factory=dict)
     # Removed lexical nested-call mappings inherit their natural parent's
     # active cs index. Fresh context-sensitive parents have no such index, so
     # codegen uses this exact node -> callee identity to compose dispatch.
@@ -370,6 +381,13 @@ class AnalyzerContext:
     # identities and strings independently of the coarse primitive profiles.
     func_callsite_param_specs: dict = field(default_factory=dict)
     func_callsite_return_specs: dict = field(default_factory=dict)
+    # Function and copy (``None`` for its one body) -> id of a declaration, or
+    # of an expression with a history mark -> the type of the array it gives
+    # there, where the definition has another one.
+    func_callsite_array_specs: dict = field(default_factory=dict)
+    # Function and copy, as above -> (id of a declaration, name) -> the
+    # declaration, for each name that is given a text there.
+    func_callsite_texts: dict = field(default_factory=dict)
     func_value_call_edges: dict = field(default_factory=dict)
     func_value_return_specs: dict = field(default_factory=dict)
     # Declaration-time parameter specs, before any call-site inference fills

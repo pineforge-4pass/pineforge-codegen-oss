@@ -279,12 +279,16 @@ def separate_builtin_script_declarations(program, bindings, trace_pragmas=()) ->
     its loops may take a built-in variable's name. Pine then binds every later
     read in its scope to the declaration and every other read to the built-in
     (``ValueBindings``). Generated storage and several lowerings are keyed by
-    spelling instead, so the built-in answered for the declaration in two
-    cases:
+    spelling instead, so the built-in answered for the declaration, or the
+    declaration for the built-in, in three cases:
 
     * the script body reads the history of that spelling, the declaration's
       or the built-in's: one Series member of that spelling held both, and
       the built-in is pushed into it on every bar;
+    * the script reads the built-in's value as well, in a function above the
+      declaration or outside its block (beside it, a line above, TradingView
+      refuses that): a request finds what a name holds by its spelling,
+      so ``hour`` in it gave the ``hour = 9`` that stands further down;
     * its name is a built-in variable the type visit resolves by spelling
       before it consults a declaration (``Analyzer._visit_Identifier``): a
       price series (``tables.BAR_FIELDS``), whose bare read is lowered to
@@ -342,6 +346,7 @@ def separate_builtin_script_declarations(program, bindings, trace_pragmas=()) ->
     declared = {}
     taken = set()
     history = set()
+    built_in = set()
     method_names = {stmt.name for stmt in program.body if isinstance(stmt, MethodDef)}
     method_names.update(ARRAY_METHODS, MAP_METHODS, MATRIX_METHODS)
     value_receivers = set(bindings.namespace_like_receivers)
@@ -362,6 +367,10 @@ def separate_builtin_script_declarations(program, bindings, trace_pragmas=()) ->
                 value_receivers.add(id(receiver))
         if _declared_names(node):
             declared[id(node)] = node
+        if (isinstance(node, Identifier)
+                and bindings.declaration_bindings.get(id(node), node) is None):
+            # A read that no declaration is visible to.
+            built_in.add(node.name)
         if (isinstance(node, Subscript) and isinstance(node.object, Identifier)
                 and id(node.object) in bindings.declaration_bindings):
             # The Series member of a spelling exists once the script reads
@@ -399,7 +408,7 @@ def separate_builtin_script_declarations(program, bindings, trace_pragmas=()) ->
     selected = sorted(
         (key for key in candidates
          if key[0] in declared
-         and (key[1] in spelled or key[1] in history
+         and (key[1] in spelled or key[1] in history or key[1] in built_in
               or (key[1] in traced_history
                   and last_top_level.get(key[1]) != key))),
         # Source order determines allocation, never id().

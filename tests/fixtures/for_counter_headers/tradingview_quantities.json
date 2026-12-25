@@ -201,9 +201,6 @@
       "error_json_sha256": "69a733318218c63957e40a329114e8df1b8b302c334b3397305abe29748db437"
     }
   },
-  "known_gaps": {
-    "untyped_parameter_start": "For f(x) containing for v = x to 1.0 by 0.25, TradingView refuses f(0) with CE10106 (helper_int_argument_float_step) and accepts f(0.0). PineForge accepts and runs both with a float counter because this inference cannot distinguish their call-argument types; refusing the unknown start would also refuse the valid float-argument call."
-  },
   "runtime_errors": {
     "step_reads_counter_descending": "RE10021: 'step' in loop must be greater than zero",
     "s1_step_neg_literal": "RE10021: 'step' in loop must be greater than zero",

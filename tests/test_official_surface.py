@@ -499,6 +499,18 @@ def test_no_data_request_reaching_display_only_is_lowered(call):
     assert "no data is pinned" not in cpp
 
 
+@pytest.mark.parametrize("body", [
+    # A comparison: beside a bare ``na`` it was refused.
+    'x = request.financial(syminfo.tickerid, "TOTAL_REVENUE", "FQ") == 5\nplot(x ? 1 : 0)',
+    # An arm of a ``?:``: the run did not stop where a trade reads the value.
+    'x = close > open ? request.earnings(syminfo.tickerid, earnings.actual, currency = currency.USD)'
+    ' : 1\nif x > 0\n    strategy.entry("L", strategy.long)',
+], ids=["compared", "in-an-arm"])
+def test_a_request_without_data_gives_a_missing_number(body):
+    cpp = transpile(_pine(body))
+    assert ("no data is pinned for this request" in cpp) == ("strategy.entry" in body)
+
+
 @pytest.mark.parametrize("call", NO_DATA_CALLS)
 def test_no_data_request_reaching_a_trade_reads_its_recorded_series(call):
     """It reads its recorded series; a read stops the run when none was

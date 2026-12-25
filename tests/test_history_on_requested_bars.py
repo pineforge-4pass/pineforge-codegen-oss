@@ -65,6 +65,27 @@ f() =>
     float v = close
     ta.sma(v, 1)[2]
 """, "close > 5.0 ? f() : 0.0", [NA, 0, 7, 0, 9]),
+    # In a function the past of a variable is what the call before saw. Recorded on
+    # TradingView for an hour asked for from 15 minutes: called on the hours 0 and 3 of
+    # each seven, a function finds ``x[1]`` 4 and 3 hours old. Here the calls are on the
+    # hours 0, 2 and 4.
+    "of_a_variable_in_a_call_that_some_hours_skip": ("""
+v = close + 0.0
+f() => v[1]
+""", "close > 5.0 ? f() : 0.0", [NA, 0, 7, 0, 9]),
+    "of_the_number_of_the_bar_in_such_a_call": (
+        "\nf() => bar_index - bar_index[1]\n", "close > 5.0 ? f() : 0.0", [NA, 0, 2, 0, 2]),
+    "in_a_function_that_such_a_call_leads_to": ("""
+v = close + 0.0
+before() => v[1]
+f() => before() * 1.0
+""", "close > 5.0 ? f() : 0.0", [NA, 0, 7, 0, 9]),
+    # Recorded there, too: a constant is na at the first call, and itself from the next
+    # one on. Here the calls are on the hours 2 and 4.
+    "of_a_constant_in_such_a_call": ("""
+seventh = 1.0 / 7.0
+f() => na(seventh[1]) ? 10.0 : 20.0
+""", "close > 8.0 ? f() : 0.0", [0, 0, 10, 0, 20]),
     # Read twice and counted once: 2 * 1, 2 * 2, 2 * 3 and 2 * 4.
     "in_an_argument_read_twice": ("""
 doubled(float v) => v + v

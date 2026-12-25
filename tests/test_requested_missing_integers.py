@@ -12,6 +12,8 @@ close 16 and 14.
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from pineforge_codegen import transpile
@@ -126,11 +128,14 @@ def test_an_earlier_bar_index_in_a_whole_number():
     assert _observe(LOCAL) == "na na na -1 -1 -1 -1 0"
 
 
-def test_an_earlier_bar_index_is_narrowed_through_na():
-    # The read is a double, and C++ leaves the whole number of a NaN open:
-    # the row above is right on some machines without this conversion.
-    assert ("auto _pf_v = (([&]() -> double { auto _pf_bar_back = ("
-            in transpile(HEADER + LOCAL))
+def test_an_earlier_bar_index_is_kept_in_a_double():
+    # The read is a double, and C++ leaves the whole number of a NaN open: the
+    # row above would be right on some machines with an ``int`` (quirk 9 in
+    # docs/reference/known-codegen-quirks.md).
+    assert re.search(
+        r"double \w+ = \[&\]\(\)\{ auto _pf_w = "
+        r"\(\(\[&\]\(\) -> double \{ auto _pf_bar_back = \(",
+        transpile(HEADER + LOCAL))
 
 
 @pytest.mark.parametrize("lines", [

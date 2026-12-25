@@ -126,10 +126,10 @@ trades a small script takes as long with such a loop as without any: 2,890 and
 Look out:
 
 - The sums and the counter must be `var`, and no other line may change them.
-- TradingView removes the oldest trades from its list when a strategy makes
-  more than 9,000. PineForge keeps them all. On TradingView the loop then no
-  longer finds the removed trades, while the kept sums have already counted
-  them.
+- PineForge keeps every closed trade, as TradingView does in a run over a chosen
+  range. On the chart itself TradingView keeps the newest 9,000 trades. There
+  the loop no longer finds the older ones, while the kept sums have already
+  counted them.
 
 ## 2. Going through the last bars in a loop
 
@@ -641,11 +641,6 @@ minute for a million bars.
   a table of eight cells and two plots takes 2,900 ns a bar, without them 2,960
   ns. Only a text that is kept in a variable first is still made on every bar:
   the same table then takes 4,750 ns.
-- **A plain sum over the closed trades.** The loop
-  `for i = 0 to strategy.closedtrades - 1`, behind
-  `if strategy.closedtrades > 0`, is kept as a running sum when it does nothing
-  but add with `+=`. With 10,000 trades a small script takes 2,960 ns a bar with
-  such a loop, and as long without it.
 - **A loop over the open trades.** The average price of up to 10 open trades,
   added up on every bar, takes 3,490 ns a bar, `strategy.position_avg_price`
   takes 3,300. With up to 100 it is 6,880 against 6,040, with up to 1,000 it is

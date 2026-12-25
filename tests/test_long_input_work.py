@@ -12,7 +12,10 @@ from pineforge_codegen.ast_nodes import BoolLiteral, NumberLiteral, Ternary
 from pineforge_codegen.codegen.constant_fold import fold_constant_binding
 from pineforge_codegen.codegen.helpers import NamingHelper
 from pineforge_codegen.codegen.types import TypeInferer, ternary_target_cpp_type
+from tests._checked_ta_cpp import with_long_comparisons
 from tests._e2e import reference_codegen
+from tests._legacy_cpp import SETTER_STATUS, without_host_class_read
+from tests._saved_state import without_saved_state
 
 
 HEAD = '//@version=6\nstrategy("Long expressions")\n'
@@ -114,6 +117,7 @@ def test_an_intermediate_integer_store_can_force_a_ternary_conversion():
     types._index_int_stores = {id(inner): types._INDEX_INT_SPOT}
     types._index_int_reads = {}
     types._index_int_doubles = True
+    types._asked_numbers = set()
     # A store that must retain infinity is emitted as a double even though
     # every number in the chain is written as an integer.
     assert ternary_target_cpp_type(
@@ -145,4 +149,9 @@ def test_long_inputs_keep_the_complete_cpp(nested, case):
             f"NOT COMPARED: expected C++ from {base}, got exit {before.returncode}, "
             f"{len(before.stdout)} bytes: {before.stderr.decode()}"
         )
-        assert transpile(source).encode() == before.stdout, size
+        # That converter wrote neither the status of a refused setter nor what a live run saves,
+        # its receipt doesn't name the host class, and it asked each question of a float comparison
+        # by itself.
+        after = with_long_comparisons(without_host_class_read(
+            without_saved_state(transpile(source)).replace(SETTER_STATUS, "", 1)))
+        assert after.encode() == before.stdout, size

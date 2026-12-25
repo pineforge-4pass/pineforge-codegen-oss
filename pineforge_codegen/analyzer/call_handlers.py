@@ -69,25 +69,27 @@ from typing import Any
 
 from ..ast_nodes import (
     ASTNode, Assignment, BinOp, BoolLiteral, ExprStmt,
-    FuncCall, Identifier, IfStmt, MemberAccess,
+    FuncCall, FuncDef, Identifier, IfStmt, MemberAccess,
     NumberLiteral, StringLiteral, Subscript, SwitchStmt, Ternary, TupleAssign,
     TupleLiteral, UnaryOp, VarDecl, NaLiteral,
 )
 from ..array_binding import array_value_type
-from ..method_binding import bind_function_defaults
+from ..library_inline import WRITTEN_PARAMETERS
+from ..method_binding import MethodBindError, bind_method_call, signature_from_callable
 from ..input_defaults import (
     PLAIN_INPUT_STRING_DEFAULT, input_param_names, plain_input_default, plain_input_type,
 )
 from ..loop_types import (
     FLOAT_REASSIGNMENT, argument_value_spec, has_float_argument_value,
-    has_fractional_int_value,
+    has_fractional_int_value, listed_value_spec,
 )
 from ..diagnostic_codes import render_diagnostic
 from ..drawing_all import DRAWING_ALL_KINDS
 from ..errors import Phase, SourceLocation
 from ..limits import MAX_NESTING_DEPTH, iter_ast_nodes, limit_error
 from ..external_requests import FEED_LOWERING, LOWERING_ANNOTATION, SYMBOL_LOWERINGS
-from ..intrinsic_binding import number_range_refusal
+from ..intrinsic_binding import bound_forms, number_range_refusal
+from ..matrix_overloads import is_number_type
 from ..pine_spelling import expr_start
 from ..security_contexts import (
     CONTEXT_ANNOTATION, DEAD_ANNOTATION, OPENED_ANNOTATION, OWN_LINES_ANNOTATION,
@@ -99,6 +101,7 @@ from .. import tv_input_choices as tv_in
 from .contracts import (
     FixnanCallSite, FuncInfo, SecurityCallInfo, TACallSite, TupleShape,
 )
+from .growth import clone_owned_by, count_state_copies
 from .operators import builtin_result
 from .qualifiers import _is_pure_call, _is_series_declaration
 from .types import OperatorTypeQuery
@@ -125,6 +128,7 @@ _LENGTH_PARTS = (
 )
 _REQUESTED_TYPES = frozenset({*_HINT_TYPES.values(), PineType.NA})
 _UNTYPED = frozenset({PineType.VOID, PineType.UNKNOWN})
+_NO_NUMBERS = frozenset({PineType.BOOL, PineType.STRING, PineType.COLOR})
 
 
 class CallHandlers:
@@ -259,11 +263,12 @@ class CallHandlers:
                     and self._symbols.resolve(callee.name) is None
                     and not any(name == callee.name for _, name in local_types or ())
                 ):
-                    # In nz(x), the two-argument form's missing replacement
-                    # must not leave the type of the one-argument form open.
-                    form = sigs.resolve_overload(plain, len(expr.args) + len(expr.kwargs))
-                    builtin = replace(plain, signatures=[form])
+                    builtin = plain
                 if builtin is not None:
+                    # Only the forms the call binds to: math.round(x) is an int,
+                    # and nz(x) has no replacement that leaves its type open.
+                    builtin = replace(
+                        builtin, signatures=bound_forms(builtin, expr) or builtin.signatures)
                     # Overloads can ask about the same nested expression.
                     # Infer it once with this call's parameter and local types.
                     arguments = {}
@@ -877,46 +882,77 @@ class CallHandlers:
         if handed_on:
             return self._security_callsite_tuple_types(final, element_types, env)
         refined = []
-        for known, element in zip(element_types, final.elements):
+        taken_kinds = self._taken_kinds.get(id(final), element_types)
+        for known, taken, element in zip(element_types, taken_kinds, final.elements):
             if known == PineType.UNKNOWN:
-                typed = self._callsite_primitive_expr_type(element, env)
-                if typed in _HINT_TYPES.values():
-                    known = typed
+                for typed in (self._callsite_primitive_expr_type(element, env), taken):
+                    if typed in _HINT_TYPES.values():
+                        known = typed
+                        break
             refined.append(known)
         return tuple(refined)
 
     def _tuple_value_types(
         self, node: TupleLiteral, specs: tuple[TypeSpec | None, ...],
     ) -> tuple[PineType, ...]:
-        """The types of a tuple's values. The visit gives no type to what a
-        method of an array gives back, nor to a name that holds it. The exact
-        type in ``specs`` or the value itself tells it, while the names in the
-        tuple are in scope."""
-        def typed(known: PineType, element: ASTNode, spec: TypeSpec | None) -> PineType:
-            known = self._kind_or_color(known, element)
-            if spec is None and known in _UNTYPED:
-                return self._written_value_type(element)
-            if spec == TypeSpec.primitive("int64"):
-                spec = TypeSpec.primitive("int")
-            kind = self._value_kind(known, spec)
-            return PineType.UNKNOWN if kind == PineType.VOID else kind
-
+        """The types of a tuple's values, with their exact types in ``specs``."""
         known_types = self._tuple_element_types_by_node.get(id(node), ())
-        return tuple(map(typed, known_types, node.elements, specs))
+        return tuple(map(self._requested_kind, known_types, node.elements, specs))
+
+    def _given_specs(self, value: ASTNode, shape: TupleShape | None) -> tuple:
+        """The full type of what a request of ``value`` gives, or of each part of
+        it, read while the names in it are in scope."""
+        return (self._type_spec_from_expr(value),) if shape is None else shape.specs
+
+    def _requested_kind(
+        self, visited: PineType, value: ASTNode, spec: TypeSpec | None,
+    ) -> PineType:
+        """The kind of ``value``. The visit gives none to what a method of an
+        array gives back, nor to a name that holds it. The exact type ``spec``
+        or the value itself tells it, while the names in it are in scope."""
+        known = self._kind_or_color(visited, value)
+        if spec is None and known in _UNTYPED:
+            return self._written_value_type(value)
+        if spec == TypeSpec.primitive("int64"):
+            spec = TypeSpec.primitive("int")
+        kind = self._value_kind(known, spec)
+        return PineType.UNKNOWN if kind == PineType.VOID else kind
 
     def _kind_or_color(self, visited: PineType, value: ASTNode) -> PineType:
         """The kind that the visit of ``value`` gave. A call that makes a
-        color is visited without one, and a name that holds it as a float."""
-        if (visited in (PineType.FLOAT, PineType.VOID)
-                and self._operator_operand_type(value) == TypeSpec.primitive("color")):
-            return PineType.COLOR
+        color is visited without one, and a name that holds it as a float. So
+        is a text that is read out of a list."""
+        if visited in (PineType.FLOAT, PineType.VOID):
+            own = self._operator_operand_type(value)
+            for kind in (PineType.COLOR, PineType.STRING):
+                if own == TypeSpec.primitive(kind.value):
+                    return kind
         return visited
 
+    def _listed_kinds(
+        self, value: ASTNode, visited: tuple[PineType, ...],
+    ) -> tuple[PineType, ...]:
+        """The kinds in the arrays that a finer timeframe gives of ``value``,
+        one for each part of a tuple. The visit, which gave ``visited``, takes
+        every indicator and ``nz`` for a float. What the script writes tells a
+        whole number and a bool, through its names and its functions, too."""
+        written = listed_value_spec(
+            value, self._loop_type_sources, self._value_bindings.declaration_bindings)
+        if not isinstance(written, tuple):
+            written = (written,)
+        if len(written) != len(visited):
+            return visited
+        told = {TypeSpec.primitive(kind.value): kind for kind in (PineType.INT, PineType.BOOL)}
+        return tuple(
+            told.get(spec, kind) if kind == PineType.FLOAT else kind
+            for kind, spec in zip(visited, written))
+
     def _written_value_type(
-        self, node: ASTNode, followed: tuple[int, ...] = (),
+        self, node: ASTNode, followed: tuple[int, ...] = (), *, taken: bool = False,
     ) -> PineType:
         """The type ``node`` itself shows, ``UNKNOWN`` where it shows none.
-        ``followed`` are the declarations already on the way to it."""
+        ``followed`` are the declarations already on the way to it. With
+        ``taken`` a value out of a list has the type of the list's values."""
         if isinstance(node, NaLiteral):
             return PineType.NA
         number = argument_value_spec(
@@ -925,13 +961,13 @@ class CallHandlers:
             return self._primitive_pine_type_from_spec(number)
         if isinstance(node, Ternary):
             return unify_pine_types(
-                self._written_value_type(node.true_val, followed),
-                self._written_value_type(node.false_val, followed),
+                self._written_value_type(node.true_val, followed, taken=taken),
+                self._written_value_type(node.false_val, followed, taken=taken),
             )
         if isinstance(node, Subscript):
-            return self._written_value_type(node.object, followed)
+            return self._written_value_type(node.object, followed, taken=taken)
         if isinstance(node, UnaryOp) and node.op != "not":
-            return self._written_value_type(node.operand, followed)
+            return self._written_value_type(node.operand, followed, taken=taken)
         if isinstance(node, Identifier):
             symbol = self._symbols.resolve(node.name)
             if symbol is not None and symbol.pine_type not in _UNTYPED:
@@ -939,13 +975,18 @@ class CallHandlers:
             declaration = getattr(symbol, "_pf_decl_node", None)
             if isinstance(declaration, VarDecl) and id(declaration) not in followed:
                 return self._written_value_type(
-                    declaration.value, (*followed, id(declaration)))
+                    declaration.value, (*followed, id(declaration)), taken=taken)
             return PineType.UNKNOWN
         if isinstance(node, FuncCall) and isinstance(node.callee, MemberAccess):
             method = node.callee.member
             if any(key.rsplit(".", 1)[-1] == method for key in self._method_signatures):
                 return PineType.UNKNOWN
-            return array_value_type(method)
+            kind = array_value_type(method)
+            if taken and kind == PineType.UNKNOWN:
+                spec = self._type_spec_from_expr(node)
+                kind = (PineType.INT if spec == TypeSpec.primitive("int64")
+                        else self._primitive_pine_type_from_spec(spec))
+            return kind
         return self._callsite_primitive_expr_type(node, {})
 
     def _require_request_expression(self, node: FuncCall, expression) -> None:
@@ -1027,7 +1068,7 @@ class CallHandlers:
 
             # Track TA sites created by the expression
             ta_start = len(self._ta_call_sites)
-            expr_type = self._kind_or_color(self._visit(expr_node), expr_node)
+            expr_type = self._requested_kind(self._visit(expr_node), expr_node, None)
             self._refuse_requested_drawings(node, expr_node)
             ta_end = len(self._ta_call_sites)
             security_ta_range = (ta_start, ta_end) if ta_end > ta_start else None
@@ -1059,9 +1100,11 @@ class CallHandlers:
                     ) or "unknown"
                     self._error(
                         "request.security tuple-return helpers support two or more "
-                        "int, float, bool or string elements; inferred "
+                        "int, float, bool, string or color elements; inferred "
                         f"{tuple_size} element(s) [{inferred_types}]",
                         expr_node.loc,
+                        hint="For a single value leave the square brackets out. "
+                             "For an object ask for its fields.",
                     )
 
             notes = node.annotations or {}
@@ -1107,6 +1150,7 @@ class CallHandlers:
                 lines_above=lines_above,
                 containing_func=containing_func,
                 result_type=result_type,
+                gives_bool=not returns_tuple and expr_type == PineType.BOOL,
                 symbol=symbol_node,
                 calc_bars_count=(context or {}).get("calc_bars_count", bars_count),
                 dead=bool(notes.get(DEAD_ANNOTATION)),
@@ -1114,6 +1158,7 @@ class CallHandlers:
                 loc=node.loc,
                 string_history_reads=string_history_reads,
                 own_lines=own_lines,
+                given=self._given_specs(expr_node, shape),
                 **self._request_facts(node, symbol_node, currency),
             ))
 
@@ -1172,7 +1217,16 @@ class CallHandlers:
         security_ta_range = (ta_start, ta_end) if ta_end > ta_start else None
 
         shape = self._requested_tuple_shape(expr_node)
-        tuple_types = shape.types if shape is not None else ()
+        tuple_types = ()
+        if shape is None:
+            if expr_pine_type == PineType.VOID:
+                # A call that gives nothing stays without a kind, and is refused below.
+                told = self._requested_kind(
+                    expr_pine_type, expr_node, self._type_spec_from_expr(expr_node))
+                expr_pine_type = told if told != PineType.UNKNOWN else expr_pine_type
+            [expr_pine_type] = self._listed_kinds(expr_node, (expr_pine_type,))
+        else:
+            tuple_types = self._listed_kinds(expr_node, shape.types)
 
         # Cache the resolved element type on the call node so the
         # ``_type_spec_from_expr`` pass can map ``request.security_lower_tf``
@@ -1237,6 +1291,7 @@ class CallHandlers:
             loc=node.loc,
             string_history_reads=string_history_reads,
             own_lines=own_lines,
+            given=self._given_specs(expr_node, shape),
             **self._request_facts(node, symbol_node, currency),
         ))
 
@@ -1248,7 +1303,8 @@ class CallHandlers:
     def _supplied_strategy_args(self, func_name: str, node: FuncCall) -> dict[str, ASTNode]:
         params = sigs.STRATEGY_FUNCTIONS[func_name].param_names
         bound = self._bind_callable_args(node, params)
-        return {name: arg for name, arg in zip(params, bound) if arg is not None}
+        return {name: arg for name, arg in zip(params, bound)
+                if arg is not None and not self._value_bindings.is_omitted_argument(arg)}
 
     def _check_nonnegative_literal_argument(self, node: FuncCall) -> None:
         name = self._parameter_qualifiers.builtin_name(node)
@@ -1496,6 +1552,21 @@ class CallHandlers:
         for val in node.kwargs.values():
             self._visit(val)
 
+        # A dropdown's values are a list: one value alone is none.
+        options = self._merge_input_params(member, node).get("options")
+        if (options is not None and not isinstance(options, TupleLiteral)
+                and self._is_source_form(node)):
+            given = self._operator_operand_type(options)
+            if given is not None and given.kind == "primitive" and given.name != "na":
+                element = member if member in ("int", "float", "enum") else "string"
+                message, _ = render_diagnostic("PF-E2095", {
+                    "function_name": f"input.{member}",
+                    "argument_type": public_type_name(given) or given.name,
+                    "parameter_type": f"array<{element}>",
+                    "name": "options",
+                })
+                self._error(message, expr_start(options).loc or node.loc)
+
         self._validate_input_member_tv(member, node)
 
         type_map = {
@@ -1604,7 +1675,7 @@ class CallHandlers:
 
     @staticmethod
     def _element_pine_type(elem) -> PineType:
-        """Element ``TypeSpec`` -> ``PineType`` for matrix.get() / array.get().
+        """Pine type of a collection element or a map key.
 
         Mirrors :meth:`TypeHelper._pine_type_to_spec` (inverse direction).
         Returns ``PineType.VOID`` when the element has no clean PineType
@@ -1616,6 +1687,7 @@ class CallHandlers:
         if elem.kind == "primitive":
             mapping = {
                 "int": PineType.INT,
+                "int64": PineType.INT,
                 "float": PineType.FLOAT,
                 "bool": PineType.BOOL,
                 "string": PineType.STRING,
@@ -1764,6 +1836,9 @@ class CallHandlers:
             actual = bindings.get(self._value_bindings.ctor_binding(expr))
             if actual is None:
                 return expr
+            if self._budget is not None:
+                # The value stands in the tree once for each read of its name.
+                self._budget.expand(self._budget.size(actual), expr.loc, Phase.ANALYZER)
             # Only chase declarations when expanding local initializers.
             # Actual parameters have already crossed into the caller's scope.
             return bind(actual) if expand else actual
@@ -1900,6 +1975,8 @@ class CallHandlers:
             local_defs = self._local_length_defs()
 
             def bind_site(i, site):
+                if self._budget is not None:
+                    self._budget.check(node.loc, Phase.ANALYZER)
                 template = templates.get((func_name, i))
                 if template is None:
                     template = getattr(site, "_bound_ctor_nodes", site.ctor_nodes)
@@ -1924,6 +2001,10 @@ class CallHandlers:
                     selected_ta_indices[i] = i
             else:
                 clone_name_map: dict[str, str] = {}
+                count_state_copies(
+                    self, func_name, func_def, self._ta_call_sites, site_indices, cs_idx,
+                    reuse_existing_owner, reuse_existing_targets,
+                    self._func_ta_call_targets.get((id(node), cs_idx)))
                 for i in site_indices:
                     orig = self._ta_call_sites[i]
                     args = bind_site(i, orig)
@@ -1954,27 +2035,12 @@ class CallHandlers:
                         selected_ta_indices[i] = existing_target
                         continue
                     clone_name = f"{orig.member_name}_cs{cs_idx}"
-                    existing_pair = next(
-                        (
-                            (index, site)
-                            for index, site in enumerate(self._ta_call_sites)
-                            if site.member_name == clone_name
-                        ),
-                        None,
-                    )
-                    if (
-                        existing_pair is not None
-                        and (
-                            (
-                                reuse_existing_owner is not None
-                                and existing_pair[1].owner_func
-                                == reuse_existing_owner
-                            )
-                        )
-                    ):
+                    existing = clone_owned_by(
+                        self, self._ta_call_sites, clone_name, reuse_existing_owner)
+                    if existing is not None:
                         # The active parent's widened range already made the
                         # exact member this inherited callee variant needs.
-                        selected_ta_indices[i] = existing_pair[0]
+                        selected_ta_indices[i] = existing
                         continue
                     if clone_name in self._ta_member_names:
                         base = clone_name
@@ -2020,17 +2086,13 @@ class CallHandlers:
         fn_indices = self._func_fixnan_indices.get(func_name, [])
         if materialize_fixnan and cs_idx > 0 and fn_indices:
             clone_map: dict[str, str] = {}
+            count_state_copies(self, func_name, func_def, self._fixnan_sites, fn_indices, cs_idx,
+                               reuse_existing_owner)
             for fi in fn_indices:
                 orig = self._fixnan_sites[fi]
                 clone_name = f"{orig.member_name}_cs{cs_idx}"
-                existing = next(
-                    (site for site in self._fixnan_sites
-                     if site.member_name == clone_name),
-                    None,
-                )
-                if (reuse_existing_owner is not None
-                        and existing is not None
-                        and existing.owner_func == reuse_existing_owner):
+                if clone_owned_by(self, self._fixnan_sites, clone_name,
+                                  reuse_existing_owner) is not None:
                     continue
                 if clone_name in self._fixnan_member_names:
                     base = clone_name
@@ -2061,32 +2123,88 @@ class CallHandlers:
             return PineType.VOID
         return visited
 
+    def _numbers_beside_another_kind(self, info, arguments, kinds):
+        """``kinds``, the families of a call's arguments, with a float for each
+        ``c ? na : time`` where another call of the function ``info`` hands over
+        a bool, a text, a color, an object or a list. The visit takes such a
+        whole number for na. That is no family of its own, and the number would
+        get the type that the function has from the other call."""
+        if info is None or PineType.NA not in kinds:
+            return kinds
+        declared = self._func_param_type_specs.get(info.name, ())
+        learned = info.param_type_specs
+
+        def has_another_kind(index: int) -> bool:
+            if index < len(declared) and declared[index] is not None:
+                return False
+            spec = learned[index] if index < len(learned) else None
+            return ((info.name, index) in self._other_than_numbers
+                    or spec is not None and not is_number_type(spec)
+                    or index < len(info.param_types) and info.param_types[index] in _NO_NUMBERS)
+
+        return [
+            PineType.FLOAT if kind == PineType.NA and has_another_kind(index)
+            and not self._selection_node_is_na(argument) else kind
+            for index, (argument, kind) in enumerate(zip(arguments, kinds))
+        ]
+
+    def _argument_types(self, arguments, specs, kinds) -> tuple[TypeSpec | None, ...]:
+        """The types of a call's arguments, also of those that are worked out
+        and have no TypeSpec. In a function, one that rests on a parameter
+        without a type has none yet, whatever it was visited as."""
+        return tuple(
+            spec if spec is not None or argument is None
+            else self._operator_operand_type(argument) if self._enclosing_func_names
+            else self._pine_type_to_spec(kind) if kind in self._ARGUMENT_FAMILIES
+            else None
+            for argument, spec, kind in zip(arguments, specs, kinds))
+
+    def _type_behind_a_text(self, name: str, given: tuple, known: PineType) -> PineType | None:
+        """The number, the bool or the color that a function gives for arguments
+        of the types ``given``, although it is known to give a text: that can be
+        the text of another call. ``known`` is what the body alone showed for
+        this one, or that text. None where this call gives a text as well."""
+        own = self._primitive_pine_type_from_spec(self._own_answer(name, given))
+        if own == PineType.UNKNOWN and self._func_return_types.get(name) == PineType.STRING:
+            own = known
+        return own if own in self._ARGUMENT_FAMILIES - {PineType.STRING} else None
+
+    def _bind_function_call(self, func_def: FuncDef, node: FuncCall) -> list[ASTNode]:
+        """The arguments of a call of the script's own function in the order of
+        the parameters, an omitted one as its declared default. A call that does
+        not fit them is refused, as that of a typed method is."""
+        notes = func_def.annotations or {}
+        signature = signature_from_callable(
+            self._written_func_names.get(func_def.name, func_def.name),
+            func_def.params, notes.get("param_defaults", ()),
+            written_names=notes.get(WRITTEN_PARAMETERS, ()))
+        try:
+            return list(bind_method_call(signature, node).args_by_param)
+        except MethodBindError as exc:
+            self._error(str(exc), node.callee.loc or node.loc)
+            raise AssertionError("unreachable") from exc
+
     def _handle_user_func_call(self, func_name: str, node: FuncCall) -> PineType:
         """Handle calls to user-defined functions."""
         func_def = self._func_defs[func_name]
         node.annotations = {**(node.annotations or {}), "bound_user_function": True}
+        makes_lists = func_name in self._list_makers
+        if makes_lists and self._enclosing_func_names:
+            self._list_makers.add(self._enclosing_func_names[-1])
 
         # Visit every supplied argument in Pine source order, then bind both
         # positional and keyword forms into declaration order.  The old
         # positional-only path skipped kwargs entirely, hiding nested calls and
         # leaving deferred map-history validation without a concrete TypeSpec.
-        bound_args = self._bind_callable_args(node, list(func_def.params))
         visited_types: dict[int, PineType] = {}
         for arg in node.args:
             visited_types[id(arg)] = self._visit(arg)
         for arg in node.kwargs.values():
             visited_types[id(arg)] = self._visit(arg)
-        # An omitted parameter binds its declared default, as codegen passes it.
-        defaulted = bind_function_defaults(
-            func_def.params,
-            (func_def.annotations or {}).get("param_defaults", ()),
-            node,
-        )
-        if defaulted is not None:
-            bound_args = list(defaulted)
-            for arg in bound_args:
-                if id(arg) not in visited_types:
-                    visited_types[id(arg)] = self._visit(arg)
+        bound_args = self._bind_function_call(func_def, node)
+        for arg in bound_args:
+            if id(arg) not in visited_types:
+                visited_types[id(arg)] = self._visit(arg)
 
         self._check_bool_na_parameters(func_def, bound_args)
         self._check_untyped_na_arguments(func_def, bound_args, node)
@@ -2104,7 +2222,9 @@ class CallHandlers:
         )
         from ..symbols import TypeSpec
         arg_specs = [
-            self._type_spec_from_expr(arg) if arg is not None else None
+            None if arg is None
+            else TypeSpec.primitive("color") if self._is_color_constructor(arg)
+            else self._type_spec_from_expr(arg)
             for arg in bound_args
         ]
         bindings = self._value_bindings.declaration_bindings
@@ -2125,10 +2245,17 @@ class CallHandlers:
                 arg_specs[index] = TypeSpec.primitive("float")
             elif arg_specs[index] == TypeSpec.primitive("int"):
                 param_types[index] = PineType.INT
-        param_types = [
-            self._handed_family(spec, family)
-            for spec, family in zip(arg_specs, param_types)
-        ]
+        param_types = self._numbers_beside_another_kind(
+            next((fi for fi in self._func_infos if fi.name == func_name), None),
+            bound_args,
+            [
+                self._handed_family(spec, family)
+                for spec, family in zip(arg_specs, param_types)
+            ],
+        )
+        self._other_than_numbers.update(
+            (func_name, index) for index, (spec, kind) in enumerate(zip(arg_specs, param_types))
+            if kind in _NO_NUMBERS or spec is not None and not is_number_type(spec))
         effective_param_types = [
             (
                 self._primitive_pine_type_from_spec(declared_specs[index])
@@ -2155,6 +2282,14 @@ class CallHandlers:
         for i in range(len(param_specs)):
             if param_specs[i] is None and i < len(arg_specs):
                 param_specs[i] = arg_specs[i]
+        if makes_lists or func_name in self._deferred_param_call_edges:
+            # A text that is put together in the call goes on to the next
+            # function as a written one does, and so does every value that
+            # goes into a list.
+            for i, own in enumerate(self._argument_types(
+                    bound_args, param_specs, effective_param_types)):
+                if makes_lists or own == TypeSpec.primitive("string"):
+                    param_specs[i] = own
         self._callable_bound_param_specs_by_node[id(node)] = tuple(param_specs)
         self._record_deferred_param_call_edge(
             node,
@@ -2191,7 +2326,7 @@ class CallHandlers:
                 # specs, then preserve it before primitive return inference.
                 if not another_kind:
                     self._func_return_type_specs[func_name] = result_spec
-                    self._func_return_types[func_name] = result_type
+                    self._keep_answer(func_name, result_type)
                 return_type = result_type
 
         # History and other primitive operations preserve an untyped
@@ -2202,6 +2337,18 @@ class CallHandlers:
         return_type = self._callsite_callable_return_type(
             func_def, effective_param_types, return_type
         )
+        text, gives_a_text = TypeSpec.primitive("string"), False
+        if PineType.STRING in effective_param_types:
+            # A text that is put together in the call has no type above. The
+            # function's own lines say whether it gives one back for it, by
+            # itself or in a tuple (``_called_tuple_shape``). The definition
+            # can have a number for the name that it ends in.
+            handed = self._argument_types_by_node[id(node)] = self._argument_types(
+                bound_args, param_specs, effective_param_types)
+            gives_a_text = (return_type != PineType.STRING
+                            and self._own_answer(func_name, handed) == text)
+            if gives_a_text:
+                return_type = PineType.STRING
 
         # If this function has series params, ensure bar-field arguments
         # passed at the call site are registered as series_bar_fields so that
@@ -2344,7 +2491,7 @@ class CallHandlers:
             ret_spec = terminal_selection_spec
         if terminal_map_return is not None:
             return_type, inferred_ret_spec = terminal_map_return
-            self._func_return_types[func_name] = return_type
+            self._keep_answer(func_name, return_type)
             if inferred_ret_spec is not None:
                 self._func_return_type_specs[func_name] = inferred_ret_spec
                 ret_spec = inferred_ret_spec
@@ -2398,45 +2545,66 @@ class CallHandlers:
                 for name, spec in zip(func_def.params, param_specs)
             },
         )
+        if self._texts_of_calls or gives_a_text:
+            # Kept apart: what the function hands on stands under the types above.
+            param_specs = self._argument_types_by_node[id(node)] = self._argument_types(
+                bound_args, param_specs, effective_param_types)
         value_specs = [*param_specs, fi.return_type_spec]
-        exact_return = (
+        exact_return = text if gives_a_text else (
             self._callable_value_return_spec(
                 func_def, dict(zip(func_def.params, param_specs)),
             )
-            if another_kind or any(
+            if another_kind or makes_lists or any(
                 spec is not None
                 and (spec.kind != "primitive" or spec.name == "string")
                 for spec in value_specs
             )
             else None
         )
-        if self._is_exact_result(exact_return, another_kind):
+        own_type = None
+        if (self._texts_of_calls and exact_return in (None, text)
+                and (return_type == PineType.STRING or text in (exact_return, fi.return_type_spec))):
+            own_type = self._type_behind_a_text(func_name, tuple(param_specs), return_type)
+        if own_type is not None:
+            # Another call gives a text, and this one a number, a bool or a color.
+            return_type = own_type
+            if fi.return_type_spec is not None:
+                self._callable_bound_return_specs_by_node[id(node)] = (
+                    self._pine_type_to_spec(own_type))
+        elif self._is_exact_result(exact_return, another_kind):
             self._callable_bound_return_specs_by_node[id(node)] = exact_return
             self._callable_return_specs_by_profile[
                 (func_name, tuple(param_specs))
             ] = exact_return
             if (not another_kind
                     and (fi.return_type_spec is None
-                         or fi.return_type_spec.kind == "primitive")):
+                         or fi.return_type_spec.kind == "primitive"
+                         or self._names_the_elements(
+                             fi.return_type_spec, exact_return,
+                             fi.param_type_specs, param_specs))):
                 fi.return_type_spec = exact_return
                 self._func_return_type_specs[func_name] = exact_return
             if exact_return.kind == "primitive":
                 return_type = self._primitive_pine_type_from_spec(exact_return)
                 if not another_kind:
                     fi.return_type = return_type
-                    self._func_return_types[func_name] = return_type
+                    self._keep_answer(func_name, return_type)
             elif exact_return.kind == "udt" and not another_kind:
                 fi.udt_return_type = exact_return.name
                 self._func_udt_return_types[func_name] = exact_return.name
-        elif self._primitive_pine_type_from_spec(exact_return) != PineType.UNKNOWN and (
+        elif (own := self._primitive_pine_type_from_spec(exact_return)) != PineType.UNKNOWN and (
             fi.udt_return_type is not None or fi.return_type_spec is not None
             and (fi.return_type_spec.kind != "primitive"
                  or fi.return_type_spec.name == "string")
+            or makes_lists and own != return_type
+            and {own, return_type} & {PineType.BOOL, PineType.STRING, PineType.COLOR}
         ):
             # Another call gives an object, a collection or a text, and this
-            # one a number.
+            # one a number. Or the value comes out of a list that the function
+            # makes, and the type above is that of the definition or of
+            # another call.
             self._callable_bound_return_specs_by_node[id(node)] = exact_return
-            return_type = self._primitive_pine_type_from_spec(exact_return)
+            return_type = own
 
         if return_type == PineType.NA:
             self._check_result_type(func_def)

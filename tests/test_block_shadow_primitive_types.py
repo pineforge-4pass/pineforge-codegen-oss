@@ -273,10 +273,38 @@ def test_an_indicator_takes_no_text_for_a_number_or_a_flag(
             ["value", "seen"],
             "1.0 2.5\n",
         ),
+        # TradingView gives a sum of 10: the script's 7 plus two letters and 1.
+        (
+            'pair() => ["ab", 1]\n'
+            "int value = 7\nint seen = 0\n"
+            "if true\n    [value, more] = pair()\n"
+            "    seen := str.length(value) + more\n",
+            ["value", "seen"],
+            "7 3\n",
+        ),
+        # TradingView gives a sum of 3.5: the tuple's 1.5 plus two letters.
+        (
+            "pair() => [1.5, 2]\n"
+            "[value, seen] = pair()\n"
+            'if true\n    string value = "hi"\n'
+            "    seen := str.length(value)\n",
+            ["value", "seen"],
+            "1.5 2\n",
+        ),
+        # str.tostring(true) gives "true"; the script keeps its own text.
+        (
+            "pair() => [true, 1]\n"
+            'string value = "outer"\nstring seen = ""\n'
+            "if true\n    [value, _] = pair()\n"
+            "    seen := str.tostring(value)\n",
+            ["value", "seen"],
+            "outer true\n",
+        ),
     ],
     ids=[
         "outer-history", "array", "block-var", "outer-var",
         "udt", "map", "matrix", "drawing", "enum", "text-in-a-length",
+        "block-tuple", "script-tuple", "block-tuple-bool-as-text",
     ],
 )
 def test_shadow_storage_of_every_kind_is_kept_apart(

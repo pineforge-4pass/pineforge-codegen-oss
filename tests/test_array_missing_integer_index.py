@@ -12,7 +12,7 @@ perturbed inputs, evaluation order and journaling below are design-model
 checks, not additional TV observations.
 
 The observed top-level int(na) operand pattern is retained, with a native
-integral-type assertion. The floating NaN controls below are derived.
+type assertion. The floating NaN controls below are derived.
 These are input-derived native reproducers, not a measured parity sweep of the
 original strategy.
 """
@@ -69,8 +69,9 @@ int main() {
         };
         for (int count : {1, 2}) {
             GeneratedStrategy strategy;
-            static_assert(std::is_integral_v<decltype(strategy.index)>);
-            static_assert(!std::is_same_v<decltype(strategy.index), bool>);
+            // A whole number that can be missing is stored as a double
+            // (docs/reference/known-codegen-quirks.md, 9).
+            static_assert(std::is_same_v<decltype(strategy.index), double>);
             strategy.run(bars, count);
             if (!strategy.last_error().empty()) {
                 std::cerr << "count=" << count << " close=" << pair[count - 1]
@@ -309,11 +310,15 @@ int main() {
             }
             assert(false && "expected the existing checked-array error");
         };
+        // TradingView's words, fixtures/krunerr_tv/array_negative_index_verdicts.json.
+        const auto words = [](const char* method, int index, int size) {
+            return std::string("In 'array.") + method + "()' function. Index "
+                + std::to_string(index) + " is out of bounds, array size is "
+                + std::to_string(size) + ".";
+        };
         for (int index : {2, -3}) {
-            const std::string message = "Index " + std::to_string(index)
-                + " is out of bounds. Array size is 2";
-            expect_error([&] { strategy.fetch(index); }, message);
-            expect_error([&] { strategy.store(index, price + 3.0); }, message);
+            expect_error([&] { strategy.fetch(index); }, words("get", index, 2));
+            expect_error([&] { strategy.store(index, price + 3.0); }, words("set", index, 2));
             assert(strategy.values == original);
             assert(strategy._pf_array_journal.empty());
         }
@@ -336,9 +341,8 @@ int main() {
         }
         assert(strategy.values == original);
         assert(strategy._pf_array_journal.empty());
-        const std::string empty = "Index 0 is out of bounds. Array size is 0";
-        expect_error([&] { strategy.empty_fetch(); }, empty);
-        expect_error([&] { strategy.empty_store(price + 3.0); }, empty);
+        expect_error([&] { strategy.empty_fetch(); }, words("get", 0, 0));
+        expect_error([&] { strategy.empty_store(price + 3.0); }, words("set", 0, 0));
     }
 }
 """

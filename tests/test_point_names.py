@@ -65,6 +65,13 @@ q.price := 5
 first = p.price
 copied = q.price
 ''', {"first": (10, 20, 30), "copied": (5, 5, 5)}, id="a copy"),
+    pytest.param('''q = p.copy()
+q.price := 5
+first = p.price
+copied = q.price
+''', {"first": (10, 20, 30), "copied": (5, 5, 5)}, id="a copy by its method"),
+    pytest.param("p.copy()\nfirst = p.price\n", {"first": (10, 20, 30)},
+                 id="a copy that nobody takes"),
     # A drawing takes the numbers it is given: close + 2.
     pytest.param('''p.price += 2
 drawn = line.new(p, chart.point.from_index(bar_index + 1, close))

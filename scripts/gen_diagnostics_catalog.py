@@ -1093,7 +1093,8 @@ AREA_HEADINGS = {
 PUT_TOGETHER = {
     "PF-E0034",  # parser._consume_name
     "PF-E2002", "PF-E2102", "PF-E2103", "PF-E2104", "PF-E2109",  # source_dialect._unsupported
-    "PF-E6067", "PF-E6069", "PF-E6072", "PF-E6074", "PF-E6075",  # collection_history._scope_refusal
+    # collection_history._scope_refusal
+    "PF-E6067", "PF-E6068", "PF-E6069", "PF-E6072", "PF-E6073", "PF-E6074", "PF-E6075",
 }
 # A code is never removed from the catalog, whatever becomes of its message.
 EARLIER_HEADING = "Codes of earlier versions"
@@ -1280,7 +1281,7 @@ def main(argv=None) -> int:
         )
         catalog["codes"]["PF-W1088"]["user_message"] = (
             "The arguments to {name} do not match its Pine signature. "
-            "In a switch arm PineForge only warns and keeps the arm''s lowering."
+            "PineForge no longer reports this warning."
         )
         for code, sentence in ALLOWLIST_USER_MESSAGES.items():
             entry = catalog["codes"].get(code)

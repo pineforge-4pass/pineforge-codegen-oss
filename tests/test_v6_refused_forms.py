@@ -546,6 +546,35 @@ def test_width_in_older_library():
     _older_library("    plot(x, linewidth = 0)\n    x\n")
 
 
+# What TradingView's compiler says to a line with 6[1] (CE10167).
+NO_HISTORY = ("The history-referencing operator can not be used on literals or "
+              "built-in constants.")
+
+
+@pytest.mark.parametrize("value", [
+    "strategy.long", "strategy.short", "strategy.cash", "color.red", "math.pi", "size.small",
+    "6", "1.5", '"word"', "true", "#ff0000",
+])
+def test_history_of_a_constant(value):
+    """A literal and a built-in constant have no history."""
+    with pytest.raises(CompileError) as caught:
+        transpile(_source(f"before = {value}[1]"), filename="forms.pine")
+    (diagnostic,) = (each for each in caught.value.diagnostics if each.level is Level.ERROR)
+    assert diagnostic.message == NO_HISTORY
+    assert (diagnostic.location.line, diagnostic.location.col) == (3, 10 + len(value))
+
+
+def test_history_of_a_side_in_an_order():
+    """An order can't take its side from the bar before by the constant itself."""
+    with pytest.raises(CompileError, match=re.escape(NO_HISTORY)):
+        transpile(_source('strategy.entry("Up", strategy.long[1])'))
+
+
+def test_history_of_a_constant_in_older_library():
+    """A v5 library may read the past of a side; the numbers and the colors run elsewhere."""
+    _older_library("    side = strategy.long[1]\n    x\n")
+
+
 def test_name_reported_declaration():
     """A plain declaration of range points to its identifier."""
     _assert_refused(NAME_SCRIPT, "PF-E2092", 3, 1)

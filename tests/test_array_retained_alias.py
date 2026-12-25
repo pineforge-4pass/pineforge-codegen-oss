@@ -401,7 +401,6 @@ def test_unselected_neighbours_keep_base_emission(source):
 
 @pytest.mark.parametrize("source", [
     pytest.param(NO_LATER_PUSH + "copied = items.copy()\n", id="array-copy"),
-    pytest.param(NO_LATER_PUSH + "previous = items[1]\n", id="array-history"),
     pytest.param(NO_LATER_PUSH + '''type Envelope
     Bag nested
 var wrapped = Envelope.new(bag)
@@ -420,6 +419,14 @@ def test_unmeasured_lifetimes_keep_base_emission(source):
     cpp = transpile(source)
     assert "_PFRetainedArray" not in cpp
     assert legacy_tickerid_cpp(without_udt_namespace(cpp, source)) == _reference_cpp(source)
+
+
+def test_a_source_whose_past_is_read_keeps_the_plain_binding():
+    # expectation corrected: the byte oracle's C++ -> the binding alone, because
+    # ``previous`` is the whole array of the bar before now, as recorded on
+    # TradingView (tests/fixtures/array_history_tv). The oracle's code took one
+    # number out of the current one for it.
+    assert "_PFRetainedArray" not in transpile(NO_LATER_PUSH + "previous = items[1]\n")
 
 
 def test_history_tick_recalculation_keeps_the_plain_binding():

@@ -15,6 +15,7 @@ from tests._e2e import (
 )
 from tests._legacy_cpp import with_country_derivation
 from tests._number_format_cpp import with_number_formatter
+from tests._numeric_expected import without_missing_questions
 from tests._reference_hunks import COVARIANCE_AA, with_hunk, with_the_engines_session_flag
 
 
@@ -230,6 +231,11 @@ def test_moving_average_arguments_share_fixed_result_inference(average):
         pytest.param("ta.percentile_nearest_rank(value, 3, 50)", "float", id="percentile"),
         pytest.param("math.sum(value, 3)", "float", id="sum"),
         pytest.param("math.avg(value, open)", "float", id="average"),
+        # The form with a precision gives a float, and that of ta.vwap with a
+        # multiplier a tuple. Each of these calls binds to one form.
+        pytest.param("math.round(value)", "int", id="rounded"),
+        pytest.param("math.round(value, 1)", "float", id="rounded_to_a_digit"),
+        pytest.param("ta.vwap(value)", "float", id="vwap"),
     ],
 )
 def test_fixed_builtin_arguments_keep_their_registered_family(
@@ -299,10 +305,13 @@ plot(g + h)
 """
     # Two call sites, as in the accepted silent2_tv/cgs2_untyped_params.pine: the
     # definition-wide return type is float, and the integer variant keeps it.
+    # expectation corrected: int64_t -> double for ``x`` where 4 is handed on, because one
+    # parameter has one kind of number, and a price has a fraction
+    # (docs/reference/known-codegen-quirks.md, 9).
     cpp = transpile(source)
-    assert "    double frac_cs0(int64_t x) {" in cpp
+    assert "    double frac_cs0(double x) {" in cpp
     assert "    double frac_cs1(double x) {" in cpp
-    assert "int64_t frac_cs0(int64_t x)" not in cpp
+    assert "int64_t frac_cs0(" not in cpp
 
 
 def test_chained_local_initializers_follow_declaration_bindings():
@@ -330,8 +339,6 @@ def _assert_refusal(source, message, line, column, *, filename="typing.pine"):
 def _assert_nested_history(source, family, expected):
     cpp = transpile(source)
     assert re.search(rf"\b{family} previous_\w+\(const Series<{family}>& sample\)", cpp)
-    if family == "int64_t":
-        assert "is_na(_pf_series_raw) ? na<int64_t>()" in cpp
     driver = r"""
 #include <iostream>
 int main() {
@@ -364,8 +371,10 @@ int main() {
         # The old refusals described missing type inference. These pairs
         # follow Pine's rules: only the first call goes through previous().
         # With a true condition, occurrence zero gives the current source.
+        # A whole number that can be missing, or that another call gives as a
+        # float, is stored as a double (docs/reference/known-codegen-quirks.md, 9).
         pytest.param(
-            "ta.valuewhen(true, value, 0)", "bar_index", "a + b", "int64_t",
+            "ta.valuewhen(true, value, 0)", "bar_index", "a + b", "double",
             ["na 11.25", "0 19.75", "1 31.5", "2 38.25"],
             id="valuewhen_int",
         ),
@@ -379,13 +388,13 @@ int main() {
         # The first difference is missing. Later indices rise by one;
         # each close is subtracted from the next.
         pytest.param(
-            "ta.change(value)", "bar_index", "a + b", "int64_t",
+            "ta.change(value)", "bar_index", "a + b", "double",
             ["na na", "na 8.5", "1 11.75", "1 6.75"], id="change_int",
         ),
         # nz replaces the first missing input with zero. The outer [1]
         # delays that zero and each subsequent index by one more bar.
         pytest.param(
-            "nz(value[1])", "bar_index", "a + b", "int64_t",
+            "nz(value[1])", "bar_index", "a + b", "double",
             ["na 0", "0 11.25", "0 19.75", "1 31.5"], id="nz_int",
         ),
     ],
@@ -437,8 +446,10 @@ plot(a + b)
 """
     # The old refusal was an inference gap. Pine's valuewhen gives the
     # current source here; the two [1] reads delay only the index twice.
+    # An earlier value can be missing, so it is stored as a double
+    # (docs/reference/known-codegen-quirks.md, 9).
     _assert_nested_history(
-        source, "int64_t", ["na 11.25", "na 19.75", "0 31.5", "1 38.25"],
+        source, "double", ["na 11.25", "na 19.75", "0 31.5", "1 38.25"],
     )
 
 
@@ -548,7 +559,9 @@ def test_unsafe_local_arguments_keep_the_located_refusal(declaration):
         # The former math.abs refusal was an inference gap. Pine keeps
         # the source type for abs and fixnan, and widens mixed numbers.
         pytest.param("math.abs(value)", "close", "double", id="polymorphic_builtin"),
-        pytest.param("fixnan(value[1])", "bar_index", "int64_t", id="fixnan"),
+        # fixnan gives na before there is a value, and a whole number that can be
+        # missing is stored as a double (docs/reference/known-codegen-quirks.md, 9).
+        pytest.param("fixnan(value[1])", "bar_index", "double", id="fixnan"),
         pytest.param("nz(value[1], 0.5)", "bar_index", "double", id="replacement"),
         pytest.param("math.max(0, math.min(value, 2.5))", "bar_index", "double", id="mixed"),
     ],
@@ -603,8 +616,8 @@ def test_unknown_argument_families_keep_the_located_refusal(body):
         ),
     ],
 )
-def test_forwarded_history_profiles_keep_distinct_primitive_families(body):
-    """Direct forwarding and local aliases use the selected history type."""
+def test_forwarded_histories_have_a_copy_each(body):
+    """Direct forwarding and local aliases read the history of their own call."""
     source = (
         '//@version=6\nstrategy("primitive profile collision")\n'
         "previous(sample) => sample[1]\n"
@@ -615,12 +628,19 @@ def test_forwarded_history_profiles_keep_distinct_primitive_families(body):
         "timestamp = other(time)\n"
     )
     cpp = transpile(source)
-    for wrapper, family in (("relay_cs0", "int64_t"), ("relay_cs1", "double"),
-                            ("other_cs0", "int64_t")):
+    # expectation corrected: int64_t -> double for ``sample`` where a bar number or a time is
+    # handed on, because one parameter has one kind of number, and a price has a fraction
+    # (docs/reference/known-codegen-quirks.md, 9). The parameter of ``other`` takes a time
+    # alone and stays a whole number.
+    copies = set()
+    for wrapper in ("relay_cs0", "relay_cs1", "other_cs0"):
         body_cpp = cpp.split(f" {wrapper}(", 1)[1].split("\n    }", 1)[0]
         call = re.search(r"\b(previous_\w+)\(\(\[&\]\(\) -> const Series<(\w+)>&", body_cpp)
-        assert call and call[2] == family, body_cpp
-        assert f"{family} {call[1]}(const Series<{family}>& sample)" in cpp
+        assert call and call[2] == "double", body_cpp
+        assert f"double {call[1]}(const Series<double>& sample)" in cpp
+        copies.add(call[1])
+    assert len(copies) == 3
+    assert "double other_cs0(const Series<int64_t>& value)" in cpp
 
 
 FORWARDED_SESSION_SCRIPT = """//@version=6
@@ -640,7 +660,7 @@ if x
 """
 
 
-def test_forwarded_session_calls_keep_both_primitive_families():
+def test_forwarded_session_calls_have_a_body_each():
     """Follow the float call through its wrapper to the actual helper body."""
     result = json.loads(transpile_json(FORWARDED_SESSION_SCRIPT))
     assert result["ok"], result["diagnostics"]
@@ -648,7 +668,10 @@ def test_forwarded_session_calls_keep_both_primitive_families():
                 if d["code"] in {"PF-E2015", "PF-W2001", "PF-W2002"}]
     cpp = result["cpp"]
     variants = dict(re.findall(r"\b(f_\w+)\((\w+) v\) \{", cpp))
-    assert set(variants.values()) == {"int64_t", "double"}, variants
+    # expectation corrected: int64_t for the bodies that get 1 and 2 -> double for all three,
+    # because one parameter has one kind of number, and 1.5 has a fraction
+    # (docs/reference/known-codegen-quirks.md, 9).
+    assert list(variants.values()) == ["double"] * 3, variants
     wrapper = re.search(r"\bb = (g_\w+)\(1\.5\);", cpp)
     assert wrapper
     forwarded = re.search(
@@ -682,6 +705,9 @@ def test_one_forwarded_family_keeps_complete_cpp(first, second, direct, tmp_path
     # expectation corrected: the script's own session test -> the engine's flag, because the
     # engine answers for every bar. Two flags, pushed or updated in each copy of the helper.
     expected = with_the_engines_session_flag(expected, 12)
+    # expectation corrected: a sum that asks whether its numbers are missing -> the plain sum,
+    # because these are always there (docs/reference/known-codegen-quirks.md, 9).
+    expected = without_missing_questions(expected)
     assert with_country_derivation(transpile(source)) == expected
 
 

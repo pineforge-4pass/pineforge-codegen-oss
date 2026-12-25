@@ -154,9 +154,10 @@ def _inventory_entries(gen, ctx, sites: list, chart) -> list[FeedEntry]:
         found.append(((line, col, len(found)), entry))
 
     calls = {call.sec_id: call for call in ctx.security_calls}
-    # A request on both candles is one request site.
+    # A request on both candles is one request site, and so is one that others make too.
     dead = {item["sec_id"] for item in gen._security_calls
-            if item.get("dead") or item.get("beside_plain")}
+            if item.get("dead") or item.get("beside_plain")
+            or item.get("inner_request") and item.get("series_tf_extra")}
     live = [info for info in gen._security_eval_info if info["sec_id"] not in dead]
     deferred = [site for site in sites
                 if (site.annotations or {}).get(LOWERING_ANNOTATION) == _UNPINNED_LOWERING]

@@ -86,6 +86,25 @@ def _observe(body: str, fields: tuple[str, ...], libraries=None) -> str:
         "last() =>\n    [p, q] = pair()\n"
         "[t, u] = last()\ntotal = kind(t) * 10 + kind(u)\n",
         ("total",), "12\n", id="a-tuple-in-the-last-line"),
+    # Recorded on TradingView: a method of the script's that takes two numbers leaves the call
+    # with one to the built-in get. That gives the line's 7.
+    pytest.param(
+        "method get(array<line> items, int index, int offset) => array.get(items, index + offset)\n"
+        "line.new(bar_index, 7, bar_index + 1, 7)\nsaved = line.all\n"
+        "level = line.get_y1(saved.get(0))\n",
+        ("level",), "7\n", id="the-built-in-method-for-one-argument-less"),
+    # Both are called: 10+1000=1010 is the script's, 12.5 the built-in one's.
+    pytest.param(
+        "method get(array<float> this, int i, int step) => array.get(this, i + step) + 1000\n"
+        "list = array.from(close, open)\nown = list.get(0, 1)\nplain = list.get(0)\n",
+        ("own", "plain"), "1010 12.5\n", id="both-methods-of-one-name"),
+    # A text is no place in an array: 2 numbers and 3 letters, 2*10+3+0.5=23.5, and the open for
+    # the built-in one's 1.
+    pytest.param(
+        "method get(array<float> this, string name) =>\n"
+        "    array.size(this) * 10 + str.length(name) + 0.5\n"
+        "list = array.from(close, open)\nown = list.get(\"abc\")\nplain = list.get(1)\n",
+        ("own", "plain"), "23.5 10\n", id="a-method-for-another-type"),
 ])
 def test_a_call_in_a_script(body, fields, expected) -> None:
     assert _observe(body, fields) == expected
@@ -226,17 +245,15 @@ def test_call_binding_needs_a_type_to_tell_definitions_apart(definitions, actual
     assert f"can mean {choices}:" in refusal.message
 
 
-def test_a_call_inside_a_used_library_function_names_the_definitions():
+# expectation corrected: the refusal PF-E5112 -> 11, because na fits a line and a box, neither
+# type is narrower, and the definition written first is meant (docs/PUBLIC_CONTRACT.md).
+def test_a_call_inside_a_used_library_function_means_the_first_definition():
     libraries = _libraries("""show(line v) => 1
 show(box v) => 2
 export read(int n) => n + show(na)
 """)
-    with pytest.raises(CompileError) as caught:
-        transpile(HEADER + IMPORT + "result = kinds.read(1)\n", libraries=libraries)
-    [refusal] = caught.value.diagnostics
-    # Both definitions are visible to read under the name used in the library.
-    assert refusal.code == "PF-E5112"
-    assert "can mean show(line) or show(box):" in refusal.message
+    # Both definitions are visible to read under the name used in the library: 10+1=11.
+    assert _observe(IMPORT + "result = kinds.read(10)\n", ("result",), libraries) == "11\n"
 
 
 def test_collection_history_keeps_the_type_that_selects_the_definition():

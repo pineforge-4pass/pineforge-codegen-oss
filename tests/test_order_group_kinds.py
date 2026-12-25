@@ -1,8 +1,9 @@
 """The kind of an order group is a text, and becomes the host's number at the order.
 
-A constant is its own text: strategy.oca.cancel is "cancel". The numbers are the
-ones the emitter has always given to strategy.oca.none, strategy.oca.cancel and
-strategy.oca.reduce: 0, 1 and 2.
+A constant is TradingView's word (recorded on 23 December 2026):
+strategy.oca.cancel is "ONE_CANCEL_OTHERS". The member's own name is taken too.
+The numbers are the ones the emitter has always given to strategy.oca.none,
+strategy.oca.cancel and strategy.oca.reduce: 0, 1 and 2.
 """
 
 from __future__ import annotations
@@ -23,6 +24,9 @@ def _conversion(text: str, call: str = "order") -> str:
     # The last sentence is TradingView's for a text that is none of the words.
     return (
         f"([&]() -> int {{ const std::string _pf_word = ({text}); "
+        'if (_pf_word == std::string("NONE")) return 0; '
+        'if (_pf_word == std::string("ONE_CANCEL_OTHERS")) return 1; '
+        'if (_pf_word == std::string("REDUCE_SIZE")) return 2; '
         'if (_pf_word == std::string("none")) return 0; '
         'if (_pf_word == std::string("cancel")) return 1; '
         'if (_pf_word == std::string("reduce")) return 2; '
@@ -72,17 +76,18 @@ def test_a_constant_written_in_the_call_is_the_hosts_number(kind, number):
 
 
 @pytest.mark.parametrize("declared, stored", [
-    ("kind = strategy.oca.cancel", 'kind = std::string("cancel");'),
-    ("string kind = strategy.oca.cancel", 'kind = std::string("cancel");'),
+    ("kind = strategy.oca.cancel", 'kind = std::string("ONE_CANCEL_OTHERS");'),
+    ("string kind = strategy.oca.cancel", 'kind = std::string("ONE_CANCEL_OTHERS");'),
     ("kind = useGroup ? strategy.oca.cancel : na",
-     'kind = ((useGroup) ? (std::string("cancel")) : (na<std::string>()));'),
-    ("kind = if useGroup\n    na\nelse\n    strategy.oca.cancel", 'kind = std::string("cancel");'),
+     'kind = ((useGroup) ? (std::string("ONE_CANCEL_OTHERS")) : (na<std::string>()));'),
+    ("kind = if useGroup\n    na\nelse\n    strategy.oca.cancel",
+     'kind = std::string("ONE_CANCEL_OTHERS");'),
     (f'kind = input.string(strategy.oca.cancel, "Kind", {OPTIONS})',
-     'kind = get_input_string("Kind", std::string("cancel"));'),
+     'kind = get_input_string("Kind", std::string("ONE_CANCEL_OTHERS"));'),
     ('kind = input(strategy.oca.cancel, "Kind")',
-     'kind = get_input_string("Kind", std::string("cancel"));'),
+     'kind = get_input_string("Kind", std::string("ONE_CANCEL_OTHERS"));'),
     ('DEF = strategy.oca.cancel\nkind = input.string(DEF, "Kind")',
-     'kind = get_input_string("Kind", std::string("cancel"));'),
+     'kind = get_input_string("Kind", std::string("ONE_CANCEL_OTHERS"));'),
 ], ids=["variable", "typed variable", "choice", "block", "input with options",
         "plain input", "input from a variable"])
 def test_a_constant_kept_in_a_variable_is_its_text(declared, stored):
@@ -118,7 +123,7 @@ def test_a_function_takes_a_constant_as_its_text():
         "placeOrder(strategy.oca.cancel)\n"
     )
     assert re.search(r"\bplaceOrder\w*\(std::string group\)", cpp)
-    assert re.search(r'\bplaceOrder\w*\(std::string\("cancel"\)\)', cpp)
+    assert re.search(r'\bplaceOrder\w*\(std::string\("ONE_CANCEL_OTHERS"\)\)', cpp)
     assert f'std::string("G"), {_conversion("group")});' in cpp
 
 
@@ -127,7 +132,7 @@ def test_a_function_takes_a_constant_as_its_text():
     # An element of an array changes from bar to bar for TradingView, so it is
     # no kind for an order. Its text is the constant's all the same.
     ("array.from(strategy.oca.none, strategy.oca.cancel).get(1)",
-     'std::vector<std::string>{std::string("none"), std::string("cancel")}'),
+     'std::vector<std::string>{std::string("NONE"), std::string("ONE_CANCEL_OTHERS")}'),
 ], ids=["input", "array"])
 def test_a_text_is_compared_with_the_text_of_a_constant(kind, stored):
     cpp = transpile(
@@ -138,7 +143,8 @@ def test_a_text_is_compared_with_the_text_of_a_constant(kind, stored):
         '    strategy.entry("L", strategy.long)\n'
     )
     assert stored in cpp
-    assert 'cancels = (kind == std::string("cancel"));' in cpp
+    # The spelling moved, no value did: a text that is only compared is a view.
+    assert 'cancels = (kind == std::string_view("ONE_CANCEL_OTHERS"));' in cpp
 
 
 def test_a_choice_converts_only_the_arm_that_is_a_text():
@@ -184,16 +190,16 @@ int main() {
 """
 
 
-@pytest.mark.parametrize("declared, kind", [
-    ('chosen = input.string("cancel", "Kind")\n', "chosen"),
+@pytest.mark.parametrize("declared, kind, words", [
+    ('chosen = input.string("cancel", "Kind")\n', "chosen", ("none", "cancel", "reduce")),
     # The constants are texts on every way to the order.
     (f'chosen = input.string(strategy.oca.cancel, "Kind", {OPTIONS})\n'
      "held = strategy.oca.reduce\n"
      "handed(group) => group\n"
      "kind = chosen == strategy.oca.reduce ? held : handed(chosen)\n",
-     "kind"),
+     "kind", ("NONE", "ONE_CANCEL_OTHERS", "REDUCE_SIZE")),
 ], ids=["text", "constants"])
-def test_a_text_input_chooses_what_the_group_does(declared, kind):
+def test_a_text_input_chooses_what_the_group_does(declared, kind, words):
     cpp = transpile(
         '//@version=6\nstrategy("Order groups", initial_capital = 1000000, pyramiding = 2)\n'
         f"{declared}"
@@ -203,15 +209,17 @@ def test_a_text_input_chooses_what_the_group_does(declared, kind):
         "if bar_index == 2\n"
         "    strategy.close_all()\n"
     )
+    driver = _DRIVER.replace('"none", "cancel", "reduce"',
+                             ", ".join(f'"{word}"' for word in words))
     none, cancel, reduce, unknown = run_emitted_tu(
-        cpp, _DRIVER, opt="-O0", label="order group kinds").splitlines()
+        cpp, driver, opt="-O0", label="order group kinds").splitlines()
     # Bar 1 reaches only 90 and fills Near. Bar 2 reaches 80, where Far stands
     # with 3 units, is gone, or keeps 3 - 1 = 2. All units leave at the open of bar 3, 110.
     assert none.strip() == "1 from 90 to 110; 3 from 80 to 110;"
     assert cancel.strip() == "1 from 90 to 110;"
     assert reduce.strip() == "1 from 90 to 110; 2 from 80 to 110;"
-    # The words are Pine's own, small letters included. TradingView stops at the
-    # first bar that gives another one to an order, with this sentence.
+    # The words count with their letters' case. TradingView stops at the first
+    # bar that gives another one to an order, with this sentence.
     assert unknown.endswith(
         "Error on bar 0: Invalid value of the 'oca_type' argument ('Cancel') "
         "in the 'strategy.order' function.")

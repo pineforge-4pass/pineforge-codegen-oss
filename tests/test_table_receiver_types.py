@@ -8,6 +8,7 @@ import pytest
 
 from pineforge_codegen import transpile, transpile_full
 from tests._compile import run_emitted_tu
+from tests._series_sma_oracle import per_bar_driver, per_bar_rows
 
 
 HEADER = '//@version=6\nstrategy("table receivers")\n'
@@ -93,6 +94,19 @@ if bar_index == 2
 var observed = 0
 observed := observed * 10 + (na(t) ? 1 : 0)
 """) == "101"
+
+
+def test_deleting_a_visual_table_through_its_past():
+    source = HEADER + """var table t = table.new(position.top_right, 1, 1)
+if bar_index == 2
+    table.delete(t[1])
+var n = 0
+n += 1
+"""
+    driver = per_bar_driver(("n",), closes=(10, 11, 12, 13))
+    output = run_emitted_tu(transpile(source), driver, opt="-O0", label="visual table history")
+    # The counter starts at zero once and advances on every bar, including the deletion bar.
+    assert per_bar_rows(output, 1, 4) == [(1,), (2,), (3,), (4,)]
 
 
 def test_na_of_a_numeric_namesake_leaves_the_table_inert():

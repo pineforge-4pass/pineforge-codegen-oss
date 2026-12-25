@@ -395,6 +395,128 @@ fieldRead = bar_index == 0 ? -1.0 : holder.kept.get(0)
         "tupleRead": [-1, 11, 21, 13, 50],
         "fieldRead": [-1, 11, 21, 13, 50],
     }),
+    # A function's local takes the list of the bar before in each copy, each of
+    # its own kind.
+    "local_in_two_kinds_of_copy": ("""older(v) =>
+    past = v[1]
+    na(past) ? -1 : past.size()
+prices = array.from(close)
+words = array.from("up", "down")
+priceRead = older(prices)
+wordRead = older(words)
+""", {
+        "priceRead": [-1, 1, 1, 1, 1],
+        "wordRead": [-1, 2, 2, 2, 2],
+    }),
+    # A list that the function makes of such a parameter, too, whether a name or
+    # a choice has the mark. Each shows the last element of the bar before.
+    "list_made_in_three_kinds_of_copy": ("""older(v) =>
+    made = array.from(v, v)
+    past = made[1]
+    na(past) ? "" : str.tostring(past.last())
+chosen(v) =>
+    one = array.from(v)
+    two = array.from(v, v)
+    past = (bar_index % 2 == 0 ? one : two)[1]
+    na(past) ? "" : str.tostring(past.last())
+priceRead = nz(str.tonumber(older(close)), -1)
+wordRead = str.length(older(close > 20 ? "up" : "down"))
+flagRead = older(close > 20) == "true" ? 1 : 0
+chosenPrice = nz(str.tonumber(chosen(close)), -1)
+chosenWord = str.length(chosen(close > 20 ? "up" : "down"))
+""", {
+        "priceRead": [-1, 11, 21, 13, 50],
+        "wordRead": [0, 4, 2, 4, 2],
+        "flagRead": [0, 0, 1, 0, 1],
+        "chosenPrice": [-1, 11, 21, 13, 50],
+        "chosenWord": [0, 4, 2, 4, 2],
+    }),
+    # ``(made[1])[1]`` is what ``made[1]`` was on the bar before, as the past of
+    # a choice is above: the close two bars before, and na as long as there was
+    # none. A block that skips a bar goes by its last run, bar 2 by bar 0's
+    # (both recorded: fixtures/array_history_tv/README.md).
+    "past_of_a_past": ("""made = array.from(close)
+words = array.from("a", "b")
+grid = matrix.new<float>(1, 1, close)
+prices = map.new<string, float>()
+prices.put("k", close)
+typed(array<float> x) =>
+    before = (x[1])[1]
+    na(before) ? -1.0 : before.get(0)
+untyped(x) => na((x[1])[1]) ? -1 : ((x[1])[1]).size()
+older = (made[1])[1]
+olderRead = na(older) ? -1.0 : older.get(0)
+olderGrid = (grid[1])[1]
+gridRead = na(olderGrid) ? -1.0 : olderGrid.get(0, 0)
+olderPrices = (prices[1])[1]
+mapRead = na(olderPrices) ? -1.0 : olderPrices.get("k")
+threeBack = ((made[1])[1])[1]
+threeRead = na(threeBack) ? -1.0 : threeBack.get(0)
+either = (made[1])[bar_index % 2]
+eitherRead = na(either) ? -1.0 : either.get(0)
+typedRead = typed(made)
+numbersRead = untyped(made)
+textsRead = untyped(words)
+float blockRead = -9.0
+if bar_index % 2 == 0
+    inBlock = (made[1])[1]
+    blockRead := na(inBlock) ? -1.0 : inBlock.get(0)
+""", {
+        "olderRead": [-1, -1, 11, 21, 13],
+        "gridRead": [-1, -1, 11, 21, 13],
+        "mapRead": [-1, -1, 11, 21, 13],
+        "threeRead": [-1, -1, -1, 11, 21],
+        # The close before on an even bar, the one before that on an odd bar.
+        "eitherRead": [-1, -1, 21, 21, 50],
+        "typedRead": [-1, -1, 11, 21, 13],
+        "numbersRead": [-1, -1, 1, 1, 1],
+        "textsRead": [-1, -1, 2, 2, 2],
+        "blockRead": [-1, -9, -1, -9, 21],
+    }),
+    # ``a[0]`` is the array itself (``ahist_zero_push``), so its past has what
+    # was added later on that bar, and stays that array when ``held`` gets
+    # another one.
+    "past_of_the_array_itself": ("""var grown = array.new<int>()
+grown.push(bar_index)
+same = (grown[0])[1]
+sizeRead = na(same) ? -1 : same.size()
+grown.push(-1)
+var held = array.from(0.0)
+left = (held[0])[1]
+leftRead = na(left) ? -1.0 : left.get(0)
+held := array.from(close + 1000)
+""", {
+        "sizeRead": [-1, 2, 4, 6, 8],
+        "leftRead": [-1, 0, 1011, 1021, 1013],
+    }),
+    # So does the past of a choice that can be na: ``grown`` ends bar n with
+    # 2n + 2 elements, of which it got the last one after the choice.
+    "choice_changed_later_on_its_bar": ("""even = bar_index % 2 == 0
+var grown = array.new<int>()
+grown.push(bar_index)
+one = array.from(bar_index)
+maybe = (even ? grown : na)[1]
+maybeRead = na(maybe) ? -1 : maybe.size()
+either = (even ? one[1] : grown)[1]
+eitherRead = na(either) ? -1 : either.size()
+grown.push(-1)
+""", {
+        # On an odd bar the choice gave na.
+        "maybeRead": [-1, 2, -1, 6, -1],
+        # On an even bar it gave the bar before's ``one``, which bar 0 had not.
+        "eitherRead": [-1, -1, 4, 1, 8],
+    }),
+    # And so does the past at an offset that the script works out. It is 0 on an
+    # even bar and gives ``grown`` itself, on an odd one what the bar before left.
+    "past_at_an_offset_that_is_worked_out": ("""var grown = array.new<int>()
+grown.push(bar_index)
+int back = bar_index % 2
+turned = (grown[back])[1]
+turnedRead = na(turned) ? -1 : turned.size()
+grown.push(-1)
+""", {
+        "turnedRead": [-1, 2, 2, 6, 6],
+    }),
 }
 
 

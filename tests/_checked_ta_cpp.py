@@ -5,8 +5,97 @@ from __future__ import annotations
 import re
 
 
+_DIFFERENCE = "static_cast<double>(_pna_l) - static_cast<double>(_pna_r)"
+_TIE = " || (std::is_same_v<decltype(_pna_l), decltype(_pna_r)> && _pna_l == _pna_r)"
+# What today's comparison of two floats asks of their difference, and that of two whole numbers.
+_FLOAT_TESTS = {
+    f"{_DIFFERENCE} < -1e-10": "<",
+    f"{_DIFFERENCE} > 1e-10": ">",
+    f"({_DIFFERENCE} <= 1e-10)": "<=",
+    f"({_DIFFERENCE} <= 1e-10{_TIE})": "<=",
+    f"({_DIFFERENCE} >= -1e-10)": ">=",
+    f"({_DIFFERENCE} >= -1e-10{_TIE})": ">=",
+    f"std::fabs({_DIFFERENCE}) <= 1e-10": "==",
+    f"std::fabs({_DIFFERENCE}) > 1e-10 && (std::isfinite({_DIFFERENCE}) || "
+    "(std::isfinite(static_cast<double>(_pna_l)) && "
+    "std::isfinite(static_cast<double>(_pna_r))))": "!=",
+}
+_WHOLE_TESTS = [f"(_pna_l {op} _pna_r)" for op in ("==", "!=", "<", ">", "<=", ">=")]
+_COMPARISON = re.compile(
+    r"return (?P<asked>(?:!(?:is_na\(_pna_[lr]\)|\(std::is_integral_v<decltype\((?P<side>_pna_[lr])\)>"
+    r" && is_na\((?P=side)\)\)) && ){0,2})"
+    rf"(?P<test>{'|'.join(map(re.escape, (*_FLOAT_TESTS, *_WHOLE_TESTS)))}); \}}\(\)\)")
+_NAN_ONLY = (
+    "const auto is_na = [](const auto& _pf_v) { "
+    "if constexpr (std::is_floating_point_v<std::decay_t<decltype(_pf_v)>>) "
+    "return std::isnan(_pf_v); else return pineforge::is_na(_pf_v); }; "
+)
+
+
+def with_long_comparisons(cpp: str) -> str:
+    """Put back the comparison that asked each question by itself.
+
+    Today a comparison of two floats looks at their difference, and a number
+    that is written out isn't asked whether it is missing. No value changed:
+    ``test_float_comparison_forms.py`` holds the two forms against each other. An
+    earlier text stays as it is.
+    """
+    def longer(comparison: re.Match) -> str:
+        asked, test = comparison["asked"], comparison["test"]
+        there = "return !is_na(_pna_l) && !is_na(_pna_r) && "
+        op = _FLOAT_TESTS.get(test)
+        if op is None:
+            return f"{_NAN_ONLY if 'is_integral_v' in asked else ''}{there}{test}; }}())"
+        sides = ("double _pfc_l = static_cast<double>(_pna_l); "
+                 "double _pfc_r = static_cast<double>(_pna_r); ")
+        finite = "std::isfinite(_pfc_l) && std::isfinite(_pfc_r)"
+        band = "std::fabs(_pfc_l - _pfc_r) <= 1e-10"
+        if op in ("==", "!="):
+            equal = f"if (!({finite})) return false; bool _pfc_eq = {band}; "
+            result = "_pfc_eq" if op == "==" else "!_pfc_eq"
+        else:
+            equal = (f"bool _pfc_eq = (_pfc_l == _pfc_r) || ({finite} && {band}); "
+                     f"{'' if '!is_na' in asked else _NAN_ONLY}")
+            result = (f"(_pfc_l {op[0]} _pfc_r) || _pfc_eq" if op[1:]
+                      else f"(_pfc_l {op} _pfc_r) && !_pfc_eq")
+        return f"{sides}{equal}{there}({result}); }}())"
+
+    return _COMPARISON.sub(longer, cpp)
+
+
+# The index of ``array.get`` or ``array.set`` that is taken before the check, and the check.
+_TAKEN_AT_ONCE = re.compile(
+    r"int64_t __pf_array_index; bool __pf_array_holds_index; "
+    r"if constexpr\(std::is_floating_point_v<std::decay_t<decltype\(__pf_raw_index_value\)>>\) "
+    r"__pf_array_holds_index=__pf_raw_index_value>=0"
+    r"&&__pf_raw_index_value<\(double\)\(int64_t\)__pf_array\.size\(\); "
+    r"else __pf_array_holds_index="
+    r"\(uint64_t\)\(int64_t\)__pf_raw_index_value<\(uint64_t\)__pf_array\.size\(\); "
+    r"if\(__pf_array_holds_index\) __pf_array_index=\(int64_t\)__pf_raw_index_value; else \{ "
+    r"(.*?)(__pf_array_index=.*?std::to_string\(__pf_array_size\)\+\"\.\"\); )\} ")
+
+
+def with_every_index_checked(cpp: str) -> str:
+    """Put back the check that each index of an array went through.
+
+    Today ``array.get`` and ``array.set`` take an index that lies in the array
+    before it. The place is the same (``test_array_checked_access.py``). An index
+    that can be missing or infinite stays as it is: it had another form before.
+    Both calls are put in line today, which an earlier text doesn't ask for.
+    """
+    return _TAKEN_AT_ONCE.sub(
+        r"\1int64_t \2", cpp.replace(" __attribute__((always_inline)) ", ""))
+
+
+def with_long_forms(cpp: str) -> str:
+    """Today's C++ with the comparisons and the checks of an index as they were before their short
+    forms."""
+    return with_every_index_checked(with_long_comparisons(cpp))
+
+
 def without_nonfinite_float_forms(cpp: str) -> str:
     """Project #607's float ==/!= and float na() back to their historical C++."""
+    cpp = with_long_forms(cpp)
     finite = "std::isfinite(_pfc_l) && std::isfinite(_pfc_r)"
     band = "std::fabs(_pfc_l - _pfc_r) <= 1e-10"
     old = f"bool _pfc_eq = (_pfc_l == _pfc_r) || ({finite} && {band}); "
@@ -24,12 +113,7 @@ def without_nonfinite_float_forms(cpp: str) -> str:
 
 def without_ordered_na_predicate(cpp: str) -> str:
     """Remove the ordered NaN predicate when comparing with older C++."""
-    return cpp.replace(
-        "const auto is_na = [](const auto& _pf_v) { "
-        "if constexpr (std::is_floating_point_v<std::decay_t<decltype(_pf_v)>>) "
-        "return std::isnan(_pf_v); else return pineforge::is_na(_pf_v); }; ",
-        "",
-    )
+    return with_long_forms(cpp).replace(_NAN_ONLY, "")
 
 
 _CHECKED_HEADER = "#include <pineforge/source/pine_ta_length.hpp>\n"

@@ -45,7 +45,6 @@ import pytest
 
 from pineforge_codegen import transpile
 from tests._compile import compile_cpp
-from tests._numeric_expected import integer_arithmetic
 from tests._e2e import (
     Build, chart_feed_head, execute_all, ok, reference_codegen, same,
     skip_unless_e2e_env, transpile_json,
@@ -99,28 +98,30 @@ def test_an_ordered_operand_and_a_wide_product_share_one_expression():
     line = next(row for row in cpp.splitlines() if row.strip().startswith("mixed ="))
     (token,) = _BINDING.findall(line)
     # The remove is bound before the size reads the array, and the product
-    # is the 64-bit literal, not the C++ int product (400 * 7200000).
-    after = line.index(f"auto _pna_l = ({token}); auto _pna_r = (")
-    assert ".erase(" in line[:after] and "ints.size()" in line[after:]
-    assert integer_arithmetic(token, "+", "(double)ints.size()") in line
+    # is the 64-bit literal, not the C++ int product (400 * 7200000). No
+    # element is missing, so the sum has its plain text
+    # (docs/reference/known-codegen-quirks.md, 9).
+    after = line.index(f"return ({token} + (double)ints.size());")
+    assert ".erase(" in line[:after]
     assert WIDE in line and "(400 * 7200000)" not in line
 
 
 def test_a_payload_orders_its_operands_and_folds_the_global_it_expands():
-    # In a loop: an expression that changes an array is a line of the script elsewhere,
-    # which reads the global by its name.
+    # On an array that the function makes: an expression that changes one of the script's is
+    # a line of the script, which reads the global by its name.
     cpp = transpile(HEAD + '''int step = 2 * 60 * 60 * 1000
-ints = array.from(5, 10, 20)
-p = 0.0
-for i = 0 to 0
-    p := request.security(syminfo.tickerid, "60", ints.remove(-1) * 0 + ints.size() + 400 * step)
+wide() =>
+    ints = array.from(5, 10, 20)
+    ints.remove(-1) * 0 + ints.size() + 400 * step
+p = request.security(syminfo.tickerid, "60", wide())
 if p > 0
     strategy.entry("L", strategy.long)
 ''')
     payload = next(row for row in cpp.splitlines() if row.strip().startswith("_req_sec_0 ="))
     (token,) = _BINDING.findall(payload)
-    assert payload.index(".erase(") < payload.index(f"auto _pna_l = ({token}); auto _pna_r = (")
-    assert integer_arithmetic(token, "+", "(double)ints.size()") in payload
+    # No element is missing: the plain sum (docs/reference/known-codegen-quirks.md, 9).
+    after = re.search(rf"return \({token} \+ \(double\)\w+\.size\(\)\);", payload)
+    assert after and payload.index(".erase(") < after.start(), payload
     assert WIDE in payload
     assert "(400 * (((2 * 60) * 60) * 1000))" not in payload
     compile_cpp(cpp)
@@ -157,7 +158,7 @@ def test_a_v5_library_folds_its_products_and_compares_its_bools():
 
 
 # ---------------------------------------------------------------------------
-# A top-level constant's 64-bit slot takes the 64-bit na of an if without else
+# A variable that begins with a constant of 64 bits takes the na of an if without else
 # (64-bit constant folding and unmatched selection na lowering, originally commit 9ad5694)
 # ---------------------------------------------------------------------------
 
@@ -176,11 +177,13 @@ ek = na(e) ? 0.0 : e / 1000.0
 '''
 
 
-def test_the_wide_slot_is_int64_and_takes_its_own_na():
+def test_the_wide_slot_is_a_double_and_takes_its_own_na():
+    # expectation corrected: 64 bits and their na -> a double and its na, because e is missing
+    # where no arm is taken (docs/reference/known-codegen-quirks.md, 9).
     cpp = transpile(WIDE_IF_NA)
-    assert re.search(r"^\s*int64_t e\b", cpp, re.M)
-    assert re.search(r"^\s*e = na<int64_t>\(\);$", cpp, re.M)
-    assert not re.search(r"^\s*e = na<int>\(\);$", cpp, re.M)
+    assert re.search(r"^\s*double e\b", cpp, re.M)
+    assert re.search(r"^\s*e = na<double>\(\);$", cpp, re.M)
+    assert not re.search(r"^\s*e = na<int(64_t)?>\(\);$", cpp, re.M)
 
 
 # ---------------------------------------------------------------------------

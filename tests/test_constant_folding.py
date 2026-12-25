@@ -50,6 +50,12 @@ def test_round_comparison_uses_the_generated_scale():
     assert _fold("math.round(1.25, 1)") == (1.3, True)
 
 
+def test_an_average_adds_one_number_after_the_other():
+    # As the program does. Python's sum() has 0.6 here from 3.12 on, a third of which
+    # is 0.19999999999999998.
+    assert _fold("math.avg(0.1, 0.2, 0.3)") == (0.20000000000000004, True)
+
+
 def test_round_without_precision_converts_the_number_to_double():
     assert _fold("math.round(9007199254740993)") == (9007199254740992, True)
     assert _fold("math.round(0.49999999999999994)") == (0, True)
@@ -80,6 +86,9 @@ _COMPARISONS = (
     ("(1.0 / 0.0 + 1) > 0", "(close / zeroValue + 1) > 0", True),
     ("-(1.0 / 0.0) < 0", "-(close / zeroValue) < 0", True),
     ("int(1e30) != 0", "int(close * 1e30) != 0", True),
+    # int() keeps an infinity, and neither == nor != holds for one.
+    ("int(1.0 / 0.0) > 5", "int(close / zeroValue) > 5", True),
+    ("int(1.0 / 0.0) != 5", "int(close / zeroValue) != 5", False),
     ("bool(0.0 / 0.0) == false", "bool(zeroValue / zeroValue) == false", True),
     ("math.max(1, 0.0 / 0.0) > 0", "math.max(1, zeroValue / zeroValue) > 0", False),
     ("math.min(1, 0.0 / 0.0) > 0", "math.min(1, zeroValue / zeroValue) > 0", False),

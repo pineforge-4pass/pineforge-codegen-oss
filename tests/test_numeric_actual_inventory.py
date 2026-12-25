@@ -25,7 +25,6 @@ from pineforge_codegen.ast_nodes import (
 from pineforge_codegen.codegen import CodeGen
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
-from tests._numeric_expected import integer_arithmetic
 from tests._numeric_support import _git_identity, _json, _process, _sha
 
 
@@ -90,10 +89,11 @@ def _generator(source):
 
 
 def _inc_body(cpp):
-    # This seam accepts either return family; integer storage must not be
-    # widened just to hide a missing guard. The parameter remains a C++ int.
+    # This seam accepts either family of the return and of the parameter. A
+    # parameter that is given a missing whole number is a double (quirk 9 in
+    # docs/reference/known-codegen-quirks.md).
     bodies = re.findall(
-        r"^    (?:int|int64_t|double) inc\(int a\) \{\n"
+        r"^    (?:int|int64_t|double) inc\((?:int|double) a\) \{\n"
         r"(        return [^\n]+;\n)    \}",
         cpp, re.MULTILINE,
     )
@@ -104,9 +104,11 @@ def _inc_body(cpp):
 @pytest.mark.parametrize("source, owner_name, tuple_result", _ROWS)
 def test_hidden_actual_keeps_integer_na_guard(source, owner_name, tuple_result):
     cpp = transpile(source)
-    # Check the original integer before arithmetic: INT_MIN + 1 is a number
-    # in C++, whereas Pine's missing integer plus one must remain missing.
-    assert integer_arithmetic("a", "+", "1") in _inc_body(cpp)
+    # The argument that can be missing makes the parameter a double: INT_MIN
+    # + 1 is a number in C++, whereas Pine's missing integer plus one must
+    # remain missing.
+    assert "inc(double a)" in cpp
+    assert "(a + 1)" in _inc_body(cpp)
 
 
 @pytest.mark.parametrize("source, owner_name, tuple_result", _ROWS)
@@ -126,17 +128,16 @@ def test_actual_inventory_keeps_lexical_owner_and_written_binding(
     assert cached_parameters is parameters and cached_arrays is arrays
 
 
-@pytest.mark.parametrize("actual, guarded", [("7", False), ("na", True)])
-def test_visible_finite_and_missing_actual_controls(actual, guarded):
+@pytest.mark.parametrize("actual, parameter", [("7", "int a"), ("na", "double a")])
+def test_visible_finite_and_missing_actual_controls(actual, parameter):
     source = (
         '//@version=6\nstrategy("control")\n'
         "inc(int a) => a + 1\n" + f"r = inc({actual})\nplot(r)\n"
     )
-    body = _inc_body(transpile(source))
-    if guarded:
-        assert integer_arithmetic("a", "+", "1") in body
-    else:
-        assert "(a + 1)" in body and "_pna_l" not in body
+    cpp = transpile(source)
+    assert f"inc({parameter})" in cpp
+    body = _inc_body(cpp)
+    assert "(a + 1)" in body and "_pna_l" not in body
 
 
 def test_unknown_nested_callable_does_not_borrow_the_enclosing_owner():
@@ -239,7 +240,8 @@ int main() {
         GeneratedStrategy strategy;
         // inc is the unchanged emitted pure member of the complete TU.
         // In loop rows we never execute on_bar or infer a loop's value.
-        auto value = strategy.inc(missing ? na<int>() : finite);
+        // Its parameter is a double, so a missing number is handed in as one.
+        auto value = strategy.inc(missing ? na<double>() : finite);
         std::cout << "{\"prefix\":" << prefix << ",\"value\":";
         number(value);
         // TUPLE_OBSERVER

@@ -27,7 +27,7 @@ from pineforge_codegen import transpile
 from pineforge_codegen.ast_nodes import (
     FuncCall, FuncDef, Identifier, MethodDef, NaLiteral, NumberLiteral, VarDecl,
 )
-from tests._numeric_expected import integer_arithmetic
+from tests._numeric_expected import integer_to_double
 from tests.test_numeric_actual_inventory import _generator, _inc_body, _native_values
 from tests._numeric_support import _json, _sha
 
@@ -158,7 +158,9 @@ def test_default_call_is_a_nonempty_integer_actual_root(case_id):
 )
 def test_nullable_default_retains_the_original_integer_operand_guard(case_id):
     body = _inc_body(transpile(_CASES[case_id].source))
-    assert body and integer_arithmetic("a", "+", "1") in body
+    # A default proves no value, so the parameter is read as a number that can be
+    # missing: a double (docs/reference/known-codegen-quirks.md, 9).
+    assert body and f"(({integer_to_double('a')}) + 1)" in body
 
 
 @pytest.mark.parametrize("case_id", _CASES)
@@ -216,7 +218,7 @@ def test_overriding_every_call_does_not_drop_the_declared_default_root(case_id):
         and (value is None or value.name == "k")
         for value, owner, written in hidden
     )
-    assert integer_arithmetic("a", "+", "1") in _inc_body(transpile(source))
+    assert f"(({integer_to_double('a')}) + 1)" in _inc_body(transpile(source))
 
 
 def test_unrelated_annotations_do_not_become_default_syntax():

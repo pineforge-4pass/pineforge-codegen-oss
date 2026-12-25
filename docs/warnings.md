@@ -11,11 +11,11 @@ The block under a code is the message; `<...>` stands for a name, a type or a nu
 your script. Messages that stop a script are on the page
 [Why a script is refused](refusals.md).
 
-- [What PineForge does not support](#what-pineforge-does-not-support): 52
-- [Names and types](#names-and-types): 13
-- [Other symbols and timeframes](#other-symbols-and-timeframes): 11
-- [The conversion itself](#the-conversion-itself): 5
-- [Codes of earlier versions](#codes-of-earlier-versions): 120
+- [What PineForge does not support](#what-pineforge-does-not-support): 53
+- [Names and types](#names-and-types): 17
+- [Other symbols and timeframes](#other-symbols-and-timeframes): 14
+- [The conversion itself](#the-conversion-itself): 4
+- [Codes of earlier versions](#codes-of-earlier-versions): 123
 
 ## What PineForge does not support
 
@@ -25,9 +25,9 @@ your script. Messages that stop a script are on the page
 <full>(...) is not supported.
 ```
 
-ticker.kagi builds a Kagi symbol, which PineForge cannot run; PineForge supports multi-timeframe requests on the chart's own symbol only; inside a switch arm PineForge warns instead and keeps the arm's lowering.
+ticker.kagi builds a Kagi symbol, and PineForge has no bars of that type of chart. The run stops where a trade reads the value.
 
-**What to do:** ticker.kagi() chart-type modifier / cross-symbol construction not supported — PineForge runs same-symbol MTF only via request.security with the chart's own tickerid.
+**What to do:** Leave ticker.kagi() out and ask for the symbol itself, as in request.security(syminfo.tickerid, "D", close); the values are then those of its ordinary bars.
 
 ### PF-W1029
 
@@ -35,9 +35,9 @@ ticker.kagi builds a Kagi symbol, which PineForge cannot run; PineForge supports
 <full>(...) is not supported.
 ```
 
-ticker.linebreak builds a Line Break symbol, which PineForge cannot run; PineForge supports multi-timeframe requests on the chart's own symbol only; inside a switch arm PineForge warns instead and keeps the arm's lowering.
+ticker.linebreak builds a Line Break symbol, and PineForge has no bars of that type of chart. The run stops where a trade reads the value.
 
-**What to do:** ticker.linebreak() chart-type modifier / cross-symbol construction not supported — PineForge runs same-symbol MTF only via request.security with the chart's own tickerid.
+**What to do:** Leave ticker.linebreak() out and ask for the symbol itself, as in request.security(syminfo.tickerid, "D", close); the values are then those of its ordinary bars.
 
 ### PF-W1030
 
@@ -45,9 +45,9 @@ ticker.linebreak builds a Line Break symbol, which PineForge cannot run; PineFor
 <full>(...) is not supported.
 ```
 
-ticker.modify builds a modified symbol identifier, which PineForge cannot request; PineForge supports multi-timeframe requests on the chart's own symbol only; inside a switch arm PineForge warns instead and keeps the arm's lowering.
+ticker.modify gives a symbol another session or another adjustment, and PineForge has no bars for it. The run stops where a trade reads the value.
 
-**What to do:** ticker.modify() chart-type modifier / cross-symbol construction not supported — PineForge runs same-symbol MTF only via request.security with the chart's own tickerid.
+**What to do:** Leave ticker.modify() out and ask for the symbol itself, as in request.security(syminfo.tickerid, "D", close); the values are then those of its ordinary bars.
 
 ### PF-W1032
 
@@ -55,9 +55,9 @@ ticker.modify builds a modified symbol identifier, which PineForge cannot reques
 <full>(...) is not supported.
 ```
 
-ticker.pointfigure builds a Point and Figure symbol, which PineForge cannot run; PineForge supports multi-timeframe requests on the chart's own symbol only; inside a switch arm PineForge warns instead and keeps the arm's lowering.
+ticker.pointfigure builds a Point and Figure symbol, and PineForge has no bars of that type of chart. The run stops where a trade reads the value.
 
-**What to do:** ticker.pointfigure() chart-type modifier / cross-symbol construction not supported — PineForge runs same-symbol MTF only via request.security with the chart's own tickerid.
+**What to do:** Leave ticker.pointfigure() out and ask for the symbol itself, as in request.security(syminfo.tickerid, "D", close); the values are then those of its ordinary bars.
 
 ### PF-W1033
 
@@ -65,9 +65,9 @@ ticker.pointfigure builds a Point and Figure symbol, which PineForge cannot run;
 <full>(...) is not supported.
 ```
 
-ticker.renko builds a Renko symbol, which PineForge cannot run; PineForge supports multi-timeframe requests on the chart's own symbol only; inside a switch arm PineForge warns instead and keeps the arm's lowering.
+ticker.renko builds a Renko symbol, and PineForge has no bars of that type of chart. The run stops where a trade reads the value.
 
-**What to do:** ticker.renko() chart-type modifier / cross-symbol construction not supported — PineForge runs same-symbol MTF only via request.security with the chart's own tickerid.
+**What to do:** Leave ticker.renko() out and ask for the symbol itself, as in request.security(syminfo.tickerid, "D", close); the values are then those of its ordinary bars.
 
 ### PF-W1067
 
@@ -279,7 +279,7 @@ PineForge reads the value supplied with the run and returns na when no value is 
 
 With the chart's symbol the request reads the chart's bars. PineForge has no bars of another symbol for it: a value that is only drawn or sent as an alert is na then, and the run stops where anything else reads the value.
 
-**What to do:** Every reachable symbol value must resolve to syminfo.tickerid or syminfo.ticker for exact results.
+**What to do:** Every reachable symbol value must resolve to syminfo.tickerid for exact results.
 
 ### PF-W1524
 
@@ -359,7 +359,7 @@ PineForge has no footprint (bid/ask volume) data for request.footprint; its valu
 
 Another symbol's feed is read only in the stated case; here the request's value only feeds plots, alerts or tables, so it becomes na and trades are unaffected.
 
-**What to do:** PineForge backtests load the chart's symbol only (syminfo.tickerid, syminfo.ticker), and reads another symbol's feed only when \<blocker\>. The value it lowers to reaches alerts, plots and tables only.
+**What to do:** PineForge backtests load the chart's symbol only (syminfo.tickerid), and reads another symbol's feed only when \<blocker\>. The value it lowers to reaches alerts, plots and tables only.
 
 ### PF-W1532
 
@@ -369,7 +369,7 @@ Another symbol's feed is read only in the stated case; here the request's value 
 
 PineForge loads only the chart's symbol; this request for another symbol only feeds plots, alerts or tables, so it becomes na and trades are unaffected.
 
-**What to do:** PineForge backtests load the chart's symbol only (syminfo.tickerid, syminfo.ticker). The value it lowers to reaches alerts, plots and tables only.
+**What to do:** PineForge backtests load the chart's symbol only (syminfo.tickerid). The value it lowers to reaches alerts, plots and tables only.
 
 ### PF-W1533
 
@@ -439,7 +439,7 @@ PineForge has no footprint (bid/ask volume) data and this request's value can re
 
 PineForge reads another symbol's feed only in the stated case, and this request's value can reach a trade, so the run stops with an error where it is read.
 
-**What to do:** PineForge backtests load the chart's symbol only (syminfo.tickerid, syminfo.ticker), and reads another symbol's feed only when \<blocker\>. Its value can reach a trade: \<reason\>.
+**What to do:** PineForge backtests load the chart's symbol only (syminfo.tickerid), and reads another symbol's feed only when \<blocker\>. Its value can reach a trade: \<reason\>.
 
 ### PF-W1540
 
@@ -449,7 +449,7 @@ PineForge reads another symbol's feed only in the stated case, and this request'
 
 PineForge loads only the chart's symbol, and this request for another symbol can reach a trade, so the run stops with an error where its value is read.
 
-**What to do:** PineForge backtests load the chart's symbol only (syminfo.tickerid, syminfo.ticker). Its value can reach a trade: \<reason\>.
+**What to do:** PineForge backtests load the chart's symbol only (syminfo.tickerid). Its value can reach a trade: \<reason\>.
 
 ### PF-W1541
 
@@ -517,15 +517,17 @@ PineForge takes the call, but the run cannot follow this argument. Without ignor
 
 **What to do:** Give the argument a value that is known before the first bar. With ignore\_invalid\_timeframe, also request each array by itself: a tuple of arrays cannot be na.
 
-## Names and types
-
-### PF-W2003
+### PF-W1558
 
 ```text
-(...)[...] reads an element of the selected current array in PineForge: no history of a selection is kept, where TradingView reads the array it selected that many bars back.
+<name> writes its text without the values that this call gives by name.
 ```
 
-Indexing a selected array with \[\] reads the current array, since PineForge keeps no history of selections; TradingView reads the array from that many bars back.
+The first two values of str.format or of a log call can have the names arg0 and arg1. What TradingView does with a name from arg2 on, or with arg1 without arg0, we haven't compared. The text of such a call stands as it is written, with the values given by place alone, as in earlier versions.
+
+**What to do:** Give the values by place, behind the text and in the order of their numbers.
+
+## Names and types
 
 ### PF-W2004
 
@@ -581,7 +583,7 @@ The default of this input is not a known chart series such as close; check the s
 request.security does not replay later store dependency '<name>' because a <statement> statement cannot be replayed; the request reads the chart value instead, so the requested value may differ from TradingView's.
 ```
 
-A variable read by a later store in a request.security replay is updated inside a switch or loop statement that replay cannot emit, so the request reads the chart value instead and the requested value may differ from TradingView's.
+The request reads a variable that a switch or a loop updates. Most requests run such lines on the requested bars. This one cannot. The value is then the chart's and can differ from TradingView's.
 
 ### PF-W2011
 
@@ -589,7 +591,7 @@ A variable read by a later store in a request.security replay is updated inside 
 request.security does not replay '<source>' because it is first reassigned after the request; the copied value reads the chart value instead, so the requested value may differ from TradingView's.
 ```
 
-A scalar copy read by request.security copies a variable whose first reassignment appears after the request, so PineForge does not replay that variable and reads the chart value instead; the requested value may differ from TradingView's.
+The request reads a copy of a variable that a line below it changes. Most requests run such lines on the requested bars. This one cannot. The value is then the chart's and can differ from TradingView's.
 
 ### PF-W2012
 
@@ -597,7 +599,7 @@ A scalar copy read by request.security copies a variable whose first reassignmen
 request.security does not replay later store dependency '<name>' because a write inside an if expression cannot be replayed; the request reads the chart value instead, so the requested value may differ from TradingView's.
 ```
 
-A variable read by a later store in a request.security replay is updated inside an if expression used as a value that statement replay cannot emit, so the request reads the chart value instead and the requested value may differ from TradingView's.
+The request reads a variable that an if used as a value updates. Most requests run such lines on the requested bars. This one cannot. The value is then the chart's and can differ from TradingView's.
 
 ### PF-W2013
 
@@ -605,7 +607,7 @@ A variable read by a later store in a request.security replay is updated inside 
 request.security does not replay '<name>' because its tuple declaration cannot be replayed with history; the request reads the chart history instead, so the requested value may differ from TradingView's.
 ```
 
-A tuple-declared variable read with history inside a request.security replay cannot have its tuple declaration replayed to advance its history, so the request reads the chart history instead and the requested value may differ from TradingView's.
+The request reads an earlier value of a variable from a tuple declaration. Most requests keep it on the requested bars. This one cannot. The value is then the chart's and can differ from TradingView's.
 
 ### PF-W2014
 
@@ -622,6 +624,48 @@ On lines <lines>, strategy.exit uses ID "<id>" with and without from_entry. Both
 ```
 
 One strategy.exit ID refers both to a specific entry and to all entries. Passing from\_entry = "" uses the default (all entries), just like omitting it. PineForge checks only IDs written as string literals, not variables, expressions or series.
+
+### PF-W2016
+
+```text
+'<name>' counts as 0 here, because <function>() gives no number.
+```
+
+A plot that a variable keeps counts as 0 where the script reads it as a number, as in p + 1 or p \> q after p = plot(close) and q = plot(open); so does a line of hline(). Both are drawn on a chart and hold no value. Read the number that is drawn instead, such as close for plot(close).
+
+### PF-W2017
+
+```text
+<function_name>: <problem>. This value is not used.
+```
+
+A constructor takes one value for each field. A value behind the last field and one whose name no field has are left out, and of two for one field the one given by name counts. TradingView refuses such a call where the script reaches it (CE10115). Nothing calls the function around this one.
+
+### PF-W2018
+
+```text
+Neither Pine nor the script has a type '<name>'. A variable or a parameter takes the type of its value instead, and a field or an element is a number.
+```
+
+The word in front of a name must be a type of Pine, such as float or string, or a type or an enum that the script declares. PineForge leaves an unknown word out and does not check the value by it. Check the spelling.
+
+### PF-W2019
+
+```text
+PineForge cannot read the color '<color>'. color.r(), color.g() and color.b() give 0 for it, and color.t() gives 100.
+```
+
+An imported library of version 5 can hold a color with another number of digits than six or eight, or call color.new() without a transparency. PineForge holds both as the color 0, black and invisible. That matters only where a script reads the parts of a color.
+
+### PF-W2020
+
+```text
+This request names the ticker without its exchange. TradingView may take another exchange's market for it; PineForge reads the chart's own bars.
+```
+
+syminfo.ticker is a name such as BTCUSDT that more than one exchange can have. TradingView then takes its own first choice among them, so a request can show another market than the chart does. syminfo.tickerid names the exchange as well and always stands for the chart itself.
+
+**What to do:** Use syminfo.tickerid.
 
 ## Other symbols and timeframes
 
@@ -647,7 +691,7 @@ A request.security expression reads the history of a function parameter PineForg
 request.security payload calls function '<callee_name>' on the chart's bar: the evaluator cannot inline it (<reason>); TradingView evaluates it on the requested bar.
 ```
 
-A function in a request.security expression runs on the chart's bar, not the requested one, because PineForge's evaluator cannot inline it for the stated reason.
+Most requests run such a function on the requested bars. This one cannot. The function then runs on the chart's bar, where its value can differ from TradingView's.
 
 ### PF-W3009
 
@@ -655,7 +699,7 @@ A function in a request.security expression runs on the chart's bar, not the req
 request.security payload calls method '<callee_member>' on the chart's bar: the evaluator cannot inline it (<reason>); TradingView evaluates it on the requested bar.
 ```
 
-A method in a request.security expression runs on the chart's bar, not the requested one, because PineForge's evaluator cannot inline it for the stated reason.
+Most requests run such a method on the requested bars. This one cannot. The method then runs on the chart's bar, where its value can differ from TradingView's.
 
 ### PF-W3010
 
@@ -663,7 +707,7 @@ A method in a request.security expression runs on the chart's bar, not the reque
 request.security payload keeps its user calls under builtin calls and its methods on the chart's bar, as before: <message> (line <line>); TradingView evaluates them on the requested bar.
 ```
 
-PineForge keeps this request.security payload's user calls under builtin calls and its methods on the chart's bar, for the stated reason, unlike TradingView.
+Most requests run such calls on the requested bars. This one cannot. The calls then run on the chart's bar, where their values can differ from TradingView's.
 
 ### PF-W3012
 
@@ -671,7 +715,7 @@ PineForge keeps this request.security payload's user calls under builtin calls a
 request.security payload reads the history of '<name>', an element of a tuple declaration, on the chart's bar; TradingView reads it on the requested bar.
 ```
 
-A request.security expression reads the history of a tuple-declared variable on the chart's bar, where TradingView reads it on the requested bar.
+The request reads an earlier value of a variable from a tuple declaration. Most requests keep it on the requested bars. This one cannot. The value is then the chart's and can differ from TradingView's.
 
 ### PF-W3013
 
@@ -679,7 +723,7 @@ A request.security expression reads the history of a tuple-declared variable on 
 request.security payload reads the history of '<object_name>' under a builtin call on the chart's bar; TradingView evaluates it on the requested bar.
 ```
 
-A request.security expression reads a variable's history inside a builtin call on the chart's bar, where TradingView evaluates it on the requested bar.
+The request reads an earlier value of a variable inside a built-in call. Most requests keep it on the requested bars. This one cannot. The value is then the chart's and can differ from TradingView's.
 
 ### PF-W3014
 
@@ -703,19 +747,49 @@ A function that a request calls runs on the requested bars. An order, a cancella
 A request inside another request is calculated as on the chart, because it cannot run on the bars of the outer request, where TradingView evaluates it.
 ```
 
-PineForge calculates a request inside another one on the bars of the outer one, as TradingView does. It cannot yet if the outer one has Heikin-Ashi bars or one of the two is of another symbol: the inner one is then the chart's, and its value can differ.
+On TradingView a request inside another one runs on the bars of the outer one. PineForge leaves it on the chart's if a call takes it beside a value that only the chart has, and a loop calls the function that makes the outer request and changes what that one reads.
 
 **What to do:** Write it as a request of its own, outside the other one, with its symbol and timeframe.
+
+### PF-W3017
+
+```text
+A request reads '<name>' on the chart's bar; TradingView works it out on the requested bar.
+```
+
+On TradingView the lines that a requested variable has its value from run on the requested bars. PineForge can't run them there if a loop around the request changes the variable, or if one of them makes a request that a value of the function decides. The request then gets the chart's value.
+
+**What to do:** Put the lines that work it out into a function of their own, and ask for a call of that function.
 
 ### PF-W3018
 
 ```text
-request.<request_name>() changes '<name>' in its expression, but on the chart '<name>' stays as it was. On TradingView it changes there, too.
+request.<request_name>() changes '<name>' in its expression, but on the chart '<name>' stays as it was. On TradingView it can change there, too.
 ```
 
-TradingView works out the expression of a request on the chart as well, so what it changes is changed there, too. PineForge does the same for a request that every bar makes, on a line of its own. Elsewhere the chart keeps the list or the object as it was, until the next bar makes it anew.
+TradingView works out the expression of a request on the chart as well, so what it changes is changed there, too. PineForge does the same with the line of the request. Where it isn't known when TradingView does so, the chart keeps the list or the object as it was, until the next bar makes it anew.
 
-**What to do:** Write the request on a line of its own and use its value here. Every bar has to run that line once: it can't stand in an if, a switch or a loop, or in a function that is called there. And its expression can't hold another request.
+**What to do:** Write the request, or the call of the function that makes it, on a line of its own outside of blocks, loops and functions, and use its value here.
+
+### PF-W3020
+
+```text
+The request of this call reads '<name>' through a function, and another line of the same if, switch or loop changes '<name>'. TradingView can give another value there.
+```
+
+TradingView runs the lines above a request in its block on each of its bars, also where a function makes the request. We have compared only some forms of a call in a loop, a line in another arm or an expression that calls a function. The variable is as the rest of the script leaves it.
+
+**What to do:** In an if or a switch, write the request itself below that line, with '\<name\>' in its expression. If only another arm has that line, write this call on a line of its own below the if or the switch. In a loop, put the loop into the function that the request calls.
+
+### PF-W3021
+
+```text
+This request stands in a loop and reads what '<name>' holds. It doesn't see what the script has put into '<name>' up to that pass. We haven't compared this form with TradingView, so the value can differ.
+```
+
+We haven't compared with TradingView a request in a loop that reads a list or an object which the loop changes above it, or an object that a line below it changes. The request has what the declaration or an earlier bar has left there.
+
+**What to do:** Write the request ahead of the loop, below the lines that change '\<name\>': there it sees every line above it. Where the passes need different values, write one request for each.
 
 ## The conversion itself
 
@@ -728,16 +802,6 @@ input key '<key>' is shared by the inputs at <spots> and <spots2>: PineForge set
 Several inputs share one override key (their title, else their declaration's name), so one override sets all of them; give each input its own title.
 
 **What to do:** Give each input its own title to override them apart.
-
-### PF-W5003
-
-```text
-array.slice returns a copy in PineForge; TradingView slices share source elements, so writes through either array can diverge.
-```
-
-array.slice returns an independent copy in PineForge, while TradingView's slice shares elements, so avoid mutating a slice or its source while both are used.
-
-**What to do:** Avoid mutating a slice or its source while the slice is used.
 
 ### PF-W5010
 
@@ -761,7 +825,7 @@ Indexing an object or drawing variable with \[\] reads its current reference in 
 <kind> history indexing uses the current collection element in PineForge; the engine does not retain per-bar collection IDs, so this result can differ from TradingView and a missing index is not represented faithfully.
 ```
 
-History indexing of an array or map reads the current element, as PineForge keeps no per-bar collection history, so results can differ from TradingView.
+PineForge keeps no history of this array or map here and reads the element that it has now, so the result can differ from TradingView.
 
 ## Codes of earlier versions
 
@@ -776,7 +840,8 @@ PF-W1046, PF-W1047, PF-W1048, PF-W1049, PF-W1050, PF-W1051, PF-W1052, PF-W1053, 
 PF-W1056, PF-W1057, PF-W1058, PF-W1059, PF-W1060, PF-W1061, PF-W1062, PF-W1063, PF-W1064, PF-W1065,
 PF-W1066, PF-W1073, PF-W1074, PF-W1075, PF-W1076, PF-W1077, PF-W1078, PF-W1079, PF-W1080, PF-W1081,
 PF-W1082, PF-W1083, PF-W1084, PF-W1085, PF-W1086, PF-W1087, PF-W1088, PF-W1089, PF-W1090, PF-W1091,
-PF-W1092, PF-W1093, PF-W1094, PF-W1095, PF-W1096, PF-W1097, PF-W1098, PF-W1099, PF-W1500, PF-W1501,
-PF-W1502, PF-W1505, PF-W1506, PF-W1521, PF-W1522, PF-W1545, PF-W1546, PF-W1547, PF-W1548, PF-W1549,
-PF-W1550, PF-W1551, PF-W1552, PF-W1554, PF-W1556, PF-W2001, PF-W2002, PF-W3001, PF-W3004, PF-W3005,
-PF-W3007, PF-W3008, PF-W3011, PF-W5001, PF-W5004, PF-W5005, PF-W5006, PF-W5007, PF-W5008, PF-W5009.
+PF-W1092, PF-W1093, PF-W1094, PF-W1095, PF-W1096, PF-W1097, PF-W1098, PF-W1099, PF-W1100, PF-W1500,
+PF-W1501, PF-W1502, PF-W1505, PF-W1506, PF-W1521, PF-W1522, PF-W1545, PF-W1546, PF-W1547, PF-W1548,
+PF-W1549, PF-W1550, PF-W1551, PF-W1552, PF-W1554, PF-W1556, PF-W2001, PF-W2002, PF-W2003, PF-W3001,
+PF-W3004, PF-W3005, PF-W3007, PF-W3008, PF-W3011, PF-W5001, PF-W5003, PF-W5004, PF-W5005, PF-W5006,
+PF-W5007, PF-W5008, PF-W5009.

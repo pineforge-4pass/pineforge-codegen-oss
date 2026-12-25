@@ -37,6 +37,18 @@ INCLUDES_A_1 = (
     "} return -1.0; }((1))>=0)",
 )
 
+# every() asks first whether the array has elements: without one it is false.
+EVERY_A = (
+    "std::all_of(a.begin(),a.end(),[](auto _pf_raw){ "
+    "using _pf_val_t=typename std::decay_t<decltype(a)>::value_type; _pf_val_t v=_pf_raw; "
+    "if constexpr(std::is_same_v<_pf_val_t,bool>) return v; "
+    "else return !is_na(v) && v!=0; })",
+    "(!a.empty()&&std::all_of(a.begin(),a.end(),[](auto _pf_raw){ "
+    "using _pf_val_t=typename std::decay_t<decltype(a)>::value_type; _pf_val_t v=_pf_raw; "
+    "if constexpr(std::is_same_v<_pf_val_t,bool>) return v; "
+    "else return !is_na(v) && v!=0; }))",
+)
+
 # Covariance counts only pairs with both numbers present and clears a total
 # close to zero.
 COVARIANCE_AA = (

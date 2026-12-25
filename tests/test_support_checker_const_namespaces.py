@@ -84,8 +84,9 @@ def test_alignment_values_compare_as_strings():
     cpp = transpile(PRELUDE + """same = text.align_left == text.align_left
 different = text.align_left != text.align_right
 """)
-    assert 'std::string("left") == std::string("left")' in cpp
-    assert 'std::string("left") != std::string("right")' in cpp
+    # The spelling moved, no value did: a text that is only compared is a view.
+    assert 'std::string_view("left") == std::string_view("left")' in cpp
+    assert 'std::string_view("left") != std::string_view("right")' in cpp
 
 
 def test_font_family_is_a_string_argument():
@@ -103,7 +104,7 @@ def test_alignment_has_one_value_in_every_switch_arm():
 same = side == text.align_left
 """)
     assert 'std::string("align_left")' not in cpp
-    assert 'side == std::string("left")' in cpp
+    assert 'side == std::string_view("left")' in cpp
 
 
 @pytest.mark.parametrize("lines", [

@@ -564,7 +564,9 @@ plot(promotedControl, "Promoted control")
 
 @pytest.mark.parametrize("opt", ["-O0", "-O2"])
 def test_native_input_derived_finite_result_capture_binding(opt):
-    """Bind the exact capture source to int storage and consumed native bars."""
+    """Bind the exact capture source to its storage and consumed native bars. A double
+    keeps the whole number that is given na (quirk 9 in
+    docs/reference/known-codegen-quirks.md)."""
     from pineforge_codegen import transpile
     from tests._compile import run_emitted_tu
 
@@ -583,7 +585,7 @@ int main() {
     }
     for (unsigned count = 1; count <= 9; ++count) {
         GeneratedStrategy strategy;
-        static_assert(std::is_same_v<decltype(strategy.sourceValue), int>);
+        static_assert(std::is_same_v<decltype(strategy.sourceValue), double>);
         strategy.run(bars, count);
         if (!strategy.last_error().empty()) return 1;
         const bool missing = (count - 1) % 4 == 1;

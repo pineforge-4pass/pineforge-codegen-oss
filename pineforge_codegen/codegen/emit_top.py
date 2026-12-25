@@ -88,7 +88,10 @@ import re
 from ..signatures import (
     STRATEGY_HOST_OVERRIDES, STRATEGY_PARAMS_BY_NAME, STRATEGY_SIZING_CONSTANTS,
 )
-from .run_stops import RUN_STOP_SHIMS_CPP, TIMEZONE_STOP_SHIM_CPP, constant_history_stop
+from .run_stops import (
+    RUN_STOP_SHIMS_CPP, TICKER_ALONE_CPP, TIMEZONE_STOP_SHIM_CPP, constant_history_stop,
+    request_stop,
+)
 
 from ..ast_nodes import (
     BoolLiteral, ExprStmt, ForInStmt, ForStmt, FuncCall, Identifier, IfStmt,
@@ -100,7 +103,9 @@ from ..analyzer import FuncInfo, TACallSite
 from ..analyzer.qualifiers import risk_rule_setup
 from ..analyzer.value_bindings import ValueBindings
 from ..cpp_names import cpp_identifier_fragment
-from ..symbols import PineType, method_receiver_cpp_token
+from ..diagnostic_codes import render_diagnostic
+from ..external_requests import request_stop_marker
+from ..symbols import PineType, TypeSpec, method_receiver_cpp_token
 from .tables import (
     BAR_SERIES_PUSH,
     DRAWING_TYPE_TO_CPP,
@@ -114,16 +119,19 @@ from ..library_inline import definition_dialect
 from ..limits import iter_ast_nodes
 from ..loop_types import has_int_type
 from ..security_contexts import (
-    asks_for_chart_symbol, timeframe_known_at_start,
+    asks_for_chart_symbol, can_be_ticker_alone, request_key, timeframe_known_at_start,
 )
 from .date_text import DATE_TEXT_MARKER, date_text_cpp
 from .drawing import DRAWING_LIFETIME_CPP, LINEFILL_CPP, POINT_HANDLE_CPP, POLYLINE_HANDLE_CPP
 from .heikinashi import HEIKINASHI_BAR_CPP, HEIKINASHI_ID_CPP, program_forms_candles
 from .helpers import SECURITY_SERIES_MARK, cpp_code_only, number_cpp
 from .memory_sites import note_list
-from .object_memory import object_lines
+from .object_memory import object_lines, record_lines
 from .period_text import PERIOD_TEXT_MARKER, period_text_cpp
-from .timeframe_from_seconds import TIMEFRAME_FROM_SECONDS_MARKER, timeframe_from_seconds_cpp
+from .saved_state import saved_line
+from .timeframe_from_seconds import (
+    TIMEFRAME_FROM_SECONDS_MARKER, timeframe_from_seconds_cpp, timeframe_seconds_cpp,
+)
 from .tv_number_format import TV_NUMBER_FORMAT_CPP, TV_NUMBER_FORMAT_MARKER
 from .tv_string_trim import TV_STRING_TRIM_CPP, TV_STRING_TRIM_MARKER, TV_STRING_TRIM_NAME
 from .tv_string_units import TV_STRING_UNITS_CPP, TV_STRING_UNITS_MARKER
@@ -142,6 +150,10 @@ LOOP_WATCHDOG_CPP = """struct @TYPE@ {
     struct State {
         std::optional<std::int64_t> bar;
         unsigned remaining = interval;
+        PF_SAVED_INSIDE(State) {
+            visit(self.bar);
+            visit(self.remaining);
+        }
     };
     std::int64_t bar;
     int line;
@@ -229,12 +241,14 @@ class TopLevelEmitter:
         roots = [self.ctx.ast] + [
             pragma.expr_node for pragma in (self.ctx.pf_trace_pragmas or [])
         ]
-        # Every syntax child (``iter_ast_nodes``): ``_walk_ast`` does not enter
-        # a tuple literal, so ``str.tostring`` in a request.security tuple
-        # payload left ``pine_str_tostring_tv`` undeclared.
+        # Every syntax child: ``str.tostring`` in a request.security tuple
+        # payload needs ``pine_str_tostring_tv`` declared, too.
         self._uses_tv_number_format = any(
             (namespace == "str" and func_name in {"format", "tostring"})
             or (namespace is None and func_name == "tostring")
+            # string(close) is str.tostring(close); string(na) is a text as it stands.
+            or (namespace is None and func_name == "string" and node.args
+                and not self._is_na_expr(node.args[0]))
             or (namespace == "log" and func_name in {"info", "warning", "error"}
                 and len(node.args) > 1)
             for root in roots
@@ -326,6 +340,17 @@ class TopLevelEmitter:
         # byte-identical — mirrors the matrix.hpp gating above.
         if getattr(self, "_uses_drawing", False):
             lines.append('#include <pineforge/drawing.hpp>')
+        # What a live run saves of the script (codegen/saved_state.py).
+        lines.append('#include <pineforge/save/strategy.hpp>')
+        lines.append('#include <pineforge/save/ta.hpp>')
+        if self._ta_pine_layer_include_lines():
+            lines.append('#include <pineforge/source/save_ta.hpp>')
+        if getattr(self, "_uses_map", False):
+            lines.append('#include <pineforge/save/map.hpp>')
+        if self._uses_matrix:
+            lines.append('#include <pineforge/save/matrix.hpp>')
+        if getattr(self, "_uses_drawing", False):
+            lines.append('#include <pineforge/save/drawing.hpp>')
         # The one question about the engine: a converter release is made for the
         # engine release of the same number.
         lines.extend([
@@ -411,6 +436,7 @@ class TopLevelEmitter:
                 " { return impl_.recompute(src, length); }",
                 "    void observe_owned_storage(pineforge::OwnedStorage& out) const noexcept"
                 " { impl_.observe_owned_storage(out); }",
+                *saved_line("_PFSeriesSma", ["impl_"]),
                 "};",
                 "",
             ])
@@ -445,7 +471,7 @@ class TopLevelEmitter:
                     f"        return impl_.{method}(src, high, low, close);",
                     "    }",
                 ])
-            lines.extend(["};", ""])
+            lines.extend([*saved_line(shim, ["impl_"]), "};", ""])
 
         if "_PFAnchoredVWAP" in classes:
             lines.extend([
@@ -462,6 +488,7 @@ class TopLevelEmitter:
                 "        (void)timestamp; (void)tz; (void)session;",
                 "        return impl_.recompute(src, volume, anchor);",
                 "    }",
+                *saved_line("_PFAnchoredVWAP", ["impl_"]),
                 "};",
                 "",
             ])
@@ -482,6 +509,7 @@ class TopLevelEmitter:
                 "        (void)timestamp; (void)tz; (void)session;",
                 "        return impl_.recompute(src, volume, anchor);",
                 "    }",
+                *saved_line("_PFAnchoredVWAPBands", ["impl_"]),
                 "};",
                 "",
             ])
@@ -499,6 +527,7 @@ class TopLevelEmitter:
                 " bool developing, double open_price, double high, double low, double close) {",
                 "        return impl_.recompute(type, anchor, developing, open_price, high, low, close);",
                 "    }",
+                *saved_line("_PFPivotPointLevels", ["impl_"]),
                 "};",
                 "",
             ])
@@ -593,6 +622,8 @@ class TopLevelEmitter:
         members: list[str] = []
         seen: set[str] = set()
         varip_members = self._varip_state_member_names()
+        varips = set().union(*self._varip_storages().values())
+        self._declared_varips = []
         for line in declaration_lines:
             name = self._script_state_member_name(line)
             if name is None:
@@ -608,6 +639,8 @@ class TopLevelEmitter:
                 raise AssertionError(f"duplicate generated script-state member: {name}")
             seen.add(name)
             if name in varip_members:
+                if name in varips:
+                    self._declared_varips.append(name)
                 continue
             members.append(name)
         return members
@@ -1165,6 +1198,7 @@ class TopLevelEmitter:
                     f"value.{field_name}, snapshot._pf_field_{index});"
                 )
             lines.append("    }")
+            lines.extend(record_lines(self, type_name))
             lines.append("};")
             lines.append("")
 
@@ -1299,6 +1333,9 @@ class TopLevelEmitter:
         if getattr(self, "_udt_defs", {}):
             lines.extend(object_lines(f"    void {self._object_collect_cpp_name}();"))
         lines.append("    void snapshot_script_state() override {")
+        if self._bar_names_cpp is not None:
+            from .array_slice import VARIP_PLACES_MARKER
+            lines.append(VARIP_PLACES_MARKER)
         if getattr(self, "_udt_defs", {}):
             # The checkpoint this one replaces is never gone back to again.
             lines.extend(object_lines(f"        this->{self._object_collect_cpp_name}();"))
@@ -1792,6 +1829,7 @@ class TopLevelEmitter:
             if self._chart_tickerid_member:
                 lines.append(f"    std::string {self._chart_tickerid_member};")
             lines.append("    void configure_security_evaluators() override {")
+            lines.extend(self._ticker_alone_stop())
             lines.append("        security_eval_states_.clear();")
             if self._chart_tickerid_member:
                 lines.append(f"        this->{self._chart_tickerid_member} = syminfo_.tickerid;")
@@ -1806,7 +1844,9 @@ class TopLevelEmitter:
             lines.extend(self._security_tf_replay_prologue())
             for sec_id in self._requests_in_currency():
                 info = self._security_eval_info[sec_id]
-                if not info.get("runtime_context"):
+                if info.get("runtime_context"):
+                    lines.append(f"        _pf_sec_rated_{sec_id} = nullptr;")
+                else:
                     currency = self._security_tf_runtime_expr(info["currency_node"])
                     lines.append(f"        _pf_sec_currency_{sec_id} = {currency};")
                 lines.append(f"        _pf_sec_rate_{sec_id} = nullptr;")
@@ -1887,6 +1927,28 @@ class TopLevelEmitter:
             lines.append("    }")
             from .capabilities import requested_periods_member
             lines.extend(requested_periods_member(self))
+
+    def _ticker_alone_stop(self) -> list[str]:
+        """The question, once before the first bar, whether the chart is the market that
+        TradingView takes for its ticker, if a request reads the chart's bars for
+        ``syminfo.ticker``. The run ends where the host has told another one. A request whose
+        symbol the run looks up (``foreign``) reads that other market itself."""
+        index = self._security_tf_inventory().index
+        asked = set()
+        for info in self._security_eval_info:
+            site = self._security_calls[info["sec_id"]]
+            if (not info["foreign"] and not site.get("dead")
+                    and can_be_ticker_alone(index, info["symbol_node"])):
+                asked.add(site.get("request"))
+        calls = [call for requests in index.requests.values() for call in requests
+                 if request_key(call) in asked]
+        if not calls:
+            return []
+        first = min(calls, key=lambda call: request_key(call)[1:])
+        return [
+            "        if (!pineforge::source::PineStrategyHost::names_chart_symbol(syminfo_.ticker))",
+            f"            {request_stop(request_stop_marker(first), TICKER_ALONE_CPP)};",
+        ]
 
     def _emit_last_chart_bars(self, lines: list[str]) -> None:
         """What each request says about the chart's last bars, when one of them
@@ -2035,13 +2097,17 @@ class TopLevelEmitter:
         expression keeps from bar to bar counts in that currency too. A bar
         the run has no rate for has no price. Only a read of the request stops
         the run for it (``_request_rates_missing``), and one of a later bar
-        does too: its value can rest on the bar without a price."""
+        does too: its value can rest on the bar without a price. A request
+        that is opened in the run has such a member in each instance, and the
+        read asks for that of the one it was opened with."""
         requests = self._requests_in_currency()
         if not requests:
             return
         for sec_id in requests:
             lines.append(f"    std::string _pf_sec_currency_{sec_id};")
             lines.append(f"    std::exception_ptr _pf_sec_rate_{sec_id};")
+            if self._security_eval_info[sec_id].get("runtime_context"):
+                lines.append(f"    std::exception_ptr _pf_sec_rated_{sec_id};")
         lines.extend([
             "    // The requested bar with its prices in the wanted currency. Without a rate",
             "    // the bar has no price, and _pf_failure holds the reason for the first one.",
@@ -2300,32 +2366,17 @@ class TopLevelEmitter:
         # b0. Evaluate static global inputs once, BEFORE the first-bar ``var``
         #     latch below: a ``var`` array / matrix / map / UDT initializer
         #     reads input members (``array.new_bool(gridLines, false)``); built
-        #     first, it read their zero and sized an empty array. TradingView
-        #     requires constant input defaults, so the inputs read nothing the
-        #     latch builds.
+        #     first, it read their zero and sized an empty array. Their
+        #     defaults read nothing that the latch or a line builds
+        #     (``_value_ahead``).
         static_vars = []
         for stmt in self.ctx.ast.body:
-            if isinstance(stmt, VarDecl):
-                is_input = isinstance(stmt.value, FuncCall) and self._is_input_call(stmt.value)
-                if is_input:
-                    func_name_i, namespace_i = self._resolve_callee(stmt.value.callee)
-                    is_static_global_input = (
-                        stmt.name in self._global_member_vars
-                        and not self._decl_binding_is_series(id(stmt), stmt.name)
-                        and not self._is_source_input(stmt.value)
-                        and stmt.name not in self._array_vars
-                        and stmt.name not in getattr(self, "_matrix_specs", {})
-                        and stmt.name not in getattr(self, "_map_vars", {})
-                        and not stmt.is_var
-                        and not stmt.is_varip
-                        and stmt.name not in self._global_mutable_infos
-                    )
-                    if is_static_global_input:
-                        safe = self._safe_name(stmt.name)
-                        title = self._get_input_title(stmt.value, var_name=stmt.name)
-                        cpp_val = self._render_input_value(
-                            stmt.value, func_name_i, namespace_i, title)
-                        static_vars.append(f"{safe} = {cpp_val};")
+            if self._is_read_ahead(stmt):
+                safe = self._safe_name(stmt.name)
+                title = self._get_input_title(stmt.value, var_name=stmt.name)
+                cpp_val = self._missing_number_cpp(stmt.value, self._render_input_value(
+                    stmt.value, *self._resolve_callee(stmt.value.callee), title))
+                static_vars.append(f"{safe} = {cpp_val};")
 
         # The latch also tells a request that no line of the script has run yet
         # (``_security_waits_for_lines``).
@@ -2482,6 +2533,10 @@ class TopLevelEmitter:
                             break
                     continue
                 if self._binding_is_series(name, safe):
+                    # A visual table has no first value to push. Its Pine
+                    # constructor would otherwise reach C++ as written.
+                    if name in self._inert_table_series:
+                        continue
                     cpp_val = self._resolve_known(init_expr, self._persistent_scalar_cpp_type(name, ptype))
                     cpp_val = self._typed_na_init(cpp_val, name, ptype)
                     nul_literal = self._first_bar_nul_literal(name)
@@ -2766,10 +2821,15 @@ class TopLevelEmitter:
         del lines[marker:marker + 2]
 
     def _settle_timeframe_from_seconds(self, lines: list[str]) -> None:
+        """The two functions between a timeframe and its seconds."""
         marker = lines.index(TIMEFRAME_FROM_SECONDS_MARKER)
-        name = self._timeframe_from_seconds_name
-        if name is not None and f"::{name}(" in cpp_code_only("\n".join(lines)):
-            lines[marker] = timeframe_from_seconds_cpp(name)
+        functions = [(name, written) for name, written in (
+            (self._timeframe_from_seconds_name, timeframe_from_seconds_cpp),
+            (self._timeframe_seconds_name, timeframe_seconds_cpp)) if name is not None]
+        code = cpp_code_only("\n".join(lines)) if functions else ""
+        called = [written(name) for name, written in functions if f"::{name}(" in code]
+        if called:
+            lines[marker] = "\n\n".join(called)
         else:
             del lines[marker:marker + 2]
 
@@ -2960,6 +3020,15 @@ class TopLevelEmitter:
         # The same place can hold a whole number in one variant of a function
         # and a float in the next.
         previous_widths = dict(self._index_int_widths)
+        # So can the same line make an array of texts in one variant and an
+        # array of numbers in the next.
+        previous_bindings = self._callable_collection_bindings
+        copy = (fi.name, call_site_idx if call_site_idx is not None
+                else (instance or {}).get("type_call_site_idx"))
+        own_arrays = self.ctx.func_callsite_array_specs.get(copy)
+        self._refuse_texts_without_room(copy)
+        if own_arrays:
+            self._callable_collection_bindings = {**previous_bindings, **own_arrays}
         self._body_ops = definition_dialect(self.ctx.ast, fi.node).grammar.operations
         try:
             self._emit_func_def_body(fi, lines, call_site_idx, instance)
@@ -2967,6 +3036,28 @@ class TopLevelEmitter:
             self._body_ops = previous
             self._loop_history_flags = previous_loop_flags
             self._index_int_widths = previous_widths
+            self._callable_collection_bindings = previous_bindings
+
+    def _refuse_texts_without_room(self, copy: tuple) -> None:
+        """A function without types has a copy for each kind of call. But a
+        value that it keeps, or reads the past of, has one type in all of them,
+        and a number's has no room for a text. An array that it keeps has the
+        type of its copy (``_kept_arrays_by_copy``)."""
+        members = self.ctx.var_member_metadata_by_node
+        found = []
+        for (node_id, name), node in self.ctx.func_callsite_texts.get(copy, {}).items():
+            if node_id in members:
+                _node, member, ptype, _init, _callable = members[node_id]
+                cpp_type = self._persistent_scalar_cpp_type(member, ptype)
+            elif (node_id, name) in self.ctx.series_decl_bindings:
+                cpp_type = self._series_type_for(name)
+            else:
+                continue
+            if cpp_type != "std::string":
+                found.append((node, name))
+        for node, name in found:
+            self._codegen_error(node, *render_diagnostic(
+                "PF-E2113", {"name": name, "callee": copy[0]}))
 
     def _emit_func_def_body(self, fi: FuncInfo, lines: list[str],
                             call_site_idx: int | None = None,
@@ -3069,7 +3160,7 @@ class TopLevelEmitter:
             else ()
         )
         for i, p in enumerate(node.params):
-            spec = None
+            spec = given_type = None
             receiver_spec = None
             if is_method and i == 0:
                 recv_spec = (
@@ -3175,14 +3266,14 @@ class TopLevelEmitter:
                 # wrapper around a stateful helper is cloned per written call,
                 # so its scalar boundary must use that clone's actual family
                 # instead of the first call's shared FuncInfo inference.
-                variant_pt = variant_param_types[i]
+                given_type = variant_param_types[i]
                 cpp_t = {
                     PineType.INT: "int64_t",
                     PineType.FLOAT: "double",
                     PineType.BOOL: "bool",
                     PineType.STRING: "std::string",
                     PineType.COLOR: "int64_t",
-                }[variant_pt]
+                }[given_type]
             elif i < len(getattr(fi, "param_type_specs", [])) and fi.param_type_specs[i] is not None:
                 # Precise per-param TypeSpec (declared hint or call-site inference):
                 # ``pivot hi`` -> ``pivot`` numeric handle, ``line ln`` keeps its
@@ -3206,9 +3297,9 @@ class TopLevelEmitter:
                         self._udt_param_udt[p] = elem.name
                         self._udt_param_udt[self._safe_name(p)] = elem.name
             elif i < len(fi.param_types):
-                pt = fi.param_types[i]
+                given_type = fi.param_types[i]
                 cpp_t = self._wide_declared_int_param(
-                    fi, i, PINE_TYPE_TO_CPP.get(pt, "double"))
+                    fi, i, PINE_TYPE_TO_CPP.get(given_type, "double"))
             else:
                 cpp_t = "double"
             nullable = self._array_ids.parameters.get((fi.name, i))
@@ -3228,6 +3319,9 @@ class TopLevelEmitter:
             cpp_t = self._index_int_type(cpp_t, (id(node), p))
             param_strs.append(f"{cpp_t} {self._safe_name(p)}")
             self._current_func_param_types[p] = cpp_t
+            if spec is None and given_type in (
+                    PineType.BOOL, PineType.STRING, PineType.COLOR):
+                spec = TypeSpec.primitive(given_type.value)
             if spec is not None:
                 self._current_func_param_specs[p] = spec
                 self._current_func_param_specs[self._safe_name(p)] = spec
@@ -3457,7 +3551,7 @@ class TopLevelEmitter:
                     # function of the ``table`` namespace returns its own 0 below.
                     self._visit_stmt(s, written, indent=2)
                 elif expr:
-                    ret_cpp = self._coerce_int_slot(
+                    ret_cpp = self._coerce_raw_slot(
                         self._visit_rhs_value(
                             expr, target_cpp_type=rhs_return_cpp_type
                         ),
@@ -3480,7 +3574,7 @@ class TopLevelEmitter:
                             or self._is_void_table_call(s.expr)):
                         self._visit_stmt(s, written, indent=2)
                     else:
-                        ret_cpp = self._coerce_int_slot(
+                        ret_cpp = self._coerce_raw_slot(
                             self._visit_rhs_value(
                                 s.expr, target_cpp_type=rhs_return_cpp_type
                             ),
@@ -3529,7 +3623,7 @@ class TopLevelEmitter:
                     # filter that ends in ``_f := expr`` was always 0.0.
                     self._visit_stmt(s, written, indent=2)
                     value = self._statement_value_node(s)
-                    ret_cpp = self._coerce_int_slot(
+                    ret_cpp = self._coerce_raw_slot(
                         self._visit_rhs_value(
                             value, target_cpp_type=rhs_return_cpp_type
                         ),
@@ -3758,7 +3852,7 @@ class TopLevelEmitter:
         # ``bbSourceInput = input.source(close, "BB Source")`` then
         # ``ta.stdev(bbSourceInput, 20)``). That variable is deliberately
         # NOT covered by the ``_inputs_initialized_`` once-only static-input
-        # block above (see ``is_static_global_input``'s ``_is_source_input``
+        # block above (see ``_is_read_ahead``'s ``_is_source_input``
         # exclusion) because it tracks a live per-bar series, not a frozen
         # config value — under normal per-bar dispatch it is reassigned every
         # real bar. This precalc loop has no other path that reassigns it, so
@@ -3772,8 +3866,7 @@ class TopLevelEmitter:
             if source is not None:
                 cpp_val = self._visit_expr(source).replace("current_bar_.", "bars[i].")
             else:
-                default = self._get_input_default(stmt.value)
-                base = self._source_defval_to_base_series(default)
+                base = self._source_base_series(stmt.value)
                 title = self._get_input_title(stmt.value, var_name=stmt.name)
                 cpp_val = f'get_input_source({self._input_key_literal(title)}, {base})[0]'
             # A source var subscripted elsewhere in the script (e.g. ``src[1]``)

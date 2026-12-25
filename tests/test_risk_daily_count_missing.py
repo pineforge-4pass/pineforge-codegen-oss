@@ -2,7 +2,8 @@
 
 ``strategy.risk.max_intraday_filled_orders`` and ``max_cons_loss_days`` take a
 whole number. A missing ``double`` cast straight to ``int`` is undefined in
-C++: it gives 0 on arm64, and the run stops on a count of 0. The other limits
+C++: it gives 0 on arm64, and the run stops on a count of 0. An infinite count
+is not a missing one: that limit is never reached. The other limits
 take a ``double``. A missing ``int`` cast straight to it is a large negative
 number.
 """
@@ -14,29 +15,30 @@ import re
 import pytest
 
 from pineforge_codegen import transpile
-from pineforge_codegen.codegen.helpers import na_preserving_int_cast
 from tests._compile import run_emitted_tu
 
 
-# syminfo.employees is a double, and na on a symbol that has none.
-_EMPLOYEES = 'get_syminfo_metadata("employees")'
+# syminfo.employees is a double, and na on a symbol that has none. The cast asks
+# whether the number is there before it makes an int of it.
+_EMPLOYEES = re.escape('auto _pf_v = (get_syminfo_metadata("employees"));') + r".*\? na<int>\(\) : "
 
 
 @pytest.mark.parametrize("risk", ["max_intraday_filled_orders", "max_cons_loss_days"])
 @pytest.mark.parametrize("argument, written", [
-    ("syminfo.employees", na_preserving_int_cast(_EMPLOYEES)),
-    ("na", "na<int>()"),
+    ("syminfo.employees", r"\[&\]\(\)\{ " + _EMPLOYEES + r".*\}\(\)"),
+    ("na", r"na<int>\(\)"),
 ])
 def test_a_missing_count_is_passed_on_as_missing(risk, argument, written):
     cpp = transpile(f'//@version=6\nstrategy("count")\nstrategy.risk.{risk}({argument})\n')
-    assert f"set_pine_risk_{risk}({written});" in cpp
+    counts = re.findall(rf"set_pine_risk_{risk}\((.*)\);", cpp)
+    assert counts and all(re.fullmatch(written, count) for count in counts)
 
 
 # Flat bars at 100 on one day. The script holds one unit and gives it back on
 # the next bar, for as long as the day's limit lets it trade.
 _SCRIPT = '''//@version=6
 strategy("daily count", default_qty_type=strategy.fixed, default_qty_value=1)
-if strategy.position_size == 0
+{above}if strategy.position_size == 0
     strategy.entry("L", strategy.long)
 else
     strategy.close("L")
@@ -70,8 +72,8 @@ int main() {
 '''
 
 
-def _trades(count: str, risk: str = "max_intraday_filled_orders") -> list[str]:
-    cpp = transpile(_SCRIPT.format(risk=risk, count=count))
+def _trades(count: str, risk: str = "max_intraday_filled_orders", above: str = "") -> list[str]:
+    cpp = transpile(_SCRIPT.format(risk=risk, count=count, above=above))
     return run_emitted_tu(cpp, _DRIVER, opt="-O2", label=f"{risk}({count})").split()
 
 
@@ -91,9 +93,38 @@ def test_a_daily_order_count_with_a_fraction_drops_it():
     assert two == _trades("2")
 
 
-def test_a_missing_losing_day_count_does_not_stop_the_run():
-    # _trades fails on a run that ends with an error.
-    _trades("syminfo.employees", "max_cons_loss_days")
+@pytest.mark.parametrize("above, count", [
+    ("", "syminfo.employees"), ("", "na"), ("days = int(na)\n", "days"),
+], ids=["a-double", "na", "under-a-name"])
+def test_a_missing_losing_day_count_lets_nothing_trade(above, count):
+    # Recorded on TradingView. _trades fails on a run that ends with an error.
+    assert _trades(count, "max_cons_loss_days", above) == []
+
+
+_INFINITE = pytest.mark.parametrize("above, count", [
+    ("", "int(math.exp(1000.0))"),
+    ("days = int(math.exp(1000.0))\n", "days"),
+    ("", "int(1 / input.int(0))"),
+], ids=["in-the-call", "under-a-name", "out-of-a-division"])
+
+
+@_INFINITE
+def test_an_infinite_losing_day_count_is_no_limit(above, count):
+    # Recorded on TradingView, where na(days) and days > 1e308 are both true for such a
+    # count: it holds the infinity, and the script trades on.
+    free = _trades("1000", "max_cons_loss_days")
+    assert len(free) > 1
+    assert _trades(count, "max_cons_loss_days", above) == free
+
+
+@_INFINITE
+def test_an_infinite_daily_order_count_is_no_limit(above, count):
+    # expectation corrected: one order a day -> no limit, because a count holds the infinity
+    # on TradingView (the test above), and an infinite limit is never reached. What this
+    # rule itself does with it is not recorded.
+    free = _trades("1000")
+    assert len(free) > 1
+    assert _trades(count, above=above) == free
 
 
 # The limits that take a double, each with the rest of its arguments.

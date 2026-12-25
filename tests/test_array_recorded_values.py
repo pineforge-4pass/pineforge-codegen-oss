@@ -296,6 +296,47 @@ def _texts(body, expected, label):
     assert dict(zip(expected, _run(body, observe, label), strict=True)) == expected
 
 
+# A window in a script gives all of its arrays another C++ type.
+@pytest.mark.parametrize("beside", [
+    pytest.param("one = array.from(true)\npart = one.slice(0, 0)\n", id="beside-a-window"),
+    pytest.param("part = array.new<bool>()\n", id="without-a-window"),
+])
+def test_an_array_without_elements(beside):
+    body = beside + """
+show(array<int> a) =>
+    string digits = ""
+    for v in a
+        digits += str.tostring(v)
+    digits == "" ? "-" : digits
+none = array.new<int>()
+copied = str.tostring(none.copy().size())
+full = array.from(1, 2)
+behind = show(full.concat(none))
+begun = array.new<int>()
+before = show(begun.concat(array.from(1, 2)))
+joined = str.tostring(str.length(none.join(",")))
+grown = array.new<int>()
+grown.insert(0, 9)
+inserted = show(grown)
+none.reverse()
+none.sort()
+ordered = str.tostring(none.size())
+searched = str.tostring(none.includes(1)) + " " + str.tostring(none.indexof(1))
+places = str.tostring(none.sort_indices().size())
+numbers = str.tostring(none.sum()) + " " + str.tostring(none.avg()) + " " + str.tostring(none.min()) + " " + str.tostring(none.max())
+flags = array.new<bool>()
+answers = str.tostring(flags.every()) + " " + str.tostring(flags.some())
+ofPart = str.tostring(part.every()) + " " + str.tostring(part.some())
+allHold = str.tostring(array.every(array.from(true, true)))
+"""
+    # Recorded on TradingView, up to ``answers``. The window has no elements either.
+    _texts(body, {
+        "copied": "0", "behind": "12", "before": "12", "joined": "0", "inserted": "9",
+        "ordered": "0", "searched": "false -1", "places": "0", "numbers": "NaN NaN NaN NaN",
+        "answers": "false false", "ofPart": "false false", "allHold": "true",
+    }, "an array without elements")
+
+
 def test_sums_and_spreads_of_numbers_close_together():
     body = """
 pico(float x) => na(x) ? "na" : str.tostring(x * 1e12, "0.######")

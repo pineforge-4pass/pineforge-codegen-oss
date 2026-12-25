@@ -19,10 +19,11 @@ from tests._legacy_cpp import (
     without_max_unfilled_orders,
 )
 from tests._endless_for_cases import (
-    BASELINE, BASELINE_SOURCES, CONTROLS, FIXTURES, FUNCTION_RUNS,
+    BASELINE, BASELINE_SOURCES, CONTROLS, COUNTED_IN_64_BITS, FIXTURES, FUNCTION_RUNS,
     LATER_FINITE_LOOP, LATER_LOOP_SOURCES, LATER_LOOP_TARGETS,
     LIVE_REACHABILITY_CONTROLS, MEASURED, MOVING_END, OMITTED_RUNS, TV, source,
 )
+from tests._for_counter_header_cases import with_loop_in_32_bits
 
 
 def _assert_stop(cpp):
@@ -115,9 +116,12 @@ def prior_cpp_hashes():
 
 
 def _assert_prior_cpp(name, prior_cpp_hashes):
+    cpp = transpile(BASELINE_SOURCES[name])
+    if name in COUNTED_IN_64_BITS:
+        cpp = with_loop_in_32_bits(cpp)
     # expectation corrected: an end with a fraction isn't cut any more. Recorded on
     # TradingView: 4 / 2 to 0.5 counts 2 and 1.
-    cpp = without_loop_watchdog(with_whole_loop_ends(transpile(BASELINE_SOURCES[name])))
+    cpp = without_loop_watchdog(with_whole_loop_ends(cpp))
     cpp = without_ordered_na_predicate(cpp)
     cpp = without_nonfinite_float_forms(cpp)
     cpp = with_country_derivation(cpp)

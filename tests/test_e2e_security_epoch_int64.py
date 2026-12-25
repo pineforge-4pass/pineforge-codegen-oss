@@ -1,9 +1,11 @@
-"""A timestamp from ``request.security`` keeps all 64 bits.
+"""A timestamp from ``request.security`` keeps every bit.
 
 A ``var int`` can save the requested bar's ``time``. A function can also
-take a timestamp from a requested tuple as an ``int`` argument. Both need
-``int64_t``: casting a millisecond timestamp from ``double`` to a 32-bit
-``int`` is undefined in C++ and can turn a valid time into ``na``.
+take a timestamp from a requested tuple as an ``int`` argument. Neither may
+be a 32-bit ``int``: casting a millisecond timestamp from ``double`` to one
+is undefined in C++ and can turn a valid time into ``na``. A requested time
+can be missing, so both are a ``double``, which holds every time exactly
+("Epoch ints" in docs/reference/support-contracts.md).
 
 The TradingView recordings in ``fixtures/security_epoch_tv`` cover both
 paths. ``w9sec_epoch_security.pine`` reports the saved time, its change
@@ -96,14 +98,16 @@ def test_witness_trades_equal_the_tape(runs, name):
 
 
 def test_every_security_epoch_slot_is_int64():
+    # expectation corrected: int64_t -> double for each, because a requested time can be missing,
+    # and one that can be is a double ("Epoch ints" in docs/reference/support-contracts.md).
     cpp = transpile(source("w9sec_epoch_security", FIXTURES))
-    for declaration in ("int64_t last;", "bool f_ok(int64_t t)", "double f_age(int64_t t)"):
+    for declaration in ("double last;", "bool f_ok(double t)", "double f_age(double t)"):
         assert declaration in cpp, declaration
     assert "int changes;" in cpp  # a counter no epoch reaches stays int
     cpp = transpile(source("w9sec_epoch_var_int_daily", FIXTURES))
-    assert "int64_t last_htf_t;" in cpp and "int n;" in cpp
+    assert "double last_htf_t;" in cpp and "int n;" in cpp
     cpp = transpile(source("w9sec_epoch_int_param_tuple", FIXTURES))
-    assert "bool f_ok(int64_t t)" in cpp
+    assert "bool f_ok(double t)" in cpp
 
 
 # ---------------------------------------------------------------------------
@@ -115,7 +119,7 @@ def test_every_security_epoch_slot_is_int64():
 _INT_NARROWING = re.compile(
     r"auto _pf_v = \((?P<op>.*?)\); "
     r"(?:if constexpr \(std::is_floating_point_v<decltype\(_pf_v\)>\) "
-    r"return _pf_v < -2147483648\.0"
+    r"return !std::isfinite\(_pf_v\) \? na<int>\(\)"
     r"|return is_na\(_pf_v\) \? na<int>\(\) : \(int\)_pf_v;)"
 )
 _EPOCH_CPP = ("bar.timestamp", "current_bar_.timestamp", "_hist_time[", "time_close()")

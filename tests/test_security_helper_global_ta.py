@@ -16,8 +16,11 @@ from __future__ import annotations
 
 import re
 
+import pytest
+
 from pineforge_codegen import transpile
 from tests import _compile as compile_env
+from tests.test_request_inside_request import DRIVER, TAPE
 
 
 def _eval_bodies(cpp: str) -> str:
@@ -40,6 +43,38 @@ plot(v)
     assert member, body
     assert body.count(f"{member.group(1)}.compute(") == 1, body
     compile_env.compile_cpp(cpp, label="security-global-ta-once")
+
+
+# The bars of the shared driver: twelve quarters of an hour, and the k-th one closes at k. So the
+# hours close at 4, 8 and 12. TradingView works a request out on the bars that it asks for, behind
+# the lines above it, each of them once.
+@pytest.mark.parametrize("line, asked, reads", [
+    # The sum of the closes: 4, 12 and 24. A price stands beside the call, since a request that asks
+    # for the call alone gives the chart's own value (tests/test_requested_objects.py).
+    pytest.param("level := ta.cum(close)", "reads() + close * 0",
+                 "na na na 4 4 4 4 12 12 12 12 24", id="a line"),
+    pytest.param("level := ta.cum(close)", "before()", "na na na na na na na 4 4 4 4 12",
+                 id="a line, and its past"),
+    # Only the second and the third hour close above 4: 0, 8 and 20.
+    pytest.param("if close > 4\n    level := ta.cum(close)", "reads() + close * 0",
+                 "na na na 0 0 0 0 8 8 8 8 20", id="a block"),
+    # The function has two calls with other arguments: three times the sum.
+    pytest.param("level := ta.cum(close)", "times(1) + times(2)",
+                 "na na na 12 12 12 12 36 36 36 36 72", id="two calls"),
+])
+def test_an_indicator_that_a_line_writes_takes_one_step_for_a_function(line, asked, reads):
+    cpp = transpile(f"""//@version=6
+strategy("a variable of an indicator through a function")
+float level = 0.0
+reads() => level
+before() => level[1]
+times(float n) => level * n
+{line}
+v = request.security(syminfo.tickerid, "60", {asked})
+""" + TAPE)
+    assert _eval_bodies(cpp).count("_sec0__ta_cum_1.compute(") == 1, _eval_bodies(cpp)
+    assert compile_env.run_emitted_tu(
+        cpp, DRIVER, opt="-O0", label="security-written-ta-once").split() == reads.split()
 
 
 def test_a_math_reducer_in_a_helper_is_computed_not_zero():

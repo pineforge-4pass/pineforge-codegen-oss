@@ -381,15 +381,17 @@ def test_recorded_key_is_escaped():
         "lookahead": "off"}})
     key = SecurityEmitter._recorded_key_expr(
         _emitter(_visit_expr=lambda node: "syminfo_.tickerid",
-                 _ticker_id_symbol=lambda ticker_id: ticker_id), request)
+                 _ticker_id_symbol=lambda ticker_id: ticker_id,
+                 _security_payload_depth=0), request)
     assert_inert(f"auto k = {key};", MARKER)
     assert_only_in_strings(key, MARKER)
 
 
 @pytest.mark.parametrize("namespace", ["currency", "SampleEnum"])
-def test_member_string_is_escaped_at_the_emitter(namespace, monkeypatch):
-    # expectation corrected: a currency with such a name is escaped -> refused, because only
-    # the currencies that TradingView has are written. A name of the script's enum is escaped.
+def test_member_without_a_value_is_refused_at_the_emitter(namespace, monkeypatch):
+    # expectation corrected: a name that a group lacks is written as its escaped text -> refused,
+    # because nothing is made up for it ("Never emit a placeholder", CLAUDE.md, "Emission
+    # invariant"). The same for a name behind a type, which has none.
     from pineforge_codegen.analyzer import Analyzer
     from pineforge_codegen.ast_nodes import Identifier, MemberAccess
     from pineforge_codegen.codegen import CodeGen
@@ -399,14 +401,8 @@ def test_member_string_is_escaped_at_the_emitter(namespace, monkeypatch):
     emitter = CodeGen(Analyzer(program).analyze())
     monkeypatch.setattr(emitter, "_visit_expr", lambda node: namespace)
     member = MemberAccess(object=Identifier(name=namespace), member=SAMPLE_VALUE)
-    if namespace == "currency":
-        with pytest.raises(CompileError, match="Undeclared identifier"):
-            emitter._visit_member_access(member)
-        return
-    value = emitter._visit_member_access(member)
-    assert_inert(value, MARKER)
-    assert_only_in_strings(value, MARKER)
-    assert string_values(value) == [SAMPLE_VALUE]
+    with pytest.raises(CompileError, match="Undeclared identifier"):
+        emitter._visit_member_access(member)
 
 
 @pytest.mark.parametrize("suffix", ["", "0", "1", "7", "8", "9", "123", "000"])

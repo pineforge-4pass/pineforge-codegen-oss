@@ -229,8 +229,9 @@ int main() {
 }
 '''
     # Only index 0 exists. Use the same bounds message as array.get elsewhere.
+    # TradingView's words, fixtures/krunerr_tv/array_negative_index_verdicts.json.
     assert run_emitted_tu(cpp, driver, opt="-O0", label="exit text bounds").splitlines() == [
-        "", "Index 1 is out of bounds. Array size is 1"]
+        "", "In 'array.get()' function. Index 1 is out of bounds, array size is 1."]
 
 
 def test_an_exit_in_a_loop_in_a_function_reads_the_current_locals():

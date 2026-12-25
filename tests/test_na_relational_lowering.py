@@ -13,9 +13,11 @@ with an ``na`` operand evaluate *falsy*. The engine's na sentinels are
 The codegen wraps every numeric relational involving a float in a single-
 evaluation lambda. It rejects ``na`` operands and derives all six operators
 from one magnitude-independent equality predicate:
-``left == right or abs(left - right) <= 1e-10``. Pure integer comparisons keep
-the smaller wrapper only when an operand can carry the integer ``na``
-sentinel. Boolean, string, and keyed-switch equality remain native C++.
+``left == right or abs(left - right) <= 1e-10``. An integer that can be missing
+is a ``double`` (docs/reference/known-codegen-quirks.md, 9) and is compared the
+same way; two integers that are always there keep C++'s own operator. Boolean
+and string equality remain native C++, and so does the arm of a ``switch``
+unless one of the two numbers can have a fraction.
 
 For example, if ``raw`` is ``na`` on the first bar, ``raw == 0`` is false.
 The assignment ``lr := raw == 0 ? 1 : raw`` saves ``na`` in the persistent
@@ -29,27 +31,22 @@ import pytest
 
 from pineforge_codegen import transpile
 
+from tests._checked_ta_cpp import with_long_comparisons
 from tests._compile import compile_cpp, skip_if_no_compile_env
 
 
 def _gen(body: str, *, libraries: dict[str, str] | None = None) -> str:
-    return transpile(
+    """The C++ of ``body``, each comparison in the longer form that asks every
+    question by itself (``test_float_comparison_forms.py`` holds it against the
+    one that is written)."""
+    return with_long_comparisons(transpile(
         '//@version=6\nstrategy("T")\n' + body + "\n", libraries=libraries,
-    )
+    ))
 
 
 # The na-aware wrapper's fingerprint in the emitted C++.
-def _wrapped(cpp: str, op: str) -> bool:
-    """True iff ``cpp`` contains an na-aware relational lambda using ``op``."""
-    return (
-        "_pna_l = (" in cpp
-        and "!is_na(_pna_l) && !is_na(_pna_r)" in cpp
-        and f"(_pna_l {op} _pna_r)" in cpp
-    )
-
-
 def _float_cmp(cpp: str, op: str) -> bool:
-    """True iff a float relational applies Pine's fixed-band comparator."""
+    """True iff a relational of doubles applies Pine's fixed-band comparator."""
     compare = {
         "==": "(_pfc_eq)",
         "!=": "(!_pfc_eq)",
@@ -67,47 +64,50 @@ def _float_cmp(cpp: str, op: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Integer relationals — the INT_MIN sentinel poisons ALL SIX operators.
-# `a`/`b` are na-capable `var int` series (either may latch INT_MIN).
+# Integer relationals: a missing number answers false to ALL SIX operators.
+# `a`/`b` are `var int` variables that can be missing.
+# expectation corrected, here and in each test below that has an int which can be missing: the
+# wrapper of whole numbers -> that of floats, because such an int is held in a double
+# (docs/reference/known-codegen-quirks.md, 9). Every answer is the old one.
 # ---------------------------------------------------------------------------
 _INT_PRELUDE = "var int a = na\nvar int b = na\n"
 
 
 def test_int_eq_wraps():  # na == na / x == na
     cpp = _gen(_INT_PRELUDE + "x = a == b ? 1 : 0\nplot(x)")
-    assert _wrapped(cpp, "=="), cpp
+    assert _float_cmp(cpp, "=="), cpp
 
 
 def test_int_neq_wraps():  # x != na
     cpp = _gen(_INT_PRELUDE + "x = a != b ? 1 : 0\nplot(x)")
-    assert _wrapped(cpp, "!="), cpp
+    assert _float_cmp(cpp, "!="), cpp
 
 
 def test_int_gt_wraps():  # x > na
     cpp = _gen(_INT_PRELUDE + "x = a > b ? 1 : 0\nplot(x)")
-    assert _wrapped(cpp, ">"), cpp
+    assert _float_cmp(cpp, ">"), cpp
 
 
 def test_int_lt_wraps():  # na < x
     cpp = _gen(_INT_PRELUDE + "x = a < b ? 1 : 0\nplot(x)")
-    assert _wrapped(cpp, "<"), cpp
+    assert _float_cmp(cpp, "<"), cpp
 
 
 def test_int_le_wraps():  # na <= x
     cpp = _gen(_INT_PRELUDE + "x = a <= b ? 1 : 0\nplot(x)")
-    assert _wrapped(cpp, "<="), cpp
+    assert _float_cmp(cpp, "<="), cpp
 
 
 def test_int_ge_wraps():  # x >= na
     cpp = _gen(_INT_PRELUDE + "x = a >= b ? 1 : 0\nplot(x)")
-    assert _wrapped(cpp, ">="), cpp
+    assert _float_cmp(cpp, ">="), cpp
 
 
 def test_int_compared_to_literal_wraps():
-    """``locked_regime == 0`` — one operand a literal, the other an na-capable
-    int — still wraps (the int var can be INT_MIN)."""
+    """``locked_regime == 0`` — one operand a literal, the other an int that
+    can be missing — still wraps."""
     cpp = _gen("var int lr = na\nx = lr == 0 ? 1 : 0\nplot(x)")
-    assert _wrapped(cpp, "=="), cpp
+    assert _float_cmp(cpp, "=="), cpp
 
 
 @pytest.mark.parametrize("op", ["<", ">", "<=", ">=", "==", "!="])
@@ -116,7 +116,7 @@ def test_comparison_before_a_fixed_write(op):
     # length later in the script, but it cannot make this comparison true.
     order = f'if level {op} 5\n    strategy.entry("L", strategy.long)\n'
     cpp = _gen("int level = na\n" + order + "level := 3")
-    assert _wrapped(cpp, op), cpp
+    assert _float_cmp(cpp, op), cpp
     assert "auto _pna_l = (level); auto _pna_r = (5);" in cpp
 
     # A number set just once needs only the same operator as the literal.
@@ -133,12 +133,8 @@ def test_comparison_before_a_fixed_write(op):
 def test_comparison_before_a_conditional_write(declaration, op, limit, literal):
     order = f'if level {op} {limit}\n    strategy.entry("L", strategy.long)\n'
     cpp = _gen(f"{declaration} level = na\n" + order + "if bar_index == 10\n    level := 3")
-    # A skipped write can leave the number missing. The float comparator
-    # also handles a signed expression such as -1.
-    if declaration == "float" or limit == "-1":
-        assert _float_cmp(cpp, op), cpp
-    else:
-        assert _wrapped(cpp, op), cpp
+    # A skipped write can leave the number missing, whatever its type is.
+    assert _float_cmp(cpp, op), cpp
 
     kind = "float" if declaration == "float" else "int"
     fixed = _gen(f"const {kind} level = {literal}\n" + order)
@@ -159,7 +155,7 @@ def test_comparison_before_a_conditional_write(declaration, op, limit, literal):
 def test_function_reads_a_missing_number_before_its_last_write(body):
     # Both the global at the call and the local at the comparison are missing.
     cpp = _gen(body + '\nif answer\n    strategy.entry("L", strategy.long)')
-    assert _wrapped(cpp, "<"), cpp
+    assert _float_cmp(cpp, "<"), cpp
     fixed = _gen("const int level = 3\nbelow() => level < 5\nplot(below() ? 1 : 0)")
     assert "(3 < 5)" in fixed
 
@@ -174,10 +170,12 @@ def test_float_read_before_a_whole_number_write_keeps_its_equality_band():
 
 
 def test_missing_integer_in_arithmetic_before_a_fixed_write():
-    # Adding one to the integer sentinel must still give na.
+    # The number is missing at the sum. A double holds its na, and one more than
+    # that is na without a question (quirk 9 in docs/reference/known-codegen-quirks.md).
     cpp = _gen("int level = na\nnextLevel = level + 1\nlevel := 3\nplot(nextLevel)")
-    assert "auto _pna_l = (level); auto _pna_r = (1);" in cpp
-    assert "? na<_pf_val_t>()" in cpp
+    assert "double level = 0.0;" in cpp
+    assert "double nextLevel = 0.0;" in cpp
+    assert "nextLevel = (level + 1);" in cpp
 
 
 def test_int_compared_to_na_literal_wraps():
@@ -296,14 +294,23 @@ def test_bool_and_or_unaffected():
 def test_string_equality_does_not_use_float_band():
     cpp = _gen('string a = "a"\nstring b = "b"\nx = a == b ? 1 : 0\nplot(x)')
     assert "_pfc_eq" not in cpp, cpp
-    assert 'std::string("a") == std::string("b")' in cpp, cpp
+    # A text that is only compared is a view (codegen/helpers.py, compared_text).
+    assert 'std::string_view("a") == std::string_view("b")' in cpp, cpp
 
 
 # ---------------------------------------------------------------------------
-# Keyed switch uses exact matching, not float comparison's equality band.
-# TradingView oracle: switch 1.0000000004 with case 1.0 takes the default arm.
+# A switch on a number with a fraction takes an arm as == does.
+# expectation corrected, in the four tests on a float below: C++'s own == -> the fixed band,
+# because TradingView takes the arm 0.3 for 0.1 + 0.2 (recorded; tests/test_switch_on_decimals.py
+# runs it). The source of the old rows, the default arm for 1.0000000004 beside the arm 1.0, holds
+# for both: these two are 4e-10 apart, outside the band.
 # ---------------------------------------------------------------------------
-def test_float_keyed_switch_expression_stays_exact():
+def _takes_by_the_band(cpp: str, arm: str) -> bool:
+    return (f"([&]{{ auto _pna_l = (__switch_val_0); auto _pna_r = ({arm}); " in cpp
+            and _float_cmp(cpp, "=="))
+
+
+def test_float_keyed_switch_expression_uses_fixed_band():
     cpp = _gen(
         "float f = close\n"
         "int x = switch f\n"
@@ -312,11 +319,10 @@ def test_float_keyed_switch_expression_stays_exact():
         "plot(x)"
     )
     assert "auto __switch_val_" in cpp, cpp
-    assert "__switch_val_0 == 1.0000000004" in cpp, cpp
-    assert "_pfc_eq" not in cpp, cpp
+    assert _takes_by_the_band(cpp, "1.0000000004"), cpp
 
 
-def test_float_keyed_switch_multiple_cases_stay_exact():
+def test_float_keyed_switch_multiple_cases_use_fixed_band():
     cpp = _gen(
         "float f = close\n"
         "int x = switch f\n"
@@ -325,12 +331,11 @@ def test_float_keyed_switch_multiple_cases_stay_exact():
         "    => 0\n"
         "plot(x)"
     )
-    assert "__switch_val_0 == 1.0000000004" in cpp, cpp
-    assert "__switch_val_0 == 2.0" in cpp, cpp
-    assert "_pfc_eq" not in cpp, cpp
+    assert _takes_by_the_band(cpp, "1.0000000004"), cpp
+    assert _takes_by_the_band(cpp, "2.0"), cpp
 
 
-def test_float_keyed_switch_statement_stays_exact():
+def test_float_keyed_switch_statement_uses_fixed_band():
     cpp = _gen(
         "float f = close\n"
         "int x = 0\n"
@@ -340,27 +345,24 @@ def test_float_keyed_switch_statement_stays_exact():
         "plot(x)"
     )
     assert "auto __switch_val_" in cpp, cpp
-    assert "__switch_val_0 == 1.0000000004" in cpp, cpp
-    assert "_pfc_eq" not in cpp, cpp
+    assert _takes_by_the_band(cpp, "1.0000000004"), cpp
 
 
-def test_int_and_string_keyed_switches_stay_exact():
-    cpp_int = _gen(
-        "int mode = 1\n"
-        "int x = switch mode\n"
-        "    1 => 1\n"
-        "    => 0\n"
-        "plot(x)"
-    )
-    cpp_string = _gen(
-        'string mode = "A"\n'
-        "int x = switch mode\n"
-        '    "A" => 1\n'
-        "    => 0\n"
-        "plot(x)"
-    )
-    assert "_pfc_eq" not in cpp_int, cpp_int
-    assert "_pfc_eq" not in cpp_string, cpp_string
+@pytest.mark.parametrize("lines, value, arm", [
+    pytest.param("int mode = 1\n", "mode", "1", id="a-whole-number"),
+    pytest.param("", "bar_index % 3", "1", id="calculated-whole-numbers"),
+    pytest.param("int mode = bar_index[1]\n", "mode", "1", id="a-whole-number-that-can-be-missing"),
+    pytest.param('string mode = "A"\n', "mode", '"A"', id="a-text"),
+    pytest.param("bool mode = close > open\n", "mode", "true", id="a-bool"),
+    pytest.param("color mode = close > open ? color.red : color.blue\n", "mode", "color.red",
+                 id="a-color"),
+    pytest.param("enum Mode\n    up\n    down\nMode mode = Mode.up\n", "mode", "Mode.up",
+                 id="an-enum"),
+])
+def test_switches_without_a_fraction_stay_exact(lines, value, arm):
+    cpp = _gen(f"{lines}int x = switch {value}\n    {arm} => 1\n    => 0\nplot(x)")
+    assert "if (__switch_val_0 == " in cpp, cpp
+    assert "auto _pna_l = (__switch_val_0)" not in cpp, cpp
 
 
 def test_float_keyed_switch_evaluates_discriminator_once():
@@ -370,7 +372,7 @@ def test_float_keyed_switch_evaluates_discriminator_once():
         "    => 0\n"
         "plot(x)"
     )
-    assert "_pfc_eq" not in cpp, cpp
+    assert _takes_by_the_band(cpp, "0.5"), cpp
     # A draw is a call of ``math::RandomStream::draw`` (the engine's ``math.hpp``).
     assert cpp.count("_pf_random_streams[0].draw(") == 1, cpp
 
@@ -382,7 +384,7 @@ def test_security_int_relational_wraps():
     cpp = _gen('var int r = na\n'
                'htf = request.security(syminfo.tickerid, "D", r == 0 ? 1 : 2)\n'
                'plot(htf)')
-    assert _wrapped(cpp, "=="), cpp
+    assert _float_cmp(cpp, "=="), cpp
 
 
 def test_security_double_ordered_uses_float_band():
@@ -411,8 +413,8 @@ def test_concord_latch_shape_end_to_end():
     cpp = _gen(src)
     # The isfirst latch condition, the cb reset != and both lr==±1 reads
     # must all be na-aware.
-    assert _wrapped(cpp, "=="), cpp
-    assert _wrapped(cpp, "!="), cpp
+    assert _float_cmp(cpp, "=="), cpp
+    assert _float_cmp(cpp, "!="), cpp
     # There must be several wrapped comparisons (latch, cb, up, dn).
     assert cpp.count("_pna_l = (") >= 4, cpp
 
@@ -423,10 +425,10 @@ def test_concord_latch_shape_end_to_end():
 # ---------------------------------------------------------------------------
 def test_na_relational_compiles():
     skip_if_no_compile_env()
-    cpp = _gen(
-        "var int a = na\nvar int b = na\nfloat f = close\n"
-        "x = (a == b) or (a < b) or (a != b) or (f != f) ? 1 : 0\nplot(x)"
+    cpp = transpile(
+        '//@version=6\nstrategy("T")\nvar int a = na\nvar int b = na\nfloat f = close\n'
+        "x = (a == b) or (a < b) or (a != b) or (f != f) ? 1 : 0\nplot(x)\n"
     )
     assert "_pna_l = (" in cpp
-    assert "_pfc_eq" in cpp
+    assert with_long_comparisons(cpp) != cpp
     compile_cpp(cpp, label="ki71_na_relational")

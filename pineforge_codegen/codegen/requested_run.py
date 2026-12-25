@@ -16,7 +16,8 @@ A function that both of them call needs no second text either. The copies are
 made as a run starts, ahead of the first bar.
 
 Where the text reads the value of another request, the chart has it at hand. The
-lines ask that request where they run, on the bars of theirs (``_asked_inside``).
+lines ask that request where they run, on the bars of theirs (``_asked_inside``),
+and a recorded series by the close of their bar (``_recorded_value_expr``).
 
 A requested bar can be worked out several times until it is complete. Each time
 starts from what the bar before it left (``_PFRequestedKept_N``).
@@ -33,16 +34,20 @@ import re
 
 from ..analyzer.value_bindings import ValueBindings
 from ..ast_nodes import (
-    Assignment, ForInStmt, FuncCall, Identifier, MemberAccess, Subscript, TupleAssign,
-    TupleLiteral, VarDecl,
+    Assignment, ForInStmt, FuncCall, FuncDef, Identifier, MemberAccess, MethodDef, Subscript,
+    TupleAssign, TupleLiteral, TypeDecl, VarDecl,
 )
 from ..diagnostic_codes import render_diagnostic
 from ..errors import CompileError, Diagnostic, Phase
 from ..external_requests import request_place
 from ..limits import iter_ast_nodes
-from ..pine_spelling import _matching_paren, expr_start
-from ..requested_lines import request_places, requests_with_a_turn
-from ..security_contexts import REQUESTED_LINE_ANNOTATION, _request_name, _request_payload
+from ..pine_spelling import _matching_paren, expr_start, member_path, name_span
+from ..request_objects import field_left, hands_over
+from ..requested_lines import authored_payload, request_places, requests_for_lines
+from ..security_contexts import (
+    REQUESTED_LINE_ANNOTATION, _request_name, _request_payload, _walk, mark_of_steps, request_key,
+    step_of,
+)
 from .drawing import DRAWING_COLLECTED
 from .graph_journal import (
     MAP_DELTA, MAP_FULL, MAP_READ, MATRIX_DELTA, MATRIX_EAGER, MATRIX_FULL, MATRIX_MIXED,
@@ -50,13 +55,16 @@ from .graph_journal import (
 )
 from .helpers import cpp_code_only
 from .host_members import HOST_MEMBER_NAMES
+from .marked_calls import _led_to
 from .memory_sites import _REQUEST_CONTEXTS
-from .object_memory import _member_types, object_lines, requested_collector
+from .object_memory import _OBJECT, _member_types, object_lines, requested_collector
 from .run_stops import list_room
+from .saved_state import saved_line
 from .tables import (
     ARRAY_JOURNAL_DELTA_METHODS, ARRAY_JOURNAL_FULL_METHODS, ARRAY_JOURNAL_READ_METHODS,
     DRAWING_ARENA, SECURITY_BAR_FIELD_EXPRS, TIMEZONE_LAMBDA_BODIES,
 )
+from .value_types import requested_value
 
 
 class NoRequestedRun(Exception):
@@ -103,7 +111,7 @@ _BAR_NAMES = frozenset({
 # What a request gave the chart, with its id, and what tells that it has no value.
 _RESULTS = re.compile(
     r"_req_sec_(?:lower_tf_)?(\d+)|_runtime_request_"
-    r"|_pf_(?:sec|rec)_(?:missing|missed|rate|currency)_")
+    r"|_pf_sec_(?:missing|missed|rated?|currency)_")
 # What only the chart does: an order, a risk rule, a line in the log.
 _ORDERS = re.compile(r"strategy_(?!convert_)\w+|set_pine_risk_\w+")
 _LOGS = re.compile(r"pine_log_info|pine_log_warning|pine_log_error")
@@ -119,6 +127,8 @@ _PLAIN = re.compile(
     r"|Series<.*>")
 # Two members of such a kind can hold the same collection.
 _SHARED = re.compile(r"\b(PineMap|PineMatrix|PineGenericMatrix|_PFArrayField)\b")
+# A calculation that is taken back finds its way in them by marks, not by a copy.
+_PUT_BACK_BY_MARKS = re.compile(_SHARED.pattern + r"|\b_PFPoints\b")
 _READ_METHODS = {
     "array": ARRAY_JOURNAL_READ_METHODS - {"slice"}, "map": MAP_READ, "matrix": MATRIX_READ}
 _ANY_READ_METHOD = frozenset().union(*_READ_METHODS.values())
@@ -263,12 +273,18 @@ class RequestedRunEmitter:
         # The requests whose values the evaluators can only take from the
         # chart: the translation that follows gives them lines of their own.
         self.requests_to_run: set[tuple] = set()
-        # What the requests change without the chart (``PayloadNames.turnless``).
+        # What the requests change without the chart, and what they read without the
+        # lines above it (``PayloadNames.turnless``, ``PayloadNames.unseen``).
         self.turnless: list[tuple] = []
+        self.unseen: list[tuple] = []
+        # By place and name: the requests that read a variable as the chart has it, where
+        # TradingView gives another value (``_security_check_chart_variables``).
+        self.left_on_chart: dict[tuple, tuple[dict, str]] = {}
         # By request and name: what the evaluator holds in the place of a name
         # that it can't read, the refusal, the request, and whether the name is
-        # a parameter (``_security_unread_name``).
-        self._unread_names: dict[tuple[int, str], tuple[str, Diagnostic, dict, bool]] = {}
+        # a parameter (``_security_unread_name``). By place and name: the same
+        # for a call that was copied without its state (``_copy_without_state``).
+        self._unread_names: dict[tuple[int | tuple, str], tuple[str, Diagnostic, dict, bool]] = {}
         # How many copies of each member the requests keep (memory_sites.py).
         self._requested_copies: Counter = Counter()
         self._requested_runs: dict[int, _Run] = {}
@@ -305,7 +321,8 @@ class RequestedRunEmitter:
             if not piece.requested:
                 kept += piece.lines
                 continue
-            names = stmt.names if isinstance(stmt, TupleAssign) else [stmt.name]
+            names = (stmt.names if isinstance(stmt, TupleAssign)
+                     else [stmt.name] if isinstance(stmt, VarDecl) else [])
             self._requested_line_of.update(dict.fromkeys(names, piece))
         closing = lines[last:]
         pieces += [piece for piece in _steps(closing) if piece.lines[0] != _TRACE]
@@ -317,24 +334,24 @@ class RequestedRunEmitter:
 
     def _read_requested_functions(self, lines: list[str]) -> None:
         """Read the functions of the class that stand in ``lines``. Those that
-        ask a request (``_runtime_request_N``) are written after them."""
+        ask a request (``_runtime_request_N``) are written after them. A function
+        ends where its braces close: the lines of a closure in it, such as one that
+        gives the value of an ``if``, can begin like its last line."""
         functions: dict[str, list[_Function]] = {}
         opened = next(index for index, text in enumerate(lines)
                       if text.startswith("class GeneratedStrategy"))
-        name, first, body = None, 0, []
+        name, first, code, depth = None, 0, [], 0
         for index in range(opened, len(lines)):
             for line in lines[index].split("\n"):
                 if name is None:
-                    name, first, body = _function_name(line), index, [line]
+                    name, first, code, depth = _function_name(line), index, [], 0
                     if name is None:
                         continue
-                    closed = line.count("{") <= line.count("}")
-                else:
-                    body.append(line)
-                    closed = line.startswith("    }")
-                if closed:
+                code.append(cpp_code_only(line))
+                depth += code[-1].count("{") - code[-1].count("}")
+                if depth <= 0:
                     functions.setdefault(name, []).append(
-                        _Function(first, index, *_read(cpp_code_only("\n".join(body)))))
+                        _Function(first, index, *_read("\n".join(code))))
                     name = None
         for name in DRAWING_COLLECTED.values():
             for function in functions.get(name, ()):
@@ -406,25 +423,46 @@ class RequestedRunEmitter:
                           *map(self._udt_arena_member_name, self._udt_defs)))
 
     @cached_property
-    def _requested_kinds(self) -> tuple[dict, dict]:
-        """The kinds of collections that several names can hold: the kinds of
-        each member, and the members of each kind."""
+    def _requested_kinds(self) -> dict[str, set[str]]:
+        """The kinds of collections that several names can hold, for each member
+        that holds one, or an object, which can lead to one in a field."""
         fields = getattr(self, "_udt_record_fields", {})
-        types = dict(self._requested_members)
-        for name in self._udt_defs:
-            types[self._udt_arena_member_name(name)] = " ".join(
-                cpp for _field, cpp in fields.get(name, ()))
-        kinds = {name: set(_SHARED.findall(cpp)) for name, cpp in types.items()}
-        if any("_PFArrayField" in held for held in kinds.values()):
+        inside = set(_SHARED.findall(" ".join(
+            cpp for name in self._udt_defs for _field, cpp in fields.get(name, ()))))
+        types = {name: cpp for name, cpp in self._requested_members.items()
+                 if name not in self._requested_stores}
+        kinds = {name: set(_SHARED.findall(cpp)) | (inside if _OBJECT in cpp else set())
+                 for name, cpp in types.items()}
+        if "_PFArrayField" in inside.union(*kinds.values()):
             # Such a field can be a list that a variable holds.
             for name, held in kinds.items():
                 if "std::vector<" in types[name]:
                     held.add("_PFArrayField")
-        members: dict[str, list[str]] = {}
-        for name, held in kinds.items():
-            for kind in held:
-                members.setdefault(kind, []).append(name)
-        return kinds, members
+        return {name: held for name, held in kinds.items() if held}
+
+    @cached_property
+    def _requested_ties(self) -> dict[str, set[str]]:
+        """For each of ``_requested_kinds`` the members that can hold the same
+        collection, or an object that leads to it: a statement names both,
+        itself or in a function that it calls, or each of them together with a
+        third one. A statement that only reads a collection of plain values
+        gives it to no other name, and what a request gives the chart is a
+        copy. An object is always reached through a member that holds one, so
+        the stores of the objects tie nothing."""
+        kinds, members = self._requested_kinds, self._requested_members
+        ties: dict[str, set[str]] = {}
+        for piece in self._chart_pieces if kinds else ():
+            if self._budget is not None:
+                self._budget.check(getattr(piece.stmt, "loc", None), Phase.CODEGEN)
+            names = piece.names
+            if piece.stmt is not None:
+                names -= {name for name in self._requested_uses(piece.stmt)[0]
+                          if _OBJECT not in members.get(name, "")}
+            together = {name for name in names | self._requested_calls(piece.names)[1]
+                        if name in kinds}
+            together = together.union(*(ties.get(name, ()) for name in together))
+            ties.update(dict.fromkeys(together, together))
+        return ties
 
     @cached_property
     def _requested_method_names(self) -> frozenset:
@@ -507,14 +545,15 @@ class RequestedRunEmitter:
                 writers.setdefault(name, []).append(piece)
         return writers
 
-    def _requested_choice(self, lines: list[_Piece]) -> tuple[list[_Piece], set, set]:
+    def _requested_choice(
+            self, lines: list[_Piece], request: tuple) -> tuple[list[_Piece], set, set]:
         """The pieces that lead to ``lines``, every name in the text of them
         all and of the functions they call, and those functions. A statement
         below the lines isn't among the pieces, nor is a line of another
-        request."""
+        request than ``request``."""
         first = lines[0].place
         writers = self._requested_writers
-        kinds, of_kind = self._requested_kinds
+        kinds, ties = self._requested_kinds, self._requested_ties
         taken: dict[int, _Piece] = {}
         named: set[str] = set()
         functions: set[str] = set()
@@ -536,11 +575,12 @@ class RequestedRunEmitter:
                     named -= _DRAWING_STORES
                 if name in _DRAWING_STORES and not reads_drawings:
                     continue
-                for kind in kinds.get(name, ()):
-                    fresh += of_kind[kind]
+                fresh += [other for other in ties.get(name, ())
+                          if not kinds[name].isdisjoint(kinds[other])]
                 for writer in writers.get(name, ()):
                     if writer.place in taken or writer.stmt is not None and (
-                            writer.place > first or writer.requested):
+                            writer.place > first
+                            or writer.requested and step_of(writer.stmt) != request):
                         continue
                     taken[writer.place] = writer
                     pending.append(writer)
@@ -551,9 +591,8 @@ class RequestedRunEmitter:
     # ------------------------------------------------------------------
 
     def _requests_of(self, item: dict) -> list[dict]:
-        """The requests that lead to the value of ``item``. Lines of its own are
-        whole statements: the condition around a write is a part of them, and so
-        is what a call puts into a list."""
+        """The requests that lead to the value of ``item``, and those that its own
+        lines make besides (``_object_lines``)."""
         payload = item["expr_node"]
         if item.get("own_lines") is None:
             return self._requests_in((payload,))
@@ -561,12 +600,92 @@ class RequestedRunEmitter:
         if found is None:
             if self._budget is not None:
                 self._budget.check(item["own_lines"].loc, Phase.CODEGEN)
-            roots, place = [payload], self._request_places.get(id(payload))
-            if place is not None:
-                above = self._security_tf_inventory().index.ways().lines_above(place, roots)
-                roots += [self.ctx.ast.body[index] for index in sorted(above)]
-            found = self._requests_behind[id(payload)] = self._requests_in(roots)
+            roots = self._own_roots(item)
+            found = self._requests_behind[id(payload)] = self._requests_in(
+                [*roots, *self._object_lines(item, roots)])
         return found
+
+    @staticmethod
+    def _own_mark(item: dict) -> tuple:
+        """The mark of the lines that ``item`` alone runs ahead of its own (``step_of``)."""
+        return mark_of_steps(item.get("own_lines"), item.get("request"))
+
+    def _own_roots(self, item: dict) -> list:
+        """What leads to the value of ``item``, which has lines of its own. They
+        are whole statements: the condition around a write is a part of them, and
+        so is what a call puts into a list."""
+        payload = item["expr_node"]
+        roots, place = [payload], self._request_places.get(id(payload))
+        if place is not None:
+            above = self._security_tf_inventory().index.ways().lines_above(
+                place, roots, self._own_mark(item))
+            roots += [self.ctx.ast.body[index] for index in sorted(above)]
+        return roots
+
+    def _object_lines(self, item: dict, roots: list) -> list:
+        """The statements above the lines of ``item`` that can change an object, with
+        what leads to them, if ``roots`` name an object. The stores of the script's
+        objects tell none of them from another one, so the lines of ``item`` run each
+        such statement (``_requested_choice``) and ask the requests in it."""
+        place, body = self._request_places.get(id(item["expr_node"])), self.ctx.ast.body
+        writers = [] if place is None else [
+            body[index] for index in self._object_writers if index < place]
+        if not writers or not any(
+                self._has_an_object(root) or self._calls_with_objects(root) for root in roots):
+            return []
+        above = self._security_tf_inventory().index.ways().lines_above(
+            place, writers, self._own_mark(item))
+        return [*writers, *(body[index] for index in sorted(above))]
+
+    @cached_property
+    def _object_types(self) -> frozenset[str]:
+        """The names of the script's own types."""
+        return frozenset(
+            stmt.name for stmt in self.ctx.ast.body if isinstance(stmt, TypeDecl))
+
+    @cached_property
+    def _object_writers(self) -> list[int]:
+        """The places of the statements that can change an object of the script. A
+        line of a request is none of them: no other request runs it."""
+        return [
+            index for index, stmt in enumerate(self.ctx.ast.body if self._object_types else ())
+            if not isinstance(stmt, (FuncDef, MethodDef, TypeDecl))
+            and REQUESTED_LINE_ANNOTATION not in (stmt.annotations or {})
+            and (self._calls_with_objects(stmt) or self._has_an_object(stmt) and any(
+                isinstance(node, Assignment) and not isinstance(node.target, Identifier)
+                or isinstance(node, FuncCall) and isinstance(node.callee, MemberAccess)
+                and node.callee.member in _CHANGING_METHODS for node in _walk(stmt)))]
+
+    @cached_property
+    def _object_functions(self) -> frozenset[str]:
+        """The functions of the script that read, change or make an object, or call
+        one that does."""
+        index = self._security_tf_inventory().index
+        found = {name for name, function in index.funcs.items()
+                 if self._has_an_object(function.body)}
+        pending = list(found)
+        while pending:
+            callers = {index.owner.get(id(call)) for call in index.calls[pending.pop()]}
+            fresh = (callers & index.funcs.keys()) - found
+            found |= fresh
+            pending += fresh
+        return frozenset(found)
+
+    def _calls_with_objects(self, root) -> bool:
+        """Whether ``root`` calls one of ``_object_functions``."""
+        index = self._security_tf_inventory().index
+        return any(id(node) in index.call_ids
+                   and index.call_target(node) in self._object_functions for node in _walk(root))
+
+    def _has_an_object(self, root) -> bool:
+        """Whether ``root`` itself names a field of an object, or makes an object."""
+        index, nodes = self._security_tf_inventory().index, list(_walk(root))
+        methods = {id(node.callee) for node in nodes if isinstance(node, FuncCall)}
+        return any(
+            isinstance(node, MemberAccess) and id(node) not in methods
+            and ValueBindings.namespace_name(node.object) is None
+            or isinstance(node, FuncCall) and index.type_of(node) in self._object_types
+            for node in nodes)
 
     @cached_property
     def _asked_by_lines(self) -> dict[int, list[int]]:
@@ -582,54 +701,60 @@ class RequestedRunEmitter:
         """``value``, which reads the request ``node`` from the chart, in a text
         that the lines of other requests run as well. They ask it where they
         run: what it gives there belongs to the requested bar."""
-        copies: dict[int, list[str]] = {}
+        copies: dict[tuple[int, bool], list[int]] = {}
         for outer in self._asked_by_lines.get(item["sec_id"], ()):
             inside = self._security_inner_request(outer, node)
             self._result_fits[outer, item["sec_id"]] = (
-                inside is not None or self._chart_result_fits(self._security_calls[outer], node))
+                inside is not None or self._chart_result_fits(self._security_calls[outer]))
             if inside is not None:
-                copies.setdefault(inside["sec_id"], []).append(f"_pf_in_request_({outer})")
-        for sec_id, places in copies.items():
+                candles = bool(self._security_calls[outer].get("heikinashi"))
+                copies.setdefault((inside["sec_id"], candles), []).append(outer)
+        for (sec_id, _candles), outers in copies.items():
             inside = self._security_calls[sec_id]
-            asked = self._security_by_candles(node, inside, self._runtime_security_call(
-                inside, node, self._visit_expr,
-                lambda name, part: self._request_text(inside, name, part), nested=True),
-                self._visit_expr)
+            asked = self._security_asked_inside(
+                node, inside, self._security_calls[outers[0]], self._visit_expr,
+                lambda name, part: self._request_text(inside, name, part))
             if inside is not item and item.get("is_lower_tf_array"):
                 asked = self._own_arrays(asked)
             if asked != value:
-                value = f"({' || '.join(places)} ? {asked} : {value})"
+                places = " || ".join(f"_pf_in_request_({outer})" for outer in outers)
+                value = f"({places} ? {asked} : {value})"
             self._lines_ask = True
         return value
 
-    def _chart_result_fits(self, outer: dict, node: FuncCall) -> bool:
-        """Whether what the request ``node`` gives the chart is what it gives on
-        the bars of ``outer``, where it can't be asked: they are the chart's
-        own, or a feed of another symbol gives the same to both."""
-        item = self._security_call_for_request(node)
-        if outer.get("runtime_context") or item.get("heikinashi"):
-            return False
-        if self._runtime_security_call_for_request(node) is None:
-            return not self._security_asks_chart_timeframe(item)
+    def _chart_result_fits(self, outer: dict) -> bool:
+        """Whether what a request gives the chart is what it gives on the bars
+        of ``outer``, where it can't be asked: they are the chart's own."""
         return (self._security_asks_chart_timeframe(outer)
-                and not (outer.get("foreign") or outer.get("heikinashi")))
+                and not (outer.get("runtime_context") or outer.get("foreign")
+                         or outer.get("heikinashi")))
 
     def _results_fit(self, item: dict, named) -> bool:
         """Whether each value of another request that a text with ``named`` reads
-        is right for the lines of ``item`` (``_asked_inside``). A series that
-        the run was given counts the chart's bars."""
+        is right for the lines of ``item`` (``_asked_inside``)."""
         for name in named:
             result = _RESULTS.match(name)
-            if result is None:
-                continue
-            if name.startswith("_pf_rec_"):
-                return False
-            if result[1] is not None:
+            if result is not None and result[1] is not None:
                 payload = self._security_calls[int(result[1])]["expr_node"]
                 request = self._security_by_payload[id(payload)]
                 if not self._result_fits.get((item["sec_id"], request["sec_id"])):
                     return False
         return True
+
+    def _reads_refused_past(self, item: dict, named) -> bool:
+        """Whether the lines of ``item``, a text with ``named``, read an earlier
+        value of a recorded request or of a currency's rate, or of what one has
+        a part in, where a payload can't read it either
+        (``_security_told_at_close``)."""
+        if "request_currency_rate" not in named and not any(
+                name.startswith("_pf_rec_missing_") for name in named):
+            return False
+        index, sec_id = self._security_tf_inventory().index, item["sec_id"]
+        return any(
+            self._security_untold_part(sec_id, node.object) is not None
+            or any(self._security_told_at_close(sec_id, value, lines=True) is False
+                   for value in index.taken_values(node.object))
+            for node in self._nodes_behind(self._own_roots(item)) if isinstance(node, Subscript))
 
     # ------------------------------------------------------------------
     # The calculation of one request
@@ -645,14 +770,15 @@ class RequestedRunEmitter:
         if isinstance(payload, TupleLiteral):
             return [self._request_part_cpp_types[sec_id, index]
                     for index in range(len(payload.elements))]
-        return ["std::string" if item.get("string_result") else "double"]
+        return [self._request_part_cpp_types.get((sec_id, 0))
+                or requested_value(item["result_type"]).cpp]
 
     def _requested_run(self, item: dict) -> _Run | None:
         """How the lines of ``item`` run on the requested bars. None where
-        they can't: they read a value that only the chart's bars have
-        (``_results_fit``), or what they give can't be held, or holds an
-        object, which the chart can't look into: it stands in the request's own
-        store."""
+        they can't: they read a request that can't be asked there
+        (``_results_fit``, ``_reads_refused_past``), or what they give can't be
+        held, or holds an object, which the chart can't look into: it stands in
+        the request's own store."""
         payload = item["expr_node"]
         parts = payload.elements if isinstance(payload, TupleLiteral) else [payload]
         types = self._requested_types(item)
@@ -679,9 +805,9 @@ class RequestedRunEmitter:
         if not lines:
             return None
         own = [lines[place] for place in sorted(lines)]
-        pieces, named, functions = self._requested_choice(own)
+        pieces, named, functions = self._requested_choice(own, self._own_mark(item))
         plan = self._retained_alias_plan
-        if (not self._results_fit(item, named)
+        if (not self._results_fit(item, named) or self._reads_refused_past(item, named)
                 or not named.isdisjoint(getattr(self, "_array_journal_members", {}))
                 or not named.isdisjoint((*plan.sources.values(), *plan.copies.values()))
                 or any("::pfudt::" in cpp_type for cpp_type in types)):
@@ -790,7 +916,8 @@ class RequestedRunEmitter:
                 return [f"        _req_sec_{sec_id}_{index} = "
                         f"{self._request_part_given(sec_id, index, value)};"
                         for index, value in enumerate(values)]
-            return [f"        _req_sec_{sec_id} = {values[0]};"]
+            return [f"        _req_sec_{sec_id} = "
+                    f"{self._request_part_given(sec_id, 0, values[0])};"]
         target = f"_req_sec_lower_tf_{sec_id}"
         targets = ([f"std::get<{index}>({target})" for index in range(size)]
                    if item.get("tuple_element_types") else [target])
@@ -824,11 +951,35 @@ class RequestedRunEmitter:
                     span = slice(function.first, function.last + 1)
                     lines[span] = [self._in_requested_timeframe(text) for text in lines[span]]
 
+    def _copy_without_state(self, node: FuncCall, sec_id: int | None = None) -> str:
+        """What stands for ``node``, a call of an indicator or of ``math.sum``
+        in a copy of an expression that was made after the analysis. The
+        values of earlier bars belong to the call as the script wrote it, and
+        the copy has none. Nothing declares the name that stands here: if the
+        finished C++ still holds it, the request around it gets lines of its
+        own or the script is refused (``_settle_unread_names``). The comment
+        lets a length that is only tried be given up
+        (``_simple_ta_arg_cpp_node``)."""
+        frame = self._security_fallback_frame
+        if sec_id is None and frame is not None:
+            sec_id = frame["args"][0]
+        name = member_path(node.callee)
+        key = request_place(node.loc), name
+        if key not in self._unread_names:
+            self._unread_names[key] = (
+                self._allocate_generated_cpp_name(
+                    f"_pf_unread_{len(self._unread_names)}", self._session_names_used),
+                self._codegen_error_diagnostic(
+                    name_span(node), *render_diagnostic("PF-E5114", {"name": name})),
+                {} if sec_id is None else self._security_calls[sec_id], False)
+        return f"{self._unread_names[key][0]} /* a copy without state */"
+
     def _settle_unread_names(self, cpp: str) -> None:
-        """Refuse the names that a request can't read, where ``cpp`` holds what
-        stands for them (``_security_unread_name``): what an evaluator tried
-        and gave up is not in it. The refusal says which requests need lines
-        of their own, so that no other one gets any."""
+        """Refuse the names that a request can't read, and the calls without
+        their state, where ``cpp`` holds what stands for them
+        (``_security_unread_name``, ``_copy_without_state``): what an evaluator
+        tried and gave up is not in it. The refusal says which requests need
+        lines of their own, so that no other one gets any."""
         if not self._unread_names:
             return
         held = set(_NAMES.findall(cpp_code_only(cpp)))
@@ -849,37 +1000,97 @@ class RequestedRunEmitter:
 
     def settle_chart_turns(self) -> None:
         """Refuse the script where a request changes a list or an object that
-        the chart keeps, and no line of the chart does the same (``turnless``).
-        Where each bar makes it anew, the script runs as it always did, with a
-        warning. Only the translation that stands is asked: one before it can
-        still leave out a line that the next one writes."""
+        the chart keeps, and one of the two would miss a change (``turnless``).
+        Where each bar makes it anew, a request with lines of its own does so,
+        too, and the script runs with a warning. Any other one would change the
+        chart's, as the bar before left it. One that only reads what another beside
+        it changes misses nothing with lines of its own. Nor does the script run where
+        a request has the chart's value and TradingView's has another one
+        (``left_on_chart``). Only the translation that stands is asked: one before it can
+        still leave out a line that the next one writes. It also warns of the lines that
+        a request may miss because a function or a loop stands between them (``unseen``)."""
         refusals = []
-        for request, name, each_bar in self.turnless:
-            at, values = expr_start(request), {"request_name": _request_name(request), "name": name}
-            if each_bar:
+        evaluated = {item["request"] for item in self._security_calls
+                     if item.get("own_lines") is None and not item.get("dead")}
+        for request, name, each_bar, place in self.turnless:
+            at, values = expr_start(place), {"request_name": _request_name(request), "name": name}
+            has_lines = request_key(request) not in evaluated
+            if has_lines and each_bar:
                 self._codegen_warning(at, *render_diagnostic("PF-W3018", values))
-            else:
+            elif not has_lines or each_bar is not None:
                 refusals.append(self._codegen_error_diagnostic(
                     at, *render_diagnostic("PF-E3126", values)))
+        for item, name in self.left_on_chart.values():
+            refusals.append(self._codegen_error_diagnostic(
+                expr_start(authored_payload(item)), *render_diagnostic("PF-E3134", {"name": name})))
         if refusals:
             error = CompileError(refusals)
             # Nor would a translation without the request do.
             error.limit = True
             raise error
+        for code, call, name in self.unseen:
+            self._codegen_warning(expr_start(call), *render_diagnostic(code, {"name": name}))
+
+    def settle_requested_objects(self, *, for_good: bool = False) -> None:
+        """Refuse the script where a request still gives an object of one of its
+        types (``request_objects``) and the C++ holds a number for it, which
+        doesn't compile. A part of a tuple can be held as the object that it is.
+        Only the translation that stands is asked, as in ``settle_chart_turns``:
+        one before it can still wait for lines. ``for_good`` asks any other one
+        for the objects that no translation hands over."""
+        refusals: dict[tuple, Diagnostic] = {}
+        for item in self._security_calls:
+            if item.get("dead"):
+                continue
+            for index, spec in enumerate(item.get("given", ())):
+                kind = None if spec is None or spec.kind != "udt" else spec.name
+                if (kind not in self._udt_defs
+                        or self._request_part_cpp_types.get((item["sec_id"], index))
+                        == self._udt_handle_cpp_type(kind)):
+                    continue
+                reason = self._object_kept_back(item, kind)
+                if reason is None and for_good:
+                    continue
+                listed = item.get("is_lower_tf_array")
+                refusals.setdefault(request_place(item.get("loc")), self._codegen_error_diagnostic(
+                    expr_start(authored_payload(item)), *render_diagnostic("PF-E3131", {
+                        "request_name": "security_lower_tf" if listed else "security",
+                        "type_name": kind,
+                        "reason": reason or "it can't be worked out on the requested bars",
+                    })))
+        if refusals:
+            error = CompileError(list(refusals.values()))
+            error.request_place = next(iter(refusals))
+            raise error
+
+    def _object_kept_back(self, item: dict, kind: str) -> str | None:
+        """Why no translation hands over an object of the type ``kind`` that the
+        request ``item`` gives. None where one could."""
+        listed = bool(item.get("is_lower_tf_array"))
+        left = field_left(self._udt_defs, kind, lambda owner, field: (
+            hands_over(field.type_name, listed)
+            and (owner, field.name) not in self._array_ids.fields))
+        if left is None:
+            return None
+        path, field = left
+        # An array that can be na has another storage than one that a request gives.
+        missing = " and can be na" if hands_over(field.type_name, listed) else ""
+        return f"its field '{path}' has the type {field.type_name}{missing}"
 
     def _needs_requested_lines(self, item: dict, text: list[str]) -> bool:
         """Whether the evaluator of ``item`` works something out from the
         chart's bar, reads what the chart changes from bar to bar or what
         another request gave it, repeats a statement that stands below the call,
-        leaves one out, or misses bars in a past; or whether the chart works
-        out what ``item`` asks for as well."""
-        if id(item["expr_node"]) in self._payloads_with_a_turn:
+        leaves one out, misses bars in a past, or calls ``fixnan``; or whether
+        none can work out what ``item`` asks for."""
+        if id(item["expr_node"]) in self._payloads_for_lines:
             return True
         code = cpp_code_only("\n".join(text))
         names, _writes = _read(code)
         _functions, behind, writes = self._requested_calls(names)
         if (not _BAR_NAMES.isdisjoint(names) or not _BAR_NAMES.isdisjoint(behind)
                 or not behind.isdisjoint(("pine_bar_index", "get_input_source"))
+                or not self._fixnan_members.isdisjoint(names)
                 or self._reads_a_result(item, names | behind)):
             return True
         # An object that an evaluator makes changes none of the chart's, and what
@@ -894,34 +1105,54 @@ class RequestedRunEmitter:
         return (self._security_eval_info[item["sec_id"]].get("misses_a_line", False)
                 or self._repeats_a_later_line(item) or self._misses_bars_in_a_past(item))
 
+    @cached_property
+    def _fixnan_members(self) -> frozenset:
+        """The last value that each ``fixnan`` keeps. An evaluator has the chart's:
+        one for all its timeframes, and for every state of an open bar."""
+        return frozenset((
+            *(site.member_name for site in self.ctx.fixnan_sites),
+            *(name for remap in self._func_cs_fixnan_remap.values() for name in remap.values()),
+            *(name for _site, name in self._fresh_fixnan_members)))
+
     def _reads_a_result(self, item: dict, names) -> bool:
         """Whether a text with ``names`` takes from the chart what another
         request gave it, where ``item`` can ask that one on its own bars."""
         if not item.get("own_inner_requests"):
             return False
-        read = [self._security_calls[int(result[1])] for name in names
-                if (result := _RESULTS.match(name)) and result[1] is not None]
         return any(
-            request["expr_node"] is not item["expr_node"]
-            and not (request.get("foreign") or request.get("heikinashi")
-                     or request.get("kept_on_chart")) for request in read)
+            self._security_calls[int(result[1])]["expr_node"] is not item["expr_node"]
+            for name in names if (result := _RESULTS.match(name)) and result[1] is not None)
 
     def _misses_bars_in_a_past(self, item: dict) -> bool:
         """Whether a requested bar can leave out an expression or a call with
         a history mark. The evaluator keeps such a value only where it reads
         it, but the value belongs to the block its statement stands in
         (``marked_calls.py``). A variable's own line runs on every bar, but a
-        variable that holds one constant is an expression too."""
+        variable that holds one constant is an expression too, and a function
+        reads the past of any variable as its call before saw it."""
         if any(
                 request == item["sec_id"] and kept.get("may_skip") and not kept.get("bar_word")
                 and not isinstance(kept["object"], Identifier)
                 for (request, _node), kept in self._security_expr_hist_by_node.items()):
             return True
-        constants = self._constants_read_in_blocks
+        constants, functions = self._constants_read_in_blocks, self._functions_with_a_past
         info = self._security_eval_info[item["sec_id"]]
-        return bool(constants) and any(
-            id(node) in constants for node in self._security_nodes_behind(
+        return bool(constants or functions) and any(
+            id(node) in constants or id(node) in self._security_skippable_calls
+            and self._security_user_call_key(node) in functions
+            for node in self._security_nodes_behind(
                 item["expr_node"], info.get("mutable_globals"), info.get("lines_above") or {}))
+
+    @cached_property
+    def _functions_with_a_past(self) -> frozenset:
+        """The functions that read the past of a variable of the script, or of
+        a built-in one, themselves or in one that they call."""
+        edges = [(None, owner)
+                 for owner, _name, _read in self.ctx.func_global_history_nodes.values()]
+        edges += [(called, info.name) for info in self.ctx.func_infos if info.node is not None
+                  for part, _depth in iter_ast_nodes(info.node)
+                  if (called := self._security_user_call_key(part)) is not None]
+        return _led_to(edges) - {None}
 
     def _requested_varies(self, piece: _Piece, name: str) -> bool:
         """Whether ``piece`` can give ``name`` another value than the first
@@ -949,10 +1180,10 @@ class RequestedRunEmitter:
         return self._fixed_values.is_fixed(value, {})
 
     @cached_property
-    def _payloads_with_a_turn(self) -> frozenset[int]:
-        """The ids of the expressions that the chart works out for a request."""
-        return frozenset(id(_request_payload(request)) for _function, _stmt, request
-                         in requests_with_a_turn(self._security_tf_inventory().index))
+    def _payloads_for_lines(self) -> frozenset[int]:
+        """The ids of the expressions of ``requests_for_lines``."""
+        return frozenset(id(_request_payload(request)) for request
+                         in requests_for_lines(self._security_tf_inventory().index))
 
     @cached_property
     def _request_places(self) -> dict[int, int | None]:
@@ -1048,6 +1279,7 @@ class RequestedRunEmitter:
             "        void observe_owned_storage(pineforge::OwnedStorage& _pf_out) const noexcept {",
             f"            pineforge::observe_owned_members(_pf_out{observed});",
             "        }",
+            *saved_line(state, (f"_pf_value_{index}" for index, _name in members), pad=" " * 8),
             "    };",
         ))
         # A second calculation of a bar goes on with the next random number, and
@@ -1082,6 +1314,10 @@ class RequestedRunEmitter:
             "        void observe_owned_storage(pineforge::OwnedStorage& _pf_out) const noexcept {",
             f"            pineforge::observe_owned_members(_pf_out{observed});",
             "        }",
+            *(saved_line(kept, (), *(f"// not saved: _pf_value_{index}, a run with one is refused"
+                                     for index, _name in members), pad=" " * 8)
+              if self._requested_kept_by_marks(sec_id) else
+              saved_line(kept, (f"_pf_value_{index}" for index, _name in members), pad=" " * 8)),
             "    };",
             f"    std::optional<{state}> _pf_requested_now_{sec_id}_;",
             f"    std::optional<{kept}> _pf_requested_kept_{sec_id}_;",
@@ -1097,6 +1333,16 @@ class RequestedRunEmitter:
         if sec_id not in self._requested_runs:
             return []
         return [f"_pf_requested_{part}_{sec_id}_" for part in ("now", "kept", "at", "result")]
+
+    def _requested_kept_by_marks(self, sec_id: int) -> bool:
+        """Whether a request goes back to marks in its maps, matrices, sliced
+        lists, points or objects, which only their own run knows, and not to
+        plain copies, which are saved like any value."""
+        run = self._requested_runs[sec_id]
+        types = [self._requested_members[name] for name in run.members]
+        return bool(
+            run.objects or any(map(_PUT_BACK_BY_MARKS.search, types))
+            or self._uses_array_slice_views and any("std::vector<" in cpp for cpp in types))
 
 
 # What ``input.source`` can choose, in the order of ``_SOURCES`` below.
@@ -1119,6 +1365,11 @@ def _bar_struct(sources: bool, asks: bool) -> tuple[str, ...]:
         "        void observe_owned_storage(pineforge::OwnedStorage& _pf_out) const noexcept {",
         f"            pineforge::observe_owned_members(_pf_out, _pf_timeframe{', _pf_sources' * sources});",
         "        }",
+        *saved_line(
+            "_PFRequestedBar", ("_pf_index", "_pf_timeframe", *(("_pf_sources",) if sources else ())),
+            *(f"// not saved: {member}, set ahead of the lines that read it" for member in (
+                ("_pf_request", "_pf_outside", "_pf_outside_index") if asks else ())),
+            pad=" " * 8),
         "    };",
         "    const _PFRequestedBar* _pf_requested_bar_ = nullptr;",
     )
@@ -1141,9 +1392,11 @@ _WHERE_LINES_ASK = (
     "            if (_pf_at == nullptr) return;",
     "            _pf_script.current_bar_ = _pf_at->_pf_outside;",
     "            _pf_script.bar_index_ = _pf_at->_pf_outside_index;",
+    "            _pf_script._pf_requested_bar_ = nullptr;",
     "        }",
     "        ~_PFOutside() {",
     "            if (_pf_at == nullptr) return;",
+    "            _pf_script._pf_requested_bar_ = _pf_at;",
     "            _pf_script.current_bar_ = _pf_bar;",
     "            _pf_script.bar_index_ = _pf_index;",
     "        }",

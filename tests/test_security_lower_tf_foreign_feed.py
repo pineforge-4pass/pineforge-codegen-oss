@@ -6,6 +6,7 @@ import pytest
 
 from pineforge_codegen import transpile
 from pineforge_codegen.ast_nodes import VarDecl
+from pineforge_codegen.diagnostic_codes import render_diagnostic
 from pineforge_codegen.errors import Level
 from pineforge_codegen.external_requests import (
     CHART_FALLBACK_ANNOTATION, CHART_LOWERING, DRAWN_LOWERING, FEED_LOWERING, LOWERING_ANNOTATION,
@@ -15,7 +16,7 @@ from pineforge_codegen.limits import iter_ast_nodes
 from pineforge_codegen.parser import Parser
 from pineforge_codegen.support_checker import SupportChecker
 from tests._e2e import reference_codegen, skip_unless_e2e_env, transpile_json
-from tests._legacy_cpp import legacy_tickerid_cpp
+from tests._legacy_cpp import legacy_tickerid_cpp, without_ticker_question
 from tests._list_memory import without_list_memory
 from tests._requests import build, hourly, run, write_root
 
@@ -184,10 +185,9 @@ def test_an_argument_that_changes_by_bar_reads_the_feed(symbol, arguments):
                  ".delta()", id="footprint-rows"),
     pytest.param('area = input.int(70)\n', '{symbol}, "1", request.footprint(2, area)',
                  ".delta()", id="footprint-area"),
-    pytest.param("", '{symbol}, "1", request.security(syminfo.tickerid, "1", close)', "",
-                 id="request-in-payload"),
-    pytest.param('readClose() => request.security(syminfo.tickerid, "1", close)\n',
-                 '{symbol}, "1", readClose()', "", id="request-in-payload-helper"),
+    pytest.param("", '{symbol}, "1", request.earnings(syminfo.tickerid)', "", id="earnings"),
+    pytest.param('readPaid() => request.earnings(syminfo.tickerid)\n',
+                 '{symbol}, "1", readPaid()', "", id="earnings-in-a-function"),
 ])
 def test_feed_blockers(symbol, setup, arguments, field):
     args = arguments.format(symbol=symbol)
@@ -196,13 +196,27 @@ def test_feed_blockers(symbol, setup, arguments, field):
 
 
 @SYMBOLS
-def test_request_inside_another_evaluator(symbol):
+@pytest.mark.parametrize("setup, payload", [
+    pytest.param("", 'request.security(syminfo.tickerid, "1", close)', id="written"),
+    pytest.param('readClose() => request.security(syminfo.tickerid, "1", close)\n', "readClose()",
+                 id="in-a-function"),
+])
+def test_an_expression_that_makes_a_request_reads_the_feed(symbol, setup, payload):
+    # expectation corrected: CHART_LOWERING and "unpinned" -> FEED_LOWERING, because a request
+    # inside another one runs on the bars of that one now, whichever symbol they have.
+    _compare(lambda kind: setup + _price(kind, f'{symbol}, "1", {payload}') + TRADE,
+             FEED_LOWERING, fallback=symbol == EITHER)
+
+
+@SYMBOLS
+def test_a_request_inside_another_evaluator_reads_the_feed(symbol):
     def body(kind):
         helper = _block(_price(kind, f'{symbol}, "1", close') + "price\n")
         return ("readPrice() =>\n" + helper
                 + 'price = request.security(syminfo.tickerid, "2", readPrice())\n' + TRADE)
 
-    _compare(body, CHART_LOWERING if symbol == EITHER else "unpinned")
+    # expectation corrected: as above.
+    _compare(body, FEED_LOWERING, fallback=symbol == EITHER)
 
 
 @SYMBOLS
@@ -239,7 +253,10 @@ def test_lower_fourth_argument_is_the_invalid_symbol_flag():
 @pytest.mark.parametrize("symbol", ["syminfo.tickerid", "syminfo.ticker"])
 def test_chart_keeps_its_diagnostics_and_generated_code(symbol, tmp_path):
     source = HEAD + f'sample = request.security_lower_tf({symbol}, "1", close)\n'
-    assert _checked(source) == ((None, False), [])
+    # expectation corrected: no diagnostic for syminfo.ticker -> PF-W2020, because a request of
+    # the ticker without its exchange is warned of (docs/PUBLIC_CONTRACT.md).
+    added = [render_diagnostic("PF-W2020", {})[0]] if symbol == "syminfo.ticker" else []
+    assert _checked(source) == ((None, False), added)
     reference = reference_codegen(BASE)
     assert reference is not None, f"NOT COMPARED: expected base {BASE}; got no reference tree"
     pine = tmp_path / "chart.pine"
@@ -248,8 +265,12 @@ def test_chart_keeps_its_diagnostics_and_generated_code(symbol, tmp_path):
     current = transpile_json(pine)
     assert base["ok"] and current["ok"], (
         f"NOT COMPARED: base={base['diagnostics']}; current={current['diagnostics']}")
-    assert current["diagnostics"] == base["diagnostics"]
-    cpp = current["cpp"]
+    assert [d for d in current["diagnostics"]
+            if d["message"].partition(" — ")[0] not in added] == base["diagnostics"]
+    # expectation corrected: the same C++ for syminfo.ticker -> one question more, because the run
+    # stops if the host has told another listing for the ticker (docs/PUBLIC_CONTRACT.md).
+    cpp = without_ticker_question(current["cpp"])
+    assert (cpp != current["cpp"]) == (symbol == "syminfo.ticker")
     assert (
         "    void configure_security_evaluators() override {\n"
         "        security_eval_states_.clear();\n"

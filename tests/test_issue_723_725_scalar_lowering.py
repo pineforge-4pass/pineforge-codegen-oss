@@ -6,7 +6,6 @@ from textwrap import indent
 import pytest
 
 from pineforge_codegen import transpile
-from tests._numeric_expected import integer_arithmetic
 
 
 HEADER = """//@version=6
@@ -363,9 +362,10 @@ if close < open
         _member_for_store(cpp, value) for value in ("7", "3000000000", "1")
     )
     assert initial == updated
-    assert re.search(rf"^ +{updated[0]} = na<int64_t>\(\);$", cpp, re.M)
+    # Given na, the first one is a double (docs/reference/known-codegen-quirks.md, 9).
+    assert re.search(rf"^ +{updated[0]} = na<double>\(\);$", cpp, re.M)
     assert initial[0] != sibling[0]
-    assert (updated[1], sibling[1]) == ("int64_t", "int")
+    assert (updated[1], sibling[1]) == ("double", "int")
 
 
 def test_wide_tuple_target_and_narrow_block_have_distinct_members():
@@ -398,16 +398,11 @@ c := {update}
     body = cpp.split("void on_source_bar(", 1)[1]
     condition, = (line for line in body.splitlines()
                   if line.lstrip().startswith("if (") and "-1073741824" in line)
-    # Check the operation before na observes it, not a cast of its result. A
-    # counter that never moves is known to hold a number.
-    assert (integer_arithmetic("(-1073741824)", "-", "c") if update == "c - 1"
-            else "(static_cast<int64_t>((-1073741824)) - c)") in condition
-    if update == "c - 1":
-        # The direct narrow update needs a check of the actual operand;
-        # there is no engine limit on execution count proved by this test.
-        assert re.search(
-            r"if \(-2147483646 <= c && c <= 2147483646\) \{\s+c = \(c - 1\);", body,
-        )
+    # Check the operation before na observes it, not a cast of its result. The
+    # counter is never missing, so the operation and its own store are plain
+    # (docs/reference/known-codegen-quirks.md, 9).
+    assert "(static_cast<int64_t>((-1073741824)) - c)" in condition
+    assert re.search(rf"^ +c = \({re.escape(update)}\);$", body, re.M)
 
 
 def test_nested_integer_cannot_overwrite_live_outer_integer():
@@ -438,13 +433,13 @@ if n > 0
     strategy.entry("A", strategy.long)
 z = f(1)
 """)
-        # A number that can be infinite is written through one store, which keeps
-        # it a double (docs/reference/known-codegen-quirks.md, 9).
-        name, storage = _member_for_store(
-            cpp, r"\(\[\]\(auto _pf_v\) -> double .+std::floor\(.+\)", pattern=True)
-        assert re.search(
-            rf"auto _pna_l = \({name}\); auto _pna_r = \(0\);.*std::isnan\(_pf_v\)", cpp,
-        )
+        # A number that can be infinite is a double
+        # (docs/reference/known-codegen-quirks.md, 9).
+        name, storage = _member_for_store(cpp, r"std::floor\(.+\)", pattern=True)
+        # A missing double orders with nothing, so only a whole number of C++
+        # is asked. An infinity isn't missing there.
+        assert (f"auto _pna_l = ({name}); auto _pna_r = (0); "
+                "return !(std::is_integral_v<decltype(_pna_l)> && is_na(_pna_l)) && ") in cpp
         return storage
 
     control = ordering("p")

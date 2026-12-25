@@ -3,9 +3,13 @@
 import pytest
 
 from pineforge_codegen import transpile
+from pineforge_codegen.codegen.object_memory import without_object_memory
 from pineforge_codegen.collection_history import NA_ARRAY_MESSAGE
 from tests._compile import run_emitted_tu
 from tests._e2e import reference_codegen, transpile_json
+from tests._legacy_cpp import SETTER_STATUS, without_host_class_read
+from tests._numeric_expected import prior_array_index_checks
+from tests._saved_state import without_saved_state
 
 
 HEADER = '//@version=6\nstrategy("Array IDs")\n'
@@ -248,9 +252,19 @@ def test_arrays_that_are_always_present_keep_their_cpp(tmp_path):
             "NOT COMPARED", before.get("diagnostics"), after.get("diagnostics"))
         assert before.get("cpp") and after.get("cpp"), (
             "NOT COMPARED", bool(before.get("cpp")), bool(after.get("cpp")))
+        # An index outside an array stops with TradingView's words since.
+        # expectation corrected: the whole text -> the text without what a live run saves of
+        # the script, because that changes nothing it computes (tests/_saved_state.py).
+        # expectation corrected: the receipt's whole list -> the list without the host class,
+        # because it is written from the headers now and names the class itself.
+        after_cpp = prior_array_index_checks(without_host_class_read(
+            without_saved_state(after["cpp"]))).replace(SETTER_STATUS, "", 1)
         # expectation corrected: the whole text -> the strategy's class where two names share an
         # array, because fd04a46b changed the support before it: the names last for all
         # calculations of a bar, as recorded on TradingView.
         begin = "class GeneratedStrategy : public " if "b = a\n" in body else "#include "
-        ours, earlier = (text["cpp"][text["cpp"].index(begin):] for text in (after, before))
+        # expectation corrected: both texts whole -> both without what frees a script's
+        # objects, because an object that a loop makes goes while the calculation runs now.
+        ours, earlier = (without_object_memory(text[text.index(begin):])
+                         for text in (after_cpp, before["cpp"]))
         assert ours == earlier, body

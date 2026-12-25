@@ -2,8 +2,8 @@
 (composition checks).
 
 - An integer ``+ - *`` whose value 32 bits may not hold is computed in 64
-  bits (``_int_range``), na-aware, whether a ``%`` or ``/`` reads it or not,
-  an ``array.get`` operand among them.
+  bits (``_int_range``), whether a ``%`` or ``/`` reads it or not, an
+  ``array.get`` operand among them.
 - The requested-global history rule keeps the history of a global a ``request.security`` payload
   reads at an offset on the requested bars, typed from the global: it is
   typed as the same expression read inline is (an operator expression's is a
@@ -44,7 +44,6 @@ import pytest
 from pineforge_codegen import transpile
 from tests._compile import compile_cpp
 from tests._e2e import Build, skip_unless_e2e_env
-from tests._numeric_expected import integer_arithmetic
 from tests._private_fixtures import fixture_path
 from tests._security_tapes import TAPE_TZ, replay, source, tape_exits
 from tests._tail_e_tapes import BAR_MS, DAY_MS, START_MS, build, engine_rows, feed, mismatches
@@ -117,17 +116,14 @@ def test_a_product_has_one_form_whoever_reads_it():
                     'if x > 0\n    strategy.entry("L", strategy.long)\n')
     lines = {line.strip().split(" = ", 1)[0]: line.strip() for line in cpp.splitlines()
              if line.strip()[:2] in ("r ", "v ", "w ", "q ")}
-    # The na-aware 64-bit product, under the % and without one.
+    # The 64-bit product, under the % and without one. Neither side can be
+    # missing, so it is plain (docs/reference/known-codegen-quirks.md, 9).
     for name in ("r", "w"):
-        assert integer_arithmetic("n", "*", "3600000") in lines[name]
+        assert "(static_cast<int64_t>(n) * 3600000)" in lines[name]
     # The same for an array element, and under a division.
-    product = integer_arithmetic("n", "*", "3")
-    # Both products require the full result family, original-type guards
-    # and casts, independent of their operand spelling.
-    result_contract = product[product.index("using _pf_val_t = "):]
-    assert "auto _pna_l = ([&](auto&& __pf_array)" in lines["v"]
-    assert result_contract in lines["v"]
-    assert product in lines["q"]
+    assert "(static_cast<int64_t>([&](auto&& __pf_array)" in lines["v"]
+    assert ") * 48271)" in lines["v"]
+    assert "(static_cast<int64_t>(n) * 3)" in lines["q"]
 
 
 def _history_series(decl: str, read: str = "g[1]") -> str:
@@ -227,11 +223,16 @@ def test_an_int_slot_narrows_a_global_history_na_preserving():
                     'p = request.security(syminfo.tickerid, "60", h())\n'
                     '[a, b] = request.security(syminfo.tickerid, "60", [g[1], close])\n'
                     'if p > 0 and a > 0\n    strategy.entry("L", strategy.long)\n')
-    # bar_index * 3 can pass 32 bits: the slots have 64, as on TradingView.
-    local = [ln for ln in cpp.splitlines() if "int64_t _sec0_h_1_x = " in ln]
-    assert local and "is_na(_pf_v) ? na<int64_t>()" in local[0]
+    # bar_index * 3 can pass 32 bits: it is worked out in 64, as on TradingView.
+    # expectation corrected: slots of int64_t with na<int64_t>() -> double with na<double>(),
+    # because the value of the bar before is missing on the first bar, and a number that can be
+    # missing is a double (quirk 9 in docs/reference/known-codegen-quirks.md).
+    local = [ln for ln in cpp.splitlines() if "double _sec0_h_1_x = " in ln]
     element = [ln for ln in cpp.splitlines() if "_req_sec_1_0 = [&]" in ln]
-    assert element and "is_na(_pf_v) ? na<int64_t>()" in element[0]
+    assert len(local) == len(element) == 1
+    for sec_id, line in enumerate((*local, *element)):
+        assert "is_na(_pf_w) ? na<double>()" in line
+        assert f"(static_cast<int64_t>(_sec{sec_id}_bar_index_) * 3)" in line
     compile_cpp(cpp, label="int slots of a global history")
 
 

@@ -1,19 +1,22 @@
-"""Which integer reads in loops are shown present, and which keep their guard.
+"""Which whole numbers in loops are shown present, and which can be missing.
 
-An int read that may be na gets the integer-na-aware arithmetic (`_pna_l`).
-The position binder of `for [index, value] in <array>` is a present int, and a
-plain (not var/varip) block local holding only int literals is present from its
-own declaration even when a sibling block counts a loop over the same name.
-An array element, a map value, a single binder, an updated local and a local
-written from anything else are not shown present and keep the guard.
+A double keeps a whole number that can be missing. A whole number of C++ keeps
+every other one, and no read asks again (quirk 9 in
+docs/reference/known-codegen-quirks.md). So the type of a variable shows what is
+known of the value that it is given.
+The position binder of `for [index, value] in <array>` is always present. A value
+binder, a single binder and a map value are present if every element that the
+script writes is. A block local goes by the writes to it, even when a sibling
+block counts a loop over the same name.
 """
 
 import re
 
+import pytest
+
 from pineforge_codegen import transpile
 
 HEADER = '//@version=6\nstrategy("loop presence", initial_capital = 100000)\n'
-GUARD = "_pna_l"
 
 
 def _reads(cpp: str, accumulator: str, name: str) -> list[str]:
@@ -31,6 +34,13 @@ def _read(cpp: str, accumulator: str, name: str) -> str:
     return lines[0]
 
 
+def _can_be_missing(cpp: str, name: str) -> bool:
+    """Whether a double keeps ``name``, a whole number that a block declares."""
+    types = re.findall(rf"(?m)^ *(\w+) {name} = ", cpp)
+    assert len(types) == 1 and types[0] in ("int", "int64_t", "double"), (name, types)
+    return types[0] == "double"
+
+
 def test_array_position_binder_reads_plain():
     cpp = transpile(
         HEADER
@@ -40,59 +50,65 @@ def test_array_position_binder_reads_plain():
         "    total += ix * item\n"
         "plot(total)\n"
     )
-    line = _read(cpp, "total", "ix")
-    assert GUARD not in line
-    assert line == "total += (ix * item);"
+    assert _read(cpp, "total", "ix") == "total += (ix * item);"
 
 
-def test_array_value_binder_of_an_int_array_keeps_its_guard():
+@pytest.mark.parametrize("element, missing", [("7", False), ("na", True)])
+def test_array_value_binder_of_an_int_array_goes_by_its_elements(element, missing):
     cpp = transpile(
         HEADER
-        + "values = array.new_int(2, 7)\n"
+        + f"values = array.new_int(2, {element})\n"
         "float byIndex = 0.0\n"
         "float byValue = 0.0\n"
         "for [ix, item] in values\n"
-        "    byIndex += ix\n"
-        "    byValue += item\n"
+        "    int position = ix\n"
+        "    int held = item\n"
+        "    byIndex += position\n"
+        "    byValue += held\n"
         "plot(byIndex + byValue)\n"
     )
-    assert GUARD not in _read(cpp, "byIndex", "ix")
-    assert GUARD in _read(cpp, "byValue", "item")
+    assert not _can_be_missing(cpp, "position")
+    assert _can_be_missing(cpp, "held") is missing
 
 
-def test_single_binder_and_map_value_binder_keep_their_guard():
+@pytest.mark.parametrize("element, missing", [("2", False), ("na", True)])
+def test_single_binder_and_map_value_binder_go_by_the_elements(element, missing):
     cpp = transpile(
         HEADER
-        + "values = array.new_int(2, 7)\n"
+        + f"values = array.new_int(2, {element})\n"
         "lookup = map.new<string, int>()\n"
-        'lookup.put("a", 2)\n'
+        f'lookup.put("a", {element})\n'
         "float single = 0.0\n"
         "float counted = 0.0\n"
         "for item in values\n"
-        "    single += item\n"
+        "    int held = item\n"
+        "    single += held\n"
         "for [key, count] in lookup\n"
-        "    counted += count\n"
+        "    int mapped = count\n"
+        "    counted += mapped\n"
         "plot(single + counted)\n"
     )
-    assert GUARD in _read(cpp, "single", "item")
-    assert GUARD in _read(cpp, "counted", "count")
+    assert _can_be_missing(cpp, "held") is missing
+    assert _can_be_missing(cpp, "mapped") is missing
 
 
 def test_an_inner_binder_of_the_same_spelling_does_not_inherit_the_position_proof():
     cpp = transpile(
         HEADER
         + "values = array.from(1.0, 2.0)\n"
-        "others = array.new_int(2, 7)\n"
+        "others = array.new_int(2, na)\n"
         "float outer = 0.0\n"
         "float inner = 0.0\n"
         "for [ix, item] in values\n"
-        "    outer += ix\n"
+        "    int position = ix\n"
+        "    outer += position\n"
         "    for ix in others\n"
-        "        inner += ix\n"
+        "        int held = ix\n"
+        "        inner += held\n"
         "plot(outer + inner)\n"
     )
-    assert GUARD not in _read(cpp, "outer", "ix")
-    assert GUARD in _read(cpp, "inner", "ix")
+    assert not _can_be_missing(cpp, "position")
+    assert _can_be_missing(cpp, "held")
 
 
 SIBLING_COUNTER = (
@@ -121,17 +137,15 @@ def _first_block_read(cpp: str) -> str:
     return lines[0]
 
 
-def test_block_local_literal_with_a_sibling_counter_reads_plain():
-    line = _first_block_read(transpile(_sibling("int walkIndex = 3")))
-    assert GUARD not in line
-    assert line == "total += walkIndex;"
-
-
-def test_updated_or_computed_block_local_keeps_its_guard():
-    for decl, middle in (
-        ("int walkIndex = 3", "    walkIndex += 1\n"),
-        ("int walkIndex = 3", "    walkIndex := int(close)\n"),
-        ("int walkIndex = int(close)", ""),
-    ):
-        line = _first_block_read(transpile(_sibling(decl, middle)))
-        assert GUARD in line, (decl, middle, line)
+@pytest.mark.parametrize("decl, middle, missing", [
+    ("int walkIndex = 3", "", False),
+    ("int walkIndex = 3", "    walkIndex += 1\n", False),
+    ("int walkIndex = 3", "    walkIndex := int(close)\n", False),
+    ("int walkIndex = int(close)", "", False),
+    ("int walkIndex = 3", "    walkIndex := na\n", True),
+    ("int walkIndex = bar_index[1]", "", True),
+])
+def test_block_local_with_a_sibling_counter_goes_by_its_own_writes(decl, middle, missing):
+    cpp = transpile(_sibling(decl, middle))
+    assert _can_be_missing(cpp, "walkIndex") is missing
+    assert _first_block_read(cpp) == "total += walkIndex;"

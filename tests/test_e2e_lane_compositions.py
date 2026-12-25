@@ -17,6 +17,8 @@ rule on its own, or pins the C++ where the rules decide the lowering:
   keeps its value; one of ``syminfo.*`` is worked out when the run is set up,
   and in a payload by the call's first run, where the symbol is the requested
   one. A callable's calls that pass different lengths have an evaluator each.
+  The written text is only compared, so it is a view (``compared_text`` in
+  ``codegen/helpers.py``).
 * ``session.<flag>[k]`` under a builtin call in a payload: the payload
   builder lowers a builtin's arguments on the requested clock, and
   session history keeps a payload's flag history in a bool Series there, so
@@ -227,7 +229,7 @@ def test_a_payload_timeframe_length_reads_the_requested_timeframe(runs):
     [copy] = re.findall(
         r"^\s*pineforge::source::PineFixedRsi (_sec0__ta_rsi_\w+);$",
         subject.transpiled["cpp"], re.M)
-    assert ('::_pf_period_text("D") == std::string("1D")'
+    assert ('::_pf_period_text("D") == std::string_view("1D")'
             in _reset(subject.transpiled["cpp"], copy))
     summary = assert_same_runs(subject, twin9)
     values9 = _values(twin9.traces["default"], "r")
@@ -254,7 +256,7 @@ def test_a_float_choice_keeps_its_value(runs):
             setting in reset and "(int)" not in reset for reset in resets), cls
     [requested] = re.findall(r"^\s*ta::BB (_sec0__ta_bb_\w+);$", bb.transpiled["cpp"], re.M)
     # The text of the period "60", which TradingView, recorded, leaves as it is.
-    assert ('::_pf_period_text("60") != std::string("D")'
+    assert ('::_pf_period_text("60") != std::string_view("D")'
             in _reset(bb.transpiled["cpp"], requested))
     print("float choices:", assert_same_runs(sar, ok(outcomes, "float_sar_twin")),
           "|", assert_same_runs(bb, ok(outcomes, "float_bb_twin")),
@@ -276,7 +278,9 @@ def test_each_lanes_members_in_one_tu(runs):
     outcomes, first_ts = runs
     subject = ok(outcomes, "members")
     cpp = subject.transpiled["cpp"]
-    assert re.search(r"^\s*int64_t alias = ", cpp, re.M)
+    # expectation corrected: int64_t -> double, because ``t0`` begins as na, and a time that can
+    # be missing is a double ("Epoch ints" in docs/reference/support-contracts.md).
+    assert re.search(r"^\s*double alias = ", cpp, re.M)
     assert re.search(r"^\s*std::string hs = ", cpp, re.M)
     # The text moved with the rule, no value did: the set-up of the run works
     # out ``lenS``, where the first execution used to.
@@ -418,7 +422,7 @@ def _line(cpp: str, pattern: str) -> str:
 
 def test_each_ta_length_takes_its_lanes_lowering() -> None:
     cpp = transpile(LENGTHS)
-    choice = 'get_input_string("Mode", std::string("B")) == std::string("A")'
+    choice = 'get_input_string("Mode", std::string("B")) == std::string_view("A")'
     # Input-choice length: the input.string choice keeps the constructor, reset
     # from the input, on the chart and in the payload.
     assert _member_type(cpp, "_ta_ema_2") == "pineforge::source::PineEma"
@@ -430,12 +434,12 @@ def test_each_ta_length_takes_its_lanes_lowering() -> None:
     # "Requests of other symbols"). Its text moved from the reset, no value did.
     assert _member_type(cpp, "_sec1__ta_sma_1") == \
         "pineforge::source::FirstCallBound<pineforge::source::PineFixedSma>"
-    assert 'syminfo_.type == std::string("crypto")' in _first_call(cpp, "_sec1__ta_sma_1")
+    assert 'syminfo_.type == std::string_view("crypto")' in _first_call(cpp, "_sec1__ta_sma_1")
     # The timeframe comparison: the reset works it out in the requested one.
     assert _member_type(cpp, "_sec2__ta_rsi_3") == "pineforge::source::PineFixedRsi"
     rsi = _reset(cpp, "_sec2__ta_rsi_3")
     # The requested period, in the text TradingView, recorded, gives it in version 6.
-    assert '::_pf_period_text("D") == std::string("D")' in rsi and "script_tf_" not in rsi
+    assert '::_pf_period_text("D") == std::string_view("D")' in rsi and "script_tf_" not in rsi
     compile_cpp(cpp, label="lane composition lengths")
 
 
@@ -472,7 +476,7 @@ if r > 50
     strategy.entry("L", strategy.long)
 '''
     rsi = _reset(transpile(src), "_sec0__ta_rsi_1")
-    assert '::_pf_period_text("D") == std::string("D")' in rsi and "script_tf_" not in rsi
+    assert '::_pf_period_text("D") == std::string_view("D")' in rsi and "script_tf_" not in rsi
 
 
 def test_a_comparison_written_in_a_helpers_call_takes_the_requested_symbol() -> None:
@@ -504,7 +508,7 @@ if close > e
 '''
     length = _reset(transpile(src), "_ta_ema_1")
     # The chart's period, in the text TradingView, recorded, gives it in version 6.
-    assert ('::_pf_period_text(script_tf_) == std::string("D")' in length
+    assert ('::_pf_period_text(script_tf_) == std::string_view("D")' in length
             and not re.search(r"\bb\b", length))
 
 

@@ -19,7 +19,7 @@ import pytest
 
 from pineforge_codegen import transpile
 from tests import _compile as compile_env
-from tests._numeric_expected import int64_store, integer_arithmetic, integer_to_double
+from tests._numeric_expected import integer_to_double
 
 
 _N2_MATRIX = """//@version=6
@@ -503,7 +503,7 @@ int main() {
 @pytest.mark.parametrize("seed,op", [
     ("bar_index", "+"), ("time", "+"), ("time", "-"), ("time", "*"),
 ])
-def test_nullable_integer_state_and_history_keep_int64_storage(seed, op):
+def test_nullable_integer_state_and_history_are_doubles(seed, op):
     cpp = transpile(f"""//@version=6
 strategy("Integer history")
 previous() =>
@@ -519,22 +519,25 @@ prior = saved[1]
 requested = request.security(syminfo.tickerid, "2", previous())
 plot(na(prior) ? requested : prior)
 """)
-    # The largest whole number that isn't kept as a double.
-    assert "Series<int64_t> saved" in cpp
-    assert "saved.push(na<int64_t>());" in cpp
-    assert "? (9007199254740991) : (na<int64_t>())" in cpp
-    assert "saved.update(na<int64_t>());" in cpp
-    assert "Series<double> saved" not in cpp
-    assert "Series<int64_t>> _security_helper_series_int_;" in cpp
-    assert "this->_security_helper_series_int_ = decltype(this->_security_helper_series_int_){};" in cpp
+    # A whole number that can be na is held as a double, on the chart and in a
+    # request (quirk 9 in docs/reference/known-codegen-quirks.md). It holds this
+    # one exactly.
+    assert "Series<double> saved" in cpp
+    assert "saved.push(na<double>());" in cpp
+    assert "? (9007199254740991) : (na<double>())" in cpp
+    assert "saved.update(na<double>());" in cpp
+    assert "Series<int64_t> saved" not in cpp
+    assert "Series<double>> _security_helper_series_;" in cpp
+    assert "this->_security_helper_series_ = decltype(this->_security_helper_series_){};" in cpp
+    assert "_security_helper_series_int_" not in cpp
     body = _eval_body(cpp, 0, None)
-    (key,) = set(re.findall(r'_security_helper_series_int_\["([^"@]+_stamp)"\]', body))
-    ref = f'_security_helper_series_int_["{key}"]'
-    assert f'_security_helper_series_int_["{key}@var_seed"].push(' in body
-    result = integer_arithmetic(f"{ref}[0]", op, "1")
-    assert f"{ref}.update({int64_store(result)});" in body
-    assert f"{ref}.update(na<int64_t>());" in body
-    assert f"_req_sec_0 = {integer_to_double(ref + '[1]')};" in body
+    (key,) = set(re.findall(r'_security_helper_series_\["([^"@]+_stamp)"\]', body))
+    ref = f'_security_helper_series_["{key}"]'
+    assert f'_security_helper_series_["{key}@var_seed"].push(' in body
+    assert f"{ref}.update(({ref}[0] {op} 1));" in body
+    assert f"{ref}.update(na<double>());" in body
+    # The function gives a double, and so does its call.
+    assert f"_req_sec_0 = {integer_to_double(integer_to_double(ref + '[1]'))};" in body
 
 
 def test_string_helper_local_var_state_keeps_string_storage():
@@ -669,20 +672,22 @@ plot(p0 + p1 + q0 + q1 + q2 + q3)
     # leak into the generated evaluator as an undeclared C++ name.
     body0 = _eval_body(cpp, 0, 1)
     body1 = _eval_body(cpp, 1, None)
-    # expectation corrected: the close by itself -> the close made a double, because a
-    # float parameter that a request hands on is written as one. The close is a double
-    # already, so its value is the same.
+    # expectation corrected: the close alone made a double -> each part made one, because a
+    # tuple of a request is one place, and what can be missing before the first requested
+    # bar is a double (docs/reference/known-codegen-quirks.md, 9). A whole number, 2 or 3
+    # here, is one exactly.
     price = integer_to_double("bar.close")
-    assert f"std::make_tuple({price}, 2)" in body0
-    assert re.search(
-        r"double _sec1_quad_\d+_shifted = \(bar\.close \+ 1\.0\);",
+
+    def whole(number: int) -> str:
+        return integer_to_double(integer_to_double(f"(double)({number})"))
+
+    assert f"_req_sec_0 = std::make_tuple({price}, {whole(2)});" in body0
+    shifted, = re.findall(
+        r"double (_sec1_quad_\d+_shifted) = \(bar\.close \+ 1\.0\);",
         body1,
     )
-    assert re.search(
-        rf"_req_sec_1 = std::make_tuple\({re.escape(price)}, "
-        r"_sec1_quad_\d+_shifted, 3, \(bar\.close \+ 3\.0\)\);",
-        body1,
-    )
+    assert (f"_req_sec_1 = std::make_tuple({price}, {integer_to_double(shifted)}, "
+            f"{whole(3)}, {integer_to_double('(bar.close + 3.0)')});") in body1
     compile_env.compile_cpp(cpp, label="security-helper-numeric-tuple-arity")
 
 
@@ -777,7 +782,13 @@ def test_security_tuple_helper_supports_generic_four_bool_shape():
         r"std::tuple<bool, bool, bool, bool>\{false, false, false, false\};",
         cpp,
     )
-    assert "_req_sec_0 = std::make_tuple(" in _eval_body(cpp, 0, None)
+    # expectation corrected: the tuple as the function gives it -> each part of it taken as a
+    # bool, because a part goes to the type of its place, and a bool that is missing is false
+    # (docs/reference/support-contracts.md).
+    body = _eval_body(cpp, 0, None)
+    assert "_req_sec_0 = ([&]() { auto _pf_raw = (std::make_tuple(" in body
+    assert re.findall(r"auto _pf_bool_v = \(std::get<(\d)>\(_pf_raw\)\);", body) == list("0123")
+    assert body.count("is_na(_pf_bool_v) ? false : (_pf_bool_v != 0)") == 4
     assert re.search(r"bool isPositive\s*=", cpp)
     assert re.search(r"bool isNegative\s*=", cpp)
     assert re.search(r"bool isAtLeastTwo\s*=", cpp)

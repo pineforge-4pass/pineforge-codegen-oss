@@ -197,13 +197,50 @@ def test_an_id_of_another_type_of_chart_names_no_feed():
 
 
 def test_requests_no_feed_can_serve_are_unresolvable():
-    """A request inside another's expression: deferred refusals, listed as
+    """A request whose expression asks for earnings: a deferred refusal, listed as
     such."""
-    nested = _requests('c = request.security("BINANCE:ETHUSDT", "60", '
-                       'request.security("BINANCE:BTCUSDT", "60", close))\n' + TRADE)
-    assert [e["symbol"] for e in nested] == [
-        {"kind": "unresolvable", "expr": '"BINANCE:ETHUSDT"'},
-        {"kind": "unresolvable", "expr": '"BINANCE:BTCUSDT"'}]
+    entry = _only('c = request.security("BINANCE:ETHUSDT", "60", '
+                  'close + request.earnings("NASDAQ:AAPL"))\n' + TRADE)
+    assert entry["symbol"] == {"kind": "unresolvable", "expr": '"BINANCE:ETHUSDT"'}
+
+
+@pytest.mark.parametrize("body, feeds", [
+    pytest.param('c = request.security("A:X", "60", request.security("A:Y", "30", close))\n',
+                 {("A:X", "60"), ("A:Y", "30")}, id="with a symbol and a timeframe"),
+    pytest.param('c = request.security("A:X", "60", request.security(syminfo.tickerid, "30", close))\n',
+                 {("A:X", "60"), ("A:X", "30")}, id="with the outer symbol"),
+    pytest.param('c = request.security(syminfo.tickerid, "60", request.security("A:Y", "", close))\n',
+                 {("A:Y", "60")}, id="with the outer timeframe"),
+    # The chart asks for its own bar before, and each of the two for one of theirs.
+    pytest.param('before() => request.security(syminfo.tickerid, timeframe.period, close[1])\n'
+                 'c = request.security("A:X", "60", before()) + request.security("A:Y", "", before())'
+                 " + before()\n", {("A:X", "60"), ("A:Y", "240")}, id="with nothing of its own, in two"),
+    # The chart reads the one in the variable, and so do both of the others.
+    pytest.param('b = request.security("A:Y", timeframe.period, close)\n'
+                 'c = request.security("A:X", "60", b) + request.security(syminfo.tickerid, "30", b) + b\n',
+                 {("A:Y", "240"), ("A:X", "60"), ("A:Y", "60"), ("A:Y", "30")}, id="in a variable"),
+    pytest.param('last() => request.security(syminfo.tickerid, "", close)\n'
+                 'part() => request.security(syminfo.tickerid, "60", last())\n'
+                 'c = request.security("A:X", "120", part())\n',
+                 {("A:X", "120"), ("A:X", "60")}, id="three deep"),
+    pytest.param('c = request.security(input.symbol("A:X", "Other"), "60",'
+                 ' request.security(syminfo.tickerid, input.timeframe("30", "Part"), close))\n',
+                 {("A:X", "60"), ("A:X", "30")}, id="with inputs"),
+    pytest.param('s = close > open ? "A:X" : "A:Y"\n'
+                 'c = request.security(s, "60", request.security(syminfo.tickerid, "30", close))\n',
+                 {("A:X", "60"), ("A:Y", "60"), ("A:X", "30"), ("A:Y", "30")},
+                 id="with a symbol that changes by bar"),
+])
+def test_a_request_inside_others_is_listed_with_what_it_has_from_them(body, feeds):
+    assert resolve(_requests(body + TRADE), "240") == feeds
+
+
+def test_without_dynamic_requests_a_request_inside_another_is_listed_as_the_charts():
+    """Each one is evaluated on its own then. The chart's own symbol needs no feed."""
+    full = transpile_full(HEAD.replace("overlay", "dynamic_requests = false, overlay")
+                          + 'c = request.security("A:X", "60", request.security("A:Y", "", close)'
+                          ' + request.security(syminfo.tickerid, "30", close))\n' + TRADE)
+    assert resolve(full["requests"], "240") == {("A:X", "60"), ("A:Y", "240")}
 
 
 def test_site_lowered_to_na_and_unreached_helper_are_not_listed():
@@ -298,6 +335,16 @@ def test_switch_timeframe_takes_the_arm_registration_takes(default, value):
     entry = _only('hi = input.bool(false, "Hi")\ntf = switch\n    hi => "D"\n    => "W"\n'
                   'c = request.security("BINANCE:ETHUSDT", tf, close)\n' + TRADE)
     assert entry["timeframe"]["value"] == "1W"
+
+
+@pytest.mark.parametrize("default, arm", [("0.3", "0.30000000001"), ("2.0", "2"), ("2", "2.0")])
+def test_switch_timeframe_compares_numbers_as_registration_does(default, arm):
+    """Registration takes an arm as ``==`` does (tests/test_switch_on_decimals.py)."""
+    entry = _only(f'mode = input.float({default}, "Mode")\ntf = switch mode\n'
+                  f'    {arm} => "60"\n    => "D"\n'
+                  'c = request.security("BINANCE:ETHUSDT", tf, close)\n' + TRADE)
+    assert entry["timeframe"] == {"kind": "computed", "expr": "tf", "value": "60",
+                                  "inputs": ["Mode"]}
 
 
 def test_canonical_timeframe():

@@ -44,11 +44,12 @@ from ..collection_history import (
     requested_history_refusal,
 )
 from ..ast_nodes import (
-    Assignment, FuncCall, FuncDef, Identifier, MemberAccess, MethodDef, TupleAssign, VarDecl,
+    Assignment, FuncCall, FuncDef, Identifier, MemberAccess, MethodDef, Subscript,
+    TupleAssign, VarDecl,
 )
 from ..cpp_names import cpp_identifier_fragment
 from ..limits import iter_ast_nodes
-from ..symbols import TypeSpec
+from ..symbols import TypeSpec, method_receiver_type_name
 from .capacities import MAX_HISTORY_OFFSET
 from .history_sharing import (
     CACHED_COLLECTION_HISTORY_CPP, HISTORY_VERSION_CLOCK_CPP, HistorySharingPlan,
@@ -58,6 +59,12 @@ from .object_memory import OBJECT_MEMORY_BEGIN, OBJECT_MEMORY_END
 from .run_stops import history_index_literal
 from .tables import ARRAY_JOURNAL_DELTA_METHODS, ARRAY_JOURNAL_FULL_METHODS
 
+
+# What a variable gets at an offset of zero: a copy of the array, or one more
+# name of it in a script whose arrays have names.
+_COPY_OF_NOW = """_PFCollectionTraits<T>::reference(
+            _PFCollectionTraits<T>::freeze(current))"""
+_NAME_OF_NOW = "decltype(reference(offset))(current)"
 
 # In a script with a type of its own the copies hold objects too.
 _KEPT_COPIES_CPP = f"""
@@ -115,6 +122,10 @@ _LOCAL_ARRAY_HISTORY_CPP = r"""
 template <typename T>
 class _PFLocalArrayHistory : public _PFCollectionHistory<T> {
     int last_bar_ = -1;
+    PF_SAVED_INSIDE(_PFLocalArrayHistory) {
+        saved_members(pineforge::save::MembersOf<_PFCollectionHistory<T>>(), self, visit);
+        visit(self.last_bar_);
+    }
 public:
     using _PFCollectionHistory<T>::_PFCollectionHistory;
     struct Slot {
@@ -174,9 +185,20 @@ _MARKED_HISTORY_CPP = r"""
         return value;
     }
 private:
+    // not saved: chosen_, what a choice gave on one bar; its slot is closed by now
     const T* chosen_ = nullptr;
 };
 """
+
+
+def _variables_given_by(value):
+    """The variables whose own array ``value`` can give: ``a``, an arm of a
+    choice, ``a[0]``."""
+    for source in history_sources(value):
+        if isinstance(source, Subscript) and literal_offset(source) == 0:
+            yield from _variables_given_by(source.object)
+        elif isinstance(source, Identifier):
+            yield source
 
 
 class CollectionHistoryEmitter:
@@ -302,11 +324,13 @@ class CollectionHistoryEmitter:
     def _uses_nullable_array_ids(self) -> bool:
         return bool(self._array_ids or self._array_ids.references)
 
-    def _array_history_value_cpp_type(self, name: str) -> str | None:
+    def _array_history_value_cpp_type(self, name: str, own: TypeSpec | None = None) -> str | None:
+        """The type of the member ``name``, an array that can be na; None for any
+        other one. ``own``: what a copy of its function makes it."""
         spec = self._array_ids.members.get(name)
         if spec is None:
             return None
-        spec = self._widen_array_spec_for_name(name, spec)
+        spec = own or self._widen_array_spec_for_name(name, spec)
         return f"_PFArrayHistoryValue<{self._type_spec_to_cpp(spec)}>"
 
     def _array_history_value_expr_cpp_type(self, value) -> str | None:
@@ -438,11 +462,28 @@ class CollectionHistoryEmitter:
                 or key in self.ctx.var_member_metadata_by_node
                 or self._plain_member_types.get((key, variable.name)) is not None)
 
+    def _marked_parameter(self, variable) -> str | None:
+        """The parameter whose array, or whose past, a marked expression gives."""
+        info = self._func_info_map.get(variable.owner)
+        if variable.marked is None or info is None or info.node is None:
+            return None
+        pending = [variable.marked.object]
+        while pending:
+            for source in history_sources(pending.pop()):
+                if isinstance(source, Subscript):
+                    pending.append(source.object)
+                elif (isinstance(source, Identifier) and source.name in info.node.params
+                        and not self._history_declaration(source)):
+                    return source.name
+        return None
+
     def _local_array_history_type(self, variable, context):
         key = variable.decl_node_id
-        if key is None:
+        parameter = variable.name if key is None else self._marked_parameter(variable)
+        if parameter is not None:
+            # One without a written type has the type which this call hands over.
             info = self._func_info_map[variable.owner]
-            index = info.node.params.index(variable.name)
+            index = info.node.params.index(parameter)
             own = self._call_param_spec(
                 info, index, self._func_variant_callsite.get((variable.owner, context)),
                 self._copy_param_specs(context))
@@ -455,8 +496,11 @@ class CollectionHistoryEmitter:
             if cpp.startswith("_PFArrayHistoryValue<"):
                 return cpp
         else:
+            own = self.ctx.func_callsite_array_specs.get((
+                variable.owner, self._func_variant_callsite.get((variable.owner, context)))) or {}
             # The array width pass already specializes the declaration binding.
-            spec = self._callable_collection_bindings.get(key) or variable.spec
+            spec = (own.get(key) or self._callable_collection_bindings.get(key)
+                    or variable.spec)
             cpp = self._type_spec_to_cpp(spec)
         return f"_PFArrayHistoryValue<{cpp}>" if self._nullable_history_binding(variable) else cpp
 
@@ -481,10 +525,40 @@ class CollectionHistoryEmitter:
             return (variable.owner, index) in self._array_ids.parameters
         return (variable.decl_node_id, variable.name) in self._array_ids.bindings
 
+    def _copy_array_spec(self, node, spec):
+        """A function's copy holds in a local what its own call gives there:
+        ``spec`` can be that of the first call."""
+        if getattr(self, "_active_func_name", None) is None:
+            return spec
+        if isinstance(node, Identifier):
+            own = self._current_func_collection_specs.get(node.name)
+        else:
+            own = self._type_spec_from_expr(node.value) if node.value is not None else None
+        if (own is not None and own.kind == "array"
+                and method_receiver_type_name(own) != method_receiver_type_name(spec)):
+            return own
+        return spec
+
+    def _local_collection_spec(self, node):
+        """The type of the array, map or matrix that a function keeps in the
+        local ``node`` declares, None for any other variable."""
+        spec = self._callable_collection_bindings.get(id(node))
+        if not node.type_hint and spec == TypeSpec.array(TypeSpec.primitive("float")):
+            # The list of decimals of a definition whose parameters had no
+            # type yet; this body knows what it holds.
+            return self._copy_array_spec(node, spec)
+        if node.type_hint and spec is not None:
+            own = self._declared_collection(node)
+            if own is not None and own.kind != spec.kind:
+                # A matrix in the place of an array is read as a matrix.
+                return own
+        return spec
+
     def _nullable_local_array_type(self, node):
         key = self._history_declaration(node)
         spec = self._array_ids.bindings.get(key)
         if spec is not None:
+            spec = self._copy_array_spec(node, spec)
             return f"_PFArrayHistoryValue<{self._type_spec_to_cpp(spec)}>"
         if key is None and isinstance(node, Identifier):
             param = self._current_func_param_types.get(node.name, "")
@@ -570,8 +644,8 @@ class CollectionHistoryEmitter:
         if isinstance(node, (Identifier, VarDecl)):
             for chosen_pad, variable, member, value in self._chosen_arrays:
                 if chosen_pad == pad and any(
-                        isinstance(source, Identifier) and source.name == node.name
-                        for source in history_sources(variable.marked.object)):
+                        source.name == node.name
+                        for source in _variables_given_by(variable.marked.object)):
                     lines.append(f"{pad}this->{member}.close({value});")
 
     def _emit_script_variable_history_closes(self, lines, pad):
@@ -601,8 +675,8 @@ class CollectionHistoryEmitter:
             (f"this->{self._collection_history_member(variable)}", storage)
             for variable in self._marked_histories
             if variable.owner == getattr(self, "_active_func_name", None) and any(
-                isinstance(source, Identifier) and self._assignment_binding(source) == binding
-                for source in history_sources(variable.marked.object))]
+                self._assignment_binding(source) == binding
+                for source in _variables_given_by(variable.marked.object))]
 
     def _leave_histories(self, node, binding, value):
         for member, storage in self._histories_left_by(node, binding):
@@ -692,7 +766,9 @@ class CollectionHistoryEmitter:
         if self._array_ids:
             origin = "_pf_from_history(other._pf_from_history), " if concat_history else ""
             concat_members += _ARRAY_ID_MEMBERS.replace("@ORIGIN@", origin)
+        concat_saved = "        visit(self._pf_from_history);\n" if concat_history else ""
         lines.append(array_value.replace("@CONCAT_MEMBERS@", concat_members)
+                     .replace("@CONCAT_SAVED@", concat_saved)
                      .replace("@FROZEN_ARRAY_CONTENTS@", frozen_contents).strip("\n"))
         if "PineMatrix" in matrices:
             lines.append(COLLECTION_HISTORY_MATRIX_CPP.strip("\n"))
@@ -701,6 +777,8 @@ class CollectionHistoryEmitter:
         if any(v.kind == "map" for v in kept):
             lines.append(COLLECTION_HISTORY_MAP_CPP.strip("\n"))
         history_class = COLLECTION_HISTORY_CLASS_CPP.strip("\n")
+        if self._arrays_have_names:
+            history_class = history_class.replace(_COPY_OF_NOW, _NAME_OF_NOW)
         if self._udt_defs:
             history_class = history_class.replace("\nprivate:\n", _KEPT_COPIES_CPP)
         local_class = _LOCAL_ARRAY_HISTORY_CPP.strip("\n")

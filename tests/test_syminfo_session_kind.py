@@ -18,7 +18,8 @@ from tests._compile import compile_cpp
 HEAD = '//@version=6\nstrategy("session kind")\n'
 ENTRY = 'if isRegular\n    strategy.entry("L", strategy.long)\n'
 KIND = "_pf_syminfo_session_()"
-IS_REGULAR = KIND + ' == std::string("regular")'
+# A text that is only compared is a view (codegen/helpers.py, compared_text).
+IS_REGULAR = KIND + ' == std::string_view("regular")'
 HELPER = "\n".join((
     "    const std::string& _pf_syminfo_session_() const {",
     "        return syminfo_.session_kind;",

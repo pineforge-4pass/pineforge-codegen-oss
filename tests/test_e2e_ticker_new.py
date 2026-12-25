@@ -125,8 +125,30 @@ def test_ticker_standard_is_the_symbol_without_data_settings():
     rows = _run('''builtId = ticker.standard(ticker.new("X", "ABC", session.extended))
 chartId = ticker.standard(syminfo.tickerid)
 plainId = ticker.standard("X:ABC")
-''', ["builtId", "chartId", "plainId"], chart='={"session":"extended","symbol":"X:ABC"}')
-    assert rows == ["X:ABC"] * 3
+ownId = ticker.standard()
+''', ["builtId", "chartId", "plainId", "ownId"], chart='={"session":"extended","symbol":"X:ABC"}')
+    assert rows == ["X:ABC"] * 4
+
+
+def test_a_changed_ticker_has_a_text_of_its_own():
+    # TradingView's texts, recorded on 23 December 2026, with an invented name.
+    rows = _run('''ha = ticker.heikinashi(syminfo.tickerid)
+extended = ticker.new(syminfo.prefix, syminfo.ticker, session.extended)
+haExtended = ticker.heikinashi(extended)
+plainOfHa = ticker.standard(ha)
+plainOfBoth = ticker.standard(haExtended)
+nameOfHa = syminfo.ticker(ha)
+same = ha == syminfo.tickerid
+holds = str.contains(ha, syminfo.tickerid)
+letters = str.length(ha)
+''', ["ha", "extended", "haExtended", "plainOfHa", "plainOfBoth", "nameOfHa",
+      "same", "holds", "letters"])
+    heikinashi = '"type":"BarSetHeikenAshi@tv-basicstudies-60!"}'
+    assert rows == [
+        '={"inputs":{},"symbol":"X:ABC",' + heikinashi,
+        '={"session":"extended","symbol":"X:ABC"}',
+        '={"inputs":{},"symbol":{"session":"extended","symbol":"X:ABC"},' + heikinashi,
+        "X:ABC", "X:ABC", "ABC", "0", "1", "77"]
 
 
 # docs/reference/support-contracts.md, "Requests of other symbols": the run was

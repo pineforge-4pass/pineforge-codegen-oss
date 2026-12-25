@@ -31,13 +31,11 @@ def _source_body(cpp):
     return match.group(1)
 
 
-def _engine_call(function, argument):
-    if function == "change":
-        return (
-            "tf_change(_pf_period_from(_pf_period_1, current_bar_.timestamp), "
-            f"current_bar_.timestamp, {argument}, syminfo_.timezone, syminfo_.session)"
-        )
-    return f"tf_to_seconds({argument})"
+def _engine_call(argument):
+    return (
+        "tf_change(_pf_period_from(_pf_period_1, current_bar_.timestamp), "
+        f"current_bar_.timestamp, {argument}, syminfo_.timezone, syminfo_.session)"
+    )
 
 
 def _live_timeframe_source(member, function, form):
@@ -77,8 +75,13 @@ def test_sizing_timeframe_arguments_reach_live_string_lowering(member, function,
         with pytest.raises(CompileError) as refused:
             transpile(source)
         error, = [d for d in refused.value.diagnostics if d.level is Level.ERROR]
+        # expectation corrected for in_seconds: PF-E1099 -> PF-E1100, because TradingView has
+        # other words there.
+        text = SIZING_TEXTS[member]
         assert (error.code, error.message) == (
-            "PF-E1099", f"Cannot parse resolution '{SIZING_TEXTS[member]}'. - Invalid format")
+            ("PF-E1100", f"Invalid value of the 'period' argument ('{text}') in the "
+                         "'timeframe.in_seconds()' function.") if function == "in_seconds" else
+            ("PF-E1099", f"Cannot parse resolution '{text}'. - Invalid format"))
         return
     # What a function gives is looked at on the bar: there the run stops with the same words.
     cpp = transpile(source)
@@ -89,10 +92,13 @@ def test_sizing_timeframe_arguments_reach_live_string_lowering(member, function,
     literal = f'std::string("{SIZING_TEXTS[member]}")'
     assert re.search(r"\bstd::string chosenFrame\(", cpp)
     assert f"return {literal};" in cpp
-    assert "const std::string _pf_timeframe_arg = (chosenFrame());" in body
-    assert _engine_call(
-        function, "(_pf_timeframe_arg.empty() ? script_tf_ : _pf_timeframe_arg)",
-    ) in body
+    if function == "in_seconds":
+        # expectation corrected: the engine's tf_to_seconds() behind a test for an empty text ->
+        # a function of the program that does both and has TradingView's words for the stop.
+        assert "::_pf_timeframe_seconds(chosenFrame(), script_tf_)" in body
+    else:
+        assert "const std::string _pf_timeframe_arg = (chosenFrame());" in body
+        assert _engine_call("(_pf_timeframe_arg.empty() ? script_tf_ : _pf_timeframe_arg)") in body
     assert not re.search(r"\(\s*(?:[+-]?\d+(?:\.\d*)?|true|false)\s*\)\.empty\(", cpp)
 
 

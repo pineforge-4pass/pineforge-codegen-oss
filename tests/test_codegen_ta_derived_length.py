@@ -360,7 +360,7 @@ plot(out)
     # expectation corrected: std::asin -> 3.141592653589793, because TradingView works
     # a function of constants out before the script runs (recorded on 2026-12-23).
     assert "3.141592653589793" in reset
-    assert "std::cos" in reset
+    assert "::pineforge::source::pine_cos(" in reset
     assert "std::sqrt" in reset
     assert "std::pow" in reset
     assert "std::round" in reset

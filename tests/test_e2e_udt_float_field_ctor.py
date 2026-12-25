@@ -62,6 +62,13 @@ def test_every_int_to_float_constructor_compiles(name):
     compile_cpp(transpile(_script(SHAPES[name])), label=name)
 
 
+def test_an_absolute_value_is_converted():
+    # The absolute value of an int is one, too. Clang refuses it between the braces;
+    # GCC only warns there, so narrowing is an error here.
+    cpp = transpile(_script("c = Cell.new(math.abs(bar_index - 3), math.abs(bar_index - 3) + 1)\n"))
+    compile_cpp(cpp, label="absolute value", extra_flags=("-Werror=narrowing",))
+
+
 def test_an_int_literal_keeps_its_spelling():
     # A constant compiled before (C++ narrows a constant that fits): its
     # initializer is unchanged.
@@ -111,15 +118,17 @@ def test_an_assigned_int_keeps_its_na(tmp_path):
 
 
 def test_an_assigned_double_or_literal_keeps_its_spelling():
-    # An int variable stored as an int is converted; one the script stores
-    # as a double (never reassigned) and a double keep their spelling.
+    # A double and an int that the script stores as one keep their spelling:
+    # one that is never reassigned, and one that is given na.
     cpp = transpile(_script(
         "c = Cell.new()\nc.v := close\nc.w := 3\nint dv = bar_index\nc.w := dv\n"
         "int iv = bar_index\nif bar_index % 3 == 0\n    iv := na\nc.w := iv\n"))
     assert "_pf_udt_Cell.get(c).v = current_bar_.close;" in cpp
     assert "_pf_udt_Cell.get(c).w = 3;" in cpp
     assert "_pf_udt_Cell.get(c).w = dv;" in cpp
-    assert "_pf_udt_Cell.get(c).w = [&](){ auto _pf_w = (iv);" in cpp
+    # expectation corrected: a question for na -> iv as it is, because an int that can be
+    # missing is held in a double (docs/reference/known-codegen-quirks.md, 9).
+    assert "_pf_udt_Cell.get(c).w = iv;" in cpp
     compile_cpp(cpp, label="assigned float fields")
 
 

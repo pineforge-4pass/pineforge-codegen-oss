@@ -48,6 +48,13 @@ if bar_index % 20 == 15
             id="deeper-function-declaration",
         ),
         pytest.param(
+            "if flip\n\ta = close,\n\t  b = open\nsignalValue = close\n",
+            "PF-E0040",
+            "A statement cannot end with a trailing comma.",
+            7, 4,  # A tab and two spaces are six columns, deeper than the four of one tab.
+            id="deeper-statement-behind-a-tab",
+        ),
+        pytest.param(
             "signalValue = math.max(close, open,),\n",
             "PF-E0041",
             "A function call cannot end with a trailing comma.",

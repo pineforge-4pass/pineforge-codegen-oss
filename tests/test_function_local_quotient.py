@@ -7,9 +7,7 @@ import pytest
 from pineforge_codegen import transpile
 from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import legacy_tickerid_cpp
-from tests._numeric_expected import (
-    int64_store, integer_arithmetic, integer_store, require_numeric_hunk,
-)
+from tests._numeric_expected import int64_store, integer_store, require_numeric_hunk
 from tests.test_bool_string_inference import _messages, _run_native, native_env
 
 
@@ -151,26 +149,17 @@ def test_integer_callable_controls_keep_complete_reference_cpp(tmp_path, body):
     before = transpile_json(pine, root=reference)
     assert before["ok"], before.get("diagnostics")
     cpp = transpile(source)
-    # a925fb3a preserves nullable arithmetic and numeric argument boundaries;
-    # 2b13f9f computes integral sums in the wide intermediate family.
+    # A number that is never missing is an ordinary whole number of C++
+    # (docs/reference/known-codegen-quirks.md, 9): its sums keep their plain text.
     if "int s = seed" in body:
         # A Pine int has 64 bits, and 32 may not hold math.floor(x) or a setting
         # plus 2: the local it is stored in, the callable that returns it and the
         # global that holds the result are int64_t, and the local's first value
         # (the 32-bit seed) is widened na-preservingly.
-        if "s := s + 2" in body:
+        if "math.floor" in body:
+            floor_value = "std::floor(((double)(seed) / (double)(2)))"
             cpp = require_numeric_hunk(
-                cpp, "s = (s + 2);",
-                f"s = {int64_store(integer_arithmetic('s', '+', '2'))};",
-            )
-        else:
-            quotient = integer_arithmetic("seed", "/", "2")
-            floor_value = f"std::floor({quotient})"
-            cpp = require_numeric_hunk(
-                cpp,
-                f"s = {integer_store('std::floor(((double)(seed) / (double)(2)))')};",
-                f"s = {int64_store(floor_value)};",
-            )
+                cpp, f"s = {integer_store(floor_value)};", f"s = {int64_store(floor_value)};")
         cpp = require_numeric_hunk(
             cpp, "int s = seed;", f"int64_t s = {int64_store('seed')};")
         cpp = require_numeric_hunk(

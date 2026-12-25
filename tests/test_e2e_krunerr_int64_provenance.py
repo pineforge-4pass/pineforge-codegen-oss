@@ -103,9 +103,12 @@ def test_chart_type_reads_spell_true(runs):
 
 def test_every_wide_slot_is_declared_int64():
     cpp = transpile((FIXTURES / "int64_provenance.pine").read_text())
+    # A double holds an epoch as well, and it keeps those that can be missing: the
+    # switch without a default and what comes from ``firstT``, na at first (quirk 9 in
+    # docs/reference/known-codegen-quirks.md).
     for declaration in (
-        "int64_t sel = 0;", "int64_t tern = 0;", "int64_t alias = 0;",
-        "int64_t copyT;", "std::string f_t(int64_t t)", "int64_t f_plus(int64_t t)",
+        "double sel = 0.0;", "int64_t tern = 0;", "double alias = 0.0;",
+        "double copyT;", "std::string f_t(double t)", "int64_t f_plus(int64_t t)",
     ):
         assert declaration in cpp, declaration
 

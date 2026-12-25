@@ -133,6 +133,70 @@ def test_a_part_of_another_symbols_tuple_is_a_direction_too():
     ))
 
 
+def test_a_requested_constant_waits_for_no_requested_bar():
+    # Recorded on TradingView: on the chart's very first bar a 5 asked of the
+    # daily timeframe is 5, and the 3 of a tuple of constants is 3 on the chart's
+    # first day. No day has closed yet, so its close is missing.
+    cpp = transpile(
+        HEADER
+        + 'asked = request.security(syminfo.tickerid, "1D", 5)\n'
+        f'[chosen, part] = request.security(syminfo.tickerid, "1D", [{LONG}, 3])\n'
+        'before = request.security(syminfo.tickerid, "1D", close)\n'
+    )
+    driver = per_bar_driver(("asked", "part", "before"), closes=(10, 11), minutes=60)
+    output = run_emitted_tu(cpp, driver, opt="-O0", label="constants out of a request")
+    assert output.splitlines() == ["5 3 na"] * 2
+
+
+def test_a_requested_name_waits_only_where_its_value_can_differ():
+    # Recorded on TradingView, on a chart of 15 minutes that asks for "1D" and for
+    # "1W": a name for a number or a text that no other line writes, with const or
+    # without it, and a function that gives a number have their value from the
+    # chart's first bar on. An input, a sum with one in it and a name that an if
+    # could write have none until the first requested bar has closed.
+    cpp = transpile(HEADER + """
+plain = 10
+const int stated = 10
+gives() => 7
+word = "ten"
+chosen = input.float(5.0)
+moved = 10.0
+if close < 0
+    moved := 20.0
+a = request.security(syminfo.tickerid, "1D", plain)
+b = request.security(syminfo.tickerid, "1D", stated)
+c = request.security(syminfo.tickerid, "1D", gives())
+d = request.security(syminfo.tickerid, "1D", word) == "ten" ? 1 : 0
+e = request.security(syminfo.tickerid, "1D", chosen)
+f = request.security(syminfo.tickerid, "1D", plain + chosen)
+g = request.security(syminfo.tickerid, "1D", moved)
+""")
+    driver = per_bar_driver("abcdefg", closes=(10, 11), minutes=60)
+    output = run_emitted_tu(cpp, driver, opt="-O0", label="names out of a request")
+    assert output.splitlines() == ["10 10 7 1 na na na"] * 2
+
+
+def test_a_requested_constant_that_nobody_has_recorded_waits_as_before():
+    # From which bar on a request has these values on TradingView is not recorded.
+    # So they keep what earlier versions gave: na until the first requested bar has
+    # closed, and false for a bool.
+    cpp = transpile(HEADER + """
+plain = 10
+const int stated = 10
+says() => "ten"
+a = na(request.security(syminfo.tickerid, "1D", "ten")) ? 1 : 0
+b = request.security(syminfo.tickerid, "1D", true) ? 1 : 0
+c = na(request.security(syminfo.tickerid, "1D", plain + stated)) ? 1 : 0
+d = na(request.security(syminfo.tickerid, "1D", math.pi)) ? 1 : 0
+e = na(request.security(syminfo.tickerid, "1D", says())) ? 1 : 0
+[named, written] = request.security(syminfo.tickerid, "1D", [plain, 3])
+f = na(named) and na(written) ? 1 : 0
+""")
+    driver = per_bar_driver("abcdef", closes=(10, 11), minutes=60)
+    output = run_emitted_tu(cpp, driver, opt="-O0", label="other constants out of a request")
+    assert output.splitlines() == ["1 0 1 1 1 1"] * 2
+
+
 # TradingView refuses both forms.
 @pytest.mark.parametrize("rule", [
     pytest.param(f"chosen = {{}}\n{CALL}(chosen)\n", id="held-in-a-variable"),

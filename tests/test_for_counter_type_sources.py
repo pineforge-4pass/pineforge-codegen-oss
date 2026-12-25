@@ -23,7 +23,7 @@ from tests._legacy_cpp import (
     legacy_tickerid_cpp, with_country_derivation, with_order_forms, without_loop_watchdog,
     without_order_forms,
 )
-from tests._numeric_expected import prior_array_index_checks
+from tests._numeric_expected import prior_array_index_checks, require_numeric_hunk
 from tests._number_format_cpp import with_number_formatter
 from tests._for_counter_header_cases import INT_START_SOURCES
 from tests._for_float_step import (
@@ -112,6 +112,14 @@ def test_source_inventory_and_unchanged_cpp(name, uses_number_formatter, main_cp
     baseline = main_cpp_hashes[name]
     assert hashlib.sha256(pine.encode("utf-8")).hexdigest() == baseline["source_sha256"]
     cpp = transpile(pine)
+    if name in ("int_tuple_call", "int_tuple_literal"):
+        # expectation corrected: the loop asks whether its numbers are missing -> it doesn't,
+        # because the tuple holds two written ones (docs/reference/known-codegen-quirks.md, 9).
+        asked = " && ".join(f"!is_na(_for_{part}_0)" for part in ("start", "end", "step"))
+        cpp = require_numeric_hunk(
+            cpp, f"walkIndex = _for_start_0; {asked} && (", "walkIndex = _for_start_0; (")
+        cpp = require_numeric_hunk(
+            cpp, "if (!is_na(_for_step_0) && _for_step_0 < 0)", "if (_for_step_0 < 0)")
     # Compare the original typing after removing the two added runtime guards.
     cpp = without_loop_watchdog(cpp)
     cpp = re.sub(
@@ -408,7 +416,9 @@ def test_division_integrality_requires_constant_integer_operands(prefix, start, 
                  id="series-division-int-step"),
     # Step checking retains the operand join independently of the constant
     # proof used to choose storage for a division in the start.
-    pytest.param("", "", "0", "4 / 2", "int", id="int-division-step"),
+    # expectation corrected: int -> int64_t, because the end is a float, which can lie anywhere,
+    # and 32 bits may not hold the number a step of 2 past it.
+    pytest.param("", "", "0", "4 / 2", "int64_t", id="int-division-step"),
     # The step is an int; measure(0.0) still starts at a float.
     pytest.param("", "", "first", "4 / 2", "double", id="float-start-int-division-step"),
     pytest.param("", "", "0", "4 / 2.0", "refused", id="float-division-step"),

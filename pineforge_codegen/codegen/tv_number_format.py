@@ -1,12 +1,11 @@
 """C++ number formatting emitted for Pine string calls.
 
-The engine's str_tostring(..., "mintick") already performs tick rounding and
-keeps trailing zeros, so the generated helper delegates that mode. Its default
-str_tostring uses std::to_string, its percent multiplies by 100, and its
-volume keeps two decimals; the TradingView tapes refute all three. The engine
-str_format only replaces plain {i} and cannot parse MessageFormat styles.
-These gaps are handled here in one TU-local formatter shared by str.tostring,
-str.format, log.* and array.join. No runtime ABI or Python dependency is added.
+A generated program holds one formatter that str.tostring, str.format, log.* and
+array.join share. The rules, with the tests that pin them, stand in item 3 of
+docs/reference/known-codegen-quirks.md. Only format.mintick, dates and times go to
+the engine: its str_tostring(..., "mintick") rounds to the tick and keeps trailing
+zeros. The engine's own str_tostring and str_format_values follow the same rules for
+programs written in C++.
 """
 
 # Whether a program joins an array of floats is known only after its body is
@@ -185,8 +184,14 @@ struct _PFTvPattern {
                 if (!point) group = 0;
             } else if (c == '.') {
                 point = true;
-            } else {
+            } else if (c == ';') {
                 break;
+            } else {
+                if (whole + places > 0 && pattern.compare(at, 2, "E0") == 0)
+                    while (pattern[++at] == '0') ++power;
+                // The places behind this text go on counting: all of the text stands at the end.
+                back += text(pattern, at, "#0,.;", factor);
+                --at;
             }
         }
         // Without any 0 the place in front of the point is written all the same, or
@@ -195,16 +200,16 @@ struct _PFTvPattern {
             zeros = std::min(whole, 1);
             required = std::min(places, 1 - zeros);
         }
-        if (whole + places > 0 && pattern.compare(at, 2, "E0") == 0)
-            while (pattern[++at] == '0') ++power;
-        back = text(pattern, at, ";", factor);
         below_front = "-" + front;
         below_back = back;
         if (at + 1 >= pattern.size()) return;
         double ignored = 1.0;
         const std::string other_front = text(pattern, ++at, "#0,.", ignored);
-        at = std::min(pattern.find_first_not_of("#0,.E", at), pattern.size());
-        const std::string other_back = text(pattern, at, ";", ignored);
+        std::string other_back;
+        while (at < pattern.size()) {
+            at = std::min(pattern.find_first_not_of("#0,.E", at), pattern.size());
+            other_back += text(pattern, at, "#0,.", ignored);
+        }
         if (other_front == front && other_back == back) return;
         below_front = other_front;
         below_back = other_back;
@@ -272,6 +277,71 @@ struct _PFTvPattern {
         return result;
     }
 };
+
+// Java's words for a pattern that its DecimalFormat refuses, empty for any other. Of the places in
+// front of the point those that may stay empty (#) come first, of those behind it last. The half
+// behind a ; is only asked for its two texts.
+static std::string _pf_tv_pattern_fault(const std::string& pattern) {
+    const std::string name = " pattern \"" + pattern + "\"";
+    size_t at = 0;
+    for (int half = 0; half < 2; ++half) {
+        int empty = 0, fixed = 0, behind = 0;  // The # in front of the first 0, the 0, the # after it.
+        int point = -1, group = -1, factors = 0;
+        bool quoted = false, placed = false, power = false;
+        for (; at < pattern.size(); ++at) {
+            const char c = pattern[at];
+            if (c == '\'') {
+                if (pattern[at + 1] == c) ++at;  // Two quotes are one.
+                else quoted = !quoted;
+            } else if (quoted) {
+                continue;
+            } else if (c == ';') {
+                if (half == 1 || !placed) return "Unquoted special character ';' in" + name;
+                break;
+            } else if (c == '%' || pattern.compare(at, 3, "\342\200\260") == 0) {
+                if (++factors > 1) return "Too many percent/per mille characters in" + name;
+            } else if (c == '#' || c == '0' || c == ',' || c == '.') {
+                placed = true;
+                for (; half == 0 && at < pattern.size(); ++at) {
+                    const char place = pattern[at];
+                    if (place == '.') {
+                        if (point >= 0) return "Multiple decimal separators in" + name;
+                        point = empty + fixed + behind;
+                    } else if (place == ',') {
+                        group = 0;
+                    } else if (place == '#' || place == '0') {
+                        if (place == '0' && behind > 0) return "Unexpected '0' in" + name;
+                        ++(place == '0' ? fixed : fixed > 0 ? behind : empty);
+                        if (group >= 0 && point < 0) ++group;
+                    } else {
+                        break;
+                    }
+                }
+                if (half == 1) at = std::min(pattern.find_first_not_of("#0,.E", at), pattern.size());
+                if (pattern[at] == 'E') {
+                    if (power) return "Multiple exponential symbols in" + name;
+                    power = true;
+                    const size_t sign = at;
+                    while (pattern[++at] == '0') {}
+                    if (empty + fixed < 1 || at == sign + 1) return "Malformed exponential" + name;
+                }
+                --at;
+            }
+        }
+        if (fixed == 0 && empty > 0 && point >= 0) {
+            // One place is written all the same: the last in front of the point or the first behind it.
+            const int front = std::max(point, 1);
+            behind = empty - front;
+            empty = front - 1;
+            fixed = 1;
+        }
+        if (quoted || group == 0
+            || (point < 0 ? behind > 0 : point < empty || point > empty + fixed))
+            return "Malformed" + name;
+        if (++at >= pattern.size()) break;
+    }
+    return "";
+}
 
 // A number under a pattern. `message`: the pattern stands in str.format.
 static std::string _pf_tv_pattern(double value, const std::string& pattern,
@@ -365,6 +435,10 @@ static std::string pine_str_tostring_tv(double value,
             value, in_full ? "#.##########" : "0.##########E0", true);
         return text == "-0" ? "0" : text;
     }
+    if (!_pf_tv_pattern_fault(format_mode).empty()) {
+        _PF_STRING_STOP("format_pattern_invalid",
+                        ("Incorrect `format` used in `str.tostring()`: \"" + format_mode + "\".").c_str());
+    }
     return _pf_tv_pattern(value, format_mode);
 }
 
@@ -407,6 +481,59 @@ static std::string _pf_tv_time_style(double value, bool date, const std::string&
     return pine_str_format_time(static_cast<long long>(value), pattern, "Etc/UTC");
 }
 
+// The number in front of a text of a choice, as Java's Double.parseDouble reads it.
+static bool _pf_tv_limit(std::string text, double& limit) {
+    if (text == "\342\210\236" || text == "-\342\210\236")
+        text.replace(text.size() - 3, 3, "Infinity");
+    const auto blank = [](char c) { return static_cast<unsigned char>(c) <= ' '; };
+    while (!text.empty() && blank(text.back())) text.pop_back();
+    while (!text.empty() && blank(text.front())) text.erase(0, 1);
+    const std::string name = text.substr(text.find_first_of("+-") == 0 ? 1 : 0);
+    if (name != "NaN" && name != "Infinity") {
+        if (!name.empty() && std::string("fFdD").find(name.back()) != std::string::npos)
+            text.pop_back();
+        if (text.find_first_not_of("0123456789.eE+-") != std::string::npos) return false;
+    }
+    char* end = nullptr;
+    limit = std::strtod(text.c_str(), &end);
+    return end != text.c_str() && *end == '\0';
+}
+
+// The texts of a choice, each with the least number that takes it, read as Java's
+// ChoiceFormat reads `0#none|1#one|1<{0} of them`. False: it can't be read.
+static bool _pf_tv_choices(const std::string& pattern,
+                           std::vector<std::pair<double, std::string>>& choices) {
+    double least = 0.0, before = na<double>();
+    std::string limit, text;
+    bool in_text = false, quoted = false;
+    for (size_t i = 0; i < pattern.size(); ++i) {
+        const char c = pattern[i];
+        // The sign for less or equal means the same as #.
+        const bool or_equal = pattern.compare(i, 3, "\342\211\244") == 0;
+        if (c == '\'' && pattern.compare(i, 2, "''") != 0) {
+            quoted = !quoted;
+        } else if (!quoted && c == '|') {
+            choices.emplace_back(least, text);
+            before = least;
+            text.clear();
+            in_text = false;
+        } else if (!quoted && (c == '#' || c == '<' || or_equal)) {
+            // A sign inside a text has no number in front of it, so it needs quotes.
+            if (!_pf_tv_limit(limit, least)) return false;
+            if (c == '<' && std::isfinite(least)) least = std::nextafter(least, HUGE_VAL);
+            if (least <= before) return false;
+            limit.clear();
+            in_text = true;
+            if (or_equal) i += 2;
+        } else {
+            (in_text ? text : limit) += c;
+            if (c == '\'') ++i;  // Two of them are one.
+        }
+    }
+    if (in_text) choices.emplace_back(least, text);
+    return true;
+}
+
 static std::string pine_str_format_tv(
     const std::string& format_string,
     const std::vector<_PFTvFormatValue>& args) {
@@ -421,11 +548,11 @@ static std::string pine_str_format_tv(
     // First the whole pattern is read. A fault in it stops the run, whatever
     // the arguments are.
     struct Placeholder {
-        std::string before;   // The text in front of it.
-        std::string written;  // The placeholder as the pattern has it.
+        std::string before;  // The text in front of it.
         size_t index;
         std::string type;
         std::string style;
+        std::vector<std::pair<double, std::string>> choices;
     };
     std::vector<Placeholder> placeholders;
     std::string text;
@@ -449,7 +576,6 @@ static std::string pine_str_format_tv(
         }
         // Its number, its type and its style. Quotes stay in the part they
         // stand in and hide its commas and braces; braces inside a part nest.
-        const size_t begin = i;
         std::string parts[3];
         size_t part = 0;
         size_t depth = 1;
@@ -491,11 +617,16 @@ static std::string pine_str_format_tv(
         const std::string type = _pf_tv_keyword(parts[1]);
         if (type.empty()) {
             parts[2].clear();  // Without a type the style counts for nothing.
-        } else if (type != "number" && type != "date" && type != "time" && type != "choice") {
+        } else if (type == "number") {
+            const std::string fault = _pf_tv_pattern_fault(parts[2]);
+            if (!fault.empty()) pattern_stop(fault);
+        } else if (type != "date" && type != "time" && type != "choice") {
             pattern_stop("unknown format type: " + parts[1]);
         }
-        placeholders.push_back({text, format_string.substr(begin, i - begin),
-                                static_cast<size_t>(index), type, parts[2]});
+        std::vector<std::pair<double, std::string>> choices;
+        if (type == "choice" && !_pf_tv_choices(parts[2], choices))
+            pattern_stop("Choice Pattern incorrect: " + parts[2]);
+        placeholders.push_back({text, static_cast<size_t>(index), type, parts[2], choices});
         text.clear();
     }
     // Then the arguments take their places, from left to right.
@@ -509,7 +640,7 @@ static std::string pine_str_format_tv(
         const auto& arg = args[placeholder.index];
         const std::string& type = placeholder.type;
         if (arg.kind == _PFTvFormatValue::Kind::Text) {
-            if (type == "number")
+            if (type == "number" || type == "choice")
                 argument_stop("Cannot format given Object as a Number");
             if (type == "date" || type == "time")
                 argument_stop("Cannot format given Object as a Date");
@@ -517,7 +648,17 @@ static std::string pine_str_format_tv(
         } else if (type.empty() || type == "number") {
             result += _pf_tv_number_style(arg.number, placeholder.style);
         } else if (type == "choice") {
-            result += placeholder.written;  // Not converted.
+            if (placeholder.choices.empty()) pattern_stop("Index 0 out of bounds for length 0");
+            // The last text whose number the argument reaches. The first one is also for an
+            // argument below all of them and for a missing one.
+            std::string picked = placeholder.choices.front().second;
+            for (const auto& [least, words] : placeholder.choices) {
+                if (!(arg.number >= least)) break;
+                picked = words;
+            }
+            // With a brace in it, it is a pattern of its own for the same arguments.
+            result += picked.find('{') == std::string::npos
+                ? picked : pine_str_format_tv(picked, args);
         } else {
             result += _pf_tv_time_style(arg.number, type == "date", placeholder.style);
         }
@@ -532,6 +673,7 @@ static std::string pine_str_format_tv(
 TV_COLLECTION_TEXT_CPP = r"""
 // Pine's element type is independent of the backing store. In particular,
 // a requested array of integers can hold doubles or 64-bit integers.
+// `const int`: whole numbers in an array that the converter types as floats.
 template <class Pine, class Value>
 static std::string _pf_tv_item(const Value& value) {
     if constexpr (std::is_same_v<Pine, std::string>) {
@@ -541,7 +683,9 @@ static std::string _pf_tv_item(const Value& value) {
     } else if constexpr (std::is_integral_v<Pine>) {
         if (is_na(value)) return "NaN";
         if constexpr (std::is_integral_v<Value>) return std::to_string(value);
-        return _pf_tv_pattern(value, "0");
+        if (std::is_const_v<Pine> && std::isinf(value)) return ::_pf_tv_plain(value);
+        // A fraction is cut off, and nothing is left of the sign of -0.3.
+        return _pf_tv_pattern(std::trunc(value) + 0.0, "0");
     } else {
         return ::_pf_tv_plain(value);
     }
@@ -590,5 +734,16 @@ static std::string _pf_tv_matrix(const Matrix& values, const Format&... format) 
             [&](int column) { return values.get(row, column); }, format...);
     }
     return result.done();
+}
+"""
+
+# The same for the past of an array, in a script in which an array can be na.
+TV_MISSING_ARRAY_TEXT_CPP = r"""
+// Where a past array isn't there yet, its text is the one of any value that is na.
+template <typename T>
+class _PFArrayHistoryValue;
+template <class Pine, typename T, class... Format>
+static std::string _pf_tv_array(const _PFArrayHistoryValue<T>& values, const Format&... format) {
+    return values.is_na() ? std::string("NaN") : _pf_tv_array<Pine>(values.get(), format...);
 }
 """

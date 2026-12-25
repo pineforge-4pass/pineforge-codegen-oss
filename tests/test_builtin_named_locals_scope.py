@@ -24,8 +24,10 @@ from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import (
     legacy_request_clears,
     legacy_tickerid_cpp,
-    without_bar_count_question,
     without_max_unfilled_orders,
+)
+from tests._numeric_expected import (
+    integer_to_double, require_numeric_hunk, without_missing_questions, without_missing_reads,
 )
 from tests.test_helper_builtin_named_locals import CPP_REFERENCE
 from tests.test_helper_series_words import _REFERENCE
@@ -170,8 +172,9 @@ def _normalize_local(cpp, name, control):
         r"(?P<qualified>(?:->|\.|::)\s*(?P<member>[A-Za-z_][A-Za-z_0-9]*))"
         r"|[A-Za-z_][A-Za-z_0-9]*"
     )
-    # A calculation of a request reaches the members through _pf_script.
-    storage_owner = re.compile(r"\b(?:this|GeneratedStrategy|_pf_script)\s*$")
+    # A calculation of a request reaches the members through _pf_script, and the
+    # line that a saved run goes by through self (pineforge/save/strategy.hpp).
+    storage_owner = re.compile(r"\b(?:this|self|GeneratedStrategy|_pf_script)\s*$")
 
     def rename(match):
         member = match["member"]
@@ -229,8 +232,10 @@ def test_normalizer_renames_only_qualified_local_storage(name, form):
         "auto iterator = this->it->second;\n"
         f"auto other = object.{name} + Scope::{name} + current_bar_.{name};\n"
         f"auto unrelated = not_this->{spelling} + OtherGeneratedStrategy::{spelling};\n"
+        f"visit(not_self.{spelling});\n"
     )
     cpp = (
+        f"visit(self.{spelling});\n"
         f"auto &value = this->{spelling};\n"
         f"using Local = decltype(this -> {spelling});\n"
         f"using Storage = decltype(GeneratedStrategy :: {spelling});\n"
@@ -238,6 +243,7 @@ def test_normalizer_renames_only_qualified_local_storage(name, form):
         + shared
     )
     control = (
+        "visit(self.aa);\n"
         "auto &value = this->aa;\n"
         "using Local = decltype(this -> aa);\n"
         "using Storage = decltype(GeneratedStrategy :: aa);\n"
@@ -327,6 +333,19 @@ def _reference_cpp(source, reference, tmp_path):
     return before["cpp"]
 
 
+def _earlier_numbers_as_they_lie(cpp, source):
+    """Today's ``cpp`` with every earlier whole number of ``source`` as it lies in memory."""
+    # expectation corrected: as it lies there -> made a double where it is read, because an
+    # earlier value can be missing (docs/reference/known-codegen-quirks.md, 9).
+    if "bar_index[1]" not in source:
+        return cpp
+    cpp = without_missing_reads(cpp, source.count("bar_index[1]") + source.count("time[1]"))
+    requested = "_sec0_hist_time[0]"
+    if requested in cpp:  # The sum of a request reads it without parentheses of its own.
+        cpp = require_numeric_hunk(cpp, requested, integer_to_double(requested))
+    return cpp
+
+
 @pytest.mark.parametrize("source", [
     pytest.param(_outer_binding_source(parameter=False), id="global-second-requested"),
     pytest.param(_outer_binding_source(parameter=True).replace("second", "aa"),
@@ -347,8 +366,10 @@ def _reference_cpp(source, reference, tmp_path):
     # against the renamed control by test_callable_local_diagnostics_match_renamed_control.
 ])
 def test_outer_bindings_and_builtin_reads_keep_complete_cpp(source, reference, tmp_path):
-    before = without_bar_count_question(_reference_cpp(source, reference, tmp_path))
-    cpp = transpile(source)
+    # expectation corrected: a sum that asks whether its numbers are missing -> the plain sum,
+    # because one that can be missing is a double already (the same page).
+    before = without_missing_questions(_reference_cpp(source, reference, tmp_path))
+    cpp = _earlier_numbers_as_they_lie(transpile(source), source)
     assert legacy_request_clears(legacy_tickerid_cpp(cpp), before) == before
     expected_reads = _HISTORY_READ.findall(before)
     reads = _HISTORY_READ.findall(without_max_unfilled_orders(cpp))

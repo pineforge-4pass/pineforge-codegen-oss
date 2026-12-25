@@ -24,6 +24,7 @@ import pytest
 
 from pineforge_codegen import transpile, transpile_full
 from pineforge_codegen.errors import CompileError, Level
+from tests._own_lines import no_own_lines
 from tests.test_currency_conversion_host_rate import (
     _ORDER, _SCALAR, _SERIES, _no_rate, _run, _success,
 )
@@ -150,6 +151,34 @@ def test_a_currency_without_a_rate_stops_the_run_on_the_bar_that_asks_for_it():
         _no_rate(row)
 
 
+@pytest.mark.parametrize("asked, later", [
+    pytest.param(f'{OWN}, close, currency = bar_index == 0 ? "JPY" : "EUR"', 50, id="currency"),
+    # No symbol of that name exists, so there is nothing to convert.
+    pytest.param('bar_index == 0 ? syminfo.tickerid : "PF:GONE", "1", close, currency = "JPY", '
+                 "ignore_invalid_symbol = true", math.nan, id="symbol"),
+])
+def test_a_missing_rate_counts_only_for_the_bars_that_ask_for_it(asked, later):
+    # The first bar asks for yen, and nothing reads its price. No later bar does.
+    body = (f"price = request.security({asked})\n"
+            "if bar_index > 0 and nz(price, 1) > 0\n"
+            '    strategy.entry("Long", strategy.long)')
+    rows = _values(body, "price", install=_SCALAR + (
+        'if (!strategy.set_symbol_facts("PF:GONE", "valid", "false")) return 1;'))
+    for got, want in zip(rows, [[math.nan]] + [[later]] * 3, strict=True):
+        assert got == pytest.approx(want, rel=0, abs=0, nan_ok=True)
+
+
+def test_the_past_of_a_price_without_a_rate_stops_the_run():
+    # The second bar asks for euros and reads the price of the first one, in yen.
+    body = (f"price = request.security({OWN}, close, "
+            'currency = bar_index == 0 ? "JPY" : "EUR")\n'
+            'if bar_index == 1 and price[1] > 0\n    strategy.entry("Long", strategy.long)')
+    first, *others = _run(body, "price[0]", install=_SCALAR)
+    assert math.isnan(_success(first)[0][0])
+    for row in others:
+        _no_rate(row)
+
+
 def test_an_array_without_a_rate_stops_the_run():
     body = (f'prices = request.security_lower_tf({OWN}, close, currency = "JPY")\n'
             "price = prices.first()") + _ORDER
@@ -181,15 +210,16 @@ def test_a_currency_that_is_no_text_is_refused():
 
 
 def test_an_expression_that_needs_the_chart_leaves_the_request_without_data():
-    """The value of another request is the chart's, and so the counter beside
-    it cannot run on bars that are opened while the script runs. The script
-    compiles, a warning names the currency, and a read of the value stops the
-    run."""
-    result = transpile_full(HEAD + (
-        "count() =>\n    var int n = 0\n    n += 1\n    n\n"
-        'other = request.security(syminfo.tickerid, "D", close)\n'
-        'price = request.security(syminfo.tickerid, "60", nz(count() + other), '
-        'currency = close > open ? "EUR" : "USD")') + _ORDER + "\n")
+    """Only the chart knows whether its bar is new. So the counter beside that
+    cannot run on bars that are opened while the script runs, where the request
+    can't have lines of its own. The script compiles, a warning names the
+    currency, and a read of the value stops the run."""
+    with no_own_lines():
+        result = transpile_full(HEAD + (
+            "count() =>\n    var int n = 0\n    n += 1\n    n\n"
+            'price = request.security(syminfo.tickerid, "60", '
+            "nz(count() + (barstate.isnew ? 0 : 1)), "
+            'currency = close > open ? "EUR" : "USD")') + _ORDER + "\n")
     warning, = (d for d in result["diagnostics"] if d.code == "PF-W1557")
     assert warning.args == {"name": "request.security", "parameter": "currency"}
     assert '_PF_OTHER_SYMBOL_STOP("request.security",' in result["cpp"]

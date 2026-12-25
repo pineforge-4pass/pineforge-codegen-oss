@@ -134,6 +134,16 @@ seen = words.opening() + " " + named(words) + " " + known + " " + unknown
 """) == ["first", "second", "3", "missing"]
 
 
+def test_a_function_gives_the_text_of_a_label():
+    assert _run("""caption(label mark) => mark.get_text()
+titled(label mark) => label.get_text(mark)
+method words(label this) =>
+    this.get_text()
+mark = label.new(bar_index, high, "yes")
+seen = caption(mark) + " " + titled(mark) + " " + mark.words()
+""") == ["yes", "yes", "yes"]
+
+
 def test_a_loop_gives_the_text_of_its_last_pass():
     # The last bar closes at 98, and two passes add 2 to it.
     assert _run("""joined(int n) =>

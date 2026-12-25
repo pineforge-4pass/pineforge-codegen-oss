@@ -224,8 +224,22 @@ def _assert_na_refusal(body, code, message):
     assert diagnostic.hint == "Give the variable another name, for example na_value."
 
 
+def test_a_constant_named_na_can_be_drawn():
+    source = HEADER + (
+        "const float na = 2.0\n"
+        "plot(close + na)\n"
+        "total := close\n"
+    )
+    # TradingView runs a script with these first two lines.
+    assert _totals(source, "drawn constant") == list(oracle.CLOSES)
+
+
 @pytest.mark.parametrize("body", [
-    "|na = 2.5\n",
+    # The declaration alone was refused here. It is taken now: see the test above.
+    "|na = 2.5\ntotal := na\n",
+    "|na = 2.5\nkept(float x = na) => x\ntotal := kept()\n",
+    # The order would take its quantity from the constant.
+    '|na = 2.5\nplot(na)\nstrategy.entry("r", strategy.long)\n',
     "factor = 2.5\nif close > open\n    float |na = factor * 2\n    total := na\n",
     "u(|na) => na * 2\ntotal := u(2.5)\n",
     "u(|na) => na * 2\nrelay(x) => u(x)\ntotal := relay(2.5)\n",
@@ -243,50 +257,84 @@ def test_constant_named_na(body):
     ))
 
 
-@pytest.mark.parametrize(("body", "order", "example"), [
-    ('|na = close\nif close > open\n    strategy.entry("r", strategy.long)\n',
-     "entry", "quantity"),
-    ('float |na = close\nstrategy.order("r", strategy.long, qty = 1)\n',
-     "order", "limit"),
-    ('if close > open\n    |na = close\n    strategy.exit("x", "r", limit = high)\n',
-     "exit", "quantity"),
-    ('leave(float |na) =>\n    if na > open\n        strategy.close("r", comment = "done")\nleave(close)\n',
-     "close", "quantity"),
-    ('method leave(float |na) => strategy.close_all(immediately = na > open)\nclose.leave()\n',
-     "close_all", "comment"),
+def test_a_setting_of_the_strategy_cannot_be_a_constant_named_na():
+    with pytest.raises(CompileError) as error:
+        transpile('//@version=6\nna = 5000.0\nstrategy("setting", initial_capital = na)\n'
+                  "plot(close)\n")
+    assert [found.code for found in error.value.diagnostics] == ["PF-E2106"]
+
+
+# One unit is the default size here, as in the recorded scripts. A script that names none
+# buys for its whole equity.
+ONE_UNIT = HEADER.replace(
+    '")', '", default_qty_type = strategy.fixed, default_qty_value = 1)')
+# The close of the order's bar is 22, that of the next bar 19.
+BUY_AND_CLOSE = (
+    "if bar_index == 10\n"
+    '    strategy.entry("r", strategy.long)\n'
+    "if bar_index == 11\n"
+    '    strategy.close("r")\n'
+)
+# Only the quantity is left out. The levels let the next bar's open fill it.
+BUY = 'strategy.entry("r", strategy.long, limit = 44, stop = 11)\n'
+
+
+@pytest.mark.parametrize(("body", "position"), [
+    # TradingView buys as many units as the close of the order's bar says, and
+    # then closes as many as the close of the next bar says.
+    ("na = close\n" + BUY_AND_CLOSE, [0] * 11 + [22] + [3] * 6),
+    ("pair() => [open, close]\n[_, na] = pair()\n" + BUY_AND_CLOSE,
+     [0] * 11 + [22] + [3] * 6),
+    # TradingView never fills these two: 2.5 is the order's limit, too, and
+    # twice the high is its stop.
+    ("na = input.float(2.5)\n" + BUY_AND_CLOSE, [0] * 18),
+    ("enter(float na) =>\n"
+     "    if bar_index == 10\n"
+     '        strategy.entry("r", strategy.long)\n'
+     "    na / 2\n"
+     "half = enter(high * 2)\n",
+     [0] * 18),
+    ("if bar_index == 10\n    na = close\n    " + BUY, [0] * 11 + [22] * 7),
+    ("enter() =>\n    na = close\n    " + BUY + "    na\nif bar_index == 10\n    enter()\n",
+     [0] * 11 + [22] * 7),
+    ("if bar_index == 10\n    for na = 2 to 2\n        " + BUY, [0] * 11 + [2] * 7),
+    # A text is no quantity. This script always kept the order's default.
+    ("pair() => [close, str.tostring(open)]\n[_, na] = pair()\n" + BUY_AND_CLOSE,
+     [0] * 11 + [1] + [0] * 6),
 ])
-def test_order_reads_the_visible_na_in_omitted_arguments(body, order, example):
-    # TradingView uses close as the omitted quantity when na = close.
-    _assert_na_refusal(body, "PF-E2105", (
-        "TradingView accepts the name na for a variable, but then reads that "
-        f"variable wherever strategy.{order} leaves out an argument, such as the {example}."
-    ))
+def test_an_order_takes_the_numbers_it_leaves_out_from_the_visible_na(body, position):
+    source = ONE_UNIT + body + "total := strategy.position_size\n"
+    assert _totals(source, "an order beside na") == position
 
 
 def test_an_order_only_sees_names_in_scope_at_the_call():
-    transpile(HEADER + (
-        'strategy.entry("r", strategy.long)\n'
+    source = ONE_UNIT + (
+        "kept = 0.0\n"
         "for na = 1 to 3\n"
-        "    total += na\n"
-        'strategy.close("r")\n'
+        "    kept += na\n"
         "if close > open\n"
         "    na = close\n"
-        "    total += na\n"
-        "else\n"
-        "    strategy.close_all()\n"
+        "    kept += na\n"
+        + BUY_AND_CLOSE +
         "na = open\n"
-        'strategy.close_all("done", "done", true, false)\n'
-    ))
+        "total := strategy.position_size + na - open\n"
+    )
+    # TradingView buys one unit after such a loop.
+    assert _totals(source, "an order outside the block") == [0] * 11 + [1] + [0] * 6
 
 
-def test_a_tuple_part_named_na_still_converts_beside_an_order():
-    # Such a script was converted before a variable could be named na.
-    transpile(HEADER + (
-        "pair() => [close, open]\n"
-        "[kept, na] = pair()\n"
-        'strategy.entry("r", strategy.long)\n'
-        "total := kept + na\n"
-    ))
+def test_a_functions_own_na_reaches_an_order_outside_the_function():
+    # TradingView never filled an order below functions with such variables.
+    _assert_na_refusal(
+        "half(float price) =>\n"
+        "    |na = price / 2.0\n"
+        "    na\n"
+        "total := half(close)\n"
+        'strategy.entry("r", strategy.long, qty = 1)\n',
+        "PF-E2105",
+        "TradingView accepts the name na for a variable, but then reads that "
+        "variable wherever strategy.entry leaves out an argument, such as the limit.",
+    )
 
 
 def test_inline_declarations_end_at_the_next_arm_or_statement():

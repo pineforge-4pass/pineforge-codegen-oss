@@ -5,7 +5,8 @@ import math
 import pytest
 
 from pineforge_codegen import transpile
-from tests._compile import compile_cpp, skip_if_no_engine_lib
+from pineforge_codegen.errors import CompileError
+from tests._compile import skip_if_no_engine_lib
 from tests._e2e import Build, engine_root, execute, same
 
 
@@ -174,11 +175,16 @@ def test_numeric_strategy_history_matches_scalar_history(tmp_path):
     assert not problems, "\n".join(problems)
 
 
-def test_unhandled_strategy_member_reads_still_compile():
-    source = """//@version=6
-strategy("Unhandled strategy member")
-log.info(strategy.no_such_variable)
-previous = strategy.no_such_variable[1]
-plot(previous)
-"""
-    compile_cpp(transpile(source), label="unhandled strategy member reads")
+@pytest.mark.parametrize("statement, column", [
+    ("log.info(strategy.no_such_variable)", 10),
+    ("previous = strategy.no_such_variable[1]", 12),
+])
+def test_a_variable_that_strategy_does_not_have_is_refused(statement, column):
+    # expectation corrected: both compile -> each is refused at the name, because TradingView
+    # has no such variable and nothing is made up for it ("Never emit a placeholder",
+    # CLAUDE.md, "Emission invariant").
+    with pytest.raises(CompileError) as caught:
+        transpile(f'//@version=6\nstrategy("Unknown strategy variable")\n{statement}\n')
+    diagnostic, = caught.value.diagnostics
+    assert diagnostic.code == "PF-E5105"
+    assert (diagnostic.location.line, diagnostic.location.col) == (3, column)

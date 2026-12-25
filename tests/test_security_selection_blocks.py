@@ -14,7 +14,7 @@ from pineforge_codegen.errors import CompileError, Level, Phase
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from tests._compile import compile_cpp, run_emitted_tu
-from tests.test_computed_request_timeframe import HOUR, _assert_rows
+from tests.test_computed_request_timeframe import HALF, HOUR, _assert_rows
 from tests.test_security_helper_arg_history import _assert_completed, _run_requested
 
 
@@ -316,7 +316,8 @@ def test_let_bound_string_selector_has_string_comparisons(position, selected, ex
         evaluator = cpp.split("void _eval_security_0(", 1)[1].split(
             "void evaluate_security(", 1)[0]
         assert f'std::string(std::string("{selected}"))' in evaluator
-        assert 'std::string("a")' in evaluator
+        # The case is only compared, so its text is a view.
+        assert 'std::string_view("a")' in evaluator
         assert re.search(r"\?\s*\(60\)\s*:\s*\(240\)", evaluator)
     compile_cpp(cpp)
 
@@ -381,6 +382,18 @@ def test_an_arm_of_several_statements_gives_the_timeframe(arm):
 def test_series_arm_without_dynamic_requests_is_a_located_refusal(
         header, arm, line, col, construct):
     assert_located_refusal(header, arm, line, col, construct)
+
+
+@pytest.mark.parametrize("header", HEADERS_WITHOUT_DYNAMIC_REQUESTS.values(),
+                         ids=HEADERS_WITHOUT_DYNAMIC_REQUESTS.keys())
+def test_the_past_of_a_call_without_dynamic_requests_is_a_located_refusal(header):
+    pine = (header + 'f(x) => x\n' 'tf = f(close)[1] > 0 ? "60" : "1D"\n'
+            'value = request.security(syminfo.tickerid, tf, close)\nplot(value)\n')
+    with pytest.raises(CompileError) as caught:
+        transpile_full(pine)
+    diagnostic, = caught.value.diagnostics
+    assert diagnostic.code.startswith("PF-E") and diagnostic.code != "PF-E0000"
+    assert diagnostic.location.line == 5
 
 
 @pytest.mark.parametrize("arm,line,col,construct", SERIES_ARMS)
@@ -671,6 +684,18 @@ def test_expression_only_fixed_setup_condition_keeps_registration(setup, conditi
         '    return __selection_value_0;\n'
         '}())'
     )
+
+
+def test_a_condition_can_come_from_an_if_with_lines_of_its_own():
+    # TradingView takes a timeframe that changes from bar to bar, out of ``?:``, a ``switch`` or a
+    # name that an ``if`` writes again (recorded). One out of an ``if`` with lines isn't recorded.
+    # The first six bars close at 60 or below and ask for the half hour, the others for the hour.
+    _assert_rows('//@version=6\nstrategy("A direction worked out in lines")\n'
+                 "dir = if close > 60.0\n    above = close - 60.0\n    above > 0.0 ? 1 : 2\n"
+                 "else\n    0\n"
+                 'tf = if dir == 1\n    "60"\nelse\n    "30"\n'
+                 "got = request.security(syminfo.tickerid, tf, close)\n",
+                 {"got": (*HALF[:6], *HOUR[6:])})
 
 
 def test_expression_only_series_ternary_selects_independent_requests():

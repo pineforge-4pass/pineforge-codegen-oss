@@ -204,6 +204,27 @@ def test_handle_tails_keep_compiling():
     compile_cpp(transpile(HANDLE_TAILS), label="handle tails")
 
 
+# A true/false is never missing: a loop that runs no pass leaves false.
+BOOL_LOOPS = HEAD + """overAll(array<float> a) =>
+    for v in a
+        v > close
+overNone() =>
+    int i = 0
+    while i < 0
+        i += 1
+        close > open
+if overAll(array.new<float>(0)) or overNone()
+    strategy.entry("L", strategy.long)
+"""
+
+
+def test_a_loop_that_leaves_a_bool_gives_a_bool():
+    from tests._compile import compile_cpp
+    cpp = transpile(BOOL_LOOPS)
+    assert cpp.count("bool _func_ret = false;") == 2
+    compile_cpp(cpp, label="bool loops")
+
+
 # The value is typed as the assignment's target: a float field or local
 # updated by an int right side stays a float, in a function, a method and an
 # if arm.

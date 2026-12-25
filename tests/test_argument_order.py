@@ -343,11 +343,12 @@ def test_the_first_parameter_is_bound_outermost(statement, held, call):
 
 
 def test_a_requested_expression_binds_its_parts_too():
-    # An expression that changes an array is a line of the script, unless a loop makes
-    # the request: then its evaluator writes it.
-    line = _assignment(transpile(_HEAD + '''queue = array.from(5, 10, 2, 3)
-for i = 0 to 0
-    payload = request.security(syminfo.tickerid, "60", math.pow(queue.remove(-1), queue.remove(-1)))
+    # An expression that changes an array of the script is a line of the script. The
+    # evaluator writes one that changes only what its own function makes.
+    line = _assignment(transpile(_HEAD + '''raised() =>
+    queue = array.from(5, 10, 2, 3)
+    math.pow(queue.remove(-1), queue.remove(-1))
+payload = request.security(syminfo.tickerid, "60", raised())
 '''), "_req_sec_0")
     (first_held, first), (second_held, second) = _HELD.findall(line)
     assert (first_held, second_held) == ("auto", "auto")

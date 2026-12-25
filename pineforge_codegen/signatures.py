@@ -1402,6 +1402,27 @@ TIMEFRAME_VARIABLES: dict[str, PineType] = {
     "timeframe.isticks": B,
 }
 
+# The built-ins whose number is never na, a function with ``()`` behind its name:
+# the variable ``time`` always has a value, ``time("60", "0930-1600")`` can be na.
+# Every other one that gives a whole number can answer na (``time_close``,
+# ``box.get_left()``), and a read of it is a float in C++. A name left out here
+# costs that conversion, one too many gives wrong numbers. What ``int``, ``nz``,
+# ``math.max`` and their like give goes by their arguments, what an input gives
+# by its default (``TypeInferer._whole_number_parts``). ``timestamp()`` counts a
+# missing part of the date as 0. That of a text can be na and is no part of this.
+NEVER_NA = frozenset({
+    "bar_index", "last_bar_index", "time", "last_bar_time", "timenow",
+    "year", "month", "dayofmonth", "dayofweek", "hour", "minute", "second", "weekofyear",
+    "open", "high", "low", "close", "hl2", "hlc3", "hlcc4", "ohlc4",
+    "timeframe.multiplier", "timeframe.in_seconds()", "timestamp()",
+    "strategy.closedtrades", "strategy.opentrades",
+    "strategy.wintrades", "strategy.losstrades", "strategy.eventrades",
+    "str.length()",
+    "array.size()", "array.indexof()", "array.lastindexof()", "array.binary_search()",
+    "array.binary_search_leftmost()", "array.binary_search_rightmost()",
+    "map.size()", "matrix.rows()", "matrix.columns()", "matrix.elements_count()",
+})
+
 # display.* plot_display constants
 _DISPLAY_VARIABLE_DECLARATIONS = _constant_declarations("display")
 DISPLAY_VARIABLES: dict[str, PineType] = {

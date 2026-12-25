@@ -3,7 +3,8 @@
 TradingView gives int / int the kind int, and the run keeps the fraction.
 Recorded there with 5 / 2: an element of an ``array<int>``, of a ``map`` and of
 a ``matrix<int>``, an ``int`` field and an ``int`` parameter hold 2.5, and the
-sum of such an array counts the halves. Every other row follows from the same
+sum of such an array counts the halves. The eigenvalues of a ``matrix<int>`` go
+into an ``array<int>`` and keep theirs. Every other row follows from the same
 rule: a whole number that is handed on keeps what it holds. ``n`` is 5 on every
 bar and is no constant, and the sum of each row stands beside it. The end of a
 loop is such a place, too, though its counter holds whole numbers.
@@ -53,6 +54,15 @@ PLACES = {
         sizes = matrix.new<int>(1, 1, n / 2)
         observed = sizes.get(0, 0)
     """, 2.5),
+    # Recorded: str.tostring(values.get(0)) is -0.1622776602, 3 - sqrt(10)
+    "an_eigenvalue_of_whole_numbers": ("""
+        grid = matrix.new<int>(2, 2, 1)
+        grid.set(0, 1, 2)
+        grid.set(1, 0, 3)
+        grid.set(1, 1, n)
+        array<int> values = matrix.eigenvalues(grid)
+        observed = str.tostring(values.get(0)) == "-0.1622776602" ? 1 : 0
+    """, 1),
     # Recorded. 5 / 2
     "a_field_of_a_new_object": ("""
         type Plan
@@ -80,6 +90,14 @@ PLACES = {
         int half = n
         half /= 2
         observed = half.keep()
+    """, 2.5),
+    # The same in a function, whose call tells the type of that value: 5 / 2
+    "the_receiver_of_a_method_in_a_function": ("""
+        method keep(int k) => k
+        kept(v) => v.keep()
+        int half = n
+        half /= 2
+        observed = kept(half)
     """, 2.5),
     # A function hands on what nz gives: 5 / 2
     "a_value_through_nz": ("""

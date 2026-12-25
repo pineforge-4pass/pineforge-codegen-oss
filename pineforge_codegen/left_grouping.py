@@ -5,8 +5,9 @@ on the right side of a ``*`` a product does: ``x + (y - z)`` is
 ``(x + y) - z`` and ``x * (y * z)`` is ``(x * y) * z``. Every other pair keeps
 them. An operation of two constants is worked out first and stays one value:
 ``x + (1 + 1)`` adds 2. So does one of names that are set again, where the script
-shows their value (``constant_places``). ``float(...)`` around a value that is a
-float already leaves no trace.
+shows their value (``constant_places``). What ``nz()`` gives is never a constant
+(``_BAR_FUNCTIONS``). ``float(...)`` around a value that is a float already leaves
+no trace.
 
 The parser groups from the left, so a sum on the right side of a sum can only
 come from parentheses. The groups inside a long chain are not written ones:
@@ -22,7 +23,7 @@ from __future__ import annotations
 from itertools import takewhile
 
 from . import signatures as sigs
-from .analyzer.qualifiers import ParameterQualifiers
+from .analyzer.qualifiers import _CONST, _SIMPLE, ParameterQualifiers
 from .analyzer.value_bindings import ValueBindings
 from .ast_nodes import (
     Assignment, BinOp, FuncCall, FuncDef, Identifier, MemberAccess, MethodDef,
@@ -48,6 +49,11 @@ _PART_BY_PART = "part_by_part"  # a field update that takes its parts one by one
 
 # What a node made here takes over from the one it stands for.
 _ORIGIN = ("lowered_from", "source_dialect", WRITTEN)
+
+# TradingView leaves these to the bar, given constants alone too (recorded 2026-12-23).
+_BAR_FUNCTIONS = frozenset({
+    "math.avg", "math.round_to_mintick", "na", "nz", "str.format", "str.replace_all",
+})
 
 
 def _mark(node):
@@ -140,6 +146,17 @@ def update_parts(node: Assignment):
     return _parts(*_right_side(node)) if _mark(node) == _PART_BY_PART else []
 
 
+class _Constants(ParameterQualifiers):
+    """What TradingView works out before the run, which isn't all that never changes."""
+
+    def _infer(self, node, environment):
+        rank = super()._infer(node, environment)
+        if (rank == _CONST and isinstance(node, FuncCall)
+                and self.builtin_name(node) in _BAR_FUNCTIONS):
+            return _SIMPLE
+        return rank
+
+
 class LeftGrouping:
     """The change of one script's tree; ``used`` once there was one to make."""
 
@@ -194,7 +211,7 @@ class LeftGrouping:
                     self.bindings[id(node)] = script[node.name]
         self.sources = LoopTypeSources(program)
         self.types = _CounterQuery(self.sources, self.bindings, {})
-        self.constants = ParameterQualifiers(
+        self.constants = _Constants(
             program, self.bindings, filename, budget, infer_only=True,
         )
         # In source order each declaration rests on known ones, so a long

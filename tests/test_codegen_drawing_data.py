@@ -59,7 +59,9 @@ def test_line_getters_setters_delete_copy():
     )
     # getter return types drive the member decl; the arena call is the RHS.
     assert "double y" in cpp and "_pf_drawing_get(pf_line_get_y2, _pf_lines_, ln)" in cpp
-    assert "int64_t x" in cpp and "_pf_drawing_get(pf_line_get_x1, _pf_lines_, ln)" in cpp
+    # expectation corrected: 64 bits -> a double for x, because a getter gives na for a line that
+    # isn't there (docs/reference/known-codegen-quirks.md, 9).
+    assert "double x = " in cpp and "_pf_drawing_get(pf_line_get_x1, _pf_lines_, ln)" in cpp
     assert "_pf_drawing_set(pf_line_set_y2, _pf_lines_, ln, (double)(current_bar_.close))" in cpp
     assert "_pf_drawing_set(pf_line_set_x2, _pf_lines_, ln, (int64_t)(pine_bar_index()))" in cpp
     assert "Line c" in cpp and "_pf_collect_lines_(pf_line_copy(_pf_lines_, ln))" in cpp
@@ -80,7 +82,9 @@ def test_box_new_and_getters():
     assert ("pf_box_new(_pf_boxes_, (int64_t)(pine_bar_index()), (double)(current_bar_.high), "
             "(int64_t)((pine_bar_index() + 5)), (double)(current_bar_.low), XLoc::bar_index)") in cpp
     assert "double t" in cpp and "_pf_drawing_get(pf_box_get_top, _pf_boxes_, bx)" in cpp
-    assert "int64_t l" in cpp and "_pf_drawing_get(pf_box_get_left, _pf_boxes_, bx)" in cpp
+    # expectation corrected: 64 bits -> a double for l, because a getter gives na for a box that
+    # isn't there (docs/reference/known-codegen-quirks.md, 9).
+    assert "double l = " in cpp and "_pf_drawing_get(pf_box_get_left, _pf_boxes_, bx)" in cpp
     assert "_pf_drawing_set(pf_box_set_bottom, _pf_boxes_, bx, (double)(current_bar_.low))" in cpp
 
 
@@ -126,9 +130,12 @@ copied = twin.get_x()
 label.set_point(twin, chart.point.new(time + 60000, 5, close))
 nextTime = twin.get_x()
 """)
+    # A coordinate that can be missing is held in a double (docs/reference/known-codegen-quirks.md,
+    # 9), so the driver prints with the digits that show each millisecond of a time.
     output = run_emitted_tu(cpp, r"""
 #include <iostream>
 int main() {
+    std::cout.precision(17);
     for (double close : {3.0, 1.0}) {
         GeneratedStrategy s;
         Bar bar{2, 4, 0, close, 1, 1700000000000LL};

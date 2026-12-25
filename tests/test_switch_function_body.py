@@ -175,8 +175,11 @@ _CASES = {
 ''',
             quantity="na(q) ? 1 : q",
         ),
-        "int f(",
-        "1\n2\nna\n1\n2\nna\n",
+        # expectation corrected: int -> double, because a whole number that can be missing is
+        # held in a double (docs/reference/known-codegen-quirks.md, 9). The values are the old
+        # ones: the driver prints every double with one decimal place.
+        "double f(",
+        "1.0\n2.0\nna\n1.0\n2.0\nna\n",
     ),
     # For x = 0/1 the conditions return one/two; x = 2 yields empty string na.
     "string_without_default": _Case(

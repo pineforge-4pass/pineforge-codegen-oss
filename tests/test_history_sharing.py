@@ -16,7 +16,6 @@ from tests._compile import run_emitted_tu
 from tests._e2e import Build, execute_all, ok, skip_unless_e2e_env
 from tests._engine_interface import expected
 from tests._list_memory import without_list_memory
-from tests._numeric_expected import INT_STORE_BRANCHES
 from tests import test_e2e_security_coof_restore_witness as schedule
 
 
@@ -215,40 +214,37 @@ alias = a
     def check_registration(self):
         arrays = self._array_vars.copy()
         types = self._collection_types.copy()
-        # History excludes a from the journal, and no array of the script can be missing,
-        # so none is held in a wrapper.
-        assert self._array_ids.members == {}
+        wrapped = self._array_ids.members.copy()
+        # History excludes a from the journal.
+        # expectation corrected: no array in a wrapper -> b in one, because b is the whole
+        # array of k bars before, which is na where there was none yet
+        # (tests/fixtures/array_history_tv/README.md).
+        assert set(wrapped) == {"b"}
         prepare(self)
         # The live alias excludes a from sharing, so planning must register no new bindings.
         assert self._history_sharing.members == {}
         assert self._array_vars == arrays
         assert self._collection_types == types
-        assert self._array_ids.members == {}
+        assert self._array_ids.members == wrapped
         checked.append(True)
 
     monkeypatch.setattr(CodeGen, "_prepare_history_sharing", check_registration)
     cpp = transpile(source)
     assert checked == [True]  # One transpilation reaches the planner boundary once.
-    # Original eager emission keeps a as a vector, unused b as a scalar and four history slots.
+    # Original eager emission keeps a as a vector.
     assert "    std::vector<int> a;" in cpp
-    assert "    double b = 0.0;" in cpp
-    assert OLD_MEMBER in cpp
-    # The unused dynamic binding keeps the legacy checked element read (no wrapper reference);
-    # only the original two-argument open and close remain.
-    assert (
-        "        b = ([&]() -> int { const auto& _pf_history_array = a; "
-        "const int _pf_history_offset = ([&](){ auto _pf_idx_v = (k); "
-        "using _pf_idx_t = std::decay_t<decltype(_pf_idx_v)>; "
-        "if constexpr (std::is_same_v<_pf_idx_t, bool>) return (int)_pf_idx_v; "
-        f"else {INT_STORE_BRANCHES.replace('_pf_v', '_pf_idx_v')}); "
-        "if (!is_na(_pf_history_offset) && (_pf_history_offset < 0 || _pf_history_offset > 10000)) "
-        'pine_runtime_error(std::string("History reference at line 5: offset ") '
-        '+ std::to_string(_pf_history_offset) '
-        '+ ". The history offset must be a value between 0 and 10000."); '
-        "if (_pf_history_offset < 0 || static_cast<size_t>(_pf_history_offset) >= _pf_history_array.size()) "
-        "return na<int>(); return _pf_history_array[_pf_history_offset]; }());"
-    ) in cpp
-    assert "_pf_collection_hist_a.reference(" not in cpp
+    # expectation corrected: four history slots -> 5001, because a[k] reads the history too, and
+    # k can be any of the 5000 bars that are kept back (tests/test_storage_capacities.py).
+    assert OLD_MEMBER.replace("{4}", "{5001}") in cpp
+    # expectation corrected: b is a number, one element of the present a -> the whole array of
+    # k bars before, or a itself where k is 0, because that is what a[k] gives on TradingView
+    # (the same recording). It makes no difference that nothing reads b.
+    assert "    _PFArrayHistoryValue<std::vector<int>> b;" in cpp
+    read = next(line for line in cpp.splitlines() if line.startswith("        b = "))
+    assert read.startswith("        b = _pf_collection_hist_a.reference(")
+    assert read.endswith(", a);")
+    assert 'std::string("History reference at line 5: offset ")' in read
+    # Only the original two-argument open and close remain.
     assert "        _pf_collection_hist_a.open_slot(a, history_advances_new_bar());" in cpp
     assert "        _pf_collection_hist_a.close(a);" in cpp
     assert "class _PFCachedCollectionHistory" not in cpp
@@ -955,7 +951,9 @@ def test_operand_mutation_before_a_failed_index_check_still_invalidates_history(
     try { strategy.mutate(1); }
     catch (const std::exception& error) {
         stopped = true;
-        assert(std::string(error.what()) == "Index 1 is out of bounds. Array size is 1");
+        // TradingView's words, fixtures/krunerr_tv/array_negative_index_verdicts.json.
+        assert(std::string(error.what())
+               == "In 'array.set()' function. Index 1 is out of bounds, array size is 1.");
     }
     assert(stopped);
     assert((strategy.a == std::vector<int>{2}));

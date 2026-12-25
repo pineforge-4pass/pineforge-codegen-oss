@@ -334,14 +334,18 @@ def test_timeframe_only_the_run_knows_is_asked_for_where_the_line_is_reached(bod
     assert "_runtime_request_0(" in result["cpp"]
 
 
-def test_nested_request_through_a_helper_keeps_the_deferred_refusal():
+def test_a_request_through_a_helper_in_another_one_reads_a_feed_too():
     """A request in a helper another request's expression calls runs inside
-    that request's evaluator, like one written in the expression: neither
-    reads a feed (the outer one did, the direct spelling being refused)."""
+    that request's evaluator, like one written in the expression: each reads
+    its own symbol's feed."""
     result = transpile_full(HEAD + 'g() => request.security("PF:B", "60", close)\n'
                             'c = request.security("PF:A", "240", g())\n' + TRADE)
-    assert sum("no data is pinned" in d.message for d in result["diagnostics"]) == 2
-    assert "_pf_symbol" not in result["cpp"]
+    # expectation corrected: neither read a feed -> both do, because a request inside
+    # another one runs on the bars of that one now, whichever symbol they have.
+    assert not [d.message for d in result["diagnostics"] if "no data is pinned" in d.message]
+    assert [(entry["symbol"]["value"], entry["timeframe"]["value"])
+            for entry in result["requests"]] == [("PF:B", "60"), ("PF:A", "240")]
+    compile_cpp(result["cpp"], label="a request through a helper in another symbol's request")
 
 
 def test_ticker_inherit_names_its_symbol_second():
@@ -415,6 +419,27 @@ def test_payload_runs_on_the_symbols_own_bars(tmp_path_factory, lookahead):
             assert same(got[f"pf_{name}"], value), (chart_open, name, got[f"pf_{name}"], value)
         checked += 1
     assert checked == len(opens)
+
+
+def test_a_variable_of_the_symbols_facts_has_the_requested_ones(tmp_path_factory):
+    """``tick`` is worked out for the requested symbol, too, and inside a
+    built-in call as well as by itself."""
+    engine = skip_unless_e2e_env()
+    base = tmp_path_factory.mktemp("xe_facts")
+    feed_path, opens = _chart(engine, base)
+    other = hourly("PF:A", opens[0] - 2 * H1, 70)
+    source = _traced("own,c,filled,twice,text", (
+        'tick = syminfo.mintick\ntwo = tick * 2\nown = nz(tick)\n'
+        '[c, filled, twice, text] = request.security("PF:A", "60", [tick, nz(tick), '
+        'math.max(two, 0), str.tostring(tick) == "0.25" ? 1 : 0])\n' + TRADE))
+    work = base / "xe-facts"
+    build(source, work)
+    result = run(engine, work, feed_path, write_root(base, "xe-facts", "BINANCE:ETHUSDT", "15",
+                                                    [other]), start_ms=other.bars[0][0])
+    assert result.ok, result.error
+    last = result.trace[opens[-1]]
+    assert FACTS["mintick"] == 0.25 != last["pf_own"]
+    assert [last[f"pf_{name}"] for name in ("c", "filled", "twice", "text")] == [0.25, 0.25, 0.5, 1]
 
 
 def test_gaps_on_reads_na_between_bars_and_keeps_the_payload_history(tmp_path_factory):

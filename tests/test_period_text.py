@@ -17,6 +17,8 @@ RULES = "example/Rules/1"
 DAY = 86_400_000
 MONDAY = 1_704_067_200_000  # 1 January 2024, 00:00 UTC: it opens a day, a week and a month.
 
+# A time that can be missing is held in a double (docs/reference/known-codegen-quirks.md, 9),
+# so the driver prints with the digits that show each millisecond.
 DRIVER = r'''
 #include <iostream>
 #include <vector>
@@ -28,6 +30,7 @@ struct Chart : GeneratedStrategy {
     }
 };
 int main() {
+    std::cout.precision(17);
     for (const std::string given : {@GIVEN@}) {
         std::vector<pineforge::Bar> bars;
         for (int day = 0; day < @DAYS@; ++day)

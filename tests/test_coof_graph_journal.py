@@ -297,6 +297,10 @@ def test_map_mutations_restore_order_twice_and_after_another_mutation(row):
              if name == "put_all" else "")
     cpp = transpile(_source(MAP, MAP_SEED, params, body, call, extra))
     _enrolled(cpp)
+    # expectation corrected: int64_t -> double in the row that writes what remove() gives,
+    # because that is na for a missing key (docs/reference/known-codegen-quirks.md, 9).
+    numbers = "double" if name == "same_owner_operand" else "int64_t"
+    seeded = _vector([2, 5, 7], numbers)
     driver = f'''
 #include <cassert>
 #include <iostream>
@@ -309,17 +313,17 @@ int main() {{
     auto independent = strategy.m.copy();
     auto baseline = [&]() {{
         assert((strategy.m.keys() == std::vector<std::string>{{"a", "b", "c"}}));
-        assert((strategy.m.values() == std::vector<int64_t>{{2, 5, 7}}));
+        assert((strategy.m.values() == {seeded}));
         assert((held.keys() == std::vector<std::string>{{"a", "b", "c"}}));
-        assert((held.values() == std::vector<int64_t>{{2, 5, 7}}));
-        assert((independent.values() == std::vector<int64_t>{{2, 5, 7}}));
+        assert((held.values() == {seeded}));
+        assert((independent.values() == {seeded}));
     }};
     baseline();
     strategy.snapshot_script_state();
     assert(strategy.mutate({call}) == {result});
     assert((strategy.m.keys() == {_vector(keys, "std::string")}));
-    assert((strategy.m.values() == {_vector(values)}));
-    assert((held.values() == {_vector(values)}));
+    assert((strategy.m.values() == {_vector(values, numbers)}));
+    assert((held.values() == {_vector(values, numbers)}));
     strategy.restore_script_state();
     baseline();
     assert(strategy._pf_graph_journal.empty());
@@ -327,7 +331,7 @@ int main() {{
     baseline();
     assert(strategy.mutate({again}) == {result2});
     assert((strategy.m.keys() == {_vector(keys2, "std::string")}));
-    assert((strategy.m.values() == {_vector(values2)}));
+    assert((strategy.m.values() == {_vector(values2, numbers)}));
     strategy.restore_script_state();
     baseline();
     assert(strategy._pf_graph_journal.empty());
@@ -921,7 +925,10 @@ if armed
     _enrolled(cpp)
     _enrolled(cpp, "empty")
     _enrolled(cpp, "narrow")
+    # expectation corrected: whole numbers with a mark for na -> doubles, because the cells of
+    # a row that no array fills are na (docs/reference/known-codegen-quirks.md, 9).
     driver = r'''
+#include <algorithm>
 #include <cassert>
 #include <iostream>
 int main() {
@@ -929,10 +936,16 @@ int main() {
     Bar bar{1.0, 1.0, 1.0, 1.0, 1.0, 0};
     strategy.run(&bar, 1);
     assert(strategy.last_error().empty());
+    const double none = na<double>();
+    auto holds = [](const auto& matrix, int index, const std::vector<double>& wanted) {
+        const std::vector<double> row = matrix.row(index);
+        return std::equal(row.begin(), row.end(), wanted.begin(), wanted.end(),
+                          [](double x, double y) { return x == y || (is_na(x) && is_na(y)); });
+    };
     auto baseline = [&]() {
         assert(strategy.m.rows() == 2 && strategy.m.columns() == 2);
-        assert((strategy.m.row(0) == std::vector<int64_t>{1, 2}));
-        assert((strategy.m.row(1) == std::vector<int64_t>{3, 4}));
+        assert(holds(strategy.m, 0, {1, 2}));
+        assert(holds(strategy.m, 1, {3, 4}));
         assert(!strategy.empty.is_na());
         // The checkpoint predates the first insertion into the 0x0 matrix.
         assert(strategy.empty.rows() == 0 && strategy.empty.columns() == 0);
@@ -942,9 +955,9 @@ int main() {
     strategy.snapshot_script_state();
     assert(strategy.mutate(0, 9, true) == 0);
     assert(strategy.m.rows() == 3 && strategy.m.columns() == 3);
-    assert((strategy.m.row(0) == std::vector<int64_t>{na<int64_t>(), na<int64_t>(), 9}));
-    assert((strategy.m.row(1) == std::vector<int64_t>{1, 2, 9}));
-    assert((strategy.m.row(2) == std::vector<int64_t>{3, 4, 9}));
+    assert(holds(strategy.m, 0, {none, none, 9}));
+    assert(holds(strategy.m, 1, {1, 2, 9}));
+    assert(holds(strategy.m, 2, {3, 4, 9}));
     // Adding [9, 10] makes a 1x2 matrix. Removing its only row keeps both
     // columns. Removing the only column of the 2x1 matrix keeps both rows.
     assert(strategy.empty.rows() == 0 && strategy.empty.columns() == 2);
@@ -953,16 +966,16 @@ int main() {
     assert(strategy.refill() == 1);
     assert(strategy.empty.rows() == 1 && strategy.empty.columns() == 2);
     // Both cells of the added row are na; the start value 0 is not used.
-    assert((strategy.empty.row(0) == std::vector<int64_t>{na<int64_t>(), na<int64_t>()}));
+    assert(holds(strategy.empty, 0, {none, none}));
     strategy.restore_script_state();
     baseline();
     strategy.restore_script_state();
     assert(strategy.mutate(2, 7, false) == 1);
-    assert((strategy.m.row(0) == std::vector<int64_t>{1, 2, 7}));
-    assert((strategy.m.row(1) == std::vector<int64_t>{3, 4, 7}));
-    assert((strategy.m.row(2) == std::vector<int64_t>{na<int64_t>(), na<int64_t>(), 7}));
+    assert(holds(strategy.m, 0, {1, 2, 7}));
+    assert(holds(strategy.m, 1, {3, 4, 7}));
+    assert(holds(strategy.m, 2, {none, none, 7}));
     assert(strategy.empty.rows() == 1 && strategy.empty.columns() == 2);
-    assert((strategy.empty.row(0) == std::vector<int64_t>{7, 8}));
+    assert(holds(strategy.empty, 0, {7, 8}));
     strategy.restore_script_state();
     baseline();
     std::cout << "ok\n";

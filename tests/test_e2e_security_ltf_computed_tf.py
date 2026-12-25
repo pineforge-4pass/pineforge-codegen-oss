@@ -168,7 +168,9 @@ plot(v + w + close.htf())
     configure = _configure(result["cpp"])
     assert 'tf = std::string("240");' in configure
     # The member is a double, as in the test above.
-    assert re.search(r'(?m)^ *mins = .*\(get_input_int\("Minutes", 60\)\);$', configure)
+    # expectation corrected: a conversion around the input -> none, because an input is never
+    # missing (quirk 9 in docs/reference/known-codegen-quirks.md).
+    assert re.search(r'(?m)^ *mins = get_input_int\("Minutes", 60\);$', configure)
     assert "mins = (mins * 2);" in configure
     assert not any("reassigns" in d.message for d in result["diagnostics"])
 

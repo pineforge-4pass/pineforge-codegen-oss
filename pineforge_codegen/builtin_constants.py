@@ -73,7 +73,9 @@ _GROUPS = (
     ("strategy.commission", _TEXT, _named(
         "percent", "cash_per_contract", "cash_per_order")),
     ("strategy.direction", _TEXT, _named("all", "long", "short")),
-    ("strategy.oca", _TEXT, _named("none", "cancel", "reduce")),
+    ("strategy.oca", _TEXT, {
+        "none": "NONE", "cancel": "ONE_CANCEL_OTHERS", "reduce": "REDUCE_SIZE",
+    }),
     # Drawing options travel as strings until the arena call, including
     # through aliases, function parameters and conditional expressions.
     ("xloc", _TEXT, {"bar_index": "bi", "bar_time": "bt"}),
@@ -193,22 +195,27 @@ TA_PROPERTY_INDICATORS = frozenset({
 })
 
 
+def is_constant(namespace: str, member: str) -> bool:
+    """Is this name a constant, whichever table holds it?"""
+    from .codegen.strategy_declaration import _NAMED_CONSTANTS
+    from .color_constants import COLOR_CONSTANT_VALUES
+
+    return (f"{namespace}.{member}" in _NAMED_CONSTANTS
+            or namespace == "color" and member in COLOR_CONSTANT_VALUES)
+
+
 def is_namespace_value(namespace: str, member: str) -> bool:
     """Does the namespace declare this name as a constant or a variable, or
     as a namespace below it, as ``chart.point``?"""
     from . import signatures as sigs
-    from .codegen.strategy_declaration import _NAMED_CONSTANTS
-    from .color_constants import COLOR_CONSTANT_VALUES
     from .drawing_all import DRAWING_ALL_KINDS
     from .support_checker import COSMETIC_MEMBERS
 
     return (
-        constant_value(namespace, member) is not None
+        is_constant(namespace, member)
         or sigs.get_variable_type(namespace, member) != PineType.UNKNOWN
         or (namespace, member) == ("chart", "point")
         or (namespace, member) in COSMETIC_MEMBERS  # chart.bg_color
-        or f"{namespace}.{member}" in _NAMED_CONSTANTS
         or namespace == "ta" and member in TA_PROPERTY_INDICATORS
-        or namespace == "color" and member in COLOR_CONSTANT_VALUES
         or member == "all" and (namespace in DRAWING_ALL_KINDS or namespace == "table")
     )

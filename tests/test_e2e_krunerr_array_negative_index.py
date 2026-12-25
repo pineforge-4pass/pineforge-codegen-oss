@@ -82,5 +82,6 @@ def test_each_verdict_is_tradingviews(runs, probe):
     else:
         ctx = record["ctx"]
         assert outcome.error is not None, f"{probe} ran; TradingView stopped it"
-        assert (f"Index {ctx['index']} is out of bounds. Array size is {ctx['size']}"
-                in outcome.error), outcome.error
+        # The sentence of the verdicts file, without its "Error on bar" start.
+        words = record["error"].split(": ", 1)[1].format(**ctx)
+        assert words in outcome.error, outcome.error

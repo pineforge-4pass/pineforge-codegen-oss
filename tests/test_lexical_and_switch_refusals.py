@@ -178,6 +178,42 @@ REFUSALS = [
     pytest.param(
         (
             HEADER
+            + "prices = array.from(1.0)\n"
+            + "value = if close > open\n"
+            + "    prices\n"
+            + "else\n"
+            + "    0\n"
+        ),
+        "PF-E2063",
+        'Return type of one of the "if" or "switch" blocks is not compatible '
+        "with return type of other block(s) (array<float>, int).",
+        # The first arm is the list, the second one a whole number.
+        {"first_type": "array<float>", "certain_type": "int"},
+        Phase.CODEGEN,
+        7,
+        5,  # 0 is the second arm's value after four spaces.
+        id="list-beside-a-number",
+    ),
+    pytest.param(
+        (
+            HEADER
+            + "value = switch bar_index\n"
+            + "    0 => close * 2\n"
+            + "    => array.from(1.0)\n"
+        ),
+        "PF-E2063",
+        'Return type of one of the "if" or "switch" blocks is not compatible '
+        "with return type of other block(s) (float, array<float>).",
+        # The first arm is a decimal, the second one a list.
+        {"first_type": "float", "certain_type": "array<float>"},
+        Phase.CODEGEN,
+        5,
+        8,  # array begins after "    => ".
+        id="number-beside-a-list",
+    ),
+    pytest.param(
+        (
+            HEADER
             + "type TextBox\n"
             + "    string value\n"
             + "method text(TextBox self) => self.value\n"

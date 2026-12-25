@@ -45,11 +45,13 @@ retains written argument order and source locations.
   scopes with declaration positions before request lowering, retaining their
   exact bindings through copies. Every block and callable owns its declarations;
   an initializer precedes its binding, and a counted-loop binder follows its
-  start but precedes its end/step. A callable parameter default that names an
-  earlier global is still accepted (TradingView refuses it: a known gap);
-  callable parameters and field labels cannot bind defaults. Type field
-  defaults containing calls or authored variables raise PF-E2087 in
-  `//@version=6` scripts and libraries; v5 sources keep their earlier handling.
+  start but precedes its end/step. Callable parameters and field labels cannot
+  bind defaults. A callable parameter default that is an earlier global raises
+  PF-E2087, as on TradingView, unless that global is a `const` one, has the
+  name `na`, or nothing calls the callable; so does the quotient of two written
+  numbers, such as `5 / 2`. Type field defaults containing calls or authored
+  variables raise PF-E2087 in `//@version=6` scripts and libraries; v5 sources
+  keep their earlier handling.
   A qualifier with no visible value binding falls back to its namespace/type
   handler, including after a block-local declaration's scope ends.
   Unavailable authored declarations use PF-E2075, inaccessible block bindings
@@ -80,9 +82,12 @@ retains written argument order and source locations.
   `analyzer.callable_history_names.separate_builtin_script_declarations` gives
   a declaration of the script's top level, blocks or loops that is named like a
   built-in variable, and exactly the uses bound to it, a private spelling
-  (`hour__pfvar1`) where the built-in would otherwise answer for it: the
-  script body reads the history of that spelling, or the name is a price
-  series or a built-in variable that is a namespace root as well
+  (`hour__pfvar1`) where the built-in would otherwise answer for it, or it for
+  the built-in: the script body reads the history of that spelling, or the
+  built-in's value too, in a function above the declaration or outside its block
+  (a declaration below such a read among the script's own lines is refused, as on
+  TradingView: `PF-E2116`, `ValueBindings._check_shadowed_built_ins`), or the name
+  is a price series or a built-in variable that is a namespace root as well
   (`dayofweek`), or a method of the value would read as a call of a namespace
   (`math.bump()`). A user method (`dayofweek.double()`) or a collection
   method (`dayofweek.push(close)`) follows its bound receiver. Reads
@@ -159,7 +164,10 @@ for each of these payloads that takes a parameter, or a name that the function o
 the block around its request declares. `codegen/requested_run.py` takes these
 lines out of the chart's calculation and runs them on the requested bars. A
 request whose lines can't run there is left out, and what the script got first
-stands if none is left.
+stands if none is left. Where the chart has such lines in a block, (2)-(6) run
+without those first. If the expression of a request makes another one, and that
+first answer is a refusal or leaves a request without the lines that it needs,
+(2)-(6) run once more, with lines for both of them (`PayloadNames.nested`).
 
 Where the C++ writes a field of a `chart.point`, `_generate` runs (2)-(6) again,
 and everything that holds a point then holds it by its name

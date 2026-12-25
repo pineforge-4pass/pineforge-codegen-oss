@@ -70,6 +70,22 @@ def test_map_parameter_supplies_the_implicit_receiver():
     )
 
 
+def test_map_loop_keeps_the_integer_key_type_and_width():
+    program = _program(
+        "lastKey(map<int, float> pairs) =>\n"
+        "    int result = na\n"
+        "    for [key, value] in pairs\n"
+        "        result := key\n"
+        "    result\n"
+        "plot(lastKey(map.new<int, float>()))\n"
+    )
+    context = Analyzer(program).analyze()
+    function = next(node for node in program.body if isinstance(node, FuncDef))
+    key = function.body[1].body[0].value
+    # The first map parameter is the key. Pine integers use all 64 bits here.
+    assert context.callable_name_types[id(key)] == (PineType.INT, TypeSpec.primitive("int64"))
+
+
 def test_enum_ordinal_requires_an_unshadowed_enum():
     analyzer, (constant, field) = _bound_terminals(
         "enum Mode\n"

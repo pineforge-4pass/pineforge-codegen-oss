@@ -5,23 +5,26 @@ import re
 import pytest
 
 from pineforge_codegen import transpile
+from tests._checked_ta_cpp import with_every_index_checked
 
 
 def _compile_library(version, body, journal=False):
-    return transpile(
+    return with_every_index_checked(transpile(
         '//@version=6\n'
         f'strategy("Index", calc_on_order_fills={str(journal).lower()})\n'
         'import pftest/Access/1 as A\n'
         'x = A.readBack(9)\n'
         'if x > 0\n    strategy.entry("L", strategy.long)\n',
         libraries={"pftest/Access/1": f'//@version={version}\nlibrary("Access")\n{body}'},
-    )
+    ))
 
 
 def _checked_slot(cpp, method, version, index):
     # Follow the operands of the emitted bounds check, independent of the
     # generator's spelling of its temporaries. Report the original index.
-    stop = f'"index_out_of_bounds", "{method}", std::string("Index ")'
+    # TradingView's words, fixtures/krunerr_tv/array_negative_index_verdicts.json.
+    stop = (f'"index_out_of_bounds", "{method}", '
+            f'std::string("In \'array.{method}()\' function. Index ")')
     [line] = [line for line in cpp.splitlines() if stop in line]
     match = re.search(
         r'int64_t (\w+)=\(int64_t\)\w+; int64_t (\w+)=\(int64_t\)\w+\.size\(\); '
@@ -33,7 +36,7 @@ def _checked_slot(cpp, method, version, index):
     bounds = (
         f'if({slot}<0||{slot}>={size}) '
         f'_PF_ARRAY_STOP({stop}+std::to_string({raw})+'
-        f'" is out of bounds. Array size is "+std::to_string({size}));'
+        f'" is out of bounds, array size is "+std::to_string({size})+".");'
     )
     assert bounds in line
     assert f"(({index}))" in line

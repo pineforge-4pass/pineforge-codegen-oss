@@ -56,8 +56,7 @@ Mixin contract — host class must provide the following attributes
 (all set by ``CodeGen.__init__`` or other mixins):
 
 - ``self.ctx`` (``AnalyzerContext``): symbol table source. The
-  visitors read ``ctx.symbols.resolve`` (``_visit_str_call`` enum
-  branch), ``ctx.series_vars`` (series-arg lowering),
+  visitors read ``ctx.series_vars`` (series-arg lowering),
   ``ctx.func_series_vars`` (per-function series-param indices),
   ``ctx.func_call_cs_map`` and ``ctx.func_call_site_counts``
   (per-call-site variant naming).
@@ -82,7 +81,7 @@ Mixin contract — host class must provide the following attributes
   ``TypeName.copy(...)``, and the ``obj.method()`` UDT-method dispatch.
 - ``self._enum_member_strings`` (``dict[str, list[str]]``): enum -->
   display-string table; used by ``_visit_str_call`` to render
-  ``str.tostring(enumVar)`` as the field title rather than the int
+  ``str.tostring(member)`` as the field title rather than the int
   index.
 - ``self._func_info_map`` (``dict[str, FuncInfo]``): user-defined
   function lookup; drives kwarg merging, UDT method dispatch, and the
@@ -120,8 +119,7 @@ Sibling-mixin methods consumed via ``self``:
   ``_ta_member_name``, ``_ta_compute_args_for_site``.
 - ``InputHelper`` (``codegen/input.py``): ``_is_input_call_by_name``,
   ``_get_input_default``, ``_get_input_title``,
-  ``_input_type_to_getter``,
-  ``_enforce_enum_declared_before_input_enum``.
+  ``_input_type_to_getter``.
 - ``TopLevelEmitter`` (``codegen/emit_top.py``):
   ``_emit_udt_method_cpp_name``.
 - ``ExprVisitor`` (``codegen/visit_expr.py``): ``_visit_expr``.
@@ -149,9 +147,11 @@ from ..ast_nodes import (
     ForInStmt,
     ForStmt,
     FuncCall,
+    FuncDef,
     Identifier,
     IfStmt,
     MemberAccess,
+    MethodDef,
     NaLiteral,
     NumberLiteral,
     Subscript,
@@ -160,7 +160,7 @@ from ..ast_nodes import (
     VarDecl,
     WhileStmt,
 )
-from ..collection_history import history_annotation, literal_offset
+from ..collection_history import history_annotation, is_text_of_the_past, literal_offset
 from ..array_binding import array_arguments, bind_array_constructor_arguments
 from ..binding_memo import BindingMemo
 from ..block_locals import decl_key
@@ -181,8 +181,10 @@ from ..limits import iter_ast_nodes, syntax_children
 from ..loop_types import has_int_type
 from ..reference_casts import na_reference_cast_kind
 from ..request_objects import NOT_GIVEN_ANNOTATION
+from ..requested_lines import written_payload
 from ..security_contexts import (
-    bind_ticker_new, keeps_chart_id, resolve_ticker, ticker_symbol_arg,
+    _request_name, _request_payload, bind_ticker_new, keeps_chart_id, resolve_ticker,
+    ticker_symbol_arg,
 )
 from ..session_reads import exit_alert_texts, ignored_order_arguments
 from ..symbols import (
@@ -210,14 +212,16 @@ from .drawing import (
     ALL_DRAWING_METHODS, DRAWING_METHODS_BY_TYPE, _DRAWING_METHOD_PARAMS,
 )
 from .helpers import (
-    color_alpha_cast, cpp_is_plain_read, evaluate_args_once,
+    color_alpha_cast, compared_text, cpp_is_plain_read, evaluate_args_once,
     na_preserving_int_cast, pine_truth_cast,
 )
 from .id_sites import BUILTIN_NAMESPACES
 from .memory_sites import _Script, note_list
 from .run_stops import TEXT_UNIT_LIMIT, list_room, request_stop
 from .settled_texts import date_texts, trims_a_fixed_text
-from .timeframe_from_seconds import TIMEFRAME_FROM_SECONDS_NAME, timeframe_from_seconds
+from .timeframe_from_seconds import (
+    TIMEFRAME_FROM_SECONDS_NAME, TIMEFRAME_SECONDS_NAME, timeframe_from_seconds,
+)
 from .tv_string_trim import TV_STRING_TRIM_NAME
 from .value_types import VALUE_TYPES
 from .tables import (
@@ -230,6 +234,7 @@ from .tables import (
     BAR_SERIES_PUSH,
     CHART_CURRENCY_CPP,
     CHECKED_ARRAY_METHOD_KWARGS,
+    DoubleIndex,
     DRAWING_NS,
     DRAWING_TYPE_TO_CPP,
     ELEMENT_WRITES,
@@ -258,31 +263,20 @@ from .tables import (
     _math_arguments,
     _math_minmax_na_expr,
     _math_round_digits_expr,
+    _minus_zero_in_front,
+    _plain_first_zeros,
+    _signed_zeros_can_meet,
     _matrix_functional_receiver,
     _bind_kwargs_aligned,
     _merge_kwargs,
 )
 
-# Pine member names the codegen has a lowering for somewhere.  A method the
-# type resolver cannot route back to one of these tables (a history read of a
-# UDT collection field, for example) keeps its historical pass-through
-# spelling; anything else is not a Pine method and must not become C++ text.
-PINEFORGE_MEMBER_NAMES = frozenset(
-    ARRAY_METHODS
-) | frozenset(MAP_METHODS) | frozenset(MATRIX_METHODS) | frozenset(
-    ALL_DRAWING_METHODS
-)
 
-
-def _constructor_size_check(
-    missing: str, limit_type: str, is_double: bool, prefix: str = "",
-) -> str:
-    """Check one constructor size in its original type before narrowing it. A
-    double can be infinite: that is no missing size but an invalid one."""
+def _constructor_size_check(missing: str, limit_type: str, prefix: str = "") -> str:
+    """Check one constructor size in its original type before narrowing it."""
     return (
         "using _pf_array_new_size_type=decltype(_pf_array_new_size); "
         "if constexpr(!std::is_same_v<_pf_array_new_size_type,bool>) { "
-        f"{NAN_ONLY_IS_NA_CPP if is_double else ''}"
         f"if(is_na(_pf_array_new_size)) return {missing}; "
         "} if(!std::isfinite((double)_pf_array_new_size)||"
         "_pf_array_new_size<0||"
@@ -292,12 +286,13 @@ def _constructor_size_check(
 
 
 def _matrix_dimension(node: ASTNode, value: str, is_double: bool) -> str:
-    """A missing count is zero, as for an omitted dimension or array.new(na)."""
+    """A missing count is zero, as for an omitted dimension or array.new(na). An
+    infinite one is no missing count here but an invalid one."""
     if isinstance(node, NumberLiteral) and isinstance(node.value, int) and 0 <= node.value < 2**31:
         return value
-    check = _constructor_size_check("0", "int", is_double, "matrix.new: ")
+    check = _constructor_size_check("0", "int", "matrix.new: ")
     return (
-        "([](auto _pf_array_new_size) -> int { "
+        f"([](auto _pf_array_new_size) -> int {{ {NAN_ONLY_IS_NA_CPP if is_double else ''}"
         f"{check}return static_cast<int>(_pf_array_new_size); }}({value}))"
     )
 
@@ -318,13 +313,12 @@ def _spec_for_cpp_param(cpp: str | None):
 def _member_name_has_lowering(recv_spec, name: str) -> bool:
     """Whether ``name`` is a Pine method of a receiver of ``recv_spec``.
 
-    A resolved receiver admits only its own namespace's table: a string has no
-    Pine methods, so a name like ``size`` or ``copy`` must not reach
-    ``std::string``.  An unresolved receiver keeps the historical pass-through
-    for any Pine method name.
+    A receiver admits only its own namespace's table: a string has no Pine
+    methods, so a name like ``size`` or ``copy`` must not reach
+    ``std::string``.  One of no known type admits none.
     """
     if recv_spec is None:
-        return name in PINEFORGE_MEMBER_NAMES
+        return False
     if recv_spec.kind == "array":
         return name in ARRAY_METHODS
     if recv_spec.kind == "map":
@@ -422,9 +416,14 @@ def _parse_pine_datestring_ms(text: str) -> int | None:
     return int(dt.timestamp() * 1000) - shift_ms
 
 
+# The parts of a date in the C++ of ``timestamp()``, in the order of its arguments.
+_DATE_PARTS = ("_yr", "_mo", "_dy", "_hr", "_min", "_sc")
+
+
 def _timestamp_calendar_lambda(tz: str, yr: str, mo: str, dy: str,
-                               hr: str, mn: str, sc: str) -> str:
+                               hr: str, mn: str, sc: str, lacking=()) -> str:
     """Inline C++ lambda turning calendar fields in timezone ``tz`` into Unix ms.
+    One of the parts ``lacking``, those that can be missing, counts as 0 then.
 
     Shared by both ``timestamp(...)`` overloads: the tz-first form passes the
     explicit tz expression, the numeric form passes ``syminfo_.timezone``
@@ -441,6 +440,7 @@ def _timestamp_calendar_lambda(tz: str, yr: str, mo: str, dy: str,
         f"std::string _tz = pineforge::normalize_timezone_for_posix(({tz})); "
         f"int _yr = ({yr}); int _mo = ({mo}); int _dy = ({dy}); "
         f"int _hr = ({hr}); int _min = ({mn}); int _sc = ({sc}); "
+        + "".join(f"if (is_na({part})) {part} = 0; " for part in lacking)
         + TIMESTAMP_CALENDAR_BODY
     )
 
@@ -540,10 +540,6 @@ class CallVisitor:
                     "std::string": "string",
                     "int64_t": "int",
                 }.get(inferred_cpp)
-            if (inferred_pine == "int" and f"int.{member}" not in self._func_info_map
-                    and f"float.{member}" in self._func_info_map):
-                # Without a method of its own, a whole number takes the float one.
-                inferred_pine = "float"
             if inferred_pine is not None:
                 receiver_spec = TypeSpec.primitive(inferred_pine)
         receiver_name = self._method_type_name(receiver, receiver_spec, member)
@@ -559,12 +555,16 @@ class CallVisitor:
 
     def _method_type_name(self, receiver, spec, member: str) -> str | None:
         """The type whose method ``member`` a receiver of type ``spec`` takes:
-        a whole number that keeps a fraction is still an int by its type."""
+        a whole number that keeps a fraction is still an int by its type, and
+        without an int method of that name it takes the float one."""
         name = method_receiver_type_name(spec)
         if (name == "float" and f"int.{member}" in self._func_info_map
                 and has_int_type(receiver, self._numeric_sources(),
                                  self.ctx.identifier_decl_bindings, None)):
             return "int"
+        if (name == "int" and f"int.{member}" not in self._func_info_map
+                and f"float.{member}" in self._func_info_map):
+            return "float"
         return name
 
     _SCALAR_RECEIVER_TYPES = {
@@ -645,7 +645,7 @@ class CallVisitor:
             arg = bound[name]
             if arg is None:
                 return "0"
-            return self._coerce_int_slot(f"({self._visit_expr(arg)})", arg, "int")
+            return self._coerce_raw_slot(f"({self._visit_expr(arg)})", arg, "int")
 
         close = "true" if func_name == "time_close" else "false"
         empty = 'std::string("")'
@@ -781,6 +781,7 @@ class CallVisitor:
                               or self._type_spec_from_hint_name(f.type_name))
                 field_spec = self._array_widths.widen(
                     field_spec, {("field", type_name, f.name)})
+                self._refuse_stored(field_spec, value_node)
                 f_cpp_type = self._type_spec_to_cpp(field_spec)
                 array_field = self._udt_array_field_cpp(field_spec, type_name, f.name)
                 if (type_name, f.name) in self._array_ids.fields:
@@ -806,7 +807,8 @@ class CallVisitor:
                 if f_cpp_type == "int64_t":
                     val = self._coerce_int_slot(
                         val, value_node, "int64_t",
-                        value_is_double=self._nz_default_is_double(value_node) or None)
+                        value_is_double=(self._nz_default_is_double(value_node)
+                                         or self._stands_in_a_double(value_node)) or None)
                     if val == "na<double>()":
                         val = "na<int64_t>()"
                 elif f_cpp_type == "bool":
@@ -940,15 +942,18 @@ class CallVisitor:
         Numeric C++ casts do not translate sentinels: INT64_MIN converted to
         double is finite, while NaN converted to an integer is undefined.  A
         history bridge must re-materialize ``na<T>`` in the destination family
-        before pushing the value. A text or a point goes in as it is: there is
-        one family of each, and a missing one is a value of it.
+        before pushing the value. A double keeps an infinity, which the
+        engine's ``is_na`` counts as missing. A text or a point goes in as it
+        is: there is one family of each, and a missing one is a value of it.
         """
         if cpp_type in ("std::string", "ChartPoint"):
             return expr_cpp
         return (
             "([&]() { auto _pf_series_raw = ("
             + expr_cpp
-            + "); return is_na(_pf_series_raw) ? na<"
+            + "); "
+            + (NAN_ONLY_IS_NA_CPP if cpp_type == "double" else "")
+            + "return is_na(_pf_series_raw) ? na<"
             + cpp_type
             + ">() : static_cast<"
             + cpp_type
@@ -1003,7 +1008,7 @@ class CallVisitor:
             else self._visit_expr(value_node)
         )
         if store and self._element_is_double(elem_spec):
-            return self._index_int_store(rendered, self._ELEMENT)
+            return self._coerce_double_slot(rendered, None)
         if store:
             requested = self._security_array_element(value_node, rendered, elem_spec)
             if requested is not None:
@@ -1033,14 +1038,18 @@ class CallVisitor:
             # A narrow element must preserve missing values even when the
             # expression uses a floating-point representation.
             return self._narrow_int_store(rendered, value_node)
-        if (elem_spec is not None and elem_spec.kind == "primitive"
+        if (store and elem_spec is not None and elem_spec.kind == "primitive"
                 and elem_spec.name in ("int", "int64")):
             rendered = self._index_int_in_slot(value_node, rendered)
         if (store and elem_spec is not None and elem_spec.kind == "primitive"
                 and elem_spec.name == "int64"):
             # int(na) carries the narrow integer sentinel; a timestamp array
             # must translate it, as well as double NaN, at the element store.
-            return self._coerce_int_slot(rendered, value_node, "int64_t")
+            return self._coerce_raw_slot(rendered, value_node, "int64_t")
+        if store and elem_spec == TypeSpec.primitive("color"):
+            # A choice between na and a parameter without a type is a double,
+            # also where a call hands the function a color.
+            return self._coerce_raw_slot(rendered, value_node, "int64_t")
         return rendered
 
     def _omitted_value_expr(self, elem_spec: TypeSpec) -> str:
@@ -1055,10 +1064,10 @@ class CallVisitor:
 
     def _index_expr(self, node: ASTNode, keep) -> str:
         """An index, a row or a column of a call. ``keep`` takes one that can
-        be infinite (``_plan_index_int_reads``) to the check that stops the
-        script."""
+        be infinite or missing (``_plan_index_int_reads``) to the check that
+        stops the script."""
         value = self._visit_expr(node)
-        return keep(value) if id(node) in self._infinite_indexes else value
+        return keep(value) if id(node) in self._checked_indexes else value
 
     def _matrix_method_args(
         self, method: str, arg_nodes: list, spec: TypeSpec | None,
@@ -1085,7 +1094,8 @@ class CallVisitor:
         self, method: str, arg_nodes: list, spec: TypeSpec | None,
     ) -> list[str]:
         if method == "get" and len(arg_nodes) == 1:
-            return [self._index_expr(arg_nodes[0], _integer_get_index)]
+            return [self._index_expr(
+                arg_nodes[0], partial(DoubleIndex, keep=_integer_get_index))]
         elem_spec = (
             spec.element
             if spec is not None and spec.kind == "array" and spec.element is not None
@@ -1096,12 +1106,18 @@ class CallVisitor:
         args = []
         for index, arg in enumerate(arg_nodes):
             parameter = parameters[index] if index < len(parameters) else None
-            if parameter in ("value", "val"):
+            if parameter == "val":
+                self._refuse_as_sought(method, spec, arg)
+            if parameter == "id2":
+                args.append(self._second_array_expr(method, spec, arg))
+            elif parameter in ("value", "val"):
                 if stores:
                     self._warn_narrow_int_element(arg, spec, arg)
                 args.append(self._collection_element_expr(elem_spec, arg, store=stores))
             elif parameter is not None and is_place("array", method, parameter):
-                args.append(self._index_expr(arg, index_with_infinity))
+                args.append(self._index_expr(
+                    arg, partial(DoubleIndex, keep=index_with_infinity)
+                    if method == "set" else index_with_infinity))
             else:
                 args.append(self._visit_expr(arg))
         return args
@@ -1389,6 +1405,11 @@ class CallVisitor:
         argument in source/signature order, while retaining lvalue aliases and
         extending temporary receiver lifetime through the operation.
         """
+        if method not in MAP_METHOD_KWARGS:
+            # Every call asks the table before it comes here. One that doesn't
+            # is refused at its place.
+            self._codegen_error(expr_start(node), *render_diagnostic(
+                "PF-E1057", {"name": method}))
         value = self._held_type_spec(spec) if spec is not None else None
         render = None
         if value is not None and value.kind == "udt":
@@ -1396,20 +1417,24 @@ class CallVisitor:
             if handle_type != "double":
                 # Keep the target type for a selection of object handles.
                 render = partial(self._visit_rhs_value, target_cpp_type=handle_type)
-        args = [
-            self._collection_element_expr(value, arg, render=render)
-            if param == "value" and value is not None
-            else self._visit_expr(arg)
-            for param, arg in zip(MAP_METHOD_KWARGS[method], arg_nodes, strict=True)
-        ]
+        args = []
+        for param, arg in zip(MAP_METHOD_KWARGS[method], arg_nodes, strict=True):
+            if param == "id2":
+                self._refuse_as_second_map(spec, arg)
+            if param == "value" and value is not None:
+                args.append(self._collection_element_expr(value, arg, render=render))
+            elif param == "key" and spec is not None and spec.key == TypeSpec.primitive("string"):
+                args.append(self._collection_element_expr(spec.key, arg, store=False))
+            else:
+                args.append(self._visit_expr(arg))
         key_type = self._map_key_type(spec)
         if key_type and method in KEY_ARGUMENT:
             if self._element_is_double(spec.key):
-                args[0] = self._index_int_store(args[0], self._ELEMENT)
+                args[0] = self._coerce_double_slot(args[0], None)
             else:
                 if key_type != "double":
                     args[0] = self._index_int_in_slot(arg_nodes[0], args[0])
-                args[0] = self._coerce_int_slot(args[0], arg_nodes[0], key_type)
+                args[0] = self._coerce_raw_slot(args[0], arg_nodes[0], key_type)
         map_expr = graph_journal.receiver(self, map_expr, "map", method, node)
         occupied = "\n".join((map_expr, *args))
         counter = getattr(self, "_map_param_arg_counter", 0)
@@ -1432,7 +1457,7 @@ class CallVisitor:
         self._map_receiver_counter = receiver_counter
 
         lowered = self._map_method_expr(
-            receiver_token, method, [token for token, _arg in bindings], spec
+            receiver_token, method, [token for token, _arg in bindings], spec, node
         )
         needs_order = self._parts_need_order(arg_nodes)
         for (token, arg), arg_node in zip(reversed(bindings), reversed(arg_nodes)):
@@ -1628,7 +1653,8 @@ class CallVisitor:
         a lifetime-owning slice window that can safely be staged by value,
         ``"alias"`` for a user function's array that a variable may hold (it
         returns its argument or a global) or a selection of a held and a
-        fresh array, and ``"keep"`` for every other argument, which keeps the
+        fresh array, ``"value"`` for one that a request or ``concat`` gives by
+        value, and ``"keep"`` for every other argument, which keeps the
         lowering it had: a variable, a field, ``na``, the array ``concat`` was
         given, one a request holds."""
         annotation = history_annotation(node)
@@ -1660,6 +1686,8 @@ class CallVisitor:
             if info is not None:
                 return self._returned_array_kind(info, depth + 1)
             namespace = ValueBindings.namespace_name(callee.object)
+            if namespace == "request" and callee.member in ("security", "security_lower_tf"):
+                return "keep" if self._request_holds_array(node) else "value"
             if (callee.member == "slice"
                     and (namespace == "array" or (spec is not None and spec.kind == "array"))
                     and getattr(self, "_uses_array_slice_views", False)):
@@ -1670,9 +1698,29 @@ class CallVisitor:
             if built_in and callee.member not in ("concat", "slice"):
                 # Every other built-in that gives an array makes it.
                 return "fresh"
+            if callee.member == "concat" and (
+                    namespace == "array" or (spec is not None and spec.kind == "array")):
+                # It gives the array that it was given first.
+                first = (callee.object if namespace is None
+                         else node.args[0] if node.args else node.kwargs.get("id1"))
+                return "keep" if self._array_arg_kind(first, depth + 1) == "keep" else "value"
         if info is None:
             return "keep"
         return self._returned_array_kind(info, depth + 1)
+
+    def _request_holds_array(self, node: FuncCall) -> bool:
+        """Whether the chart reads the array of the request ``node`` in the member
+        that holds it, which a ``T&`` takes. Any other read gives the array by
+        value: one that stops the run where data is missing, one of a request that
+        finds its timeframe during the run or whose array can be ``na``, and one
+        that the lines of another request run too (``_asked_inside``)."""
+        if UNPINNED_ANNOTATION in (node.annotations or {}):
+            return False
+        item = self._security_by_payload.get(id(_request_payload(node)))
+        return item is None or not (
+            item.get("series_tf_sites") or item.get("runtime_context")
+            or item.get("ignore_timeframe_node") is not None
+            or item["sec_id"] in self._asked_by_lines)
 
     def _returned_array_kind(self, func_info, depth: int) -> str:
         """``"fresh"`` when a user function returns an array it creates: its
@@ -1748,6 +1796,7 @@ class CallVisitor:
         """The C++ ``cpp`` of the array ``arg`` as an argument. What is no
         variable is one more name of its array: a field that the callee gives
         another array does not take the parameter with it."""
+        cpp = self._script_array(arg, cpp)
         if (not self._arrays_have_names or isinstance(arg, Identifier)
                 or not self._hands_on_array(func_info, index, arg, call)):
             return cpp
@@ -1927,14 +1976,19 @@ class CallVisitor:
 
     def _unread_parameters(self, func_info) -> set[int]:
         """The parameters the text of the body never mentions. Pine does not
-        work their arguments out. A method's receiver is not one of them."""
+        work their arguments out. A method's receiver is not one of them. What
+        a request asks for belongs to the text, as the script wrote it."""
         cache = self.__dict__.setdefault("_unread_parameters_cache", {})
         unread = cache.get(func_info.name)
         if unread is None:
-            mentioned = {
-                part.name for stmt in func_info.node.body
-                for part, _depth in iter_ast_nodes(stmt) if isinstance(part, Identifier)
-            }
+            mentioned, pending = set(), list(func_info.node.body)
+            while pending:
+                for part, _depth in iter_ast_nodes(pending.pop()):
+                    if isinstance(part, Identifier):
+                        mentioned.add(part.name)
+                    elif (_request_name(part)
+                          and (written := written_payload(part)) is not _request_payload(part)):
+                        pending.append(written)
             first = 1 if getattr(func_info, "is_udt_method", False) else 0
             unread = cache[func_info.name] = {
                 index for index, name in enumerate(func_info.node.params)
@@ -2027,18 +2081,19 @@ class CallVisitor:
             )
         return lowered
 
-    def _refuse_array_of_others(self, func_info, param_index: int, arg_node) -> None:
-        """An array of objects or drawings is an array of that type alone: a
-        parameter written as another one does not take it, nor the reverse."""
+    def _refuse_other_argument(self, func_info, param_index: int, arg_node) -> None:
+        """An array, a matrix or a map has its own type alone: a parameter
+        written as another one does not take it, and neither does the C++. Two
+        that are one type there stay, and so do the two widths of a whole
+        number."""
         declared = self.ctx.func_declared_param_type_specs.get(func_info.name, ())
         written = declared[param_index] if param_index < len(declared) else None
-        given = (self._type_spec_from_expr(arg_node)
-                 if written is not None and written.kind == "array" else None)
-        if (given is None or given.kind != "array"
-                or all(getattr(spec.element, "kind", None) != "udt" for spec in (written, given))
-                or self._type_spec_to_cpp(written) == self._type_spec_to_cpp(given)):
+        found = self._other_collection(
+            self._array_param_spec(func_info, param_index, written), arg_node)
+        if found is None or public_type_name(found[1]) == public_type_name(written):
             return
-        self._codegen_error(expr_start(arg_node), *render_diagnostic("PF-E2095", {
+        argument, given = found
+        self._codegen_error(expr_start(argument), *render_diagnostic("PF-E2095", {
             "function_name": func_info.node.name,
             "argument_type": public_type_name(given),
             "parameter_type": public_type_name(written),
@@ -2054,7 +2109,7 @@ class CallVisitor:
         missing: a NaN or a 64-bit na put into an ``int`` as it is would lose
         that. A whole number written in the script keeps its text. Pine
         ``color`` parameters are integers in the emitted signature too."""
-        self._refuse_array_of_others(func_info, param_index, arg_node)
+        self._refuse_other_argument(func_info, param_index, arg_node)
         site = self._callable_target_callsite_idx(func_info, call_node)
         param_spec = self._array_param_spec(
             func_info, param_index,
@@ -2063,8 +2118,10 @@ class CallVisitor:
         nullable = self._array_ids.parameters.get((func_info.name, param_index))
         if nullable is not None and (param_spec is None or param_spec.kind == "array"):
             vector = self._type_spec_to_cpp(param_spec or nullable)
-            return self._visit_rhs_value(
+            cpp = self._visit_rhs_value(
                 arg_node, target_cpp_type=f"_PFArrayHistoryValue<{vector}>")
+            # A ``?:`` is written in the parameter's own type.
+            return cpp if isinstance(arg_node, Ternary) else self._script_array(arg_node, cpp)
         number_cpp = self._func_param_int_cpp_type(func_info, param_index, site)
         params = getattr(func_info.node, "params", None) or ()
         key = (id(func_info.node), params[param_index]) if param_index < len(params) else None
@@ -2091,7 +2148,7 @@ class CallVisitor:
                 number_cpp = "double"
             if number_cpp != "double":
                 cpp = self._index_int_in_slot(arg_node, cpp)
-            return self._coerce_int_slot(cpp, arg_node, number_cpp)
+            return self._coerce_raw_slot(cpp, arg_node, number_cpp)
         finally:
             if key in self._index_int_widths:
                 self._index_int_widths[key] = previous
@@ -2270,11 +2327,7 @@ class CallVisitor:
                 action = f'_pf_keys += "{field}";'
             body.append(f"if ({condition}) {action}")
 
-        if "session" in args:
-            key('_pf_session == "regular"', "session")
-            key('_pf_session == "extended"', "session", '"extended"')
-            body.append('else if (_pf_session != "regular") '
-                        'pine_runtime_error(std::string("ticker.new: invalid session"));')
+        # TradingView writes the keys of an id's object in alphabetical order.
         if "adjustment" in args:
             matches = []
             for name, value in CONSTANT_GROUPS["adjustment"].items():
@@ -2288,6 +2341,11 @@ class CallVisitor:
         if "backadjustment" in args:
             key(f"_pf_backadjustment == {off}", "backadjustment")
             key(f"_pf_backadjustment == {on}", "backadjustment", '"default"')
+        if "session" in args:
+            key('_pf_session == "regular"', "session")
+            key('_pf_session == "extended"', "session", '"extended"')
+            body.append('else if (_pf_session != "regular") '
+                        'pine_runtime_error(std::string("ticker.new: invalid session"));')
         if "settlement_as_close" in args:
             key(f"_pf_settlement_as_close == {on}", "settlement-as-close", "true")
             key(f"_pf_settlement_as_close == {off}", "settlement-as-close", "false")
@@ -2296,7 +2354,7 @@ class CallVisitor:
         else:
             body.extend(r'''
                 if (_pf_keys.empty()) return _pf_symbol;
-                std::string _pf_id = "={\"symbol\":\"";
+                std::string _pf_id = "={" + _pf_keys.substr(1) + ",\"symbol\":\"";
                 for (unsigned char _pf_c : _pf_symbol) {
                     if (_pf_c < 32) {
                         _pf_id += "\\u00";
@@ -2307,7 +2365,7 @@ class CallVisitor:
                         _pf_id += _pf_c;
                     }
                 }
-                return _pf_id + '"' + _pf_keys + '}';
+                return _pf_id + "\"}";
             '''.splitlines())
         return " ".join([*body, "}())"])
 
@@ -2442,7 +2500,7 @@ class CallVisitor:
                 and callee.member in ARRAY_METHODS):
             recv_spec = self._type_spec_from_expr(callee.object)
             if recv_spec is not None and recv_spec.kind == "array":
-                recv = self._visit_expr(callee.object)
+                recv = self._array_for_method(callee.object, callee.member)
                 arg_nodes = self._array_method_arg_nodes(callee.member, node)
                 args = self._array_method_args(callee.member, arg_nodes, recv_spec)
                 return self._array_method_expr(recv, callee.member, args, recv_spec, node)
@@ -2544,11 +2602,7 @@ class CallVisitor:
                         # would be called on.
                         recv_spec = _spec_for_cpp_param(self._infer_type(obj))
                     if not _member_name_has_lowering(recv_spec, meth):
-                        full = meth
-                        self._codegen_error(
-                            node,
-                            f"{full}(...) is not implemented in PineForge runtime.",
-                        )
+                        self._refuse_unknown_method(node)
                     args = ", ".join(raw_args)
                     if meth == "delete":
                         meth = "_delete_"
@@ -2692,12 +2746,11 @@ class CallVisitor:
                         recv_spec = _spec_for_cpp_param(
                             self._current_func_param_types.get(obj.name)
                         ) or _spec_for_cpp_param(self._infer_type(obj))
+                    if recv_spec is None and self._is_uncalled_parameter(obj):
+                        # Nothing gives it a type, and nothing runs this.
+                        return "na<double>()"
                     if not _member_name_has_lowering(recv_spec, meth_raw):
-                        full = meth_raw
-                        self._codegen_error(
-                            node,
-                            f"{full}(...) is not implemented in PineForge runtime.",
-                        )
+                        self._refuse_unknown_method(node)
                     args = ", ".join(self._visit_expr(a) for a in node.args)
                     recv = self._visit_expr(obj)
                     meth = meth_raw
@@ -2706,6 +2759,13 @@ class CallVisitor:
                     return f"{recv}.{meth}({args})"
 
         func_name, namespace = self._resolve_callee(callee)
+        # The resolver leaves out the name in the middle, but
+        # ``strategy.oca.entry`` is no ``strategy.entry``. Only ``strategy`` has
+        # functions one group deeper, under names of their own.
+        if (isinstance(callee, MemberAccess) and isinstance(callee.object, MemberAccess)
+                and ValueBindings.namespace_name(callee.object.object) in BUILTIN_NAMESPACES
+                and (namespace != "strategy" or func_name in sigs.STRATEGY_FUNCTIONS)):
+            self._refuse_unknown_function(node)
 
         if func_name in ("na", "nz", "fixnan") and namespace is None and node.args:
             self._check_bool_observer(node, f"{func_name}()", node.args[:1])
@@ -2767,18 +2827,7 @@ class CallVisitor:
         # in it skipped every other bar.
         if func_name == "nz" and namespace is None:
             x = self._visit_expr(node.args[0])
-            y = "0.0"
-            if len(node.args) > 1:
-                source, replacement = node.args[:2]
-                y = self._visit_expr(replacement)
-                if self._integer_na_operand(replacement):
-                    # The result has the wider type of both. A whole number
-                    # that is missing is missing in that type too. A name of
-                    # a requested function makes it a float for its readers.
-                    width = ("double" if self._emitted_value_is_double(replacement)
-                             else self._integral_selection_cpp_type(source))
-                    if width != "int":
-                        y = self._coerce_int_slot(y, replacement, width)
+            y = self._visit_expr(node.args[1]) if len(node.args) > 1 else "0.0"
             if cpp_is_plain_read(y):
                 return f"([&]{{ auto _nz_v = ({x}); return is_na(_nz_v) ? ({y}) : _nz_v; }}())"
             return (f"([&]{{ auto _nz_v = ({x}); auto _nz_y = ({y}); "
@@ -2825,8 +2874,6 @@ class CallVisitor:
 
         # input() / input.* calls -> runtime get_input_*()
         if self._is_input_call_by_name(func_name, namespace):
-            if namespace == "input" and func_name == "enum":
-                self._enforce_enum_declared_before_input_enum(node)
             title = self._get_input_title(node, var_name=self._current_input_var_name)
             return self._render_input_value(node, func_name, namespace, title)
 
@@ -2987,12 +3034,11 @@ class CallVisitor:
                         size_arg, init_val = values
                     # A missing size builds an empty array and the run goes on
                     # (TradingView's tape of ``array.new<float>(size=n, ...)``
-                    # with ``int n = na`` is an empty array on every bar); a
-                    # size that is present but invalid (not finite, negative,
-                    # beyond size_t, beyond max_size) keeps its coded stop.
-                    construct = _constructor_size_check(
-                        f"{cpp_type}()", "size_t", self._emitted_value_is_double(size_node),
-                    ) + (
+                    # with ``int n = na`` is an empty array on every bar). An
+                    # infinite one counts as missing, as in version 1.16.0. A
+                    # size that is present but invalid (negative, beyond size_t,
+                    # beyond max_size) keeps its coded stop.
+                    construct = _constructor_size_check(f"{cpp_type}()", "size_t") + (
                         f"try {{ return {cpp_type}({list_room('0', '(size_t)(_pf_array_new_size)')}"
                         "(size_t)(_pf_array_new_size), _pf_array_new_value); "
                         "} catch (const std::length_error& _pf_array_new_error) { "
@@ -3042,7 +3088,15 @@ class CallVisitor:
                 )
                 cpp_type = self._type_spec_to_cpp(spec)
                 note_list(self, node, cpp_type, len(node.args))
-                return f"{cpp_type}{{{elems}}}"
+                made = f"{cpp_type}{{{elems}}}"
+                owner = self._func_info_map.get(getattr(self, "_active_func_name", "") or "")
+                # A whole number has a minus zero only where a text shows it.
+                signed = elem_spec == TypeSpec.primitive("float") or (
+                    self._element_is_double(elem_spec)
+                    and any(self._can_be(self._MINUS_ZERO, a, owner) for a in node.args))
+                if signed and _minus_zero_in_front(node.args, self._is_fixed_number):
+                    return _plain_first_zeros(made)
+                return made
             # Method calls: array.method(arr, args...)
             if func_name in ARRAY_METHODS and (
                 node.args or node.kwargs or func_name == "copy"
@@ -3058,7 +3112,7 @@ class CallVisitor:
                                 name_span(node), "array", func_name, "unknown", keyword)
                     all_nodes = [node.kwargs.get(name) for name in names]
                     self._require_arguments(f"array.{func_name}", node, names, all_nodes)
-                arr = self._visit_expr(all_nodes[0])
+                arr = self._array_for_method(all_nodes[0], func_name)
                 spec = self._type_spec_from_expr(all_nodes[0])
                 rest = self._array_method_args(func_name, all_nodes[1:], spec)
                 return self._array_method_expr(arr, func_name, rest, spec, node)
@@ -3115,7 +3169,7 @@ class CallVisitor:
             # Chart point and polyline calls were handled above. Only tables
             # still have visual methods without a lowering. A receiver can
             # also be a script value or type with the same spelling.
-            if (namespace not in SKIP_VAR_TYPES and namespace not in self._udt_defs
+            if (not self._is_table_call(node) and namespace not in self._udt_defs
                     and ValueBindings.call_namespace(node) == namespace):
                 self._refuse_unknown_function(node)
             return "0"
@@ -3216,7 +3270,9 @@ class CallVisitor:
             if symbol is not None and symbol is not node:
                 return self._visit_expr(symbol)
             if symbol is None:
-                return 'std::string("")'
+                # Only ticker.standard may leave its symbol out.
+                first = "from_tickerid" if func_name == "inherit" else "symbol"
+                self._require_arguments(f"ticker.{func_name}", node, (first,), ())
             from ..support_checker import NO_DATA_TICKER_FUNC
             full = f"ticker.{func_name}"
             if full not in NO_DATA_TICKER_FUNC:
@@ -3256,7 +3312,7 @@ class CallVisitor:
             bound = self._bound_arguments(node, sigs.BUILTIN_FUNCTIONS[func_name])
             ts_node = bound.get("time")
             ts_arg = ("current_bar_.timestamp" if ts_node is None else
-                      self._coerce_int_slot(self._visit_expr(ts_node), ts_node, "int64_t"))
+                      self._coerce_raw_slot(self._visit_expr(ts_node), ts_node, "int64_t"))
             tz_node = bound.get("timezone")
             tz_arg = self._visit_expr(tz_node) if tz_node is not None else None
             if tz_arg is None:
@@ -3356,7 +3412,8 @@ class CallVisitor:
                     is_tz_first = True
                 # A single string argument is the timestamp(dateString)
                 # overload, NOT the timezone-first form.
-                if is_tz_first and len(node.args) == 1 and not node.kwargs:
+                if len(node.args) == 1 and not node.kwargs and (
+                        is_tz_first or self._is_uncalled_parameter(node.args[0])):
                     date_string_node = node.args[0]
 
             if date_string_node is not None:
@@ -3377,7 +3434,7 @@ class CallVisitor:
                 args = [self._visit_expr(a) if a is not None else None for a in bound]
                 # Every calendar field lands in an ``int`` inside the lambda.
                 fields = [
-                    self._coerce_int_slot(a, bound[i], "int") if a is not None else None
+                    self._coerce_raw_slot(a, bound[i], "int") if a is not None else None
                     for i, a in enumerate(args)
                 ]
                 tz = args[0]
@@ -3387,7 +3444,8 @@ class CallVisitor:
                 hr = fields[4] if len(fields) > 4 and fields[4] is not None else "0"
                 mn = fields[5] if len(fields) > 5 and fields[5] is not None else "0"
                 sc = fields[6] if len(fields) > 6 and fields[6] is not None else "0"
-                return _timestamp_calendar_lambda(tz, yr, mo, dy, hr, mn, sc)
+                return _timestamp_calendar_lambda(
+                    tz, yr, mo, dy, hr, mn, sc, self._date_parts_that_can_lack(bound[1:]))
             else:
                 # Numeric form requires year, month, and day (hour/minute/
                 # second default to 0). Anything shorter used to emit "0".
@@ -3404,7 +3462,7 @@ class CallVisitor:
                              "overload is not supported in PineForge.",
                     )
                 args = [
-                    self._coerce_int_slot(self._visit_expr(a), a, "int")
+                    self._coerce_raw_slot(self._visit_expr(a), a, "int")
                     if a is not None else None
                     for a in merged
                 ]
@@ -3423,7 +3481,8 @@ class CallVisitor:
                 # (timestamp(dateString) is different: Pine reads a tz-less
                 # dateString as GMT+0, which _parse_pine_datestring_ms does.)
                 return _timestamp_calendar_lambda(
-                    "syminfo_.timezone", yr, mo, dy, hr, mn, sc)
+                    "syminfo_.timezone", yr, mo, dy, hr, mn, sc,
+                    self._date_parts_that_can_lack(merged))
 
         # A bare barssince(...): the support checker refuses it with this
         # code and its ta.barssince(...) hint, but only warns in a switch
@@ -3518,15 +3577,15 @@ class CallVisitor:
         if namespace == "ta" and not own_type:
             if not sigs.is_intrinsic_function("ta", func_name):
                 self._refuse_unknown_function(node)
-            # A call that was copied has no indicator of its own.
-            # C++ splices physical lines before recognizing comments.
-            comment_name = self._cpp_comment_escape(self._cpp_string_escape(func_name))
-            return f"na<double>() /* unsupported: ta.{comment_name} */"
+            return self._copy_without_state(node)
 
         if namespace == "syminfo":
             if func_name in {"prefix", "ticker"}:
                 symbol = self._bound_arguments(node, sigs.SYMINFO_FUNCTIONS[func_name])["symbol"]
-                return f"_pf_derive_{func_name}({self._visit_expr(symbol)})"
+                text = self._visit_expr(symbol)
+                if self._infer_type(symbol) == "std::string":
+                    text = self._ticker_id_symbol(text)
+                return f"_pf_derive_{func_name}({text})"
             if not own_type:
                 self._refuse_unknown_function(node)
 
@@ -3583,8 +3642,7 @@ class CallVisitor:
             if func_name in log_funcs:
                 message = (node.args[0] if node.args
                            else node.kwargs.get("message", node.kwargs.get("formatString")))
-                if message is None:
-                    return f'{log_funcs[func_name]}("")'
+                self._require_arguments(f"log.{func_name}", node, ("message",), (message,))
                 if len(node.args) > 1:
                     text = self._str_format_expr(message, node.args[1:], f"log.{func_name}")
                     return f'{log_funcs[func_name]}({text})'
@@ -3659,6 +3717,11 @@ class CallVisitor:
                 argument_cpp = self._visit_rhs_value(
                     argument, target_cpp_type="std::string",
                 )
+                from ..support_checker import names_timeframe
+
+                if func_name == "in_seconds" and not (
+                        isinstance(argument, StringLiteral) and names_timeframe(argument.value)):
+                    return self._timeframe_seconds(argument_cpp)
                 if cpp_is_plain_read(argument_cpp):
                     # Keep resolved locals and parameters as direct engine
                     # arguments when nonempty. Stable reads can be checked
@@ -3712,8 +3775,10 @@ class CallVisitor:
         # ``func_name is None`` means the callee is a complex expression the
         # resolver does not reduce to a simple ``name`` / ``ns.name`` — e.g. a
         # chained method call ``m.transpose().copy()`` whose receiver is itself
-        # a FuncCall. Those are handled by the existing generic/chained logic
-        # below; do not treat them as unknown builtins.
+        # a FuncCall. A type that has the method was dispatched above.
+        if (namespace in BUILTIN_NAMESPACES
+                and ValueBindings.call_namespace(node) == namespace):
+            self._refuse_unknown_function(node)
         if namespace is None and func_name is not None:
             if func_name not in self._func_names:
                 self._codegen_error(
@@ -3736,18 +3801,19 @@ class CallVisitor:
             # copy and typed methods return above.  Anything left is a call
             # the codegen cannot lower; emitting it raw would write the
             # user's type name as a C++ namespace qualifier.
-            full = f"{namespace}.{func_name}"
-            self._codegen_error(
-                node,
-                f"{full}(...) is not implemented in PineForge runtime.",
-            )
+            self._codegen_error(node, *render_diagnostic(
+                "PF-E1064", {"ns": namespace, "name": func_name}))
+        elif isinstance(callee, MemberAccess):
+            self._refuse_unknown_method(node)
+        else:
+            self._refuse_unknown_function(node)
 
         return self._emit_function_call(node, func_name, namespace)
 
     def _emit_function_call(self, node: FuncCall, func_name, namespace) -> str:
         """Emit a function call after resolving its callee."""
         if namespace is None:
-            literal = self._constant_round_literal(node)
+            literal = self._constant_round_literal(node) or self._constant_color_literal(node)
             if literal is not None:
                 return literal
         # Determine which params are series (need Series<double> arg, not scalar)
@@ -4203,8 +4269,11 @@ class CallVisitor:
         word, an empty text and ``na``."""
         from .order_shapes import ENUM_VALUES
         prefix = "strategy.oca."
-        numbers = {name.removeprefix(prefix): number for name, number in ENUM_VALUES.items()
+        members = {name.removeprefix(prefix): number for name, number in ENUM_VALUES.items()
                    if name.startswith(prefix)}
+        # TradingView's words, and the members' own names, which are taken too.
+        numbers = {CONSTANT_GROUPS["strategy.oca"][member]: number
+                   for member, number in members.items()} | members
         function_name = f"strategy.{function}"
         other = self._wrong_word_stop(
             "oca_type", function_name,
@@ -4483,16 +4552,17 @@ class CallVisitor:
                     }))
 
                 prefix = "open_trade_" if is_open else "closed_trade_"
+                # The texts come lent, but for a request (codegen/lent_texts.py).
                 suffix_map = {
                     "profit": "profit",
                     "profit_percent": "profit_percent",
                     "commission": "commission",
                     "entry_bar_index": "entry_bar_index",
                     "exit_bar_index": "exit_bar_index",
-                    "entry_comment": "entry_comment",
-                    "exit_comment": "exit_comment",
-                    "entry_id": "entry_id",
-                    "exit_id": "exit_id",
+                    "entry_comment": "entry_comment_text",
+                    "exit_comment": "exit_comment_text",
+                    "entry_id": "entry_id_text",
+                    "exit_id": "exit_id_text",
                     "entry_price": "entry_price",
                     "exit_price": "exit_price",
                     "entry_time": "entry_time",
@@ -4509,6 +4579,8 @@ class CallVisitor:
                     # and without that check the emitter does.
                     self._codegen_error(expr_start(node), *render_diagnostic(
                         "PF-E1045", {"name": f"{inner.member}.{func_name}"}))
+                if self._security_payload_depth:
+                    fn = fn.removesuffix("_text")
                 idx = self._trade_index_cpp(node)
                 return f"{prefix}{fn}({idx})"
 
@@ -4529,7 +4601,7 @@ class CallVisitor:
         self._require_arguments(key, node, ("trade_num",), (index,))
         # The engine's accessors take an int; preserve na when narrowing a
         # double-valued Pine expression, and evaluate the expression once.
-        return self._coerce_int_slot(self._visit_expr(index), index, "int")
+        return self._coerce_raw_slot(self._visit_expr(index), index, "int")
 
     def _visual_constants(self) -> ConstantResolver:
         resolver = getattr(self, "_constant_default_resolver", None)
@@ -4538,13 +4610,16 @@ class CallVisitor:
                 self.ctx.ast, getattr(self, "_budget", None))
         return resolver
 
-    def _color_transparency(self, node, cpp: str) -> tuple[str, bool]:
-        """Only a proven whole percentage can take the exact integer path."""
+    def _color_transparency(self, node, cpp: str, *, cut: bool = False) -> tuple[str, bool]:
+        """Only a proven whole percentage can take the exact integer path.
+
+        With ``cut`` a constant loses its fraction first, as in ``color.new``
+        on TradingView. ``color.rgb`` keeps it there."""
         resolver = self._visual_constants()
         source = resolver.stable_source(node)
         proof = resolver.expression(source)
         if (proof is not None and proof.pine_type in (PineType.INT, PineType.FLOAT)
-                and 0 <= proof.value <= 100 and int(proof.value) == proof.value
+                and 0 <= proof.value <= 100 and (cut or int(proof.value) == proof.value)
                 and not self._may_have_effects(source)):
             return str(int(proof.value)), True
         return cpp, False
@@ -4612,7 +4687,9 @@ class CallVisitor:
         for arg in arguments:
             local, value = held.get(id(arg), (None, None))
             if value is not None:
-                statements.append(f"auto {local} = ({value});")
+                # An array stays the thing itself (``_ordered_part_decl``).
+                held_as = "auto&&" if self._is_collection(arg) else "auto"
+                statements.append(f"{held_as} {local} = ({value});")
             elif id(arg) in effects:
                 statements.append(f"static_cast<void>({self._visit_expr(arg)});")
         if not statements:
@@ -4622,13 +4699,19 @@ class CallVisitor:
     def _no_effect_changes(self, node) -> bool:
         """Whether ``node`` has the same value before and after any effect: an
         order-free operand, a name of a builtin (``strategy.long``), or an
-        array, which a call takes by reference."""
+        array that a name or a field holds, which a call takes by reference. An
+        array that ``node`` makes or picks has its own turn."""
         if (self._binop_operand_is_order_free(node)
                 or (isinstance(node, MemberAccess)
                     and ValueBindings.namespace_name(node.object) is not None)):
             return True
         spec = self._type_spec_from_expr(node)
-        return spec is not None and spec.kind == "array"
+        if spec is None or spec.kind != "array":
+            return False
+        holder = node
+        while isinstance(holder, MemberAccess):
+            holder = holder.object
+        return isinstance(holder, Identifier) or self._part_is_order_free(node)
 
     @cached_property
     def _unread_local_initializers(self) -> set[int]:
@@ -4693,6 +4776,13 @@ class CallVisitor:
         self._codegen_error(name_span(node), *render_diagnostic(
             "PF-E5108", {"name": member_path(node.callee)}))
 
+    def _refuse_unknown_method(self, node: FuncCall) -> None:
+        """The value before the dot is of no type that has the method. An object
+        that a request can't hand over is one of those."""
+        self.settle_requested_objects(for_good=True)
+        self._codegen_error(name_span(node), *render_diagnostic(
+            "PF-E5115", {"name": node.callee.member}))
+
     def _builds_own_type(self, func_name: str | None, namespace: str | None) -> bool:
         """The constructor or the copy of a type of the script, which can have
         the name of a namespace (``type log``)."""
@@ -4711,6 +4801,18 @@ class CallVisitor:
             if index >= len(arguments) or arguments[index] is None:
                 self._codegen_error(name_span(node), *render_diagnostic(
                     code, {"key": key, "name": parameter}))
+
+    def _require_math_arguments(self, func_name: str, node: FuncCall) -> None:
+        """``_require_arguments`` for a ``math`` function that takes a fixed
+        number of arguments, by the shortest of its signatures."""
+        intrinsic = sigs.get_intrinsic("math", func_name)
+        if intrinsic is not None and not intrinsic.variadic:
+            shortest = min((form.params for form in intrinsic.signatures), key=len)
+            self._require_arguments(
+                f"math.{func_name}", node,
+                [param.name for param in shortest if param.default is None],
+                _bind_kwargs_aligned(
+                    node.args, node.kwargs, sigs.get_param_names("math", func_name)))
 
     def _gradient_color(self, nodes, args) -> str:
         """Interpolate the four packed ARGB bytes, sampling each input once."""
@@ -4784,7 +4886,7 @@ class CallVisitor:
             return self._gradient_color(arg_nodes, args)
         if func_name == "new":
             if len(args) >= 2:
-                transparency, whole = self._color_transparency(arg_nodes[1], args[1])
+                transparency, whole = self._color_transparency(arg_nodes[1], args[1], cut=True)
                 source = self._visual_constants().stable_source(arg_nodes[0])
                 # A proven packed value cannot be na. Only inline a closed
                 # colour expression, never a read from another lexical scope.
@@ -4806,29 +4908,50 @@ class CallVisitor:
             return "0"
         # These four fixed channel names are the only interpolated callees.
         if func_name in ("r", "g", "b", "t"):
-            return f'pine_color::{func_name}({args[0]})'
+            packed = args[0]
+            if self._stands_in_a_double(arg_nodes[0]):
+                # A color that can be missing is held as one.
+                packed = self._coerce_raw_slot(packed, arg_nodes[0], "int64_t")
+            return f'pine_color::{func_name}({packed})'
         # color.rgb: its three channels are bound (checked above).
-        if len(args) >= 4:
-            channels = [
-                self._coerce_int_slot(args[i], arg_nodes[i], "int64_t")
-                for i in range(3)
-            ]
-            alpha = color_alpha_cast(*self._color_transparency(arg_nodes[3], args[3]))
-            return (
-                "pine_color::new_color(static_cast<int64_t>("
-                f"(static_cast<uint64_t>({channels[0]}) & 0xFFULL) << 16 | "
-                f"(static_cast<uint64_t>({channels[1]}) & 0xFFULL) << 8 | "
-                f"(static_cast<uint64_t>({channels[2]}) & 0xFFULL)), {alpha})"
-            )
         channels = [
             self._coerce_int_slot(args[i], arg_nodes[i], "int64_t")
             for i in range(3)
         ]
+        alpha = (color_alpha_cast(*self._color_transparency(arg_nodes[3], args[3]))
+                 if len(args) >= 4 else "0")
+        parts = [constant_number(self, self.ctx.ast, argument, "color") for argument in arg_nodes]
+        if None not in parts:
+            # TradingView works out a color of constants ahead of the run, where a part outside
+            # 0 to 255 is the nearer end.
+            channels = ["0" if part < 0 else "255" if part > 255 else cpp
+                        for part, cpp in zip(parts, channels)]
+        elif not all(part is not None and -1 < part < 256 for part in parts[:3]):
+            return self._color_on_the_bars(channels, alpha)
         return (
             "pine_color::new_color(static_cast<int64_t>("
             f"(static_cast<uint64_t>({channels[0]}) & 0xFFULL) << 16 | "
             f"(static_cast<uint64_t>({channels[1]}) & 0xFFULL) << 8 | "
-            f"(static_cast<uint64_t>({channels[2]}) & 0xFFULL)), 0)"
+            f"(static_cast<uint64_t>({channels[2]}) & 0xFFULL)), {alpha})"
+        )
+
+    @staticmethod
+    def _color_on_the_bars(channels: list[str], alpha: str) -> str:
+        """A color whose parts can lie outside 0 to 255, as TradingView makes it on the bars.
+
+        It lays red, green, blue and the opacity one behind the other, eight bits for each, and
+        cuts none of them. So what a part has beyond its own eight bits is set in the parts behind
+        it as well: with a red of -1 green, blue and the opacity are 255.
+        """
+        red, green, blue = channels
+        return (
+            "[&]() -> int64_t { "
+            f"auto _pf_parts = static_cast<uint64_t>({red}); "
+            f"_pf_parts |= static_cast<uint64_t>({green}) << 8; "
+            f"_pf_parts |= static_cast<uint64_t>({blue}) << 16; "
+            "return pine_color::new_color(static_cast<int64_t>((_pf_parts & 0xFFULL) << 16 | "
+            f"(_pf_parts & 0xFF00ULL) | (_pf_parts >> 16 & 0xFFULL)), {alpha}) | "
+            "static_cast<int64_t>(_pf_parts & 0xFF000000ULL); }()"
         )
 
     def _pine_collection_spec(self, value, spec: TypeSpec) -> TypeSpec:
@@ -4840,15 +4963,14 @@ class CallVisitor:
             return widths.specs.get(id(value), spec)
         return spec
 
+    def _joined_list(self, node):
+        """The list that ``array.join(l, ",")`` or ``l.join(",")`` reads."""
+        return self._collection_read_receiver(node) if isinstance(node, FuncCall) else None
+
     def _joins_whole_numbers(self, node, spec: TypeSpec) -> bool:
         """Whether ``array.join`` reads whole numbers, also where they are held
         as doubles."""
-        if not isinstance(node, FuncCall) or not isinstance(node.callee, MemberAccess):
-            return False
-        receiver = node.callee.object
-        if ValueBindings.call_namespace(node) == "array":
-            receiver = node.args[0] if node.args else node.kwargs.get("id")
-        element = self._pine_collection_spec(receiver, spec).element
+        element = self._pine_collection_spec(self._joined_list(node), spec).element
         return (element is not None and element.kind == "primitive"
                 and element.name in ("int", "int64"))
 
@@ -4868,19 +4990,34 @@ class CallVisitor:
             "parameter_type": expected, "name": "value",
         }))
 
+    def _text_array(self, node, array: str) -> str:
+        """The C++ ``array`` of ``node`` for a text. A past that isn't there yet has the text
+        ``NaN``. Any other array that is na stops the run, as every other call on one does:
+        TradingView's answer isn't recorded."""
+        if self._uses_nullable_array_ids() and not is_text_of_the_past(node):
+            return f"_pf_array_id({array})"
+        return array
+
     def _str_format_expr(self, fmt_node, arg_nodes, function="str.format") -> str:
         """Shared TradingView MessageFormat lowering for str.format and log.*."""
         self._check_bool_observer(fmt_node, "str.format()", arg_nodes)
         fmt_arg = self._visit_expr(fmt_node)
         rest = []
         for arg in arg_nodes:
+            enum = ValueBindings.format_enum(arg)
+            if enum is not None:
+                # TradingView takes no member of an enum here, na or not (CE10122).
+                self._codegen_error(expr_start(arg), *render_diagnostic("PF-E2095", {
+                    "function_name": function, "argument_type": enum,
+                    "parameter_type": "int, float, bool or string", "name": "value",
+                }))
             spec = self._type_spec_from_expr(arg)
             text = self._visit_expr(arg)
             if spec is not None and spec.kind in ("array", "matrix", "map"):
                 element = self._collection_text_element(arg, spec, function)
-                if self._uses_nullable_array_ids():
-                    text = f"_pf_array_id({text})"
-                text = f"::_pf_tv_array<{element}>({text})"
+                if element == "double" and self._shows_whole_numbers(arg):
+                    element = "const int"
+                text = f"::_pf_tv_array<{element}>({self._text_array(arg, text)})"
             rest.append(f"_PFTvFormatValue({text})")
         vec = "{" + ", ".join(rest) + "}"
         return f'pine_str_format_tv({fmt_arg}, {vec})'
@@ -4909,6 +5046,13 @@ class CallVisitor:
         timezone = lowered(2, 'std::string("")')
         return timeframe, session, timezone
 
+    def _date_parts_that_can_lack(self, parts) -> list[str]:
+        """Which of ``parts``, the arguments of ``timestamp()`` from the year
+        on, can be missing, by their names in its C++."""
+        owner = self._func_info_map.get(getattr(self, "_active_func_name", "") or "")
+        return [name for name, part in zip(_DATE_PARTS, parts)
+                if self._can_be(self._MISSING | self._INFINITE, part, owner)]
+
     def _visit_format_time_call(self, node) -> str:
         """``str.format_time(time, format, timezone)``, each argument at its own slot.
 
@@ -4935,7 +5079,7 @@ class CallVisitor:
         tz = self._visit_expr(tz_node) if tz_node is not None else "syminfo_.timezone"
         if ts_node is not None:
             # A time that was worked out as a double keeps its na (quirk 9).
-            ts = self._coerce_int_slot(ts, ts_node, "int64_t")
+            ts = self._coerce_raw_slot(ts, ts_node, "int64_t")
         return f'pine_str_format_time({ts}, {fmt}, {tz})'
 
     def _tostring_format_args(self, pattern) -> list[str]:
@@ -5001,32 +5145,38 @@ class CallVisitor:
             spec = self._type_spec_from_expr(val_arg)
             if spec is not None and spec.kind in ("array", "matrix", "map"):
                 element = self._collection_text_element(val_arg, spec, "str.tostring")
-                value = args[0]
-                if spec.kind == "array" and self._uses_nullable_array_ids():
-                    value = f"_pf_array_id({value})"
                 pattern = args[1] if len(args) >= 2 else "std::string()"
                 more = (self._tostring_format_args(arg_nodes[1]) if len(args) >= 2
                         else ["syminfo_mintick_"])
+                value = self._text_array(val_arg, args[0]) if spec.kind == "array" else args[0]
+                past_matrix = spec.kind == "matrix" and is_text_of_the_past(val_arg)
+
+                def collection_text(a):
+                    text = (f"::_pf_tv_{spec.kind}<{element}>("
+                            f"{a[0]}, {a[1]}, {', '.join(more)})")
+                    return f'(is_na({a[0]}) ? std::string("NaN") : {text})' if past_matrix else text
+
                 return evaluate_args_once(
-                    [value, pattern], (1,),
-                    lambda a: (f"::_pf_tv_{spec.kind}<{element}>("
-                               f"{a[0]}, {a[1]}, {', '.join(more)})"),
-                    "_pf_text_arg",
-                )
-            # Pine: str.tostring(enumVar) → field title / IANA string, not the int index
-            if isinstance(val_arg, Identifier):
-                sym = self.ctx.symbols.resolve(val_arg.name)
-                if sym is not None and sym.enum_type_name:
-                    et = sym.enum_type_name
-                    tbl = self._enum_member_strings.get(et)
-                    if tbl:
-                        var = self._safe_name(val_arg.name)
-                        n = len(tbl)
-                        self._uses_enum_string_lookup = True
-                        return (
-                            f"::pineforge::source::pine_enum_str_at("
-                            f"{self._safe_name(et)}_str_values, {n}, {var})"
-                        )
+                    [value, pattern], (0, 1) if past_matrix else (1,),
+                    collection_text, "_pf_text_arg")
+            # A member of an enum gives its title (an IANA name for example), not its place.
+            enum = ValueBindings.text_enum(node)
+            titles = self._enum_member_strings.get(enum)
+            if titles:
+                self._uses_enum_string_lookup = True
+                lookup = (f"::pineforge::source::pine_enum_str_at("
+                          f"{self._safe_name(enum)}_str_values, {len(titles)}, ")
+                if (isinstance(val_arg, MemberAccess)
+                        and ValueBindings.namespace_name(val_arg.object) == enum):
+                    return f"{lookup}{args[0]})"
+                place = args[0]
+                if self._infer_type(val_arg) != "int" or self._stands_in_a_double(val_arg):
+                    # A missing one stays missing.
+                    place = na_preserving_int_cast(place)
+                # TradingView gives an empty text for a missing one.
+                return (f"[&]() -> std::string {{ const int _pf_place = {place}; "
+                        "if (is_na(_pf_place)) return std::string(); "
+                        f"return {lookup}_pf_place); }}()")
             inferred = self._text_type(val_arg) if val_arg is not None else ""
             if inferred == "std::string":
                 return args[0] if args else 'std::string("")'
@@ -5081,11 +5231,15 @@ class CallVisitor:
             if len(args) >= 4:
                 # 4-arg form: replace the Nth occurrence (0-based, per Pine
                 # spec). Out-of-range / negative occurrence → original string.
+                # An empty target has no occurrence out of range: the last one
+                # is behind the text.
                 return (
                     f'[&](){{ std::string __pf_s={args[0]}; std::string __pf_t={args[1]}; '
-                    f'std::string __pf_r={args[2]}; int __pf_occ={self._coerce_int_slot(args[3], arg_nodes[3], "int")}; '
+                    f'std::string __pf_r={args[2]}; int __pf_occ={self._coerce_raw_slot(args[3], arg_nodes[3], "int")}; '
                     f'if(is_na(__pf_occ)) __pf_occ=0; '
-                    f'if(__pf_t.empty()||__pf_occ<0) return __pf_s; '
+                    f'if(__pf_occ<0) return __pf_s; '
+                    f'if(__pf_t.empty()){{ ::_pf_text_replace_room(__pf_s,__pf_t,__pf_r); '
+                    f'return ::_pf_text_put(__pf_s,__pf_r,__pf_occ,__pf_occ); }} '
                     f'size_t __pf_p=0; int __pf_i=0; '
                     f'while((__pf_p=__pf_s.find(__pf_t,__pf_p))!=std::string::npos){{ '
                     f'if(__pf_i==__pf_occ){{ ::_pf_text_replace_room(__pf_s,__pf_t,__pf_r); '
@@ -5109,7 +5263,7 @@ class CallVisitor:
             self._uses_tv_string_units = True
 
             def test_units(bound):
-                text, part = bound
+                text, part = map(compared_text, bound)
                 if func_name == "contains":
                     return f"::_pf_u16_contains({text}, {part})"
                 at_end = "true" if func_name == "endswith" else "false"
@@ -5150,6 +5304,15 @@ class CallVisitor:
         literal = resolver.call_literal(node) if resolver.rounds_to_digits(node) else None
         return None if literal is None else self._ordinary_expr(literal)
 
+    def _constant_color_literal(self, node: FuncCall) -> str | None:
+        """The literal of a script function's color of constants with a part outside 0 to 255.
+
+        TradingView works such a call out ahead of the run. The function's own C++ makes the
+        color as on the bars, where that part comes out another way.
+        """
+        literal = ConstantResolver.for_program(self, self.ctx.ast).cut_color(node)
+        return None if literal is None else self._ordinary_expr(literal)
+
     def _constant_call_number(self, node: FuncCall) -> str | None:
         """The number a script function gives for constants, as Pine text, or None."""
         value = ConstantResolver.for_program(self, self.ctx.ast).numeric_value(
@@ -5166,34 +5329,32 @@ class CallVisitor:
             lambda arg: arg,
             intrinsic=intrinsic,
         )
+        self._require_math_arguments(func_name, node)
         if func_name == "round" and len(arg_nodes) == 2:
             literal = self._constant_round_literal(node)
             if literal is not None:
                 return literal
         args = _math_arguments(func_name, arg_nodes, self._visit_expr, self._visit_float_arg)
-        # Handle special cases first
+        # Functions whose C++ isn't a plain call
         if func_name == "round" and len(args) == 2:
             # Preserve a missing integer precision in the helper's double slot.
             args[1] = self._coerce_int_slot(args[1], arg_nodes[1], "double")
             return _math_round_digits_expr(args)
         if func_name == "round_to_mintick":
-            x = args[0] if args else "0.0"
-            return f"this->_pf_round_to_mintick_({x})"
+            return f"this->_pf_round_to_mintick_({args[0]})"
         if func_name == "todegrees":
-            x = args[0] if args else "0.0"
-            return f"({x} * 180.0 / M_PI)"
+            return f"({args[0]} * 180.0 / M_PI)"
         if func_name == "toradians":
-            x = args[0] if args else "0.0"
-            return f"({x} * M_PI / 180.0)"
+            return f"({args[0]} * M_PI / 180.0)"
         if func_name == "random":
             frame = self._security_fallback_frame
             return self._random_draw(
                 node, arg_nodes, args, () if frame is None else frame["args"][5])
-        if func_name == "avg" and len(args) > 2:
+        if func_name == "avg" and self._mean_adds_doubles(arg_nodes):
             sum_expr = " + ".join(f"(double)({a})" for a in args)
             return f"(({sum_expr}) / {len(args)}.0)"
         if func_name in ("min", "max"):
-            return _math_minmax_na_expr(func_name, args)
+            return _math_minmax_na_expr(func_name, args, _signed_zeros_can_meet(arg_nodes))
         if func_name in MATH_FUNC_MAP:
             mapped = MATH_FUNC_MAP[func_name]
             if "{0}" in mapped:
@@ -5201,8 +5362,7 @@ class CallVisitor:
             return f"{mapped}({', '.join(args)})"
         if func_name != "sum":
             self._refuse_unknown_function(node)
-        # A call that was copied has no window of its own.
-        return "0.0 /* unsupported: math.sum */"
+        return self._copy_without_state(node)
 
     @cached_property
     def _calls_in_loops(self) -> frozenset[int]:
@@ -5324,16 +5484,11 @@ class CallVisitor:
         if isinstance(argument, NumberLiteral) and type(argument.value) is int:
             return self._cpp_std_string(timeframe_from_seconds(argument.value))
 
-        actual = self._type_spec_from_expr(argument)
-        cpp_type = self._text_type(argument)
-        if (cpp_type not in ("int", "int64_t", "double")
-                or (actual is not None and (
-                    actual.kind != "primitive"
-                    or actual.name not in ("int", "int64", "float", "number", "na")
-                ))):
+        if not self._may_be_number(argument):
             from ..pine_spelling import expr_start
 
-            argument_type = public_type_name(actual) or public_cpp_type_name(cpp_type)
+            argument_type = (public_type_name(self._type_spec_from_expr(argument))
+                             or public_cpp_type_name(self._text_type(argument)))
             message, hint = render_diagnostic("PF-E2095", {
                 "function_name": intrinsic.name,
                 "argument_type": argument_type,
@@ -5347,9 +5502,19 @@ class CallVisitor:
             )
         return f"::{self._timeframe_from_seconds_name}({self._visit_float_arg(argument)})"
 
+    def _timeframe_seconds(self, timeframe: str) -> str:
+        """The seconds of ``timeframe``, the C++ of a text that only the run knows."""
+        if self._timeframe_seconds_name is None:
+            self._timeframe_seconds_name = self._allocate_generated_cpp_name(
+                TIMEFRAME_SECONDS_NAME, self._safe_name_occupied.copy())
+        return f"::{self._timeframe_seconds_name}({timeframe}, script_tf_)"
+
     def _visit_date_text(self, node: FuncCall, argument) -> str:
         """``timestamp(text)``: a text the script alone decides is read here,
         any other one on the bar (``settled_texts``, ``date_text``)."""
+        if self._is_uncalled_parameter(argument):
+            # Nothing gives it a type, and nothing runs this.
+            return "na<int64_t>()"
         written_type = public_type_name(self._type_spec_from_expr(argument))
         cpp_type = self._text_type(argument)
         if written_type != "string" and cpp_type != "std::string":
@@ -5381,8 +5546,54 @@ class CallVisitor:
             arguments.append(f"{{{pairs}}}")
         return f"::{self._date_text_name}({', '.join(arguments)})"
 
+    @cached_property
+    def _uncalled_functions(self) -> dict:
+        """The functions and methods that no line of the script calls, also not
+        through another one, by the scope of their names. A call counts for
+        every definition of the name it spells."""
+        named: dict[str, list] = {}
+        for info in self.ctx.func_infos:
+            if info.node is not None:
+                named.setdefault(info.node.name, []).append(info)
+        pending: list = [statement for statement in self.ctx.ast.body
+                         if not isinstance(statement, (FuncDef, MethodDef))]
+        while pending:
+            for call in self._iter_func_calls(pending.pop()):
+                name = getattr(call.callee, "name", getattr(call.callee, "member", None))
+                pending += [info.node for info in named.pop(name, ())]
+        return {
+            f"method_{info.udt_type_name}_{name}" if info.is_udt_method
+            else f"func_{info.name}": info
+            for name, infos in named.items() for info in infos
+        }
+
+    def _is_uncalled_parameter(self, node) -> bool:
+        """Whether ``node`` reads a parameter without a type of a function that
+        no line of the script calls."""
+        scope = self.ctx.identifier_binding_scopes.get(id(node))
+        info = self._uncalled_functions.get(scope) if isinstance(scope, str) else None
+        if info is None or node.name not in info.node.params:
+            return False
+        hints = (info.node.annotations or {}).get("param_type_hints", [])
+        index = info.node.params.index(node.name)
+        return index >= len(hints) or not hints[index]
+
+    def _may_be_number(self, node) -> bool:
+        """Whether nothing that is known of the type of ``node`` speaks against
+        a number."""
+        actual = self._type_spec_from_expr(node)
+        return self._text_type(node) in ("int", "int64_t", "double") and (
+            actual is None or (
+                actual.kind == "primitive"
+                and actual.name in ("int", "int64", "float", "number", "na")))
+
     def _visit_float_arg(self, node) -> str:
         """Render an actual double argument through the numeric destination rule."""
+        if node is not None and ValueBindings.is_omitted_argument(node) and (
+                ValueBindings.is_table(node) or self._is_color_value(node)
+                or not self._may_be_number(node)):
+            # A variable named na that holds no number leaves an order its default.
+            node = None
         if node is None:
             return "na<double>()"
         return self._coerce_int_slot(self._visit_expr(node), node, "double")

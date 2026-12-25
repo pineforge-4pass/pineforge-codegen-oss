@@ -7,7 +7,9 @@ calls that change what it holds, with whatever decides whether they run.
 
 The writer of requests asks for the values of the strategy among them. The
 position, the orders and the trades belong to the chart alone, so such a value
-is reported wherever it stands (``_warn_of_the_strategy`` in security.py).
+is reported wherever it stands (``_warn_of_the_strategy`` in security.py). What
+TradingView refuses of them, the support checker refuses
+(``StrategyReads.refused_in``).
 """
 
 from __future__ import annotations
@@ -22,9 +24,9 @@ from ..ast_nodes import (
 )
 from ..limits import syntax_children
 from ..parser import short_circuits
-from ..pine_spelling import member_path
+from ..pine_spelling import member_path, name_span
 from ..requested_lines import _Ways
-from ..security_contexts import REQUEST_FUNCTION_ANNOTATION, ScriptIndex
+from ..security_contexts import REQUEST_FUNCTION_ANNOTATION, ScriptIndex, request_key
 from ..session_reads import builtin_variable
 from ..signatures import TRADE_ACCESSOR_FUNCTIONS, get_value_function
 from ..symbols import PineType
@@ -34,14 +36,89 @@ _LOOPS = (ForStmt, ForInStmt, WhileStmt)
 # The functions whose value the strategy gives. That of a conversion
 # (strategy.convert_to_account) follows from the rate of the bar's day alone.
 _VALUES = {*TRADE_ACCESSOR_FUNCTIONS, "strategy.default_entry_qty"}
+# TradingView refuses these in every argument of a request (CE10059): a value that
+# is written there, and an order in a function that it calls (its words name both
+# functions). For the strategy's other names no recording says so.
+_REFUSED = frozenset({
+    "strategy.position_size", "strategy.equity", "strategy.initial_capital",
+    "strategy.entry", "strategy.order"})
 
 
-class RequestSources:
-    """What gives each name of the script its value, or changes what it holds."""
+class StrategyReads:
+    """The values and the orders of the strategy that an expression comes to."""
 
     def __init__(self, prog: ScriptIndex) -> None:
         self.prog = prog
         self._known: dict[int, tuple[list, list]] = {}
+
+    def _builtin_name(self, node) -> str | None:
+        """The full name that ``node`` reads, or calls, in a namespace."""
+        name = root = node.callee if isinstance(node, FuncCall) else node
+        while isinstance(root, MemberAccess):
+            root = root.object
+        if (root is name or id(root) in self.prog.refs
+                or ValueBindings.namespace_name(root) is None):
+            return None
+        return member_path(name)
+
+    def _stands_in(self, root) -> tuple[list, list]:
+        """The values and the orders of the strategy in ``root``, each with its
+        name and whether it is an order, and what ``root`` leads to: the names
+        that it reads, and the functions that it calls."""
+        known = self._known.get(id(root))
+        if known is not None:
+            return known
+        found: list[tuple] = []
+        leads: list[tuple | str] = []
+        pending = [root]
+        while pending:
+            node = pending.pop()
+            if node is None:
+                continue
+            name = self._builtin_name(node)
+            if name is not None:
+                if isinstance(node, FuncCall):
+                    order = _is_an_order(name)
+                    if order or name in _VALUES:
+                        found.append((node, name, order))
+                    pending += (*node.args, *node.kwargs.values())
+                elif name.startswith("strategy.") and builtin_variable(node) is not None:
+                    found.append((node, name, False))
+                continue
+            if isinstance(node, Identifier) and id(node) in self.prog.refs:
+                leads.append(self.prog.refs[id(node)])
+            elif isinstance(node, FuncCall) and id(node) in self.prog.call_ids:
+                leads.append(self.prog.call_target(node))
+            pending += syntax_children(node)
+        self._known[id(root)] = found, leads
+        return found, leads
+
+    def refused_in(self, argument) -> list[tuple]:
+        """What TradingView refuses in ``argument`` of a request, as ``_stands_in``
+        gives it, in the script's order: the values written there, and the orders
+        in the functions that it calls. A name with several definitions is left
+        out: which one is called isn't known before the analysis."""
+        here, leads = self._stands_in(argument)
+        found = [entry for entry in here if not entry[2]]
+        seen = set(self.prog.overloaded)
+        while leads:
+            called = {lead for lead in leads if isinstance(lead, str)} - seen
+            seen |= called
+            leads = []
+            for name in called:
+                for stmt in self.prog.funcs[name].body:
+                    inside, further = self._stands_in(stmt)
+                    found += (entry for entry in inside if entry[2])
+                    leads += further
+        return sorted((entry for entry in found if entry[1] in _REFUSED),
+                      key=lambda entry: request_key(name_span(entry[0])))
+
+
+class RequestSources(StrategyReads):
+    """What gives each name of the script its value, or changes what it holds."""
+
+    def __init__(self, prog: ScriptIndex) -> None:
+        super().__init__(prog)
         # For each name the top-level statement that runs a write, and the
         # nodes that the write comes from.
         self._given: dict[tuple, list[tuple[int, tuple]]] = {}
@@ -129,48 +206,6 @@ class RequestSources:
             name if name[0] == "global" else self._held(self.prog.param_arg(target, call, name[2]))
             for name in sorted(self._changes.get(target, ()))]
         return [name for name in changed if name is not None]
-
-    def _builtin_name(self, node) -> str | None:
-        """The full name that ``node`` reads, or calls, in a namespace."""
-        name = root = node.callee if isinstance(node, FuncCall) else node
-        while isinstance(root, MemberAccess):
-            root = root.object
-        if (root is name or id(root) in self.prog.refs
-                or ValueBindings.namespace_name(root) is None):
-            return None
-        return member_path(name)
-
-    def _stands_in(self, root) -> tuple[list, list]:
-        """The values and the orders of the strategy in ``root``, each with its
-        name and whether it is an order, and what ``root`` leads to: the names
-        that it reads, and the functions that it calls."""
-        known = self._known.get(id(root))
-        if known is not None:
-            return known
-        found: list[tuple] = []
-        leads: list[tuple | str] = []
-        pending = [root]
-        while pending:
-            node = pending.pop()
-            if node is None:
-                continue
-            name = self._builtin_name(node)
-            if name is not None:
-                if isinstance(node, FuncCall):
-                    order = _is_an_order(name)
-                    if order or name in _VALUES:
-                        found.append((node, name, order))
-                    pending += (*node.args, *node.kwargs.values())
-                elif name.startswith("strategy.") and builtin_variable(node) is not None:
-                    found.append((node, name, False))
-                continue
-            if isinstance(node, Identifier) and id(node) in self.prog.refs:
-                leads.append(self.prog.refs[id(node)])
-            elif isinstance(node, FuncCall) and id(node) in self.prog.call_ids:
-                leads.append(self.prog.call_target(node))
-            pending += syntax_children(node)
-        self._known[id(root)] = found, leads
-        return found, leads
 
     def of_the_strategy(self, payload, before: int | None) -> list[tuple]:
         """The values and the orders of the strategy in all that runs for

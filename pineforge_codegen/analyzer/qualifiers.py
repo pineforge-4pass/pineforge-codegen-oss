@@ -14,7 +14,7 @@ from dataclasses import replace
 from ..ast_nodes import (
     Assignment, BinOp, BoolLiteral, ColorLiteral, EnumDecl, ExprStmt,
     ForInStmt, ForStmt, FuncCall, FuncDef, Identifier, IfStmt, MemberAccess,
-    MethodDef, NaLiteral, NumberLiteral, StringLiteral, Subscript, SwitchStmt,
+    MethodDef, NaLiteral, NumberLiteral, StrategyDecl, StringLiteral, Subscript, SwitchStmt,
     Ternary, TupleAssign, TupleLiteral, TypeDecl, UnaryOp, VarDecl, WhileStmt,
 )
 from ..binding_memo import BindingMemo
@@ -25,9 +25,11 @@ from ..limits import iter_ast_nodes, syntax_children
 from ..method_binding import MethodBindError, bind_method_call, inventory_method_signatures
 from ..pine_spelling import expr_start, is_input_call, member_path
 from ..security_contexts import ScriptIndex, _request_payload, asks_for_chart_bars, replace_nodes
+from ..session_reads import _dropped_arguments
 from ..signatures import (
     STRATEGY_FUNCTIONS, STRATEGY_RISK_FUNCTIONS, get_value_function,
 )
+from ..symbols import PineType
 from .diagnostics import DiagnosticsHelper
 from .tables import BUILTIN_VARS
 from .value_bindings import ValueBindings, _declared_names
@@ -272,12 +274,18 @@ def _refuse_na(code: str, location: SourceLocation, **arguments: str) -> None:
 
 
 def check_na_declarations(bindings: ValueBindings, filename: str) -> None:
-    """Check authored declarations before lowering can move an order or its arguments."""
+    """Let an order read the script's ``na`` for each number it leaves out.
+
+    TradingView does so: after ``na = close`` a plain ``strategy.entry("r",
+    strategy.long)`` buys as many units as the close says, at that price.
+    Do it, and check the declarations, before lowering can move an order or
+    its arguments.
+    """
     declarations = [
-        binding.declaration
+        binding
         for scope in bindings.scopes
         for binding in scope.declarations.get("na", ())
-        if binding.kind in ("global", "local", "parameter")
+        if binding.kind in ("global", "local", "loop", "parameter")
     ]
     if not declarations:
         return
@@ -286,18 +294,16 @@ def check_na_declarations(bindings: ValueBindings, filename: str) -> None:
         infer_only=True,
     )
     locations = {}
-    for key in declarations:
+    # A function's own variable reaches even the orders outside the function.
+    reaching_out = []
+    for binding in declarations:
+        key = binding.declaration
         node = qualifiers.nodes.get(key)
-        if node is None:
-            continue
-        notes = node.annotations or {}
-        if isinstance(node, (FuncDef, MethodDef)):
-            if "na_parameter" in notes:
-                locations[key] = notes["na_parameter"][1]
-        elif isinstance(node, VarDecl):
-            # A tuple could always have a part named na, beside an order too.
-            # Such a script goes on being converted.
-            locations[key] = dict(notes.get("declaration_names", ())).get("na", node.loc)
+        if isinstance(node, VarDecl):
+            names = dict((node.annotations or {}).get("declaration_names", ()))
+            locations[key] = names.get("na", node.loc)
+            if binding.callable is not None:
+                reaching_out.append(key)
 
     # A strategy call has no syntax node for an omitted argument. Look up
     # na at the position of its receiver, just like a written value there.
@@ -306,27 +312,54 @@ def check_na_declarations(bindings: ValueBindings, filename: str) -> None:
         for call in qualifiers.nodes.values()
         if isinstance(call, FuncCall) and bindings.call_namespace(call) == "strategy"
     }
-    for receiver, scope, position, _ in bindings.uses:
+    for receiver, scope, position, _ in list(bindings.uses):
         call = orders.get(id(receiver))
         if call is None:
             continue
         signature = STRATEGY_FUNCTIONS.get(call.callee.member)
         if signature is None or not signature.keyword_names_verified:
             continue
-        binding = scope.resolve("na", position)
-        if binding is None or binding.declaration not in locations:
+        # Texts and flags keep their defaults, and the share to close is 100.
+        omitted = [
+            parameter.name for parameter in signature.primary.params[len(call.args):]
+            if parameter.pine_type == PineType.FLOAT and parameter.name != "qty_percent"
+            and parameter.name not in call.kwargs
+        ]
+        if not omitted:
             continue
-        for name in signature.param_names[len(call.args):]:
-            if name not in call.kwargs:
-                _refuse_na(
-                    "PF-E2105", locations[binding.declaration], function_name=signature.name,
-                    argument="quantity" if name == "qty" else name.replace("_", " "),
-                )
+        binding = scope.resolve("na", position)
+        if reaching_out and binding.declaration not in reaching_out:
+            _refuse_na(
+                "PF-E2105", locations[reaching_out[0]], function_name=signature.name,
+                argument="quantity" if omitted[0] == "qty" else omitted[0].replace("_", " "),
+            )
+        if binding.kind != "builtin":
+            for name in omitted:
+                bindings.read_omitted_argument(call, name, binding, scope, position)
 
+    constants = {}
     for key, location in locations.items():
         node = qualifiers.nodes[key]
-        if (isinstance(node, VarDecl) and (key, node.name) not in qualifiers.writes
-                and qualifiers.never_changes(node)):
+        if (key, node.name) not in qualifiers.writes and qualifiers.never_changes(node):
+            constants[key, node.name] = location
+    if not constants:
+        return
+    # What is only drawn decides nothing, whichever of the two it reads.
+    drawn = {
+        id(part)
+        for call in qualifiers.nodes.values() if isinstance(call, FuncCall)
+        for argument in _dropped_arguments(call)
+        for part, _ in iter_ast_nodes(argument)
+    }
+    read = {
+        bindings.declaration_bindings.get(id(node))
+        for node, *_ in bindings.uses if id(node) not in drawn
+    }
+    # The uses leave out the settings of strategy(), and what stands above it can be one.
+    settings = max((stmt.loc.line for stmt in bindings.program.body
+                    if isinstance(stmt, StrategyDecl)), default=0)
+    for declaration, location in constants.items():
+        if declaration in read or location.line < settings:
             _refuse_na("PF-E2106", location)
 
 
@@ -835,8 +868,7 @@ def write_requested_constants(program, filename, budget=None):
 
     TradingView takes such an argument whatever the symbol and the timeframe
     of the request, and the rule it sets holds from the first order on. The
-    request itself has no value on the first bars, and none at all where the
-    bars of the other symbol are missing.
+    request itself has no value where the bars of the other symbol are missing.
     """
     calls = [node for node, _ in iter_ast_nodes(program)
              if isinstance(node, FuncCall) and isinstance(node.callee, MemberAccess)]

@@ -1,13 +1,22 @@
-"""What only the chart knows is reported wherever a request comes to it.
+"""What only the chart knows is refused or reported where a request comes to it.
 
 A request runs the lines of the script on the requested bars. The position, the
-orders and the trades belong to the chart alone, so a request that comes to one
-of them has the chart's value. The script's author is told where that stands: in
-the request itself, in a function that it calls, or in a line above it that
-leads to its value (``pineforge_codegen/codegen/request_sources.py``).
+orders and the trades belong to the chart alone. TradingView refuses a request
+with such a value in one of its arguments, and one that calls a function which
+places an order (CE10059: ``"{name}" cannot be used with any parameter of the
+"request.*()" functions.``). Recorded on 23 December 2026: the position in
+``request.security``, also for another symbol, the equity in
+``request.security_lower_tf``, the initial capital, and ``strategy.entry`` in a
+function that a request calls. The words for that one name "strategy.entry and
+strategy.order".
 
-The mark ``^`` in a script below stands ahead of each name that is reported. It
-is taken out before the script is translated.
+A request that comes to another value of the strategy, or to one of these through
+a variable or a function, has the chart's value. The script's author is told where
+that stands: in the request itself, in a function that it calls, or in a line above
+it that leads to its value (``pineforge_codegen/codegen/request_sources.py``).
+
+The mark ``^`` in a script below stands ahead of each name that is refused or
+reported. It is taken out before the script is translated.
 """
 
 from __future__ import annotations
@@ -17,26 +26,63 @@ import re
 import pytest
 
 from pineforge_codegen import transpile_full
+from pineforge_codegen.errors import CompileError
 
 HEAD = '//@version=6\nstrategy("The strategy in a request")\n'
-VALUE, ORDER = "PF-W3014", "PF-W3015"
+REFUSED, VALUE, ORDER = "PF-E2120", "PF-W3014", "PF-W3015"
 
 
 def _request(expression: str) -> str:
     return f'x = request.security(syminfo.tickerid, "60", {expression})\nplot(x)\n'
 
 
+# expectation corrected: the chart's value with a warning -> refused, because TradingView
+# refuses the position and the equity there (recorded, see above).
+REFUSED_VALUES = {
+    "the_position": _request("^strategy.position_size"),
+    "the_position_under_a_built_in_call": _request("nz(^strategy.position_size) + close"),
+    "the_equity_in_an_array_of_a_lower_timeframe": """
+x = request.security_lower_tf(syminfo.tickerid, "5", ^strategy.equity)
+plot(x.size())
+""",
+    "two_of_them": _request("^strategy.equity / ^strategy.initial_capital"),
+    # The words name every argument and every request.
+    "in_the_timeframe": """
+x = request.security(syminfo.tickerid, ^strategy.position_size > 0.0 ? "60" : "240", close)
+plot(x)
+""",
+    "in_a_rate": """
+x = request.currency_rate(^strategy.equity > 5000.0 ? "USD" : "EUR", "GBP")
+plot(x)
+""",
+    # The request around it holds the name, too. It is told once.
+    "in_a_request_inside_another_one": _request(
+        'request.security(syminfo.tickerid, "", ^strategy.equity)'),
+}
+
+# The mark stands at the argument, where TradingView says it.
+REFUSED_ORDERS = {
+    "in_its_function": ("strategy.entry", """
+inside() =>
+    if close > open
+        strategy.entry("L", strategy.long)
+    close
+""" + _request("^inside()")),
+    "in_a_function_of_its_function": ("strategy.order", """
+place() =>
+    strategy.order("L", strategy.long)
+    1.0
+inside(v) =>
+    v * place()
+""" + _request("^inside(close)")),
+}
+
 # Each script makes one request.
 REPORTED = {
-    "in_the_request": _request("^strategy.position_size"),
     "under_a_built_in_call": _request("nz(^strategy.openprofit) + close"),
     "two_of_them": _request("^strategy.wintrades / ^strategy.closedtrades"),
     "of_one_trade": _request("^strategy.closedtrades.profit(0)"),
     "the_size_of_an_order": _request("^strategy.default_entry_qty(close)"),
-    "in_an_array_of_a_lower_timeframe": """
-x = request.security_lower_tf(syminfo.tickerid, "5", ^strategy.equity)
-plot(x.size())
-""",
     # Two calls of one function stand for one place.
     "in_a_function": """
 worth(v) => v + ^strategy.equity
@@ -170,6 +216,30 @@ def _line_of_the_request(script: str) -> int:
     return next(number for number, text in enumerate(script.split("\n"), 1) if "request." in text)
 
 
+def _refused(script: str) -> list[tuple]:
+    with pytest.raises(CompileError) as caught:
+        transpile_full(script)
+    return [(d.location.line, d.location.col, d.code, d.message)
+            for d in caught.value.diagnostics if d.code.startswith("PF-E")]
+
+
+def _words(name: str) -> str:
+    return f'"{name}" cannot be used with any parameter of the "request.*()" functions.'
+
+
+@pytest.mark.parametrize("name", list(REFUSED_VALUES))
+def test_a_value_of_the_strategy_in_an_argument_is_refused(name):
+    script, marks = _marked(HEAD + REFUSED_VALUES[name])
+    assert _refused(script) == [(line, col, REFUSED, _words(value)) for line, col, value in marks]
+
+
+@pytest.mark.parametrize("name", list(REFUSED_ORDERS))
+def test_an_order_in_a_function_of_a_request_is_refused(name):
+    order, lines = REFUSED_ORDERS[name]
+    script, ((line, col, _function),) = _marked(HEAD + lines)
+    assert _refused(script) == [(line, col, REFUSED, _words(order))]
+
+
 @pytest.mark.parametrize("name", list(REPORTED))
 def test_a_value_of_the_strategy_is_reported_where_it_stands(name):
     script, marks = _marked(HEAD + REPORTED[name])
@@ -183,11 +253,11 @@ def test_nothing_is_reported_that_the_request_does_not_come_to(name):
     assert _reported(HEAD + NOT_REPORTED[name]) == []
 
 
-def test_an_order_in_a_function_of_the_request_is_reported():
+def test_another_order_in_a_function_of_the_request_is_reported():
     script, ((line, col, value), (below, at, order)) = _marked(HEAD + """
 both(v) =>
-    if ^strategy.position_size == 0.0
-        ^strategy.entry("L", strategy.long)
+    if ^strategy.position_size > 0.0
+        ^strategy.close("L")
     v * 2.0
 """ + _request("both(close)"))
     request = _line_of_the_request(script)

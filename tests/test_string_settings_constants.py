@@ -50,7 +50,9 @@ CONSTANT_FAMILIES = {
     "backadjustment": ("on", None),
     "settlement_as_close": ("off", None),
     # The order group kinds are texts, as docs/codegen-coverage-gaps.md says.
-    "strategy": ("oca.none", "none"),
+    # expectation corrected: "none" -> "NONE", because a text of them has TradingView's words
+    # (tests/test_order_group_kinds.py).
+    "strategy": ("oca.none", "NONE"),
     "color": ("red", None),
     "earnings": ("actual", "earnings_actual"),
     "dividends": ("gross", "dividends_gross"),

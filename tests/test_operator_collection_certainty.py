@@ -75,16 +75,18 @@ def test_binding_and_call_paths_preserve_the_refused_domain(body, forbid_emissio
     assert diagnostic.location.col > 0
 
 
-def test_array_history_through_a_call_parameter_is_refused_by_its_own_code(forbid_emission):
-    # The history of an array parameter is refused by its own code (PF-E6073,
-    # in main's catalog: a collection parameter's history is not supported),
-    # so this route is stopped before the operator pair and keeps that code.
+def test_a_sum_over_the_past_of_a_list_parameter_is_refused_at_its_operand(forbid_emission):
+    # expectation corrected: PF-E6073 at 3:27 -> PF-E2066 at 3:20, because the list that a call
+    # hands over is known now before the function is read. The sum is refused where the one of
+    # the first row above is, and TradingView refuses that one there. 1.16.0 said "value_v[1]:
+    # history for an array parameter is not supported in PineForge", which isn't what is wrong.
     body = ('pick_f(value_v) => value_v[1] + 1.0\n'
             'parts_v = str.split("a,b", ",")\nprobe_v = pick_f(parts_v)\n')
     with pytest.raises(CompileError) as caught:
         transpile(HEADER + body)
     (diagnostic,) = caught.value.diagnostics
-    assert diagnostic.code == "PF-E6073"
+    assert diagnostic.code == "PF-E2066"
+    assert (diagnostic.location.line, diagnostic.location.col) == (3, 20)
 
 
 @pytest.mark.parametrize("expression", [

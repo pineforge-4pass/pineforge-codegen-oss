@@ -19,7 +19,10 @@ from tests._checked_ta_cpp import (
 )
 from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import legacy_request_clears, legacy_tickerid_cpp, without_udt_namespace
-from tests._numeric_expected import prior_int_widths
+from tests._numeric_expected import (
+    int64_store, integer_store, integer_to_double, prior_int_widths, prior_integer_casts,
+    whole_part, without_missing_questions, without_missing_reads,
+)
 from tests._reference_hunks import with_hunk
 from tests.test_runtime_var_initialization import _compile_and_run
 
@@ -1038,7 +1041,7 @@ def reference():
 # value. A double holds each of these numbers exactly.
 _LENGTHS_OF_64_BITS = {
     "integer-arithmetic": ("rsiLen", 'get_input_int("RSI Length", 14)'),
-    "function-derived-integer": ('get_input_int("Smooth EMA Length", 5)',),
+    "function-derived-integer": ("sf", 'get_input_int("Smooth EMA Length", 5)'),
     "input-integer-product": ('get_input_int("N", 10)',),
 }
 # A product that the reference works out in 64 bits, too, in its spelling and in today's.
@@ -1046,16 +1049,44 @@ _BARS_PER_HOUR = (
     '((int64_t)(get_input_int("Bars Per Hour", 60)) * (60))',
     '(static_cast<int64_t>(get_input_int("Bars Per Hour", 60)) * 60)',
 )
+# expectation corrected: the whole part of a fifth of an input was read as a number that can
+# be missing -> as it is, because the input and the divisor are always there
+# (docs/reference/known-codegen-quirks.md, 9).
+_FIFTHS = tuple(
+    (f"(double)({integer_to_double(fifth)})", f"(double)({fifth})")
+    for fifth in (
+        prior_integer_casts(integer_store(f"((double)({length}) / (double)(5))"))
+        for length in ('get_input_int("Fast SMA Period", 60)', "maPeriodFastInput")
+    )
+)
+# expectation corrected: int64_t -> double for ``lenv``, because 0 poles make it infinite, and
+# an infinity is no whole number of C++ (the same page). The values below stay.
+_ROUNDED = "std::round((10 * std::pow(2.0, ((double)(2) / (double)(poles)))))"
+_ROUNDED_LENGTH = (
+    ("    int64_t lenv = 0;\n", "    double lenv = 0.0;\n"),
+    ("this->lenv = 0;", "this->lenv = 0.0;"),
+    (f"lenv = {prior_integer_casts(int64_store(_ROUNDED))};", f"lenv = {whole_part(_ROUNDED)};"),
+)
+# expectation corrected: int -> double for ``setting``, because it takes input.float(3), and
+# the user can type a fraction there: the reference cut 2.5 to 2 (the same page).
+_FLOAT_SETTING = (
+    ("    int setting = 0;\n", "    double setting = 0.0;\n"),
+    ("this->setting = 0;", "this->setting = 0.0;"),
+)
 
 
-def _assert_reference_cpp(source, reference, tmp_path, *, checked=None, wide=(), hunks=()):
+def _assert_reference_cpp(
+    source, reference, tmp_path, *, checked=None, wide=(), hunks=(), reads=0,
+):
     pine = tmp_path / "strategy.pine"
     pine.write_text(source, encoding="utf-8")
     before = transpile_json(pine, root=reference)
     assert before["ok"], before
     after = transpile_json(pine)
     assert after["ok"], after
-    expected = before["cpp"]
+    # expectation corrected: a sum of the parameter asked whether it is missing -> a plain one,
+    # because an input is always there (docs/reference/known-codegen-quirks.md, 9).
+    expected = without_missing_questions(before["cpp"])
     if checked is not None:
         expected = with_checked_ta(expected, **checked)
     # ta.sar is built from the engine's Pine source-layer type, which the
@@ -1065,6 +1096,8 @@ def _assert_reference_cpp(source, reference, tmp_path, *, checked=None, wide=(),
     for hunk in hunks:
         expected = with_hunk(expected, hunk, 1)
     projected = prior_int_widths(after["cpp"], *wide)
+    if reads:  # A number that can be missing is made a double where it is read.
+        projected = without_missing_reads(projected, reads)
     projected = without_udt_namespace(without_ordered_na_predicate(projected), source)
     projected = legacy_request_clears(projected, expected)
     assert legacy_tickerid_cpp(without_nonfinite_float_forms(projected)) == expected
@@ -1084,6 +1117,7 @@ def test_other_ta_and_input_scripts_keep_complete_cpp(source, reference, tmp_pat
     _assert_reference_cpp(
         source, reference, tmp_path, checked=checked.get(name),
         wide=_LENGTHS_OF_64_BITS.get(name, ()),
+        hunks=_FIFTHS if name == "timeframe-integer-choice" else (),
     )
 
 
@@ -1097,9 +1131,14 @@ def test_integer_lengths_keep_complete_cpp_and_values(
     checked = {"precalc": True} if name == "rounded-integer-length" else None
     # expectation corrected: the reference's spelling of a product in 64 bits -> today's,
     # because its cast is written as in every other product now. The values below stay.
-    hunks = (_BARS_PER_HOUR,) if name == "timeframe-derived-integer-length" else ()
+    hunks = {
+        "timeframe-derived-integer-length": (_BARS_PER_HOUR,),
+        "rounded-integer-length": _ROUNDED_LENGTH,
+    }.get(name, ())
     _assert_reference_cpp(source, reference, tmp_path, checked=checked,
-                          wide=_LENGTHS_OF_64_BITS.get(name, ()), hunks=hunks)
+                          wide=_LENGTHS_OF_64_BITS.get(name, ()), hunks=hunks,
+                          # The length that the average is built from.
+                          reads=1 if name == "rounded-integer-length" else 0)
     actual = _observe(source, (member,), override)
     (expected,) = _observe(control, (member,))
     (expected_override,) = _observe(override_control, (member,))
@@ -1292,4 +1331,10 @@ def test_vwap_plain_multiplier_keeps_complete_cpp(
     form, requested, default, expression, reference, tmp_path,
 ):
     source = _vwap_setting_source(form, requested, default, expression, "1.5")
-    _assert_reference_cpp(source, reference, tmp_path)
+    if default != "3":
+        _assert_reference_cpp(source, reference, tmp_path)
+        return
+    # ``setting`` and the bands read the input. A request has bands of its own, and both are
+    # built once more where it is set up.
+    _assert_reference_cpp(source, reference, tmp_path, hunks=_FLOAT_SETTING,
+                          reads=5 if requested else 2)

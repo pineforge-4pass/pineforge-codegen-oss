@@ -11,17 +11,14 @@ from pineforge_codegen.diagnostic_codes import render_diagnostic
 from pineforge_codegen.errors import CompileError, Level, Phase
 from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import legacy_tickerid_cpp, without_udt_namespace
-from tests._numeric_expected import prior_held_widths, require_numeric_hunk
+from tests._numeric_expected import (
+    integer_to_double, prior_held_widths, require_numeric_hunk, without_missing_questions,
+)
 from tests._older_codegen import with_utf16_units
 
 
 CPP_REFERENCE = "7d7681dcef6918f0cb304831320e5d8e5b545285"
 HEADER = '//@version=6\nstrategy("Field defaults")\n'
-# How the older text stores a whole number: its type, and the first number beyond it.
-_STORE = (
-    "return (_pf_v >= -{1}.0 && _pf_v < {1}.0) ? ({0})_pf_v : na<{0}>(); "
-    "else return is_na(_pf_v) ? na<{0}>() : ({0})_pf_v; }}()"
-)
 
 
 def _pair(name, field, default, accepted_default, *, prelude=""):
@@ -132,13 +129,17 @@ def _assert_unchanged(source, reference, tmp_path):
         # TradingView: 5000000000 in a map is exact.
         cpp = prior_held_widths(cpp)
     if "=> receiver + 1\n" in source:
-        # expectation corrected: int -> int64_t for the method's result, because a sum may not
-        # fit in 32 bits. Recorded on TradingView: a whole number has 64 bits.
+        # expectation corrected: a whole number that asks for na -> a double, because nobody
+        # calls the method, so nothing says that its receiver is there
+        # (docs/reference/known-codegen-quirks.md, 9).
         cpp = require_numeric_hunk(
-            cpp, "    int _udt_int_successor(", "    int64_t _udt_int_successor(")
+            cpp, "    int _udt_int_successor(", "    double _udt_int_successor(")
         cpp = require_numeric_hunk(
-            cpp, _STORE.format("int", 2147483648), _STORE.format("int64_t", 9223372036854775808))
-    cpp, expected = without_udt_namespace(cpp), with_utf16_units(before["cpp"])
+            cpp, "return (receiver + 1);", f"return (({integer_to_double('receiver')}) + 1);")
+    # expectation corrected: a sum that asks whether its numbers are missing -> the plain sum,
+    # because one that can be missing is a double already (the same page).
+    expected = with_utf16_units(without_missing_questions(before["cpp"]))
+    cpp = without_udt_namespace(cpp)
     if "array<int> stamps = na\n" in source:
         # expectation corrected: the whole text -> the strategy's class, and in it
         # _PFArrayField<int>() -> _PFArrayHistoryValue<std::vector<int>>(), because a field

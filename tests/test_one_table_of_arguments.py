@@ -277,6 +277,16 @@ def test_the_third_place_of_an_input_holds_its_choices(name, choices):
     assert len(by_place[0]["options"]) == 2
 
 
+@pytest.mark.parametrize("call", [
+    'input.int(1, options = "a")',
+    'input.float(1.0, "Size", options = 2.0)',
+    'input.string("a", "Side", options = "a")',
+])
+def test_the_choices_of_an_input_are_a_list(call):
+    diagnostic = _refusal(_script(f"x = {call}"), _CALL_LINE)
+    assert diagnostic.code == "PF-E2095" and "'options'" in diagnostic.message
+
+
 @pytest.mark.parametrize("name", ["input.int", "input.float"])
 @pytest.mark.parametrize("limit", ["minval", "maxval", "step"])
 def test_an_input_has_a_range_or_choices_and_not_both(name, limit):

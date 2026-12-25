@@ -113,7 +113,9 @@ def literal_color_value(
                    and (not isinstance(value, float) or math.isfinite(value))
                    and -(1 << 63) < value < (1 << 63) for value in channels):
             return None
-        red, green, blue = (int(value) & 0xFF for value in channels)
+        # TradingView cuts the fraction, and a number outside 0 to 255 stands for the nearer
+        # end. A part that the script works out on the bars keeps its last eight bits there.
+        red, green, blue = (int(min(255, max(0, value))) for value in channels)
         base = red << 16 | green << 8 | blue
         transparency = _signed_number(arguments[3]) if len(arguments) == 4 else 0
     else:
@@ -123,5 +125,7 @@ def literal_color_value(
             or (isinstance(transparency, float) and not math.isfinite(transparency))):
         return None
     transparency = min(100, max(0, transparency))
+    if name == "new":
+        transparency = int(transparency)  # TradingView cuts it here, not in color.rgb
     alpha = math.floor(255.0 * (100.0 - transparency) / 100.0 + 0.5)
     return alpha << 24 | (base & 0xFFFFFF)

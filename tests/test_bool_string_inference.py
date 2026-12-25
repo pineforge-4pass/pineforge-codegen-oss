@@ -25,7 +25,7 @@ from tests._e2e import (
 from tests._legacy_cpp import legacy_close_sites, legacy_tickerid_cpp
 from tests._number_format_cpp import NumberFormatCase, with_number_formatter
 from tests._pine_libraries import Layout
-from tests._reference_hunks import INCLUDES_A_1, PRICE_TEXT, with_host_read, with_hunk
+from tests._reference_hunks import EVERY_A, INCLUDES_A_1, PRICE_TEXT, with_host_read, with_hunk
 
 
 HEADER = '//@version=6\nstrategy("Bool text", overlay=true)\n'
@@ -641,7 +641,8 @@ def test_order_with_a_bool_text_comment_compiles_and_runs(
     assert float(ran[native_env[2] - 1]) > 0, "the order was placed and filled"
 
 
-def _assert_reference_cpp(tmp_path, source, *, uses_number_formatter=False, includes=0):
+def _assert_reference_cpp(
+        tmp_path, source, *, uses_number_formatter=False, includes=0, every=0):
     reference = reference_codegen(NUMERIC_REFERENCE)
     assert reference is not None, "required C++ reference is unavailable"
     pine = tmp_path / "strategy.pine"
@@ -655,13 +656,18 @@ def _assert_reference_cpp(tmp_path, source, *, uses_number_formatter=False, incl
         expected = with_number_formatter(expected, reference)
     if includes:
         expected = with_hunk(expected, INCLUDES_A_1, includes)
+    if every:
+        expected = with_hunk(expected, EVERY_A, every)
     # derived from the rule; the old value had no TradingView reading
     actual = legacy_close_sites(current["cpp"], source)
     assert without_ordered_na_predicate(legacy_tickerid_cpp(actual)) == expected
 
 
+# ``session.isfirstbar`` left this list: what is made of a session flag was an int
+# there and is the bool that the flag is ("Session flag history" in
+# docs/reference/support-contracts.md, tests/test_na_truthiness.py).
 @pytest.mark.parametrize("initializer", (
-    "session.isfirstbar", "barstate.isconfirmed", "ta.crossover(close, open)",
+    "barstate.isconfirmed", "ta.crossover(close, open)",
     "ta.crossunder(close, open)", "ta.cross(close, open)",
     "ta.rising(close, 2)", "ta.falling(close, 2)",
     "timeframe.isintraday",
@@ -682,7 +688,11 @@ def test_bool_conditions_keep_complete_reference_cpp(tmp_path, initializer):
     )
     # Derived, not measured: a search skips missing numbers, in both reads.
     includes = 2 if initializer == "array.includes(a, 1)" else 0
-    _assert_reference_cpp(tmp_path, source, includes=includes)
+    # expectation corrected: every() asks first whether the array has elements, in both
+    # reads, because TradingView answers false for one without elements
+    # (tests/test_array_recorded_values.py, test_an_array_without_elements).
+    every = 2 if initializer == "array.every(a)" else 0
+    _assert_reference_cpp(tmp_path, source, includes=includes, every=every)
 
 
 @pytest.mark.parametrize("body,value,condition", (

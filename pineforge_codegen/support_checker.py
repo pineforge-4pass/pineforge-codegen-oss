@@ -55,13 +55,14 @@ from .errors import SourceLocation, Diagnostic, CompileError, Level, Phase
 from .array_binding import bind_array_constructor_arguments
 from .binding_memo import BindingMemo
 from .intrinsic_binding import (
-    intrinsic_keyword_diagnostics, signature_problem, signature_refusal,
+    intrinsic_keyword_diagnostics, logged_in_order, numbered_names, signature_problem,
+    signature_refusal,
 )
 from .library_inline import is_source_form
-from .limits import iter_ast_nodes
+from .limits import iter_ast_nodes, syntax_children
 from .builtin_constants import CONSTANT_GROUPS
 from .diagnostic_codes import render_diagnostic
-from .pine_spelling import expr_start, is_input_call, name_span
+from .pine_spelling import expr_start, is_input_call, member_path, name_span
 from .external_requests import (
     ABSENT_REQUEST_FUNCS, CHART_FALLBACK_ANNOTATION, CHART_LOWERING, CURRENCY_LOWERING,
     DRAWN_LOWERING, FEED_LOWERING, FOOTPRINT_COLUMN_ANNOTATION, LOWERING_ANNOTATION,
@@ -70,9 +71,9 @@ from .external_requests import (
 )
 from .external_requests import _nodes as _walk_nodes
 from .security_contexts import (
-    bind_ticker_new, chart_ticker_new, keeps_chart_id, ScriptIndex,
-    _request_args, _request_currency, _request_name, _request_payload, is_chart_symbol,
-    resolve_barmerge_value, selection_values, ticker_symbol_arg,
+    SPARE_ANNOTATION, bind_ticker_new, chart_ticker_new, keeps_chart_id, ScriptIndex,
+    _request_args, _request_currency, _request_name, _request_payload, can_be_ticker_alone,
+    is_chart_symbol, resolve_barmerge_value, selection_values, ticker_symbol_arg,
 )
 from .session_reads import exit_alert_texts
 from .builtin_constants import constant_value
@@ -89,6 +90,7 @@ from .codegen import (
     SKIP_FUNC_NAMES, SKIP_NAMESPACES,
     BAR_BUILTINS, BAR_FIELDS,
 )
+from .codegen.request_sources import StrategyReads
 from .codegen.value_types import VALUE_TYPES
 from .codegen.drawing import (
     LINE_METHODS, LINE_NOOP, BOX_METHODS, BOX_NOOP,
@@ -183,24 +185,29 @@ assert set(NO_DATA_REQUEST_FUNC) == {f"request.{n}" for n in NO_DATA_REQUEST_FUN
 # inside the same-symbol security eval — rejected for cross-symbol).
 NO_DATA_TICKER_FUNC: dict[str, str] = {
     "ticker.renko":              (
-        "ticker.renko() chart-type modifier / cross-symbol construction not supported — "
-        "PineForge runs same-symbol MTF only via request.security with the chart's own tickerid."
+        "Leave ticker.renko() out and ask for the symbol itself, as in "
+        'request.security(syminfo.tickerid, "D", close); the values are then those of its '
+        "ordinary bars."
     ),
     "ticker.kagi":               (
-        "ticker.kagi() chart-type modifier / cross-symbol construction not supported — "
-        "PineForge runs same-symbol MTF only via request.security with the chart's own tickerid."
+        "Leave ticker.kagi() out and ask for the symbol itself, as in "
+        'request.security(syminfo.tickerid, "D", close); the values are then those of its '
+        "ordinary bars."
     ),
     "ticker.linebreak":          (
-        "ticker.linebreak() chart-type modifier / cross-symbol construction not supported — "
-        "PineForge runs same-symbol MTF only via request.security with the chart's own tickerid."
+        "Leave ticker.linebreak() out and ask for the symbol itself, as in "
+        'request.security(syminfo.tickerid, "D", close); the values are then those of its '
+        "ordinary bars."
     ),
     "ticker.pointfigure":        (
-        "ticker.pointfigure() chart-type modifier / cross-symbol construction not supported — "
-        "PineForge runs same-symbol MTF only via request.security with the chart's own tickerid."
+        "Leave ticker.pointfigure() out and ask for the symbol itself, as in "
+        'request.security(syminfo.tickerid, "D", close); the values are then those of its '
+        "ordinary bars."
     ),
     "ticker.modify":             (
-        "ticker.modify() chart-type modifier / cross-symbol construction not supported — "
-        "PineForge runs same-symbol MTF only via request.security with the chart's own tickerid."
+        "Leave ticker.modify() out and ask for the symbol itself, as in "
+        'request.security(syminfo.tickerid, "D", close); the values are then those of its '
+        "ordinary bars."
     ),
 }
 
@@ -283,9 +290,9 @@ UNSUPPORTED_NAMESPACES: dict[str, str] = {
 }
 
 # Cosmetic / chart-only member reads with no backtest-logic effect. Warned
-# (not rejected); codegen emits the benign default — chart.* falls through
-# SKIP_NAMESPACES in visit_expr.py to ``0`` (and the analyzer types chart.* as
-# COLOR, so the 0 lands in an int color slot and compiles cleanly).
+# (not rejected); codegen emits ``0`` for these members and no others (the
+# analyzer types chart.* as COLOR, so the 0 lands in an int color slot and
+# compiles cleanly).
 COSMETIC_MEMBERS: dict[tuple[str, str], str] = {
     ("chart", "left_visible_bar_time"):  "chart.left_visible_bar_time has no meaning in a batch backtest (no viewport); emits 0.",
     ("chart", "right_visible_bar_time"): "chart.right_visible_bar_time has no meaning in a batch backtest (no viewport); emits 0.",
@@ -604,6 +611,12 @@ class SupportChecker:
         self._trade_slice: TradeSlice | None = None
         # The helpers a request expression calls (_in_request_expression).
         self._payload_funcs: set[str] | None = None
+        # The nodes whose earlier values a subscript reads (_past_is_read).
+        self._past_parts: set[int] | None = None
+        # Built on the first request: what it takes from the strategy, and what
+        # of that is refused already, by place and name (_refuse_the_strategy).
+        self._strategy_reads: StrategyReads | None = None
+        self._refused_reads: set[tuple] = set()
         # id()s of Identifier/MemberAccess nodes that are the *callee* of a
         # FuncCall. A divergent built-in NAME used as a call target (e.g. the
         # session-aware ``time_close("D")`` function, which is distinct from the
@@ -958,8 +971,8 @@ class SupportChecker:
             if not self._is_value_type(value_type):
                 self._err(
                     node,
-                    f"{context}: map values must be primitive in PineForge's "
-                    "supported map subset.",
+                    f"{context}: the value type of a map must be a type of Pine or of the "
+                    "script, and not another collection.",
                 )
             return
 
@@ -1372,6 +1385,8 @@ class SupportChecker:
             return
 
         full = f"{ns}.{name}" if ns else name
+        if ns == "request" and not self._starts_at_script_name(node.callee):
+            self._refuse_the_strategy(node)
         keyword_diagnostics = intrinsic_keyword_diagnostics(
             sigs.get_intrinsic(ns, name) or sigs.get_intrinsic(None, full), node.kwargs,
             filename=self._filename, dialect=self._ast.dialect,
@@ -1475,6 +1490,8 @@ class SupportChecker:
             if not self._check_builtin_arguments(node, record):
                 self._visit_children(node)
                 return
+            if numbered_names(record, node) and logged_in_order(node) is None:
+                self._warn(expr_start(node), *render_diagnostic("PF-W1558", {"name": full}))
         elif (full in sigs.SYMINFO_VARIABLES
               or (ns == "math" and name in sigs.MATH_CONSTANTS)):
             self._err(name_span(node), *render_diagnostic("PF-E5108", {"name": full}))
@@ -1486,7 +1503,7 @@ class SupportChecker:
             self._lower_no_data_request(
                 node, node,
                 "PineForge backtests load the chart's symbol only "
-                "(syminfo.tickerid, syminfo.ticker).")
+                "(syminfo.tickerid).")
             self._visit_children(node)
             return
 
@@ -1623,8 +1640,7 @@ class SupportChecker:
                     f"strategy.exit parameter '{param_name}' sends no alert in PineForge, but its text is part of the order, as the comment is.",
                 )
 
-        # Unknown functions. Codegen refuses them too, except those of input.*
-        # and of the drawings, which it emits as silent stubs.
+        # Unknown functions. Codegen refuses them too.
         if ns == "ta" and name not in SUPPORTED_TA:
             self._err(node, f"ta.{name}(...) is not implemented in PineForge runtime.")
             self._visit_children(node)
@@ -1686,8 +1702,7 @@ class SupportChecker:
             if targs:
                 t = targs[0]
                 if "<" not in t and ">" not in t and not self._is_value_type(t):
-                    full = t
-                    self._err(node, f"{full}(...) is not implemented in PineForge runtime.")
+                    self._err(node, *render_diagnostic("PF-E5105", {"name": t}))
                     self._visit_children(node)
                     return
         if ns == "map" and name not in SUPPORTED_MAP:
@@ -1699,7 +1714,9 @@ class SupportChecker:
             targs = [str(t).replace(" ", "") for t in targs]
             self._check_map_key(node, targs)
             if len(targs) > 1 and not self._is_value_type(targs[1]):
-                self._err(node, "map values must be primitive in PineForge's supported map subset.")
+                self._err(
+                    node, "The value type of a map must be a type of Pine or of the script, "
+                    "and not another collection.")
         if ns == "matrix" and name == "new":
             targs = (getattr(node.callee, "annotations", None) or {}).get("template_args") or []
             targs = [str(t).replace(" ", "") for t in targs]
@@ -1710,7 +1727,9 @@ class SupportChecker:
                     self._visit_children(node)
                     return
                 if not self._is_value_type(t):
-                    self._err(node, f"matrix<{t}> element type not supported. Allowed: float, int, bool, string, color, or a declared UDT.")
+                    self._err(
+                        node, f"matrix<{t}>: the element type must be a type of Pine or of the script.",
+                        hint="Check how the type is spelled, or declare it with `type`.")
                     self._visit_children(node)
                     return
         if ns == "matrix" and name not in SUPPORTED_MATRIX:
@@ -1866,7 +1885,7 @@ class SupportChecker:
             return
         # Cosmetic / chart-only member reads (chart.fg_color/bg_color/visible
         # bar times). No backtest-logic effect; warn and let codegen emit the
-        # benign default (chart.* -> 0 via SKIP_NAMESPACES in visit_expr.py).
+        # benign default ``0``.
         if (
             isinstance(node.object, Identifier)
             and (node.object.name, node.member) in COSMETIC_MEMBERS
@@ -1905,6 +1924,21 @@ class SupportChecker:
         self._visit_children(node)
 
     # -- request.security parameter rules --
+
+    def _refuse_the_strategy(self, node: FuncCall) -> None:
+        """TradingView takes no value of the strategy in any argument of a
+        request, and no function there that places an order (CE10059)."""
+        if self._strategy_reads is None:
+            self._strategy_reads = StrategyReads(self._request_value_index())
+        for argument in (*node.args, *node.kwargs.values()):
+            for read, name, order in self._strategy_reads.refused_in(argument):
+                # The order stands in the function. TradingView names the argument.
+                at = expr_start(argument) if order else name_span(read)
+                # A request inside this one is asked for itself, too.
+                told = request_place(at.loc), name
+                if told not in self._refused_reads:
+                    self._refused_reads.add(told)
+                    self._err(at, *render_diagnostic("PF-E2120", {"name": name}))
 
     def _check_request_security(self, node: FuncCall) -> None:
         """Validate request.security: symbol/timeframe/expression/gaps/lookahead.
@@ -2016,24 +2050,29 @@ class SupportChecker:
         else:
             blocker = None if reason is None else self._foreign_feed_blocker(node)
         can_be_chart = self._is_current_symbol_expr(symbol_node)
+        others, notes = True, {}
+        if can_be_chart is False and reason is None and not given_up:
+            can_be_chart, others, notes = self._drawn_symbol(node, symbol_node)
         # A method's callers are not bound yet. Keep the chart lookup for
         # such a symbol instead of replacing its value with na before analysis.
         if can_be_chart is not False and not given_up and (reason is None or blocker is not None):
-            node.annotations = {**(node.annotations or {}), LOWERING_ANNOTATION: (
+            node.annotations = {**(node.annotations or {}), **notes, LOWERING_ANNOTATION: (
                 DRAWN_LOWERING if reason is None else CHART_LOWERING)}
+            if not others:
+                return
             self._warn(
                 symbol_node,
                 f"{spell_call(node)}: this request can select another symbol, and PineForge has no "
                 "bars of it for this request. With that symbol a value that is only drawn is na, and "
                 "any other read of it stops the run.",
-                hint="Every reachable symbol value must resolve to syminfo.tickerid or syminfo.ticker for exact results.",
+                hint="Every reachable symbol value must resolve to syminfo.tickerid for exact results.",
             )
             return
         if reason is None or blocker is not None:
             self._lower_no_data_request(
                 node, symbol_node,
                 "PineForge backtests load the chart's symbol only "
-                "(syminfo.tickerid, syminfo.ticker)"
+                "(syminfo.tickerid)"
                 + (f", and reads another symbol's feed only when {blocker}." if blocker
                    else "."),
                 reason=reason)
@@ -2077,13 +2116,16 @@ class SupportChecker:
         Otherwise it reads the series TradingView returned per chart bar,
         which the probe's requests manifest records under the request's key
         (``RECORDED_LOWERING``), its reads stopping the run when no series
-        is installed; a spelling no key names keeps the deferred refusal."""
+        is installed; a spelling no key names keeps the deferred refusal. So
+        does an earlier value of it that a request's expression reads: only
+        that of a variable is recorded there, but for a dividend."""
         if self._trade_slice is None:
             self._trade_slice = TradeSlice(self._ast)
         reason = self._trade_slice.reason(node)
         parts, blocker = recorded_key(node) if reason is not None else (None, None)
-        if reason is not None and blocker is None and self._in_request_expression(node):
-            blocker = "it is read outside a request.security expression"
+        if (reason is not None and blocker is None and parts["fn"] != "dividends"
+                and self._in_request_expression(node) and self._past_is_read(node)):
+            blocker = "a variable of the script holds it and the earlier value is read from that"
         if reason is None or blocker is not None:
             self._lower_no_data_request(
                 node, node, why + (f" A recorded series is read when {blocker}." if blocker
@@ -2129,9 +2171,8 @@ class SupportChecker:
     def _foreign_feed_blocker(self, node: FuncCall) -> str | None:
         """Why the request's expression cannot run on another symbol's bars.
         A symbol or timeframe that only the run knows is no reason
-        (``security_contexts``)."""
-        if self._in_request_expression(node):
-            return "it is outside another request's expression"
+        (``security_contexts``), and neither is another ``request.security``
+        around it or in it: that one runs on this one's bars."""
         lower = node.callee.member == "security_lower_tf"
         gaps, lookahead = (None, None) if lower else _security_gaps_lookahead(node)
         if not (self._is_barmerge_value(gaps, "gaps")
@@ -2141,7 +2182,10 @@ class SupportChecker:
         if isinstance(payload, FuncCall) and _qualified_name(payload.callee) == (
                 "request", "footprint"):
             # The feed's footprint column: its name spells the literal ticks
-            # per row and value-area percent.
+            # per row and value-area percent. A request that is set up before
+            # the run alone reads it.
+            if self._in_request_expression(node):
+                return "its request.footprint is outside another request's expression"
             if footprint_column(payload) is None:
                 return ("its request.footprint states ticks_per_row and va_percent as "
                         "literal whole numbers")
@@ -2149,8 +2193,11 @@ class SupportChecker:
         funcs = self._trade_slice.index.funcs
         helpers = self._helpers_called(payload)
         for inner in _walk_nodes([payload, *(funcs[name] for name in helpers)]):
-            if isinstance(inner, FuncCall) and _qualified_name(inner.callee)[0] == "request":
-                return "its expression holds no request of its own"
+            namespace, name = (_qualified_name(inner.callee) if isinstance(inner, FuncCall)
+                               else (None, None))
+            if namespace == "request" and name not in ("security", "security_lower_tf"):
+                return ("its expression holds no request but request.security and "
+                        "request.security_lower_tf")
         return None
 
     def _helpers_called(self, value) -> set[str]:
@@ -2185,6 +2232,26 @@ class SupportChecker:
                 request.args[2] if len(request.args) > 2 else request.kwargs.get("expression")
                 for requests in index.requests.values() for request in requests])
         return index.owner.get(id(node)) in self._payload_funcs
+
+    def _past_is_read(self, node: FuncCall) -> bool:
+        """Whether a subscript reads an earlier value that ``node`` has a part
+        in: written under it, or behind a name or a call there. The value of a
+        ``request.security()`` around ``node`` has a past of its own."""
+        if self._past_parts is None:
+            index = self._trade_slice.index
+            parts: set[int] = set()
+            pending = [read.object for read in _walk_nodes(self._ast)
+                       if isinstance(read, Subscript)]
+            while pending:
+                part = pending.pop()
+                if id(part) in parts or _request_name(part) is not None:
+                    continue
+                parts.add(id(part))
+                pending += syntax_children(part)
+                if id(part) in index.refs or id(part) in index.call_ids:
+                    pending += index.taken_values(part)
+            self._past_parts = parts
+        return id(node) in self._past_parts
 
     # -- ta.* call arguments --
 
@@ -2235,7 +2302,8 @@ class SupportChecker:
         self._err(
             expr_start(problem.at if problem.at is not None else node),
             f"{name} {message} (TradingView: {spelled}).",
-            hint="Use the parameters of TradingView's signature.",
+            hint="Go by the brackets at the end of the message: they show TradingView's list of "
+                 "arguments, or its own words.",
         )
         return False
 
@@ -2314,6 +2382,33 @@ class SupportChecker:
         values = set(values)
         return False if False in values else True if True in values else None
 
+    def _drawn_symbol(self, node: FuncCall, symbol_node: ASTNode) -> tuple[bool, bool, dict]:
+        """What comes as the symbol of the drawn request ``node`` where the
+        script doesn't write the chart's there: whether the chart's can come
+        out of a name, a function or a field of an object, whether another one
+        can come too, and the note that the script can do without the request.
+        na and an empty text are the chart's, as recorded on TradingView. The
+        chart's bars carry no footprint."""
+        symbols = self._request_value_index().taken_values(symbol_node, fields=True)
+        if not symbols or footprint_column(_request_payload(node)) is not None:
+            return False, True, {}
+        others = not all(isinstance(value, NaLiteral)
+                         or self._is_current_symbol_expr(value, require_all_paths=True)
+                         for value in symbols)
+        # What a method is given can be the chart's: its callers are not bound yet.
+        if others and not any(isinstance(value, NaLiteral)
+                              or self._is_current_symbol_expr(value) is not False
+                              for value in symbols):
+            return False, True, {}
+        return True, others, {SPARE_ANNOTATION: True}
+
+    def _is_empty_symbol(self, value: ASTNode) -> bool:
+        """Whether a symbol is an empty text, or an input that starts as one."""
+        if is_input_call(value):
+            default = value.args[0] if value.args else value.kwargs.get("defval")
+            value = self._request_value_index().immutable_source(default)
+        return isinstance(value, StringLiteral) and value.value == ""
+
     def _is_current_symbol_expr(
         self, node: ASTNode, *, require_all_paths: bool = False,
     ) -> bool | None:
@@ -2324,10 +2419,7 @@ class SupportChecker:
         # An input that starts empty can be the chart's symbol: the run may set
         # another one, so it is not the chart's on every path.
         if is_input_call(node):
-            default = node.args[0] if node.args else node.kwargs.get("defval")
-            default = self._request_value_index().immutable_source(default)
-            return (not require_all_paths and isinstance(default, StringLiteral)
-                    and default.value == "")
+            return not require_all_paths and self._is_empty_symbol(node)
         # ticker.inherit(from_tickerid, symbol) / ticker.standard(symbol) are
         # passthrough of their symbol (ticker_symbol_arg: inherit names it
         # second), and ticker.heikinashi(symbol) is the chart's OWN symbol with
@@ -2419,18 +2511,20 @@ class SupportChecker:
 
     # -- Pine timeframe-literal validation --
 
-    def _check_timeframe_text(self, timeframe: str | None, at: ASTNode,
-                              request: FuncCall | None = None) -> None:
-        """Refuse a fixed text that is no timeframe in the words TradingView
-        stops the run with; a request is named in them. A text the run works
-        out is None here, and an empty one is the chart's timeframe."""
+    def _check_timeframe_text(self, timeframe: str | None, at: ASTNode, call: FuncCall) -> None:
+        """Refuse a fixed text that is no timeframe in the words with which
+        TradingView stops the run at ``call``. A text the run works out is
+        None here, and an empty one is the chart's timeframe."""
         if not timeframe or names_timeframe(timeframe):
             return
         message = f"Cannot parse resolution '{timeframe}'. - Invalid format"
-        if request is not None:
-            function = request.callee.member
+        if _request_name(call):
+            function = call.callee.member
             message = (f"Invalid value of the 'timeframe' argument ('{timeframe}') "
                        f"in the '{function}' function.")
+        elif _resolve_member_chain(call.callee) == "timeframe.in_seconds":
+            message = (f"Invalid value of the 'period' argument ('{timeframe}') "
+                       "in the 'timeframe.in_seconds()' function.")
         self._err(at, message, hint=(
             'Write a whole number of minutes, 1 or more ("240" for four hours), '
             "or S, D, W or M, alone or after such a number."))
@@ -2451,7 +2545,7 @@ class SupportChecker:
             elif _resolve_member_chain(call.callee) in TIMEFRAME_FUNCS:
                 argument = call.args[0] if call.args else call.kwargs.get("timeframe")
                 self._check_timeframe_text(
-                    self._constants().held_text(index.immutable_source(argument)), argument)
+                    self._constants().held_text(index.immutable_source(argument)), argument, call)
 
     def _check_request_symbol(self, node: FuncCall) -> None:
         """Scalar and array requests use the same decision about whose bars to read."""
@@ -2461,6 +2555,8 @@ class SupportChecker:
             return
         if not self._is_current_symbol_expr(symbol_node, require_all_paths=True):
             self._lower_foreign_request(node, symbol_node)
+        if can_be_ticker_alone(self._request_value_index(), symbol_node):
+            self._warn(expr_start(symbol_node), *render_diagnostic("PF-W2020", {}))
 
 
 def invalid_tf_literal(tf_str: str, fn_label: str) -> tuple[str, str] | None:
@@ -2480,19 +2576,30 @@ def invalid_tf_literal(tf_str: str, fn_label: str) -> tuple[str, str] | None:
 
 def check_selection_value_arms(
     ast: Program, *, is_void: Callable, function_node: Callable,
-    error: Callable, budget=None,
+    gives_nothing: Callable, uses_every_argument: Callable,
+    arm_of_another_type: Callable, error: Callable, budget=None,
 ) -> None:
-    """Check the arms of selections used for their values.
+    """Check the arms of selections used for their values, and calls that have none.
 
     This part of support checking runs after analysis so it can reuse the
     request emitter's binding-aware void decision and resolved user callables.
     A callable's terminal value is consumed only through a consumed call.
     Declarations and reassignments always consume their right-hand side.
     A variable declaration or ``:=`` reassignment refuses a selection whose
-    present arms are all void.
+    present arms are all void, and one that gives a list in one arm and a number
+    in another.
+
+    A built-in that gives nothing is refused where its value is needed. It can
+    stand alone: on a line of its own, at the end of a function or an arm, and
+    as an argument that is worked out and dropped.
     """
 
     checked_functions = set()
+
+    def nothing(node):
+        if isinstance(node, Ternary):
+            return nothing(node.true_val) and nothing(node.false_val)
+        return isinstance(node, FuncCall) and gives_nothing(node)
 
     def function(definition, consumed):
         key = (id(definition), consumed)
@@ -2512,20 +2619,29 @@ def check_selection_value_arms(
             elif isinstance(stmt, TupleAssign):
                 local.update(dict.fromkeys(stmt.names))
 
-    def walk(node, consumed, bindings, *, all_void_code=None):
+    def walk(node, consumed, bindings, *, all_void_code=None, alone=False):
         if isinstance(node, ASTNode) and budget is not None:
             budget.check(node.loc, Phase.CODEGEN)
         if isinstance(node, (FuncDef, MethodDef)):
             function(node, False)
         elif isinstance(node, ExprStmt):
-            walk(node.expr, consumed, bindings)
+            walk(node.expr, consumed, bindings, alone=True)
         elif isinstance(node, (VarDecl, Assignment, TupleAssign)):
             value_code = None
             if isinstance(node, VarDecl):
                 value_code = "PF-E5100"
             elif isinstance(node, Assignment) and node.op == ":=":
                 value_code = "PF-E5101"
-            walk(node.value, True, bindings, all_void_code=value_code)
+            # The names of a tuple take no such call: they keep their default.
+            walk(node.value, True, bindings, all_void_code=value_code,
+                 alone=isinstance(node, TupleAssign))
+            if value_code is not None and isinstance(node.value, (IfStmt, SwitchStmt)):
+                found = arm_of_another_type(node.value)
+                if found is not None:
+                    arm, first_type, own_type = found
+                    message, hint = render_diagnostic(
+                        "PF-E2063", {"first_type": first_type, "certain_type": own_type})
+                    error(expr_start(arm), message, hint=hint)
             if isinstance(node, Assignment):
                 walk(node.target, True, bindings)
         elif isinstance(node, (IfStmt, SwitchStmt)):
@@ -2563,12 +2679,23 @@ def check_selection_value_arms(
                 walk(node.condition, True, bindings)
             block(node.body, consumed, local)
         elif isinstance(node, FuncCall):
+            if not alone and gives_nothing(node):
+                message, hint = render_diagnostic(
+                    "PF-E2150", {"name": member_path(node.callee)})
+                error(name_span(node), message, hint=hint)
             walk(node.callee, True, bindings)
-            walk(node.args, True, bindings)
-            walk(node.kwargs, True, bindings)
+            can_drop = not uses_every_argument(node)
+            for argument in (*node.args, *node.kwargs.values()):
+                walk(argument, True, bindings, alone=can_drop)
             definition = function_node(node)
             if definition is not None:
                 function(definition, consumed)
+        elif isinstance(node, Ternary):
+            walk(node.condition, True, bindings)
+            # A line of its own can choose between two calls that give nothing.
+            both = alone and nothing(node)
+            walk(node.true_val, True, bindings, alone=both)
+            walk(node.false_val, True, bindings, alone=both)
         elif isinstance(node, ASTNode):
             for name, child in vars(node).items():
                 if name not in ("loc", "annotations"):

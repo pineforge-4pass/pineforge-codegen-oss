@@ -12,11 +12,12 @@ from tests._e2e import Build, chart_feed_head, execute_all, same, skip_unless_e2
 HEADER = '//@version=6\nstrategy("Request timeframe string helpers")\n'
 INPUT = 'input.timeframe("D")'
 SUBSTRING = "str.substring({source}, 0, 1)"
+# A helper that only reads a text takes a view (codegen/tv_string_units.py).
 CASES = [
     pytest.param("str.tostring(str.length({source}))",
-                 "inline int _pf_u16_length(const std::string& text) {", id="length"),
+                 "inline int _pf_u16_length(std::string_view text) {", id="length"),
     pytest.param('str.tostring(str.pos({source}, "D"))',
-                 "inline int _pf_u16_pos(const std::string& text, const std::string& needle) {",
+                 "inline int _pf_u16_pos(std::string_view text, std::string_view needle) {",
                  id="pos"),
     pytest.param('str.match({source}, "D")',
                  "inline std::string _pf_u8_match(const std::string& source, const std::string& pattern) {",

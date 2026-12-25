@@ -8,7 +8,6 @@ import pytest
 
 from pineforge_codegen import transpile
 from tests._compile import compile_cpp
-from tests._numeric_expected import int64_store, integer_to_double
 
 
 _HEADER = """//@version=6
@@ -142,16 +141,14 @@ def test_integer_or_na_quantity_matches_ternary(selection):
 def test_nullable_selection_declaration_storage(qualifier, selection):
     source, _control = _quantity_pair(qualifier + selection)
     cpp = transpile(source)
-    persistent = qualifier.startswith("var")
-    slot = "int64_t" if persistent else "double"
-    initial = "na<int64_t>()" if persistent else "0.0"
-    fixed = int64_store("fixedQty") if persistent else "fixedQty"
-    quantity = integer_to_double("q") if persistent else "q"
-    _assert_entry_quantity(_calls(cpp, "strategy_entry"), quantity)
+    # A double keeps the quantity that can be missing, whatever the qualifier
+    # (quirk 9 in docs/reference/known-codegen-quirks.md).
+    initial = "na<double>()" if qualifier.startswith("var") else "0.0"
+    _assert_entry_quantity(_calls(cpp, "strategy_entry"), "q")
     lines = {line.strip() for line in cpp.splitlines()}
-    assert f"{slot} q = {initial};" in lines
-    assert f"q = {fixed};" in lines
-    assert f"q = na<{slot}>();" in lines
+    assert f"double q = {initial};" in lines
+    assert "q = fixedQty;" in lines
+    assert "q = na<double>();" in lines
     assert "q = na<int>();" not in cpp
 
 
@@ -178,18 +175,19 @@ def test_callable_nullable_selection_declaration_and_reassignment(qualifier, int
     assert "amount = na<int>();" not in cpp
 
 
-@pytest.mark.parametrize("selection", [
-    "q = switch mode\n    'Fixed' => fixedQty\n    => 2\n",
-    "q = if mode == 'Fixed'\n    fixedQty\nelse\n    2\n",
-    "q = switch mode\n    'Fixed' => fixedQty\n",
-    "q = if mode == 'Fixed'\n    fixedQty\n",
+@pytest.mark.parametrize("selection,storage", [
+    ("q = switch mode\n    'Fixed' => fixedQty\n    => 2\n", "int q = 0;"),
+    ("q = if mode == 'Fixed'\n    fixedQty\nelse\n    2\n", "int q = 0;"),
+    # Any other mode gives na, which a double keeps (quirk 9 in
+    # docs/reference/known-codegen-quirks.md).
+    ("q = switch mode\n    'Fixed' => fixedQty\n", "double q = 0.0;"),
+    ("q = if mode == 'Fixed'\n    fixedQty\n", "double q = 0.0;"),
 ])
-def test_integer_selection_without_explicit_na_keeps_integer_storage(selection):
+def test_integer_selection_without_explicit_na(selection, storage):
     source, _control = _quantity_pair(selection)
     cpp = transpile(source)
-    assert re.search(r"^\s*int q = 0;$", cpp, re.MULTILINE)
+    assert re.findall(r"^\s*((?:int|double) q = .*)$", cpp, re.MULTILINE) == [storage]
     assert re.search(r"^\s*q = fixedQty;$", cpp, re.MULTILINE)
-    assert "double q = " not in cpp
 
 
 # The eight input-direction shapes (each pair of constants, each default) that

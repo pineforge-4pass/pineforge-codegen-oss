@@ -187,17 +187,14 @@ def test_copy_capture_replays_only_pre_call_declaration_of_later_reassigned_sour
     assert "_sec0_acc +=" not in body
 
 
-@pytest.mark.parametrize("assignment, integer_type", [
-    ("bar_index", "int"),
-    ("int(close)", "int64_t"),
-])
-def test_requested_float_copy_emits_defined_integer_na_and_float_conversion(
-    assignment, integer_type,
-):
+@pytest.mark.parametrize("assignment", ["bar_index", "int(close)"])
+def test_requested_float_copy_emits_defined_integer_na_and_float_conversion(assignment):
     source = MISSING_INTEGER_COPY.replace("cnt := bar_index", f"cnt := {assignment}")
     cpp = transpile(source)
     body = _eval_body(cpp, 0, None)
-    assert f"_sec0_cnt = na<{integer_type}>();" in body
+    # expectation corrected: na<int>() and na<int64_t>() -> na<double>(), because a whole
+    # number that can be missing is a double (docs/reference/known-codegen-quirks.md, 9).
+    assert "_sec0_cnt = na<double>();" in body
     assert f"_sec0_x = {integer_to_double('_sec0_cnt')};" in body
 
 
@@ -206,7 +203,8 @@ def test_requested_state_updates_discover_the_requested_bar_index():
     body = _eval_body(cpp, 0, None)
     assert "int _sec0_bar_index_ = -1;" in cpp
     assert "if (security_series_slot_is_new(0)) ++_sec0_bar_index_;" in body
-    assert "_sec0_cnt = _sec0_bar_index_;" in body
+    # expectation corrected: the index as it is -> made a double, for the same reason.
+    assert f"_sec0_cnt = {integer_to_double('_sec0_bar_index_')};" in body
     assert "pine_bar_index()" not in body
 
 

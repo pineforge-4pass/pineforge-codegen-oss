@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import tempfile
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,7 @@ import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.codegen import tables
 from tests import _compile as compile_env
+from tests._checked_ta_cpp import with_every_index_checked
 from tests._legacy_cpp import without_source_rename
 from tests._list_memory import without_list_memory
 
@@ -187,8 +189,9 @@ def test_array_index_finite_selection_keeps_checked_get_set(
     index: str, proven_finite: bool,
 ):
     assert tables._array_index_is_proven_finite(index) is proven_finite
-    getter = tables.ARRAY_METHODS["get"]("values", [index])
-    setter = tables.ARRAY_METHODS["set"]("values", [index, "next_value()"])
+    getter, setter = map(with_every_index_checked, (
+        tables.ARRAY_METHODS["get"]("values", [index]),
+        tables.ARRAY_METHODS["set"]("values", [index, "next_value()"])))
     # Recorded on TradingView (2026-12-13): a missing get index returns na.
     assert ("return na<__pf_array_value_type>();" in getter) is (not proven_finite)
     # Recorded on TradingView (2026-12-22): set writes nothing at a missing index.
@@ -208,6 +211,15 @@ def test_array_index_finite_selection_keeps_checked_get_set(
             "if(__pf_array_index<0||__pf_array_index>=__pf_array_size)"
         ) in emitted
     assert setter.count("next_value()") == 1
+
+
+def test_a_read_and_a_write_of_an_element_are_put_in_line():
+    # Without the mark g++ at -O2 and clang at -O1 call each of these lambdas for every element.
+    for method, values, lambdas in (("get", ["place"], 2), ("set", ["place", "value"], 3)):
+        call = tables.ARRAY_METHODS[method]("values", values)
+        assert call.count("[&](auto&& ") == lambdas
+        assert len(re.findall(
+            r"\[&\]\(auto&& \w+\) __attribute__\(\(always_inline\)\) ", call)) == lambdas
 
 
 def test_percentrank_checks_bounds_without_normalizing_negative_indices():
@@ -735,16 +747,17 @@ int main() {
         check_missing(@NAME@, {1}, {1, 3});
         check_missing(@CALL@, {1, 2}, {1, 2, 3});
         check_missing(@CAST@, {1, 2}, {1, 2, 3});
-        check_error(@POSITIVE_OOB@,
-                    "Index 3 is out of bounds. Array size is 3", {1}, {1, 3});
-        check_error(@NEGATIVE_OOB@,
-                    "Index -4 is out of bounds. Array size is 3", {1}, {1, 3});
+        // TradingView's words, fixtures/krunerr_tv/array_negative_index_verdicts.json.
+        const auto bounds = [](const std::string& call, const std::string& index) {
+            return "In 'array." + call + "()' function. Index " + index
+                + " is out of bounds, array size is 3.";
+        };
+        check_error(@POSITIVE_OOB@, bounds("get", "3"), {1}, {1, 3}, bounds("set", "3"));
+        check_error(@NEGATIVE_OOB@, bounds("get", "-4"), {1}, {1, 3}, bounds("set", "-4"));
         raw_index = 3;
-        check_error(@CALL@, "Index 3 is out of bounds. Array size is 3",
-                    {1, 2}, {1, 2, 3});
-        check_error(@LARGE_DOUBLE@,
-                    "Index 100000000000000000000.000000 is out of bounds. Array size is 3",
-                    {1}, {1, 3});
+        check_error(@CALL@, bounds("get", "3"), {1, 2}, {1, 2, 3}, bounds("set", "3"));
+        check_error(@LARGE_DOUBLE@, bounds("get", "100000000000000000000.000000"),
+                    {1}, {1, 3}, bounds("set", "100000000000000000000.000000"));
         // Recorded on TradingView (2026-12-13): an infinite get index reports division by zero.
         const std::string get_error =
             "Division by zero encountered in the 'index' parameter of the 'array.get' function.";
@@ -777,6 +790,70 @@ int main() {
         driver = driver.replace(
             marker, f"[&] {{ return {getter}; }}, [&] {{ {setter}; }}",
         )
+    assert _compile_and_run(_generate("seed = close") + driver, opt=opt) == ""
+
+
+@pytest.mark.parametrize("opt", ["-O0", "-O2"])
+def test_an_index_that_lies_in_the_array_is_taken_as_the_check_takes_it(opt: str):
+    # It is taken before the check. ``with_every_index_checked`` sends the same number through the
+    # whole check, as every number went before. ``kept`` can be missing or infinite.
+    plain, kept = [], []
+    for index in (tables._end_relative_index, tables._absolute_index):
+        for method, keep in (("get", tables._integer_get_index), ("set", tables.index_with_infinity)):
+            emit = partial(tables.ARRAY_INDEX_METHODS[method], "values", index=index)
+            for calls, number, whole in (
+                    (plain, "number", "number"),
+                    (kept, tables.DoubleIndex("number", keep), keep("number"))):
+                quick = emit([number, "-1.0"])
+                checked = with_every_index_checked(emit([whole, "-1.0"]))
+                assert "if(__pf_array_holds_index)" in quick
+                assert "__pf_array_holds_index" not in checked
+                calls.append(f"    compare([&](auto& values) {{ return {quick}; }},\n"
+                             f"            [&](auto& values) {{ return {checked}; }});\n")
+    driver = r"""
+#include <cmath>
+#include <iostream>
+#include <string>
+#include <vector>
+template <class Call> std::string outcome(std::vector<double> values, Call call) {
+    std::string text;
+    try {
+        if constexpr (std::is_void_v<decltype(call(values))>) call(values);
+        else text = std::to_string(call(values));
+    } catch (const std::exception& error) {
+        text = error.what();
+    }
+    for (double value : values) text += " " + std::to_string(value);
+    return text;
+}
+template <class Number> void compare_all(const std::vector<double>& start, Number number) {
+    const auto compare = [&](auto quick, auto checked) {
+        const std::string said = outcome(start, quick), expected = outcome(start, checked);
+        if (said != expected)
+            std::cout << number << " of " << start.size() << ": " << said << ", not " << expected << "\n";
+    };
+@PLAIN@    if constexpr (std::is_same_v<Number, double>) {
+@KEPT@    }
+}
+int main() {
+    for (size_t size : {0, 1, 3}) {
+        std::vector<double> start;
+        while (start.size() < size) start.push_back(10.0 * (start.size() + 1));
+        for (double near : {0.0, 0.5, 1.0, 2.0, 2.5, 3.0, 4.0, 2147483648.0, 4294967296.0,
+                            9007199254740992.0, 9223372036854775808.0, 18446744073709551616.0,
+                            1e300, HUGE_VAL, double(NAN)})
+            for (double number : {near, -near, std::nextafter(near, 0.0), -std::nextafter(near, 0.0),
+                                  std::nextafter(near, HUGE_VAL)})
+                compare_all(start, number);
+        for (int number : {0, 1, 2, 3, 4, -1, -3, -4, 2147483647, -2147483647, na<int>()})
+            compare_all(start, number);
+        for (int64_t number : {INT64_C(0), INT64_C(2), INT64_C(3), INT64_C(-1), INT64_C(-4),
+                               INT64_C(4294967296), INT64_C(4294967298), INT64_C(-4294967295),
+                               INT64_MAX, -INT64_MAX, na<int64_t>()})
+            compare_all(start, number);
+    }
+}
+""".replace("@PLAIN@", "".join(plain)).replace("@KEPT@", "".join(kept))
     assert _compile_and_run(_generate("seed = close") + driver, opt=opt) == ""
 
 
@@ -857,14 +934,15 @@ int main() {
 """
     output = _compile_and_run(transpile(_PERCENTRANK_BOUNDS_ERROR_SOURCE) + driver)
     assert output.splitlines() == [
-        "1\tIndex -1 is out of bounds. Array size is 3",
-        "2\tIndex 3 is out of bounds. Array size is 3",
+        # TradingView's words, fixtures/krunerr_tv/array_negative_index_verdicts.json.
+        "1\tIn 'array.percentrank()' function. Index -1 is out of bounds, array size is 3.",
+        "2\tIn 'array.percentrank()' function. Index 3 is out of bounds, array size is 3.",
         # Recorded on TradingView (2026-12-23): a missing index reads the first element, an infinite one is
         # the greatest whole number.
         "3\t",
         "4\tIn 'array.percentrank()' function. Index 2147483647 is out of bounds, array size is 3.",
         # Derived from the infinite index of a list with one element, which stops there, too.
-        "5\tIndex -999 is out of bounds. Array size is 1",
+        "5\tIn 'array.percentrank()' function. Index -999 is out of bounds, array size is 1.",
     ]
 
 
@@ -883,7 +961,11 @@ int main() {
     output = _compile_and_run(
         transpile(_PERCENTRANK_ERROR_ORDER_SOURCE) + driver
     ).splitlines()
-    assert output == ["Index -1 is out of bounds. Array size is 3", "12 0"]
+    # TradingView's words, fixtures/krunerr_tv/array_negative_index_verdicts.json.
+    assert output == [
+        "In 'array.percentrank()' function. Index -1 is out of bounds, array size is 3.",
+        "12 0",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -1036,7 +1118,11 @@ int main() {
 }
 """
     lines = _compile_and_run(transpile(_ERROR_ORDER_SOURCE) + driver).splitlines()
-    assert lines == ["Index 3 is out of bounds. Array size is 3", "123 0"]
+    # TradingView's words, fixtures/krunerr_tv/array_negative_index_verdicts.json.
+    assert lines == [
+        "In 'array.set()' function. Index 3 is out of bounds, array size is 3.",
+        "123 0",
+    ]
 
 
 def test_bool_array_checked_operations_do_not_dangle_vector_bool_proxies():
@@ -1083,15 +1169,15 @@ int main() {
             line.split("\t", 1) for line in output.splitlines()
         )
     }
-    positive = "Index 3 is out of bounds. Array size is 3"
-    negative = "Index -4 is out of bounds. Array size is 3"
+    # TradingView's words, fixtures/krunerr_tv/array_negative_index_verdicts.json.
+    words = "In 'array.{}()' function. Index {} is out of bounds, array size is 3."
     assert observed == {
-        1: positive,
-        2: negative,
-        3: positive,
-        4: negative,
-        5: positive,
-        6: negative,
+        1: words.format("get", 3),
+        2: words.format("get", -4),
+        3: words.format("set", 3),
+        4: words.format("set", -4),
+        5: words.format("remove", 3),
+        6: words.format("remove", -4),
         7: "Cannot use first() if array is empty.",
         8: "Cannot use last() if array is empty.",
         9: "Cannot use pop() if array is empty.",
@@ -1105,7 +1191,8 @@ int main() {
 
 
 def test_array_typed_udf_parameter_methods_route_by_typespec():
-    cpp = without_source_rename(transpile(_TYPED_ARRAY_PARAM_METHOD_SOURCE))
+    cpp = with_every_index_checked(
+        without_source_rename(transpile(_TYPED_ARRAY_PARAM_METHOD_SOURCE)))
 
     # Declared parameter element types survive into both the C++ reference
     # signature and method lowering (including vector<bool>'s proxy type and a

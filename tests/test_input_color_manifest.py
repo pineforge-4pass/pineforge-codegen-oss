@@ -40,13 +40,21 @@ COLOR_EXPRESSIONS = [
     ("color.new(color.red, 0)", 0xFFF23645),
     ("color.new(color.red, 50)", 0x80F23645),
     ("color.new(color.red, 100)", 0x00F23645),
-    ("color.new(color.red, 10.5)", 0xE4F23645),
+    # Expectation corrected: 0xE4F23645 -> 0xE6F23645, because TradingView cuts the fraction
+    # of a constant transparency (fixtures/cgint6_tv/cgint6_const_transp).
+    ("color.new(color.red, 10.5)", 0xE6F23645),
     ("color.new(transp=50, color=color.blue)", 0x802962FF),
     ("color.new(color.new(color.red, 50), 25)", 0xBFF23645),
     ("color.rgb(12, 34, 56)", 0xFF0C2238),
     ("color.rgb(12, 34, 56, 50)", 0x800C2238),
     ("color.rgb(12, 34, 56, 100)", 0x000C2238),
     ("color.rgb(blue=56, transp=10.5, red=12, green=34)", 0xE40C2238),
+    # Recorded on TradingView, read back with color.r, color.g and color.b: the fraction
+    # is cut, and a number outside 0 to 255 stands for the nearer end.
+    ("color.rgb(256.5, 0, 0)", 0xFFFF0000),
+    ("color.rgb(12.75, 0, 0)", 0xFF0C0000),
+    ("color.rgb(-1, 128.5, 300)", 0xFF0080FF),
+    ("color.rgb(255.9, 256, -0.5)", 0xFFFFFF00),
 ]
 
 

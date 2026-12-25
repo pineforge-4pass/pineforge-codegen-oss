@@ -128,6 +128,283 @@ def test_a_change_shows_under_every_name(body):
     assert _observe(body) == "2"
 
 
+# ``a[0]`` is the array that ``a`` holds now (``fixtures/array_history_tv``,
+# ahist_zero_push): what takes it has one more name of that array. One element and one
+# push: 1 + 1 = 2, and a slice writes a 2 over the 1. A change that went to a copy
+# leaves 1.
+@pytest.mark.parametrize("body", [
+    pytest.param('''a = array.from(1)
+b = a[0]
+b.push(2)
+observed = a.size()
+''', id="a second name"),
+    pytest.param('''a = array.from(1)
+b = a[0]
+a.push(2)
+observed = b.size()
+''', id="a second name that reads"),
+    pytest.param('''grow(array<int> x) => x.push(2)
+a = array.from(1)
+grow(a[0])
+observed = a.size()
+''', id="given to a function"),
+    pytest.param('''method grow(array<int> this) => this.push(2)
+a = array.from(1)
+(a[0]).grow()
+observed = a.size()
+''', id="given to a method"),
+    pytest.param('''grow(x) =>
+    y = x[0]
+    y.push(2)
+a = array.from(1)
+grow(a)
+observed = a.size()
+''', id="of a parameter without a type"),
+    pytest.param('''method grow(array<int> this) => array.push(this[0], 2)
+a = array.from(1)
+a.grow()
+observed = a.size()
+''', id="straight in a call of a method"),
+    pytest.param('''grown() =>
+    x = array.from(1)
+    y = x[0]
+    y.push(2)
+    x.size()
+observed = grown()
+''', id="of an array of the function"),
+    pytest.param('''a = array.from(1)
+b = close > 0 ? a[0] : array.new_int()
+b.push(2)
+observed = a.size()
+''', id="in a choice"),
+    pytest.param('''type Bag
+    array<int> items
+a = array.from(1)
+bag = Bag.new(a[0])
+bag.items.push(2)
+observed = a.size()
+''', id="in a field"),
+    pytest.param('''a = array.from(1)
+b = (a[0]).slice(0, 1)
+b.set(0, 2)
+observed = a.get(0)
+''', id="a slice of it"),
+    pytest.param('''a = array.from(1)
+observed = str.tostring(a[0]) == str.tostring(a) ? 2 : 1
+''', id="in a text"),
+    pytest.param('''m = matrix.new<int>(1, 1, 1)
+n = m[0]
+n.add_row(1, array.from(2))
+observed = m.rows()
+''', id="a matrix"),
+    pytest.param('''grow(map<string, int> x) =>
+    y = x[0]
+    y.put("b", 2)
+    y.size()
+m = map.new<string, int>()
+m.put("a", 1)
+grow(m)
+observed = m.size()
+''', id="a map that a function is given"),
+])
+def test_a_zero_offset_is_the_array_itself(body):
+    assert _observe(body) == "2"
+
+
+# The same where the script works the offset out (ahist_more, t5: at 0 it reads the
+# array of now). ``a`` gets one element on every bar, after what takes ``a[back]``. On
+# bar 2 the offset is 0, and both show 3 elements. On bar 3 it is 1: that is the array
+# as bar 2 left it, 3 elements beside 4.
+@pytest.mark.parametrize("bars, expected", [(3, "33"), (4, "43")], ids=["zero", "one"])
+@pytest.mark.parametrize("body", [
+    pytest.param('''held = a[back]
+a.push(1)
+observed = a.size() * 10 + held.size()
+''', id="a second name"),
+    pytest.param('''grown(array<int> taken) =>
+    a.push(1)
+    a.size() * 10 + taken.size()
+observed = grown(a[back])
+''', id="given to a function"),
+    pytest.param('''past() => a[back]
+held = past()
+a.push(1)
+observed = a.size() * 10 + held.size()
+''', id="given by a function"),
+    pytest.param('''held = close > 0 ? a[back] : array.new<int>()
+a.push(1)
+observed = a.size() * 10 + held.size()
+''', id="in a choice"),
+    pytest.param('''type Bag
+    array<int> items
+bag = Bag.new(a[back])
+a.push(1)
+observed = a.size() * 10 + bag.items.size()
+''', id="in a field"),
+])
+def test_an_offset_that_is_worked_out_can_be_zero(body, bars, expected):
+    setup = "var a = array.new<int>()\nint back = bar_index % 2\n"
+    assert _observe(setup + body, bars=bars) == expected
+
+
+# A function gives its array a second name and pushes once through it: 1 + 1 = 2
+# elements. A function without types, one with a type and a method show it: 222.
+@pytest.mark.parametrize("lines", [
+    pytest.param("""    other = items
+    array.push(other, v)
+""", id="at its top"),
+    pytest.param("""    if close > 0
+        other = items
+        array.push(other, v)
+""", id="in an if"),
+    pytest.param("""    for i = 1 to 1
+        other = items
+        array.push(other, v)
+""", id="in a for"),
+    pytest.param("""    left = 1
+    while left > 0
+        other = items
+        array.push(other, v)
+        left -= 1
+""", id="in a while"),
+    pytest.param("""    switch
+        close > 0 =>
+            other = items
+            array.push(other, v)
+""", id="in a switch"),
+])
+def test_a_function_gives_its_array_a_second_name(lines):
+    functions = "".join(f"""{written} =>
+    items = array.from(v)
+{lines}    items.size()
+""" for written in ("bare(v)", "typed(float v)", "method dotted(float v)"))
+    assert _observe(
+        f"{functions}observed = bare(close) * 100 + typed(close) * 10 + close.dotted()\n",
+    ) == "222"
+
+
+# Both names have what one of them was given: 2 elements, or the 2 in a matrix.
+@pytest.mark.parametrize("body", [
+    pytest.param('''type Zone
+    float top
+held(v) =>
+    items = array.from(Zone.new(v))
+    if close > 0
+        other = items
+        array.push(other, Zone.new(v))
+    items.size()
+observed = held(close)
+''', id="objects"),
+    pytest.param('''held(v) =>
+    items = array.new<label>()
+    if close > 0
+        other = items
+        array.push(other, label.new(bar_index, v))
+        array.push(other, label.new(bar_index, v))
+    items.size()
+observed = held(close)
+''', id="drawings"),
+    pytest.param('''held(v) =>
+    items = array.from(v)
+    found = 0
+    if close > 0
+        other = items
+        array.push(items, v)
+        found := other.size()
+    found
+observed = held(close)
+''', id="a name that is only read"),
+    pytest.param('''held(v) =>
+    items = array.from(v)
+    more = array.from(v, v, v)
+    other = close > 0 ? items : more
+    array.push(other, v)
+    items.size()
+observed = held(close)
+''', id="out of a choice"),
+    pytest.param('''held(v) =>
+    items = array.from(v)
+    other = if close > 0
+        items
+    else
+        array.from(v, v, v)
+    array.push(other, v)
+    items.size()
+observed = held(close)
+''', id="out of an if"),
+    pytest.param('''held(v) =>
+    items = array.from(v)
+    [other, count] = if close > 0
+        [items, 1]
+    else
+        [array.from(v, v, v), 3]
+    array.push(other, v)
+    items.size()
+observed = held(close)
+''', id="out of an if, beside a number"),
+    pytest.param('''held(v) =>
+    items = array.from(v)
+    [other, count] = if close > 0
+        made = array.from(v, v)
+        [made, 1]
+    else
+        [items, 3]
+    other.size()
+observed = held(close)
+''', id="made in an if, beside a number"),
+    pytest.param('''items = array.from("a")
+held(v) =>
+    items = array.from(v)
+    other = items
+    array.push(other, v)
+    items.size()
+observed = held(close)
+''', id="beside an array of the script with the same name"),
+    # Pine has a variable ``second``. The function gets a bool here.
+    pytest.param('''held(v) =>
+    items = array.from(v)
+    second = items
+    array.push(second, v)
+    items.size()
+observed = held(close > 0)
+''', id="under the name of a built-in variable"),
+    pytest.param('''observed = 0
+for v in array.from(close)
+    items = array.from(v)
+    other = items
+    array.push(other, v)
+    observed := items.size()
+''', id="in a loop of the script"),
+    pytest.param('''observed = 0
+for i = 1 to 2
+    items = map.new<string, float>()
+    other = items
+    map.put(other, "a", close)
+    map.put(other, "b", close)
+    observed := items.size()
+''', id="a map in a loop of the script"),
+    pytest.param('''observed = 0.0
+for i = 1 to 2
+    items = matrix.new<float>(1, 1, 0.0)
+    other = items
+    matrix.set(other, 0, 0, 2.0)
+    observed := items.get(0, 0)
+''', id="a matrix in a loop of the script"),
+])
+def test_a_second_name_has_the_type_of_the_first(body):
+    assert _observe(body) == "2"
+
+
+def test_a_second_name_of_a_number_is_no_array_of_the_script():
+    # The parameter has the name of the script's array and is given 1: 1 + 1 = 2.
+    assert _observe('''items = array.from(5.0)
+raised(items) =>
+    other = items
+    other + 1
+observed = raised(1) + items.size() - 1
+''') == "2"
+
+
 # The array goes on under its other name: 1 + 1 = 2 elements. The one that takes
 # its place is empty: 2 * 10 + 0 = 20.
 @pytest.mark.parametrize("body", [
@@ -149,9 +426,42 @@ var bag = Bag.new()
 bag.items := array.from(1)
 observed = renew(bag.items, bag)
 ''', id="a field, while a parameter holds the array"),
+    # ``y`` gives ``a`` its second element, and then ``b`` its only one.
+    pytest.param('''grown(x, other) =>
+    y = x
+    y.push(2)
+    y := other
+    y.push(3)
+    y.size()
+a = array.from(1)
+b = array.new_int()
+found = grown(a, b)
+observed = a.size() * 10 + b.size() - found
+''', id="a name for a parameter"),
 ])
 def test_a_name_that_takes_another_array_leaves_the_others(body):
     assert _observe(body) == "20"
+
+
+# A function's own name for an array that it is given. The caller's arrays keep their 2
+# and 3 elements, whatever the name takes, and nothing changes an array here.
+@pytest.mark.parametrize("lines, elements", [
+    pytest.param("y = a\n    if b.size() > y.size()\n        y := b\n", 3, id="the-other-one-later"),
+    pytest.param("y = a.size() > 5 ? a : b\n    y := a.copy()\n", 2, id="a-new-one-later"),
+    pytest.param("y = a.size() > 5 ? a : a.copy()\n", 2, id="a-choice-with-a-copy"),
+    pytest.param("y = if a.size() > 5\n        a\n    else\n        b\n", 3, id="an-if"),
+    pytest.param("y = switch\n        a.size() > 5 => a\n        => b\n", 3, id="a-switch"),
+])
+@pytest.mark.parametrize("element", ["int", "float"])
+def test_a_functions_own_name_leaves_the_callers_arrays_alone(lines, elements, element):
+    one, two = ("1", "2") if element == "int" else ("1.5", "2.5")
+    assert _observe(f"""chosen(a, b) =>
+    {lines}    y.size()
+short = array.from({one}, {two})
+long = array.from({two}, {two}, {one})
+found = chosen(short, long)
+observed = found * 100 + short.size() * 10 + long.size()
+""") == f"{elements}23"
 
 
 def test_a_loop_goes_on_for_what_its_body_adds_under_another_name():
@@ -178,6 +488,20 @@ for v in a
     total += v
 observed = total * 10 + a.size()
 ''') == "31"
+
+
+# Each call hands over its own kind of numbers, and the function's own name takes that kind.
+@pytest.mark.parametrize("one, two, expected", [
+    # 8 * 1000 + 2.5, and the other way round 2.5 * 1000 + 8.
+    ("array.from(7, 8, 9)", "array.from(0.25, 2.5, 1.5)", "8002.5"),
+    ("array.from(0.25, 2.5, 1.5)", "array.from(7, 8, 9)", "2508"),
+], ids=["whole-numbers-first", "decimals-first"])
+def test_a_choice_with_a_copy_has_the_kind_of_each_call(one, two, expected):
+    assert _observe(f'''second_of(list) =>
+    y = list.get(0) > 5 ? list : list.copy()
+    y.get(1)
+observed = second_of({one}) * 1000 + second_of({two})
+''') == expected
 
 
 # What lives on for three bars. ``b`` gets one push on each of them.
@@ -213,6 +537,67 @@ observed = a.size() * 10 + bags.first().items.size()
 ])
 def test_the_names_part_when_the_bar_ends(body, expected):
     assert _observe(body) == expected
+
+
+def test_order_comments_show_the_arrays_bound_to_object_fields():
+    observed = _observe('''type Saved
+    array<int> items
+type Clock
+    array<int> items
+type Scoped
+    array<int> items
+type Choice
+    array<int> items
+type Quote
+    float price
+show(float n) => na(n) ? "na" : str.tostring(n, "0.##########")
+var source = array.new<int>()
+var Saved saved = na
+varip ticks = array.new<int>()
+var outer = array.new<int>()
+localSize() =>
+    outer = array.new<int>()
+    outer := array.from(9)
+    outer.size()
+var picked = array.new<int>()
+words = array.new<string>(1)
+word = words.get(0)
+grid = matrix.new<int>(1, 1)
+quote = Quote.new()
+var values = array.from(3, 4)
+var alias = values
+if bar_index == 1
+    source := array.new<int>()
+    saved := Saved.new(source)
+    saved.items.push(1)
+    clock = Clock.new(ticks)
+    clock.items.push(1)
+    scoped = Scoped.new(outer)
+    scoped.items.push(1)
+    choice = Choice.new(close > open ? picked : picked)
+    choice.items.push(1)
+    window = alias.slice(0, 1)
+    alias.set(0, 8)
+    sizes = " rebound=" + show(source.size()) + " intrabar=" + show(ticks.size())
+    scopes = " outer=" + show(outer.size()) + " inner=" + show(localSize()) + " chosen=" + show(picked.size())
+    fills = " stringFill=" + (na(word) ? "na" : show(str.length(word))) + " grid=" + show(grid.get(0, 0))
+    rest = " price=" + show(quote.price) + " window=" + show(window.get(0))
+    strategy.entry("L", strategy.long, comment = sizes + scopes + fills + rest)
+if bar_index == 3
+    source.push(2)
+    strategy.close("L", comment = " retained=" + show(saved.items.size()))
+observed = str.tostring(strategy.closedtrades)
+if strategy.closedtrades == 1
+    observed := observed + "|" + strategy.closedtrades.entry_comment(0) + "|" + strategy.closedtrades.exit_comment(0)
+''', bars=5)
+    count, *comments = observed.split("|")
+    assert count == "1", f"NOT COMPARED: expected 1 closed trade, got {count!r}"
+    # TradingView: each push reaches its array on the entry bar. The later
+    # push leaves the saved field at one. The unfilled int stays na in show().
+    assert comments == [
+        " rebound=1 intrabar=1 outer=1 inner=1 chosen=1 stringFill=na grid=na price=na window=8",
+        " retained=1",
+    ]
 
 
 @pytest.mark.parametrize("setup, name, take, release", [
@@ -335,6 +720,57 @@ if bar_index >= 3
 ''', bars=7) == "107"
 
 
+# TradingView's manual: what changes in a slice changes in its array, and the other way
+# round. The slice sets the first element to 7, the array ``x`` its second one to 8:
+# 7 * 10 + 8 = 78. A slice that is a copy leaves 1 and 2, which makes 12.
+SET_BOTH = '''    part = x.slice(0, 2)
+    part.set(0, 7)
+    x.set(1, 8)
+'''
+
+
+@pytest.mark.parametrize("body, expected", [
+    # The function's own array has whole numbers in one call and decimals in the other:
+    # 78 * 100 + 78.
+    pytest.param(f'''changed(list) =>
+    x = list.copy()
+{SET_BOTH}    x.get(0) * 10 + part.get(1)
+observed = changed(array.from(1, 2)) * 100 + changed(array.from(1.5, 2.5))
+''', "7878", id="made of a parameter without a type"),
+    pytest.param(f'''pair() => [array.from(1, 2), 5]
+changed() =>
+    [x, count] = pair()
+{SET_BOTH}    x.get(0) * 10 + part.get(1)
+observed = changed()
+''', "78", id="a part of a tuple in a function"),
+    pytest.param(f'''grid = matrix.new<int>(2, 2, 1)
+observed = 0
+for x in grid
+{SET_BOTH}    observed := x.get(0) * 10 + part.get(1)
+''', "78", id="a row in a loop over a matrix"),
+    # A field, the field of an element, a choice and a function's result, one after the
+    # other in one text.
+    pytest.param(f'''type Box
+    array<int> items
+changed(array<int> x, array<int> part) =>
+    part.set(0, 7)
+    x.set(1, 8)
+    str.tostring(x.get(0) * 10 + part.get(1))
+same(array<int> x) => x
+box = Box.new(array.from(1, 2))
+boxes = array.from(Box.new(array.from(1, 2)))
+a = array.from(1, 2)
+b = array.from(1, 2)
+observed = changed(box.items, box.items.slice(0, 2))
+observed += changed(boxes.get(0).items, boxes.get(0).items.slice(0, 2))
+observed += changed(a, (close > 0 ? a : b).slice(0, 2))
+observed += changed(b, same(b).slice(0, 2))
+''', "78787878", id="what has no name of its own"),
+])
+def test_a_slice_is_a_window_whatever_it_is_taken_from(body, expected):
+    assert _observe(body) == expected
+
+
 def test_the_arrays_of_a_finer_timeframe_have_names():
     # An hour has four closes of 15 minutes: 4 + 1 = 5.
     assert _observe('''[closes, lows] = request.security_lower_tf(syminfo.tickerid, "15", [close, low])
@@ -361,6 +797,16 @@ observed = a.size()
 b.push(1.0)
 observed = pair.size()
 ''', id="a copy of what a request gives"),
+    pytest.param('''var a = array.from(1)
+a.push(2)
+b = a[bar_index % 2]
+observed = b.size()
+''', id="changed before an offset that is worked out"),
+    pytest.param('''var a = array.from(1)
+b = (a[bar_index % 2]).size()
+a.push(2)
+observed = b
+''', id="read at such an offset before it is changed"),
 ])
 def test_a_script_whose_copies_miss_no_change_keeps_its_vectors(body):
     assert "_PFSliceArray" not in transpile(HEADER + body)

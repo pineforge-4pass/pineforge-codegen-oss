@@ -85,7 +85,8 @@ _ALLOCATED_FAMILIES = (
      r"(?:__pf\d+)?|_pf_udt_\w+",
      "base.py allocates UDT support against authored and generated names"),
     (r"_PF(?:SliceArray|ArrayNames|ArrayBar)(?:__pf\d+)?"
-     r"|_pf_(?:slice_view|slice_copy|name_array|own_arrays)(?:__pf\d+)?",
+     r"|_pf_(?:slice_view|slice_copy|slice_held|slice_length|slice_outside|name_array|own_arrays)"
+     r"(?:__pf\d+)?",
      "array_slice.py allocates support names against authored names"),
     (r"_PF(?:ArrayJournal|CachedCollectionHistory|HistoryVersionClock)"
      r"(?:__pf\d+)?|_pf_(?:array_journal|history_versions|next_generation)\w*",
