@@ -14,10 +14,10 @@ runtime.
 To see a result first, start with our [ready image](https://github.com/pineforge-4pass/pineforge-release#see-a-backtest):
 one block to copy converts a script and runs its backtest. It needs only Docker.
 
-**Measured <!-- pf:scoreboard.date -->2026-12-10<!-- /pf -->** on main engine <!-- pf:scoreboard.engineCommit|short-code -->`3c492b11`<!-- /pf --> with codegen-oss <!-- pf:scoreboard.codegenCommit|short-code -->`b6561907`<!-- /pf --> (baseline <!-- pf:scoreboard.id|code -->`pineforge-parity-baseline-20261210-release-tag-8bf03e2e`<!-- /pf -->, snapshot <!-- pf:scoreboard.snapshotSha256|short-code -->`8bf03e2e`<!-- /pf -->): <!-- pf:scoreboard.excellent|int -->10,927<!-- /pf --> of <!-- pf:scoreboard.graded|int -->10,938<!-- /pf --> TradingView probes
-graded excellent and <!-- pf:scoreboard.strong|int -->7<!-- /pf --> strong, with <!-- pf:scoreboard.belowStrong|int -->4<!-- /pf --> below strong; <!-- pf:scoreboard.anomaliesExcluded|int -->18<!-- /pf --> more probes are held out as TradingView-side anomalies.
-This line is renewed when a release's baseline is recorded; the numbers of 2.0.0
-are in its [release notes](https://github.com/pineforge-4pass/pineforge-engine/releases).
+**Measured <!-- pf:scoreboard.date -->2026-12-25<!-- /pf -->** on release 2.0.2, engine <!-- pf:scoreboard.engineCommit|short-code -->`99e74e6d`<!-- /pf --> with codegen-oss <!-- pf:scoreboard.codegenCommit|short-code -->`09e93490`<!-- /pf --> (baseline <!-- pf:scoreboard.id|code -->`pineforge-parity-baseline-20261225-release-tag-5739034d`<!-- /pf -->, snapshot <!-- pf:scoreboard.snapshotSha256|short-code -->`5739034d`<!-- /pf -->): <!-- pf:scoreboard.excellent|int -->11,080<!-- /pf --> of <!-- pf:scoreboard.graded|int -->11,080<!-- /pf --> TradingView probes
+graded excellent. <!-- pf:scoreboard.anomaliesExcluded|int -->18<!-- /pf --> more probes had been set aside before 2.0.0; on 2.0.0 11 of them agree with
+TradingView's list in every trade, 7 do not, and why is being looked at.
+This line is renewed when a release's baseline is recorded.
 A probe is a strategy exported from TradingView with its trade list and replayed
 trade for trade on the same bars. The engine's
 [validation scoreboard](https://github.com/pineforge-4pass/pineforge-engine#validation-scoreboard)
@@ -57,8 +57,8 @@ PyPI shows the README as it is at the tag. -->
 
 This README ships with each release as its package description on PyPI
 (`pineforge-codegen`); releases from 0.7.0 on are also on npm as
-`@pineforge/codegen-pyodide`. It describes 2.0.0 (2026-12-25)
-and what changed since 0.10.4. A measured example names the version it was run
+`@pineforge/codegen-pyodide`. It describes 2.0.2 (2026-12-25), which has the
+program of 2.0.0, and what changed since 0.10.4. A measured example names the version it was run
 on. The
 [PyPI release history](https://pypi.org/project/pineforge-codegen/#history)
 lists every release; the
@@ -615,6 +615,7 @@ Generated C++ is supported only with the matching engine release:
 | 1.15.0 | `v1.15.0` | Regenerate and relink. |
 | 1.16.0 | `v1.16.0` | Regenerate and relink. |
 | 2.0.0 | `v2.0.0` | Regenerate and relink. |
+| 2.0.2 | `v2.0.2` | The converter's program is that of 2.0.0: a script gives the same C++. Engine `v2.0.2` mends live runs. Regenerate and relink all the same. |
 | Later `X.Y.Z` releases | `vX.Y.Z` of the same version | See below. |
 
 On the 0.x line the engine and codegen versions are independent, and the
