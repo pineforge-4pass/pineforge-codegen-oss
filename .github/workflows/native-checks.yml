@@ -6,6 +6,11 @@ on:
       head_sha:
         required: true
         type: string
+    outputs:
+      engine_sha:
+        value: ${{ jobs.build-engine-main.outputs.commit }}
+      reference_sha:
+        value: ${{ jobs.build-reference-engine.outputs.commit }}
 
 permissions:
   contents: read

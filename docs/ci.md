@@ -81,14 +81,16 @@ the bound decision and plan digest even when its internal native job skips.
 | Pyodide Gate / gate and the `gate` commit status | GKE PR / gate and the same `gate` commit status, hosted |
 | Native tests absent from the matrix | GKE PR / engine-main calls shared changes/native jobs; consumed by the same `gate` writer |
 
-The PR and Test workflows run fifteen pytest jobs per Python version. Each sets
-`PF_TEST_SHARD` to its part, for example `2/15`. `tests/conftest.py` assigns
+The PR and Test workflows run fifteen pytest jobs per Python version; on main,
+Python 3.12 takes forty, because its parts also compile with the engine. On main,
+each part deletes what a passed test built. Each job sets `PF_TEST_SHARD` to its
+part, for example `2/15`. `tests/conftest.py` assigns
 tests from `.test_durations` longest first to the lightest part, breaking
 duration ties by node id. Missing entries (or a missing file) use SHA-256 of
 the node id modulo the part count. Each selected test belongs to one part.
 `test-check` compares the JUnit id sets of every part with an unsharded
-collection for each version; it reads ten or fifteen parts, whichever set the
-run uploaded, and refuses any other set. Missing reports fail the comparison.
+collection for each version; it reads ten, fifteen or forty parts, whichever set
+the run uploaded, and refuses any other set. Missing reports fail the comparison.
 On main, `refresh-durations` runs the same collection comparison as `test-check`
 for Python 3.12. If a part or a test is missing, it writes nothing. On a match,
 it publishes `.test_durations` from those JUnit reports as an artifact for a
@@ -129,7 +131,12 @@ and the exact checkout head.
 `gate.yml` retains only its hosted schedule and dispatch
 legs. Those trusted routes require a separate runner admission entry before
 they can move. PyPI/npm publication and baseline promotion remain hosted.
-The ordinary pytest matrix still lacks native inputs.
+On pushes to main and manual dispatches, `test.yml` reuses both builds from
+`native-checks` for Python 3.12: its collection lists the engine tests, and its
+forty pytest parts run them, too. `test-check` then reads the matrix and native
+reports and fails on a test that every job skipped for a missing engine input,
+unless `tests/engine_skips.tsv` names it with a reason, and on a stale line there.
+The PR matrix and the other Python versions run without these builds.
 The shared main-push native route automates full engine-enabled verification,
 including corpus compilation, emitted runtime and history cases, once on each
 exact pushed tree. It runs the existing suite without a second smoke pass.
