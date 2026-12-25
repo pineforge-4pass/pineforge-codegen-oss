@@ -28,7 +28,8 @@ neither, and a session with an overnight window has neither. Codegen gates
 them with the chart's in-market answer. No TradingView chart above holds an
 off-market bar, so the synthetic day below pins the rule as the tapes show it
 where a chart holds such a bar: a US-listed stock's extended hours
-for one window.
+for one window. That test names these hours (``extended_hours``), because an
+engine newer than 2.0.2 takes none by itself.
 """
 
 from __future__ import annotations
@@ -119,10 +120,11 @@ def _write_feed(stamps: list[int], path: Path) -> Path:
 
 
 def _run(engine: Path, work: Path, stamps: list[int], session: str, timezone: str,
-         input_tf: str = "15", script_tf: str = "15") -> dict[str, list[tuple[int, bool]]]:
+         input_tf: str = "15", script_tf: str = "15",
+         extended: str = "") -> dict[str, list[tuple[int, bool]]]:
     """Flag name -> (script bar open, value) per script bar of the every-flag
     probe fed the bars ``stamps`` at ``input_tf``, under ``session`` and
-    ``timezone``."""
+    ``timezone``, and under the ``extended`` hours where they are given."""
     work.mkdir(parents=True, exist_ok=True)
     feed = _write_feed(stamps, work / "chart.csv")
     pine = work / "strategy.pine"
@@ -134,7 +136,9 @@ def _run(engine: Path, work: Path, stamps: list[int], session: str, timezone: st
         build_strategy_library(transpiled["cpp"], work)
     overrides = {"input_tf": input_tf, "script_tf": script_tf,
                  "runtime_overrides": {"session": session, "timezone": timezone}}
-    tag = hashlib.sha256(f"{session}@{timezone}@{input_tf}>{script_tf}".encode()).hexdigest()[:10]
+    if extended:
+        overrides["runtime_overrides"]["extended_hours"] = extended
+    tag = hashlib.sha256(f"{session}@{timezone}@{input_tf}>{script_tf}@{extended}".encode()).hexdigest()[:10]
     _, records, _ = run_strategy(engine, work, feed, overrides, tag, trace=True)
     return {name: [(rec["timestamp"], rec["value"] == 1.0) for rec in records
                    if rec["name"] == name] for name in FLAGS.values()}
@@ -273,8 +277,9 @@ def _span(opens: list[str]) -> tuple[int, str, str]:
 
 
 def test_pre_and_post_market_read_every_window(engine: Path, tmp_path: Path) -> None:
-    """Pre-market is 04:00 to the session day's first open and post-market its
-    last close to 20:00, whichever window the session names first; a bar in
+    """With extended hours from 04:00 to 20:00 the pre-market goes from 04:00 to the
+    session day's first open and the post-market from its last close to 20:00,
+    whichever window the session names first; a bar in
     the break between two windows is neither, and so is every bar of a
     session with an overnight window (the session-window handling, which
     the tapes above hold no off-market bar to test: every one of their bars is
@@ -282,9 +287,9 @@ def test_pre_and_post_market_read_every_window(engine: Path, tmp_path: Path) -> 
     work = tmp_path / "run"
     hk = _day("Asia/Hong_Kong")
     in_order = _wednesday("Asia/Hong_Kong", hk, _run(engine, work, hk, "0930-1200,1300-1600",
-                                                     "Asia/Hong_Kong"))
+                                                     "Asia/Hong_Kong", extended="0400-2000"))
     reversed_ = _wednesday("Asia/Hong_Kong", hk, _run(engine, work, hk, "1300-1600,0930-1200",
-                                                      "Asia/Hong_Kong"))
+                                                      "Asia/Hong_Kong", extended="0400-2000"))
     assert in_order == reversed_
     assert _span(in_order["M"]) == (22, "09:30", "15:45")
     assert _span(in_order["P"]) == (22, "04:00", "09:15")
@@ -293,9 +298,9 @@ def test_pre_and_post_market_read_every_window(engine: Path, tmp_path: Path) -> 
     assert set(lunch) <= set(in_order["-"]) and "PQ" not in in_order
     corn = _day("America/Chicago")
     overnight = _wednesday("America/Chicago", corn, _run(engine, work, corn, "1900-0745,0830-1320",
-                                                         "America/Chicago"))
+                                                         "America/Chicago", extended="0400-2000"))
     day_first = _wednesday("America/Chicago", corn, _run(engine, work, corn, "0830-1320,1900-0745",
-                                                         "America/Chicago"))
+                                                         "America/Chicago", extended="0400-2000"))
     assert overnight == day_first
     assert len(overnight["M"]) == 71 and set(overnight) == {"M", "-"}
     assert _span(overnight["-"]) == (25, "07:45", "18:45")
