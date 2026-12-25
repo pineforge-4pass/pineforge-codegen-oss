@@ -24,6 +24,7 @@ supported as exact pairs; on the 0.x line they are independent. See the
 
 - Changed: The text of an earlier array, as in `str.tostring(a[1])` or `str.format("{0}", a[1])`, now stops the run on a bar where there was no array yet, as TradingView does: "Cannot call array methods when id of array is na." 2.0.0 wrote `NaN` there. Ask first, as in `na(a[1]) ? "" : str.tostring(a[1])`. The text of an earlier matrix stops the run there, too ([#812](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/812)).
 - Changed: A strategy with `calc_on_order_fills` takes less time over history. The converted script made a copy of all that it keeps at the end of every bar, and no calculation ever went back to that copy. Now it makes none there. Trades and values are unchanged. Convert the script again and build it with the engine of the same version, which copies only on a bar with a fill before its close.
+- Fixed: `chart.point.now()` in the expression of a `request.security` has the number of the requested bar, as `bar_index` has there. It had the number of the chart's bar; its time and its price were right.
 
 ## 2.0.2 — 2026-12-25
 

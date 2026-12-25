@@ -17411,9 +17411,12 @@ class SecurityEmitter:
     def _security_reads_bar_index(
         self, expr_node, mutable_names=(), above: dict[str, int] | None = None,
     ) -> bool:
-        """Whether a payload reads ``bar_index``."""
-        return any(map(self._security_is_bar_index,
-                       self._security_nodes_behind(expr_node, mutable_names, above)))
+        """Whether a payload reads ``bar_index``, or takes it with
+        ``chart.point.now()``."""
+        return any(
+            self._security_is_bar_index(node) or isinstance(node, FuncCall)
+            and self._is_chart_point_callee(node.callee) and node.callee.member == "now"
+            for node in self._security_nodes_behind(expr_node, mutable_names, above))
 
     def _security_nodes_behind(self, expr_node, mutable_names, above):
         """The nodes a payload is worked out from: its own, the globals it
