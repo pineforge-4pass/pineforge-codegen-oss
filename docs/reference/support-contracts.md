@@ -196,16 +196,17 @@ variable, a function or a choice gives to a request that can't have lines of its
 `request.security_lower_tf` of objects that hold a collection or a point or with
 `ignore_invalid_timeframe` (`tests/test_request_object_payload.py`).
 
-What the script writes into such an object, or into a list in it, stays there until the
-request's next value, as on TradingView: a number that the chart raises by one on each bar
-is 1, 2, 3 and 4 on the four bars of an hour (recorded on 25 December 2026, 499 of 499
-hours). A script that changes an object, a list, a map or a matrix, or looks for a value in
-a list, keeps the object in a variable of the chart, and the number of the request's value
-tells it when to make the next one (`request_objects._Parts._keep`). No other script can
-tell the two apart, and there the chart makes the object on each of its bars. With
-`gaps_on` only the bar with the new value has the object. A line that asks for several
-symbols or timeframes in turn, as in a loop, has a new object each time it asks for another
-one than before; nobody has recorded that.
+What the script writes into a field of such an object, or of an object inside it, stays
+there until the request's next value, as on TradingView: a number that the chart raises by
+one on each bar is 1, 2, 3 and 4 on the four bars of an hour (recorded on 25 December 2026,
+499 of 499 hours for each of the two). A script that changes an object, a list, a map or a
+matrix, or looks for a value in a list, keeps the object in a variable of the chart, and the
+number of the request's value tells it when to make the next one
+(`request_objects._Parts._keep`). No other script can tell the two apart, and there the
+chart makes the object on each of its bars. With `gaps_on` only the bar with the new value
+has the object, and an hour whose value is `na` has none (both recorded on the same day). A
+line that asks for several symbols or timeframes in turn, as in a loop, has a new object each
+time it asks for another one than before; nobody has recorded that.
 
 The width of an indentation is four columns for a tab and one for a space.
 Complete mixed tab/space nested block prefixes open blocks by that width. A line

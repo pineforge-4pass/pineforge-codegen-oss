@@ -367,8 +367,9 @@ CHANGED = {
 
 @pytest.mark.parametrize("name", list(CHANGED))
 def test_what_the_chart_writes_into_a_requested_object_stays_until_the_next_one(name):
-    # Recorded on TradingView on 25 December 2026 for the first row: 1, 2, 3 and 4 on the four
-    # bars of an hour, in each of 499 hours. The object was made anew on each bar: 1 on all.
+    # Recorded on TradingView on 25 December 2026 for the first row and for the object in an
+    # object: 1, 2, 3 and 4 on the four bars of an hour, in each of 499 hours. The object was
+    # made anew on each bar: 1 on all.
     lines, asked, change, reading = CHANGED[name]
     assert _observe(
         lines + f'b = request.security(syminfo.tickerid, "60", {asked})\n'
@@ -378,6 +379,7 @@ def test_what_the_chart_writes_into_a_requested_object_stays_until_the_next_one(
 
 @pytest.mark.parametrize("lines, reading, expected", [
     # One bar has the object, and the next one that has one is the last bar of the next hour.
+    # Recorded on TradingView on 25 December 2026, as is the hour without an object.
     ('b = request.security(syminfo.tickerid, "60", Row.new(close), gaps = barmerge.gaps_on)\n',
      "b.seen", "-1 -1 -1 1 -1 -1 -1 1"),
     # The falling hour has no object.
@@ -392,7 +394,11 @@ def test_what_the_chart_writes_into_a_requested_object_stays_until_the_next_one(
     ('b = request.security(syminfo.tickerid, "60", Row.new(close))\n'
      'c = request.security(syminfo.tickerid, "30", Row.new(close))\n'
      "if not na(c)\n    c.seen += 1\n", "b.seen * 10 + c.seen", "-1 -1 -1 11 22 31 42 11"),
-], ids=["with gaps", "missing in an hour", "in a tuple", "out of a function", "beside another"])
+    # With lookahead an hour's object is there from the hour's first bar on.
+    ('b = request.security(syminfo.tickerid, "60", Row.new(close), '
+     'lookahead = barmerge.lookahead_on)\n', "b.seen", "1 2 3 4 1 2 3 4"),
+], ids=["with gaps", "missing in an hour", "in a tuple", "out of a function", "beside another",
+        "with lookahead"])
 def test_a_changed_object_goes_with_the_value_that_it_came_with(lines, reading, expected):
     assert _observe(
         COUNTED + lines + "if not na(b)\n    b.seen += 1\n"
