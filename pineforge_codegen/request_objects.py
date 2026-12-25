@@ -19,10 +19,10 @@ constructor is marked (``NOT_GIVEN_ANNOTATION``): the emitter makes that
 object ``na`` and keeps its fields readable (``codegen/base.py``).
 
 Here the payload is the constructor itself. A field takes a plain value
-(``int``, ``float``, ``bool``, ``string`` or ``color``), an array, a matrix or
-a map of such values, a literal, or an object made the same way; a field left
-out takes its default, on the requested bars too. A literal is the same on every
-bar and stays in the constructor.
+(``int``, ``float``, ``bool``, ``string`` or ``color``), a ``chart.point``, an
+array, a matrix or a map of these, a member of an enum, a literal, or an object made
+the same way; a field left out takes its default, on the requested bars too. A
+literal is the same on every bar and stays in the constructor.
 
 Any other expression that gives an object, such as a variable, a function or a
 choice, is worked out by lines of the script on the requested bars
@@ -71,8 +71,9 @@ from itertools import count
 
 from .analyzer.value_bindings import ValueBindings
 from .ast_nodes import (
-    ASTNode, BoolLiteral, ExprStmt, ForInStmt, FuncCall, FuncDef, Identifier, MemberAccess,
-    MethodDef, NaLiteral, Program, Ternary, TupleAssign, TupleLiteral, TypeDecl, UnaryOp, VarDecl,
+    ASTNode, BoolLiteral, EnumDecl, ExprStmt, ForInStmt, FuncCall, FuncDef, Identifier,
+    MemberAccess, MethodDef, NaLiteral, Program, Ternary, TupleAssign, TupleLiteral, TypeDecl,
+    UnaryOp, VarDecl,
 )
 from .block_locals import _names
 from .requested_lines import _tuple_size
@@ -87,6 +88,7 @@ from .written_types import compact_type, element_type
 NOT_GIVEN_ANNOTATION = "pf_object_not_given"
 
 _PLAIN_FIELDS = frozenset({"int", "float", "bool", "string", "color"})
+_POINT = "chart.point"
 # What a parameter of a function made here is declared as, or the elements of a
 # list. A number has its type from the call: a quotient of whole numbers keeps its
 # fraction, and a list of times is wider than one of other whole numbers.
@@ -113,6 +115,7 @@ def lower_requested_objects(program: Program, payloads: PayloadNames) -> None:
         taken.add(new)
         return new
 
+    enums = {stmt.name for stmt in program.body if isinstance(stmt, EnumDecl)}
     index = ScriptIndex(program)
     reached = _reached(index)
     # The functions made here, each with the statement that it stands behind.
@@ -135,7 +138,7 @@ def lower_requested_objects(program: Program, payloads: PayloadNames) -> None:
             continue
         if stmt is body[-1] and body is not program.body:
             names = None  # The value of a function or a block is this declaration's.
-        parts = _Parts(types, fresh, names, request.loc, listed)
+        parts = _Parts(types, enums, fresh, names, request.loc, listed)
         values = payload.elements if isinstance(payload, TupleLiteral) else [payload]
         shown = parts.take(values, kinds, made=True) if len(values) == len(kinds) else None
         # A function stands behind the types that it names.
@@ -144,7 +147,7 @@ def lower_requested_objects(program: Program, payloads: PayloadNames) -> None:
         if shown is not None:
             asked = TupleLiteral(elements=parts.values, loc=payload.loc)
         else:
-            parts = _Parts(types, fresh, names, request.loc, listed)
+            parts = _Parts(types, enums, fresh, names, request.loc, listed)
             held, params, given, lines = _held(index, payload, kinds, fresh)
             shown = parts.take(held, kinds, made=False)
             if shown is None:
@@ -240,8 +243,10 @@ def _held(index: ScriptIndex, payload, kinds: list, fresh) -> tuple[list, list, 
 class _Parts:
     """The parts one request hands over, and the objects made from them."""
 
-    def __init__(self, types: dict, fresh, names: list | None, loc, listed: bool) -> None:
+    def __init__(self, types: dict, enums: set, fresh, names: list | None, loc,
+                 listed: bool) -> None:
         self._types = types
+        self._enums = enums
         self._fresh = fresh
         self._declared = names
         self._loc = loc
@@ -350,7 +355,7 @@ class _Parts:
             if value is None:
                 continue
             if not isinstance(value, _LITERALS):
-                if not hands_over(field.type_name, self._listed):
+                if not hands_over(field.type_name, self._enums, self._listed):
                     return None
                 value = self._part(self._fresh(field.name), value, field.type_name)
             given[field.name] = value
@@ -372,7 +377,7 @@ class _Parts:
             value = MemberAccess(object=copy.deepcopy(holders[-1]), member=name, loc=loc)
             if len(self.values) == _MOST_FIELDS:
                 return None
-            if hands_over(field.type_name, self._listed):
+            if hands_over(field.type_name, self._enums, self._listed):
                 given[name] = self._field(name, value, field.type_name, nothing, holders)
                 missing[name] = nothing
                 continue
@@ -400,11 +405,13 @@ class _Parts:
         return self._part(self._fresh(name), value, kind)
 
 
-def hands_over(type_name: str, listed: bool) -> bool:
-    """Whether a request can give a value of this type as a part of a tuple. One
-    that gives a list for each part (``listed``) gives no lists of lists."""
+def hands_over(type_name: str, enums, listed: bool) -> bool:
+    """Whether a request can give a value of this type as a part of a tuple: also a
+    member of one of the script's ``enums``. One that gives a list for each part
+    (``listed``) gives no points and no lists of lists."""
     kind = compact_type(type_name)
-    return kind in _PLAIN_FIELDS or not listed and element_type(kind) in _PLAIN_FIELDS
+    return kind in _PLAIN_FIELDS or kind in enums or not listed and (
+        kind == _POINT or element_type(kind) in {*_PLAIN_FIELDS, _POINT})
 
 
 def field_left(types: dict, kind: str, taken, above: tuple = ()) -> tuple | None:
