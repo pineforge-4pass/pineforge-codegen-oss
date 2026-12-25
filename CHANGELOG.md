@@ -27,6 +27,7 @@ supported as exact pairs; on the 0.x line they are independent. See the
 - Changed: A strategy with `calc_on_order_fills` takes less time over history. The converted script made a copy of all that it keeps at the end of every bar, and no calculation ever went back to that copy. Now it makes none there. Trades and values are unchanged. Convert the script again and build it with the engine of the same version, which copies only on a bar with a fill before its close.
 - Fixed: `chart.point.now()` in the expression of a `request.security` has the number of the requested bar, as `bar_index` has there. It had the number of the chart's bar; its time and its price were right.
 - Added: An object that `request.security` gives can hold a member of an enum or a `chart.point`, and a list, a matrix or a map of points, as in `Spot spot = request.security(syminfo.tickerid, "60", Spot.new(chart.point.now(close), close))`. Such a script was refused (`PF-E3131`). `request.security_lower_tf` gives objects with an enum, too. And a request can give a tuple with a point that `?:` chooses; the C++ of that did not compile.
+- Added: An object that `request.security` gives can hold an array of objects, as in `Row row = request.security(syminfo.tickerid, "60", Row.new(array.from(Leaf.new(close), Leaf.new(open))))`. Such a script was refused (`PF-E3131`). The objects in that array can hold numbers, bools, texts, colors, points, members of an enum and objects with such fields, but no arrays, matrices or maps, and the script can't leave the array `na`.
 
 ## 2.0.0 — 2026-12-25
 

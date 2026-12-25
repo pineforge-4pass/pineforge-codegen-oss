@@ -42,7 +42,7 @@ from ..errors import CompileError, Diagnostic, Phase
 from ..external_requests import request_place
 from ..limits import iter_ast_nodes
 from ..pine_spelling import _matching_paren, expr_start, member_path, name_span
-from ..request_objects import field_left, hands_over
+from ..request_objects import LISTS_OBJECTS_ANNOTATION, field_left
 from ..requested_lines import authored_payload, request_places, requests_for_lines
 from ..security_contexts import (
     REQUESTED_LINE_ANNOTATION, _request_name, _request_payload, _walk, mark_of_steps, request_key,
@@ -777,8 +777,8 @@ class RequestedRunEmitter:
         """How the lines of ``item`` run on the requested bars. None where
         they can't: they read a request that can't be asked there
         (``_results_fit``, ``_reads_refused_past``), or what they give can't be
-        held, or holds an object, which the chart can't look into: it stands in
-        the request's own store."""
+        held (``_lists_a_missing_array``), or holds an object, which the chart
+        can't look into: it stands in the request's own store."""
         payload = item["expr_node"]
         parts = payload.elements if isinstance(payload, TupleLiteral) else [payload]
         types = self._requested_types(item)
@@ -802,7 +802,7 @@ class RequestedRunEmitter:
                 if held != cpp_type and not (held in _NUMBERS and cpp_type in _NUMBERS):
                     return None
             values.append(f"_pf_requested_value_<{cpp_type}>({value})")
-        if not lines:
+        if not lines or self._lists_a_missing_array(item):
             return None
         own = [lines[place] for place in sorted(lines)]
         pieces, named, functions = self._requested_choice(own, self._own_mark(item))
@@ -1066,17 +1066,30 @@ class RequestedRunEmitter:
     def _object_kept_back(self, item: dict, kind: str) -> str | None:
         """Why no translation hands over an object of the type ``kind`` that the
         request ``item`` gives. None where one could."""
-        listed = bool(item.get("is_lower_tf_array"))
-        left = field_left(self._udt_defs, kind, lambda owner, field: (
-            hands_over(field.type_name, self._enum_defs, listed)
-            and (owner, field.name) not in self._array_ids.fields))
+        finer = bool(item.get("is_lower_tf_array"))
+        left = field_left(
+            self._udt_defs, self._enum_defs, kind,
+            lambda owner, field: (owner, field.name) in self._array_ids.fields,
+            listed=finer, finer=finer)
         if left is None:
             return None
-        path, field = left
+        path, field, can_be_na = left
         # An array that can be na has another storage than one that a request gives.
-        missing = (" and can be na" if hands_over(field.type_name, self._enum_defs, listed)
-                   else "")
-        return f"its field '{path}' has the type {field.type_name}{missing}"
+        return (f"its field '{path}' has the type {field.type_name}"
+                + " and can be na" * can_be_na)
+
+    def _lists_a_missing_array(self, item: dict) -> bool:
+        """Whether an array of objects that ``item`` gives can be ``na`` on its bars. The
+        functions that list the fields of its objects (``request_objects``) would give the
+        chart an empty one."""
+        missing = {
+            info.name for info in self.ctx.func_infos if info.node is not None
+            and (info.name, 0) in self._array_ids.parameters
+            and LISTS_OBJECTS_ANNOTATION in (info.node.annotations or {})}
+        index = self._security_tf_inventory().index
+        return bool(missing) and any(
+            id(node) in index.call_ids and index.call_target(node) in missing
+            for node in self._nodes_behind([item["own_lines"]]))
 
     def _needs_requested_lines(self, item: dict, text: list[str]) -> bool:
         """Whether the evaluator of ``item`` works something out from the

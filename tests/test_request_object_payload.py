@@ -271,6 +271,79 @@ def test_a_field_of_a_requested_object_can_hold_an_enum_or_a_point(name):
         f"actual = na(b) ? -1.0 : {reading}\n") == expected
 
 
+# A field that holds a list of objects: for each row the lines of a script, what the request
+# asks for, what the chart reads of the object ``b``, and its value on each bar.
+LEAVES = "type Leaf\n    float level\ntype Row\n    array<Leaf> leaves\n"
+LISTS_OF_OBJECTS = {
+    # The closes, 16 and then 14, with the opens, 10 and then 20.
+    "by_the_constructor": (
+        LEAVES, "Row.new(array.from(Leaf.new(close), Leaf.new(open)))",
+        "b.leaves.get(0).level * 100 + b.leaves.get(1).level",
+        "-1 -1 -1 1610 1610 1610 1610 1420"),
+    "by_a_variable_out_of_a_function": (
+        LEAVES + "make() =>\n    Row.new(array.from(Leaf.new(close), Leaf.new(open)))\n"
+        "v = make()\n", "v",
+        "b.leaves.get(0).level * 100 + b.leaves.get(1).level",
+        "-1 -1 -1 1610 1610 1610 1610 1420"),
+    # One list for all hours: its last close, and how many there are.
+    "that_the_script_keeps": (
+        LEAVES + "var v = Row.new(array.new<Leaf>())\nv.leaves.push(Leaf.new(close))\n", "v",
+        "b.leaves.last().level * 100 + b.leaves.size()", "-1 -1 -1 1601 1601 1601 1601 1402"),
+    # Ten times the high and the low. The rising hour adds a half, a quarter and an eighth.
+    "with_every_kind_of_field": (
+        SIDE + "type Leaf\n    int n\n    bool up\n    string side\n    Side way\n"
+        "    chart.point at\ntype Row\n    array<Leaf> leaves\nseen(Leaf one) =>\n"
+        '    one.n * 10 + one.at.price + (one.up ? 0.5 : 0) + (one.side == "up" ? 0.25 : 0)'
+        " + (one.way == Side.up ? 0.125 : 0)\n",
+        'Row.new(array.from(Leaf.new(int(high), close > open, close > open ? "up" : "down", '
+        "close > open ? Side.up : Side.down, chart.point.now(low))))",
+        "seen(b.leaves.get(0))", "-1 -1 -1 179.875 179.875 179.875 179.875 233"),
+    # The falling hour has no second object, and the list keeps its place.
+    "with_a_missing_object": (
+        LEAVES, "Row.new(array.from(Leaf.new(close), close > open ? Leaf.new(open) : na))",
+        "b.leaves.size() * 100 + (na(b.leaves.get(1)) ? 0.0 : b.leaves.get(1).level)",
+        "-1 -1 -1 210 210 210 210 200"),
+    # The rising hour has an empty list. The falling one has its close and its open, 14 and 20,
+    # and a missing object between them.
+    "that_is_empty_or_has_a_hole": (
+        LEAVES + "v = Row.new(array.new<Leaf>())\nif close < open\n"
+        "    v.leaves.push(Leaf.new(close))\n    v.leaves.push(close > open ? Leaf.new(low) : na)\n"
+        "    v.leaves.push(Leaf.new(open))\n", "v",
+        "b.leaves.size() == 3 and na(b.leaves.get(1)) "
+        "? b.leaves.get(0).level * 100 + b.leaves.get(2).level : b.leaves.size()",
+        "-1 -1 -1 0 0 0 0 1420"),
+    # The high of the rising hour and the closes.
+    "with_objects_in_its_objects": (
+        "type Top\n    float v\ntype Leaf\n    Top top\n    float level\n"
+        "type Row\n    array<Leaf> leaves\n",
+        "Row.new(array.from(Leaf.new(close > open ? Top.new(high) : na, close)))",
+        "b.leaves.get(0).level + (na(b.leaves.get(0).top) ? 0.0 : b.leaves.get(0).top.v * 100)",
+        "-1 -1 -1 1716 1716 1716 1716 14"),
+    # A thousand times the hours' beginnings, 0 and 3600000: more than 32 bits hold.
+    "with_large_whole_numbers": (
+        "type Leaf\n    int at\ntype Row\n    array<Leaf> leaves\n"
+        "var v = Row.new(array.new<Leaf>())\nv.leaves.push(Leaf.new(time * 1000))\n", "v",
+        "b.leaves.last().at / 1000000 + b.leaves.size() * 10000",
+        "-1 -1 -1 10000 10000 10000 10000 23600"),
+}
+
+
+@pytest.mark.parametrize("name", list(LISTS_OF_OBJECTS))
+def test_a_field_of_a_requested_object_can_hold_a_list_of_objects(name):
+    lines, asked, reading, expected = LISTS_OF_OBJECTS[name]
+    assert _observe(
+        lines + f'b = request.security(syminfo.tickerid, "60", {asked})\n'
+        f"actual = na(b) ? -1.0 : {reading}\n") == expected
+
+
+def test_a_function_requests_an_object_with_a_list_of_objects():
+    # The closes, 16 and then 14.
+    assert _observe(
+        LEAVES + "pull(float source) =>\n    v = Row.new(array.from(Leaf.new(source)))\n"
+        '    request.security(syminfo.tickerid, "60", v)\nb = pull(close)\n'
+        "actual = na(b) ? -1.0 : b.leaves.get(0).level\n") == "-1 -1 -1 16 16 16 16 14"
+
+
 # An object as a part of a tuple: for each row lines of a script, what the request asks for,
 # what the chart reads of the object ``b`` and of ``c`` beside it, and its value on each bar.
 TUPLES = {
@@ -499,11 +572,20 @@ def test_a_request_nothing_reaches_keeps_its_cpp(monkeypatch):
 # Objects of the type ``Row`` that a request can't hand to the chart: for each row lines of a
 # script, the line with the request, and the reason that the refusal gives.
 KEPT_BACK = {
-    "a_list_of_objects": (
-        "type Leaf\n    float level\ntype Row\n    array<Leaf> leaves\n",
+    "a_list_in_the_objects_of_a_list": (
+        "type Leaf\n    array<float> values\ntype Row\n    array<Leaf> leaves\n",
         'Row b = request.security(syminfo.tickerid, "60", '
-        "Row.new(array.from(Leaf.new(close), Leaf.new(open))))\n",
-        "its field 'leaves' has the type array<Leaf>"),
+        "Row.new(array.from(Leaf.new(array.from(close, open)))))\n",
+        "its field 'leaves.values' has the type array<float>"),
+    "a_list_of_objects_that_the_script_leaves_na": (
+        LEAVES + "make() =>\n    Row.new(array.from(Leaf.new(close)))\nRow empty = Row.new(na)\n",
+        'Row b = request.security(syminfo.tickerid, "60", make())\n',
+        "its field 'leaves' has the type array<Leaf> and can be na"),
+    "a_list_of_its_own_type": (
+        "type Row\n    float level\n    array<Row> parts\n"
+        "make() =>\n    Row.new(close, array.new<Row>())\n",
+        'Row b = request.security(syminfo.tickerid, "60", make())\n',
+        "its field 'parts' has the type array<Row>"),
     "a_drawing": (
         "type Row\n    label mark\n    float level\n",
         'Row b = request.security(syminfo.tickerid, "60", '
@@ -538,7 +620,7 @@ def test_an_object_that_a_request_cannot_hand_over_is_refused_with_the_reason(na
 
 @pytest.mark.parametrize("name, above, reading", [
     pytest.param("a_drawing", "", "b.level", id="its field"),
-    pytest.param("a_list_of_objects", "", "b.leaves.size()", id="a list in it"),
+    pytest.param("a_list_in_the_objects_of_a_list", "", "b.leaves.size()", id="a list in it"),
     pytest.param("a_drawing", "method twice(Row this) => this.level * 2\n", "b.twice()",
                  id="a method of the script"),
 ])
