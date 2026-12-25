@@ -214,6 +214,269 @@ def test_a_field_of_a_requested_object_can_hold_a_collection(name):
         f"actual = na(b) ? -1.0 : {reading}\n") == expected
 
 
+# Fields that hold a member of an enum or a point: for each row the lines of a script, what the
+# request asks for, what the chart reads of the object ``b``, and its value on each bar.
+SIDE = "enum Side\n    up\n    down\n"
+SIDE_ROW = SIDE + "type Row\n    Side side\n    float level\n"
+SPOT = "type Spot\n    chart.point at\n    float level\n"
+ENUMS_AND_POINTS = {
+    # The first hour rises and closes at 16, the second one falls and closes at 14.
+    "an_enum_by_the_constructor": (
+        SIDE_ROW, "Row.new(close > open ? Side.up : Side.down, close)",
+        "b.side == Side.up ? b.level : -b.level", "-1 -1 -1 16 16 16 16 -14"),
+    "an_enum_by_a_variable": (
+        SIDE_ROW + "v = Row.new(close > open ? Side.up : Side.down, close)\n", "v",
+        "b.side == Side.up ? b.level : -b.level", "-1 -1 -1 16 16 16 16 -14"),
+    "the_title_of_an_enum": (
+        SIDE_ROW, "Row.new(close > open ? Side.up : Side.down, close)",
+        'str.tostring(b.side) == "down" ? b.level : 0.0', "-1 -1 -1 0 0 0 0 14"),
+    "an_enum_that_only_a_rising_hour_has": (
+        SIDE_ROW + "v = Row.new(close > open ? Side.down : na, close)\n", "v",
+        "na(b.side) ? -2.0 : b.side == Side.down ? b.level : 0.0", "-1 -1 -1 16 16 16 16 -2"),
+    "an_enum_in_an_object_in_it": (
+        SIDE + "type Top\n    Side side\ntype Row\n    Top top\n",
+        "Row.new(Top.new(close > open ? Side.up : Side.down))",
+        "b.top.side == Side.up ? 1.0 : 2.0", "-1 -1 -1 1 1 1 1 2"),
+    # The hours begin at the minutes 0 and 60, and the closes stand in the points, too.
+    "a_point_by_the_constructor": (
+        SPOT, "Spot.new(chart.point.now(close), high)",
+        "b.at.time / 60000 + b.at.price", "-1 -1 -1 16 16 16 16 74"),
+    # The closes with the highs, 17 and then 22.
+    "a_point_by_a_variable": (
+        SPOT + "v = Spot.new(chart.point.now(close), high)\n", "v",
+        "b.at.price * 100 + b.level", "-1 -1 -1 1617 1617 1617 1617 1422"),
+    "a_point_that_only_a_rising_hour_has": (
+        SPOT + "v = Spot.new(close > open ? chart.point.now(close) : na, high)\n", "v",
+        "na(b.at) ? -2.0 : b.at.price", "-1 -1 -1 16 16 16 16 -2"),
+    # The high of the rising hour, 17, and the low of the falling one, 13, with the closes.
+    "a_choice_of_points": (
+        SPOT, "Spot.new(close > open ? chart.point.from_index(0, high) : "
+        "chart.point.from_index(0, low), close)",
+        "b.at.price * 100 + b.level", "-1 -1 -1 1716 1716 1716 1716 1314"),
+    # The highs with the lows, 9 and then 13.
+    "a_list_of_points": (
+        "type Path\n    array<chart.point> points\n",
+        "Path.new(array.from(chart.point.now(high), chart.point.now(low)))",
+        "b.points.get(0).price * 100 + b.points.get(1).price",
+        "-1 -1 -1 1709 1709 1709 1709 2213"),
+}
+
+
+@pytest.mark.parametrize("name", list(ENUMS_AND_POINTS))
+def test_a_field_of_a_requested_object_can_hold_an_enum_or_a_point(name):
+    # TradingView runs a script with each of these fields.
+    lines, asked, reading, expected = ENUMS_AND_POINTS[name]
+    assert _observe(
+        lines + f'b = request.security(syminfo.tickerid, "60", {asked})\n'
+        f"actual = na(b) ? -1.0 : {reading}\n") == expected
+
+
+# A field that holds a list of objects: for each row the lines of a script, what the request
+# asks for, what the chart reads of the object ``b``, and its value on each bar.
+LEAVES = "type Leaf\n    float level\ntype Row\n    array<Leaf> leaves\n"
+LISTS_OF_OBJECTS = {
+    # The closes, 16 and then 14, with the opens, 10 and then 20.
+    "by_the_constructor": (
+        LEAVES, "Row.new(array.from(Leaf.new(close), Leaf.new(open)))",
+        "b.leaves.get(0).level * 100 + b.leaves.get(1).level",
+        "-1 -1 -1 1610 1610 1610 1610 1420"),
+    "by_a_variable_out_of_a_function": (
+        LEAVES + "make() =>\n    Row.new(array.from(Leaf.new(close), Leaf.new(open)))\n"
+        "v = make()\n", "v",
+        "b.leaves.get(0).level * 100 + b.leaves.get(1).level",
+        "-1 -1 -1 1610 1610 1610 1610 1420"),
+    # One list for all hours: its last close, and how many there are.
+    "that_the_script_keeps": (
+        LEAVES + "var v = Row.new(array.new<Leaf>())\nv.leaves.push(Leaf.new(close))\n", "v",
+        "b.leaves.last().level * 100 + b.leaves.size()", "-1 -1 -1 1601 1601 1601 1601 1402"),
+    # Ten times the high and the low. The rising hour adds a half, a quarter and an eighth.
+    "with_every_kind_of_field": (
+        SIDE + "type Leaf\n    int n\n    bool up\n    string side\n    Side way\n"
+        "    chart.point at\ntype Row\n    array<Leaf> leaves\nseen(Leaf one) =>\n"
+        '    one.n * 10 + one.at.price + (one.up ? 0.5 : 0) + (one.side == "up" ? 0.25 : 0)'
+        " + (one.way == Side.up ? 0.125 : 0)\n",
+        'Row.new(array.from(Leaf.new(int(high), close > open, close > open ? "up" : "down", '
+        "close > open ? Side.up : Side.down, chart.point.now(low))))",
+        "seen(b.leaves.get(0))", "-1 -1 -1 179.875 179.875 179.875 179.875 233"),
+    # The falling hour has no second object, and the list keeps its place.
+    "with_a_missing_object": (
+        LEAVES, "Row.new(array.from(Leaf.new(close), close > open ? Leaf.new(open) : na))",
+        "b.leaves.size() * 100 + (na(b.leaves.get(1)) ? 0.0 : b.leaves.get(1).level)",
+        "-1 -1 -1 210 210 210 210 200"),
+    # The rising hour has an empty list. The falling one has its close and its open, 14 and 20,
+    # and a missing object between them.
+    "that_is_empty_or_has_a_hole": (
+        LEAVES + "v = Row.new(array.new<Leaf>())\nif close < open\n"
+        "    v.leaves.push(Leaf.new(close))\n    v.leaves.push(close > open ? Leaf.new(low) : na)\n"
+        "    v.leaves.push(Leaf.new(open))\n", "v",
+        "b.leaves.size() == 3 and na(b.leaves.get(1)) "
+        "? b.leaves.get(0).level * 100 + b.leaves.get(2).level : b.leaves.size()",
+        "-1 -1 -1 0 0 0 0 1420"),
+    # The high of the rising hour and the closes.
+    "with_objects_in_its_objects": (
+        "type Top\n    float v\ntype Leaf\n    Top top\n    float level\n"
+        "type Row\n    array<Leaf> leaves\n",
+        "Row.new(array.from(Leaf.new(close > open ? Top.new(high) : na, close)))",
+        "b.leaves.get(0).level + (na(b.leaves.get(0).top) ? 0.0 : b.leaves.get(0).top.v * 100)",
+        "-1 -1 -1 1716 1716 1716 1716 14"),
+    # A thousand times the hours' beginnings, 0 and 3600000: more than 32 bits hold.
+    "with_large_whole_numbers": (
+        "type Leaf\n    int at\ntype Row\n    array<Leaf> leaves\n"
+        "var v = Row.new(array.new<Leaf>())\nv.leaves.push(Leaf.new(time * 1000))\n", "v",
+        "b.leaves.last().at / 1000000 + b.leaves.size() * 10000",
+        "-1 -1 -1 10000 10000 10000 10000 23600"),
+}
+
+
+@pytest.mark.parametrize("name", list(LISTS_OF_OBJECTS))
+def test_a_field_of_a_requested_object_can_hold_a_list_of_objects(name):
+    lines, asked, reading, expected = LISTS_OF_OBJECTS[name]
+    assert _observe(
+        lines + f'b = request.security(syminfo.tickerid, "60", {asked})\n'
+        f"actual = na(b) ? -1.0 : {reading}\n") == expected
+
+
+def test_a_function_requests_an_object_with_a_list_of_objects():
+    # The closes, 16 and then 14.
+    assert _observe(
+        LEAVES + "pull(float source) =>\n    v = Row.new(array.from(Leaf.new(source)))\n"
+        '    request.security(syminfo.tickerid, "60", v)\nb = pull(close)\n'
+        "actual = na(b) ? -1.0 : b.leaves.get(0).level\n") == "-1 -1 -1 16 16 16 16 14"
+
+
+# What the chart does on each bar with the object ``b`` that it has: for each row the lines of a
+# script, what the request asks for, that line, and what the chart reads. Each of them counts the
+# bars since the object came.
+COUNTED = "type Row\n    float level\n    int seen = 0\n"
+CHANGED = {
+    "by_the_constructor": (COUNTED, "Row.new(close)", "b.seen += 1", "b.seen"),
+    "by_a_variable": (COUNTED + "v = Row.new(close)\n", "v", "b.seen += 1", "b.seen"),
+    "by_a_function": (
+        COUNTED + "make() =>\n    Row.new(close)\n", "make()", "b.seen += 1", "b.seen"),
+    "an_object_in_it": (
+        "type Inner\n    int seen = 0\ntype Row\n    Inner inside\n    float level\n",
+        "Row.new(Inner.new(), close)", "b.inside.seen += 1", "b.inside.seen"),
+    "a_list_in_it": (
+        BOOK, "Book.new(array.from(high, low), hl2)", "b.values.push(close)",
+        "b.values.size() - 2"),
+    "an_object_of_a_list_in_it": (
+        LEAVES, "Row.new(array.from(Leaf.new(0 * close), Leaf.new(open)))",
+        "Leaf one = b.leaves.get(0)\n    one.level += 1", "b.leaves.get(0).level"),
+}
+
+
+@pytest.mark.parametrize("name", list(CHANGED))
+def test_what_the_chart_writes_into_a_requested_object_stays_until_the_next_one(name):
+    # Recorded on TradingView on 25 December 2026 for the first row and for the object in an
+    # object: 1, 2, 3 and 4 on the four bars of an hour, in each of 499 hours. The object was
+    # made anew on each bar: 1 on all.
+    lines, asked, change, reading = CHANGED[name]
+    assert _observe(
+        lines + f'b = request.security(syminfo.tickerid, "60", {asked})\n'
+        f"if not na(b)\n    {change}\nactual = na(b) ? -1.0 : {reading}\n"
+    ) == "-1 -1 -1 1 2 3 4 1"
+
+
+@pytest.mark.parametrize("lines, reading, expected", [
+    # One bar has the object, and the next one that has one is the last bar of the next hour.
+    # Recorded on TradingView on 25 December 2026, as is the hour without an object.
+    ('b = request.security(syminfo.tickerid, "60", Row.new(close), gaps = barmerge.gaps_on)\n',
+     "b.seen", "-1 -1 -1 1 -1 -1 -1 1"),
+    # The falling hour has no object.
+    ('b = request.security(syminfo.tickerid, "60", close > open ? Row.new(close) : na)\n',
+     "b.seen", "-1 -1 -1 1 2 3 4 -1"),
+    # A hundred times the count, and the closes, 16 and then 14.
+    ('[b, c] = request.security(syminfo.tickerid, "60", [Row.new(close), close])\n',
+     "b.seen * 100 + c", "-1 -1 -1 116 216 316 416 114"),
+    ('pull() =>\n    request.security(syminfo.tickerid, "60", Row.new(close))\nb = pull()\n',
+     "b.seen", "-1 -1 -1 1 2 3 4 1"),
+    # A half hour has two bars, so its own count goes 1, 2, 1, 2 beside that of the hour.
+    ('b = request.security(syminfo.tickerid, "60", Row.new(close))\n'
+     'c = request.security(syminfo.tickerid, "30", Row.new(close))\n'
+     "if not na(c)\n    c.seen += 1\n", "b.seen * 10 + c.seen", "-1 -1 -1 11 22 31 42 11"),
+    # With lookahead an hour's object is there from the hour's first bar on.
+    ('b = request.security(syminfo.tickerid, "60", Row.new(close), '
+     'lookahead = barmerge.lookahead_on)\n', "b.seen", "1 2 3 4 1 2 3 4"),
+], ids=["with gaps", "missing in an hour", "in a tuple", "out of a function", "beside another",
+        "with lookahead"])
+def test_a_changed_object_goes_with_the_value_that_it_came_with(lines, reading, expected):
+    assert _observe(
+        COUNTED + lines + "if not na(b)\n    b.seen += 1\n"
+        f"actual = na(b) ? -1.0 : {reading}\n") == expected
+
+
+def test_a_requested_object_is_found_in_a_list_until_the_next_one():
+    # The list gets one object an hour.
+    assert _observe(
+        COUNTED + "var held = array.new<Row>()\n"
+        'b = request.security(syminfo.tickerid, "60", Row.new(close))\n'
+        "if not na(b) and not held.includes(b)\n    held.push(b)\nactual = held.size()\n"
+    ) == "0 0 0 1 1 1 1 2"
+
+
+def test_only_a_script_that_changes_or_looks_for_something_keeps_the_object():
+    # No other one can tell it from an object that is made anew.
+    request = COUNTED + 'b = request.security(syminfo.tickerid, "60", Row.new(close))\n'
+    assert "_pf_values_given_" not in transpile(HEADER + request + "plot(b.level + b.seen)\n")
+    assert "_pf_values_given_" in transpile(HEADER + request + "if not na(b)\n    b.seen += 1\n")
+
+
+# Objects with a member of an enum, a point or a list of objects: for each row lines of a
+# script, what the request asks for, and what the chart changes in the object ``b``.
+IN_TURN = {
+    "an_enum": (SIDE_ROW, "Row.new(Side.up, close)", "b.level += 1"),
+    "a_point": (
+        SPOT.replace("Spot", "Row"), "Row.new(chart.point.from_index(0, high), close)",
+        "b.level += 1"),
+    "a_list_of_objects": (
+        LEAVES, "Row.new(array.from(Leaf.new(close)))", "b.leaves.push(Leaf.new(close))"),
+}
+IN_TURN_REASON = (
+    "the line can ask for several symbols or timeframes in turn, and the script changes an "
+    "object or a list, or looks for a value in a list")
+
+
+@pytest.mark.parametrize("name", list(IN_TURN))
+def test_a_loop_over_timeframes_gives_no_such_object_to_a_script_that_changes_it(name):
+    # It isn't recorded whether each timeframe has the object of its last turn.
+    lines, asked, change = IN_TURN[name]
+    request = f"b = request.security(syminfo.tickerid, period, {asked})\n"
+    with pytest.raises(CompileError) as refused:
+        transpile(
+            HEADER + lines + 'for period in array.from("60", "30")\n'
+            f"    {request}    if not na(b)\n        {change}\n")
+    [found] = refused.value.diagnostics
+    assert (found.code, found.args["type_name"], found.args["reason"], found.location.line) == (
+        "PF-E3131", "Row", IN_TURN_REASON, (HEADER + lines).count("\n") + 2)
+    # The same lines without the loop.
+    assert "_pf_values_given_" in transpile(
+        HEADER + lines + f'period = "60"\n{request}if not na(b)\n    {change}\n')
+
+
+def test_a_function_that_a_loop_calls_gives_no_such_object_either():
+    lines, asked, change = IN_TURN["an_enum"]
+    with pytest.raises(CompileError) as refused:
+        transpile(
+            HEADER + lines
+            + f"pull(string period) => request.security(syminfo.tickerid, period, {asked})\n"
+            'for period in array.from("60", "30")\n'
+            f"    b = pull(period)\n    if not na(b)\n        {change}\n")
+    [found] = refused.value.diagnostics
+    assert (found.code, found.args["reason"]) == ("PF-E3131", IN_TURN_REASON)
+
+
+@pytest.mark.parametrize("lines, asked, line", [
+    pytest.param(COUNTED, "Row.new(close)", "b.seen += 1", id="an object of plain values"),
+    pytest.param(SIDE_ROW, "Row.new(Side.up, close)", "actual += b.level",
+                 id="an object that the script only reads"),
+])
+def test_a_loop_over_timeframes_goes_on_giving_every_other_object(lines, asked, line):
+    assert "GeneratedStrategy" in transpile(
+        HEADER + lines + 'actual = 0.0\nfor period in array.from("60", "30")\n'
+        f"    b = request.security(syminfo.tickerid, period, {asked})\n"
+        f"    if not na(b)\n        {line}\n")
+
+
 # An object as a part of a tuple: for each row lines of a script, what the request asks for,
 # what the chart reads of the object ``b`` and of ``c`` beside it, and its value on each bar.
 TUPLES = {
@@ -244,6 +507,11 @@ TUPLES = {
     "a_text_beside_it": (
         "v = R.new(high, low)\n", '[v, close > open ? "up" : "down"]',
         'b.hi + (c == "up" ? 0.5 : 0.25)', "na na na 17.5 17.5 17.5 17.5 22.25"),
+    # The high of the rising hour, 17, and the low of the falling one, 13. The C++ held a number
+    # for a point that ``?:`` chooses, and didn't compile.
+    "a_choice_of_points": (
+        "", "[close > open ? chart.point.from_index(0, high) : chart.point.from_index(0, low), "
+        "close]", "b.price * 100 + c", "na na na 1716 1716 1716 1716 1314"),
 }
 
 
@@ -295,6 +563,15 @@ FINER = {
     "an_object_in_an_object": (
         "type Pair\n    R both\n    float mid\n", "Pair.new(R.new(high, low), hl2)",
         "seen = b.last().both.hi + b.last().mid\n", "31 36.5"),
+    # The closes, less those of the falling quarters: 11 + 13 - 12 + 16 and 21 - 18 + 19 - 14.
+    "an_enum": (
+        SIDE_ROW, "Row.new(close > open ? Side.up : Side.down, close)",
+        "seen = 0.0\nfor one in b\n    seen += one.side == Side.up ? one.level : -one.level\n",
+        "28 8"),
+    "an_enum_by_a_variable": (
+        SIDE_ROW + "v = Row.new(close > open ? Side.up : Side.down, close)\n", "v",
+        "seen = 0.0\nfor one in b\n    seen += one.side == Side.up ? one.level : -one.level\n",
+        "28 8"),
 }
 
 
@@ -427,32 +704,31 @@ def test_a_request_nothing_reaches_keeps_its_cpp(monkeypatch):
 
 # Objects of the type ``Row`` that a request can't hand to the chart: for each row lines of a
 # script, the line with the request, and the reason that the refusal gives.
-SIDE = "enum Side\n    up\n    down\n"
-SIDE_ROW = SIDE + "type Row\n    Side side\n    float level\n"
-SIDE_REQUEST = (
-    'request.security(syminfo.tickerid, "60", '
-    "Row.new(close > open ? Side.up : Side.down, close))\n")
 KEPT_BACK = {
-    "an_enum": (SIDE_ROW, "Row b = " + SIDE_REQUEST, "its field 'side' has the type Side"),
-    "a_list_of_objects": (
-        "type Leaf\n    float level\ntype Row\n    array<Leaf> leaves\n",
+    "a_list_in_the_objects_of_a_list": (
+        "type Leaf\n    array<float> values\ntype Row\n    array<Leaf> leaves\n",
         'Row b = request.security(syminfo.tickerid, "60", '
-        "Row.new(array.from(Leaf.new(close), Leaf.new(open))))\n",
-        "its field 'leaves' has the type array<Leaf>"),
-    "a_point": (
-        "type Row\n    chart.point at\n",
-        'Row b = request.security(syminfo.tickerid, "60", Row.new(chart.point.now(close)))\n',
-        "its field 'at' has the type chart.point"),
+        "Row.new(array.from(Leaf.new(array.from(close, open)))))\n",
+        "its field 'leaves.values' has the type array<float>"),
+    "a_list_of_objects_that_the_script_leaves_na": (
+        LEAVES + "make() =>\n    Row.new(array.from(Leaf.new(close)))\nRow empty = Row.new(na)\n",
+        'Row b = request.security(syminfo.tickerid, "60", make())\n',
+        "its field 'leaves' has the type array<Leaf> and can be na"),
+    "a_list_of_its_own_type": (
+        "type Row\n    float level\n    array<Row> parts\n"
+        "make() =>\n    Row.new(close, array.new<Row>())\n",
+        'Row b = request.security(syminfo.tickerid, "60", make())\n',
+        "its field 'parts' has the type array<Row>"),
     "a_drawing": (
         "type Row\n    label mark\n    float level\n",
         'Row b = request.security(syminfo.tickerid, "60", '
         "Row.new(label.new(bar_index, close), close))\n",
         "its field 'mark' has the type label"),
-    "an_enum_in_an_object_in_it": (
-        SIDE + "type Top\n    Side side\ntype Row\n    Top top\n",
+    "a_drawing_in_an_object_in_it": (
+        "type Top\n    label mark\ntype Row\n    Top top\n",
         'Row b = request.security(syminfo.tickerid, "60", '
-        "Row.new(Top.new(close > open ? Side.up : Side.down)))\n",
-        "its field 'top.side' has the type Side"),
+        "Row.new(Top.new(label.new(bar_index, close))))\n",
+        "its field 'top.mark' has the type label"),
     "one_of_its_own_type_in_it": (
         "type Row\n    float level\n    Row next\nmake() =>\n    Row.new(close, Row.new(open))\n",
         'Row b = request.security(syminfo.tickerid, "60", make())\n',
@@ -476,9 +752,9 @@ def test_an_object_that_a_request_cannot_hand_over_is_refused_with_the_reason(na
 
 
 @pytest.mark.parametrize("name, above, reading", [
-    pytest.param("an_enum", "", "b.level", id="its field"),
-    pytest.param("a_list_of_objects", "", "b.leaves.size()", id="a list in it"),
-    pytest.param("an_enum", "method twice(Row this) => this.level * 2\n", "b.twice()",
+    pytest.param("a_drawing", "", "b.level", id="its field"),
+    pytest.param("a_list_in_the_objects_of_a_list", "", "b.leaves.size()", id="a list in it"),
+    pytest.param("a_drawing", "method twice(Row this) => this.level * 2\n", "b.twice()",
                  id="a method of the script"),
 ])
 def test_a_name_without_a_type_for_such_an_object_is_refused_in_the_same_words(
@@ -494,5 +770,6 @@ def test_a_name_without_a_type_for_such_an_object_is_refused_in_the_same_words(
 
 def test_such_a_request_that_nothing_reaches_refuses_no_script():
     # Nothing calls ``pull``.
+    lines, request, _reason = KEPT_BACK["a_drawing"]
     assert "GeneratedStrategy" in transpile(
-        HEADER + SIDE_ROW + "pull() => " + SIDE_REQUEST + "plot(close)\n")
+        HEADER + lines + "pull() => " + request.removeprefix("Row b = ") + "plot(close)\n")

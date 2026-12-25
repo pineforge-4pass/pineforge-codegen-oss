@@ -2896,7 +2896,7 @@ The expression of a request is worked out on the requested bars, and the loop ar
 request.<request_name>() gives an object of the type '<type_name>', which PineForge can't hand to the chart: <reason>
 ```
 
-A request hands over numbers, bools, texts and colors, arrays, matrices and maps of these, and objects with such fields. It can't hand over an object with a field of another type, such as an enum, a drawing, a point or a list of objects, nor one that can't be worked out on the requested bars.
+A request hands over numbers, bools, texts, colors and points, arrays, matrices and maps of these, members of an enum, and objects with such fields or arrays of such objects. It can't hand over an object with another field, such as a drawing, nor one that can't be worked out on the requested bars.
 
 **What to do:** Ask for the values that it is made of as a tuple, as in \[a, b\] = request.security(symbol, timeframe, \[high, low\]), and make the object from them on the chart.
 

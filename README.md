@@ -552,8 +552,8 @@ does not bypass them.
 | Nesting depth | 512 levels | None |
 | Transpilation time | 120 seconds | Two-minute compilation limit |
 
-Real scripts stay far below: the largest in our public
-[test collection](https://github.com/pineforge-4pass/pineforge-corpus) has fewer than 10,000 characters.
+Real scripts stay far below: the largest of our 312 test strategies has fewer
+than 10,000 characters.
 
 Nesting counts brackets, indented blocks, prefix operators, `?:` and
 `else if` chains, and the depth of the parsed syntax tree. A chain of
@@ -731,7 +731,9 @@ and engine pair; their `engine_info` tool reports the image's version.
 ## Running tests
 
 The full release check needs matching engine headers, a generated
-`pineforge/version.h`, Eigen, the built runtime, and the public engine corpus.
+`pineforge/version.h`, Eigen, the built runtime, and the engine's test corpus.
+The corpus is private: tests that need it are skipped without it, but for one
+that fails and names the missing folder.
 With those paths set, run `python -m pytest -ra` once. The totals include the
 corpus sweep. Check the `-ra` summary for failures and skip reasons in
 `tests/test_compile_corpus.py` and the other compiler and runtime tests.

@@ -66,6 +66,8 @@ BELOW = {
         (7, 10, 19, 23, 33)),
 }
 
+TWICE = "float twice = 0.0\ntwice := close * 2.0\n"
+
 # For each row the lines above the request, its expression and its values.
 ABOVE = {
     # The close and twice the close.
@@ -120,6 +122,19 @@ ABOVE = {
         "last_on(bool c) =>\n    ta.valuewhen(c, close, 1)\n"
         "float held = 0.0\nfor i = 0 to 1\n    held := last_on(close > 5.0)\n",
         "held", (7, 7, 9, 9, 10)),
+    # A line with an indicator over another number that is written again. Each
+    # hour adds three times its close, once: 21, 21 + 9, 30 + 27, 57 + 12 and
+    # 69 + 30.
+    "an_indicator_over_another_number": (
+        TWICE + "float held = 0.0\nheld := ta.cum(close + twice)\n",
+        "held", (21, 30, 57, 69, 99)),
+    "an_indicator_in_a_variable_of_its_own": (
+        TWICE + "total = ta.cum(close + twice)\nfloat held = 0.0\nheld := total\n",
+        "held", (21, 30, 57, 69, 99)),
+    "an_indicator_over_a_function_that_reads_it": (
+        TWICE + "more(float v) =>\n    float next = v + twice\n    next\n"
+        "float held = 0.0\nheld := ta.cum(more(close))\n",
+        "held", (21, 30, 57, 69, 99)),
 }
 
 
