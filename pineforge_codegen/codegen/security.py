@@ -10499,39 +10499,14 @@ class SecurityEmitter:
                         plan["binding_stack"],
                     )
                 else:
-                    local_ast_bindings: dict[str, ASTNode] = {}
-                    linear_stack = plan["binding_stack"] + (local_ast_bindings,)
-                    depends = False
-                    for stmt in plan["body"][:-1]:
-                        if isinstance(stmt, (VarDecl, Assignment, TupleAssign)):
-                            value = stmt.value
-                        elif isinstance(stmt, ExprStmt):
-                            value = stmt.expr
-                        else:
-                            value = None
-                        if value is not None and self._expr_depends_on_security_mutables(
-                            value,
-                            security_mutable_names,
-                            resolving,
-                            linear_stack,
-                        ):
-                            depends = True
-                            break
-                        if isinstance(stmt, VarDecl):
-                            target_name = stmt.name
-                        elif isinstance(stmt, Assignment):
-                            target_name = self._get_target_name(stmt.target)
-                        else:
-                            target_name = None
-                        if target_name is not None and value is not None:
-                            local_ast_bindings[target_name] = value
-                    if not depends:
-                        depends = self._expr_depends_on_security_mutables(
-                            plan["expr"],
-                            security_mutable_names,
-                            resolving,
-                            linear_stack,
-                        )
+                    # Every line of the function counts, also one in a block,
+                    # and so does what the call gives it.
+                    frames = plan["binding_stack"][len(helper_binding_stack or ()):]
+                    depends = not self._security_referenced_globals(
+                        plan["func_info"].node.body).isdisjoint(security_mutable_names) or any(
+                        self._expr_depends_on_security_mutables(
+                            argument, security_mutable_names, resolving, frame.caller_stack)
+                        for frame in frames for argument in frame.values())
                 resolving.remove(call_key)
                 return depends
 
@@ -13350,6 +13325,19 @@ class SecurityEmitter:
                 post_rebind_ta_indices.append(idx)
             else:
                 pre_rebind_ta_indices.append(idx)
+        # These are computed behind the lines that write what they read. One
+        # that such a line reads itself, on every bar, would take a sample there
+        # too. Only the script's own lines have it at its place
+        # (``_needs_requested_lines``).
+        behind = {(idx, variant["signature"]) for idx in post_rebind_ta_indices
+                  for variant in prologue_variants(idx)} - lazy_ta_keys.keys()
+        if any((idx, signature) in behind
+               for stmt in self._security_relevant_top_level_stmts(
+                   info.get("mutable_globals") or [], info.get("lines_above") or {})
+               for idx, read in self._collect_security_ta_binding_stacks(
+                   stmt, set(self._global_mutable_infos)).items()
+               for signature in read):
+            self._security_eval_info[sec_id]["misses_a_line"] = True
 
         def register_sample(samples, idx, variant):
             samples[idx, variant["signature"]] = variant
