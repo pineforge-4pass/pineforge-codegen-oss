@@ -180,7 +180,9 @@ out are the parts of a tuple. Where a variable, a function or a choice gives the
 object, lines of the script make and keep it on the requested bars, and a function
 made for the request reads its fields there. A field holds a number, a bool, a
 text, a color or a `chart.point`, an array, a matrix or a map of them, a member of an
-enum, or an object with such fields. Before the first value, on a bar that
+enum, an object with such fields, or an array of objects that hold no collections. Of
+such an array the request gives one list for each field of its objects, and the chart
+puts them together again. Before the first value, on a bar that
 `gaps_on` leaves empty, and where the requested bar has no object, the object is
 `na` and its fields read `na` (a bool `false`, an array empty), as a tuple's parts
 do; a field of any other `na` object stops the run. An object can be a part of a tuple,
@@ -188,7 +190,7 @@ also of one that a function gives. `request.security_lower_tf` gives a list of o
 which the chart puts together from the lists of their fields; a finer bar without an
 object has an `na` in it. Refused with the reason (`PF-E3131`,
 `requested_run.settle_requested_objects`; most of `request.security_lower_tf` with
-`PF-E2037`): a field of another kind, such as a drawing or a list of objects, an array of a
+`PF-E2037`): a field of another kind, such as a drawing or a map of objects, an array of a
 field that the script leaves `na`, an object of a type that holds itself, an object that a
 variable, a function or a choice gives to a request that can't have lines of its own, and
 `request.security_lower_tf` of objects that hold a collection or a point or with
