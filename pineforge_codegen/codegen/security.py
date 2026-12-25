@@ -1563,7 +1563,7 @@ class SecurityEmitter:
         loop gives no two of its symbols or timeframes the same number."""
         notes = getattr(item["expr_node"], "annotations", None) or {}
         return [place for place, kind in notes.get(OBJECT_PARTS_ANNOTATION, {}).items()
-                if kind == VALUE_NUMBER]
+                if kind.startswith(VALUE_NUMBER)]
 
     def _emit_runtime_security_evaluator(self, item: dict, lines: list[str]) -> None:
         sec_id = item["sec_id"]
