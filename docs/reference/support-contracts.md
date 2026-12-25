@@ -55,20 +55,34 @@ So does a request in a function that the block calls below such a line (recorded
 25 December 2026, 192 of 192 bars). Each such call has a copy of the function, whose
 request has the lines above the call to itself (`_RequestFunctions.call`). Where it can't
 have them, the script is refused (`PF-E3126`).
-What a function that the expression calls reads of a variable which the script writes
-again isn't worked out on the requested bars: it is the chart's own value, on every bar
-of the chart, in the block and below it, with lookahead and without it, also behind a
-second function and for another market (recorded on 25 December 2026, 192 of 192 bars). So
-the call of a function that reads nothing else stands in the place of such a request
+A variable without `var` that a block of the script has written above the request isn't
+worked out on the requested bars where the expression is only the call of a function that
+reads nothing else: it is the chart's own value, on every bar of the chart, in the block and
+below it, with lookahead and without it, also behind a second function, for another market
+and where a line outside of every block writes the variable again behind the block
+(recorded). So the call of the function stands in the place of such a request
 (`requested_lines.give_charts_values`).
-We haven't compared timeframes shorter than the chart's.
-The past of the variable, such as `v[1]` in the function, is the requested bar's, as on
-TradingView (recorded). Nobody has recorded what it does beside a price; nor for
-a call in a loop that changes the variable above it, or a list or an object anywhere, or
-for one in an arm where only another arm changes it, if a function stands between. The
-request has the variable as the rest of the script leaves it. Where the line and the call
-stand in one block or loop, a warning names the variable (`PF-W3020`,
-`requested_lines.changes_unseen`).
+We haven't compared timeframes shorter than the chart's, nor such a call with gaps, a
+currency or a count of bars.
+Every other variable is the requested bar's for such a function, too, as if its name stood
+in the request: a `var`, and one that no block above the request writes, but a line outside
+of every block, a line below the request or another arm of its `if` or `switch`. So is all
+that a function reads which reads one of each kind, the number of the bar beside such a
+variable, or has several lines, what a function reads that stands beside another value in
+the expression, as in `close + reads()`, and the past of a variable, such as `v[1]` in the
+function (all recorded, with a number as the other value). In a block such a request runs
+the lines above it there on each of its bars, as for a variable that it names (recorded).
+What only another arm of an `if` or a `switch` writes never comes to a request, nor to one
+in a function that an arm calls: both have the variable as it was above the block (recorded
+with an `if`; `requested_lines._Ways.beside_an_arm`).
+Nobody has recorded what TradingView does with a list or an object that a function of the
+expression reads or that only another arm changes. Where a function makes the request and
+its expression calls a second one, as in `reads() => v` and `asks() =>
+request.security(syminfo.tickerid, "60", reads())`, TradingView has the chart's own value
+there, too (recorded for a call below the line, in the block and in a loop), and PineForge
+doesn't yet. In all of these the request has the variable as the rest of the script leaves
+it. Where the line and the call stand in one block or loop, a warning names the variable
+(`PF-W3020`, `requested_lines.changes_unseen`).
 So does `PF-W3021` for a request that stands in a loop and names a list or an object
 itself, where a line above it there changes that, or a line below it an object. No
 recording has it: the request has what the declaration or an earlier bar has left there.

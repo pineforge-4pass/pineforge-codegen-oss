@@ -1009,7 +1009,8 @@ class RequestedRunEmitter:
         a request has the chart's value and TradingView's has another one
         (``left_on_chart``). Only the translation that stands is asked: one before it can
         still leave out a line that the next one writes. It also warns of the lines that
-        a request may miss because a function or a loop stands between them (``unseen``)."""
+        a request may miss because a function or a loop stands between them (``unseen``).
+        Where TradingView's value is known, only a request without lines of its own does."""
         refusals = []
         evaluated = {item["request"] for item in self._security_calls
                      if item.get("own_lines") is None and not item.get("dead")}
@@ -1029,8 +1030,9 @@ class RequestedRunEmitter:
             # Nor would a translation without the request do.
             error.limit = True
             raise error
-        for code, call, name in self.unseen:
-            self._codegen_warning(expr_start(call), *render_diagnostic(code, {"name": name}))
+        for code, call, name, requests in self.unseen:
+            if not requests.isdisjoint({None, *evaluated}):
+                self._codegen_warning(expr_start(call), *render_diagnostic(code, {"name": name}))
 
     def settle_requested_objects(self, *, for_good: bool = False) -> None:
         """Refuse the script where a request still gives an object of one of its
