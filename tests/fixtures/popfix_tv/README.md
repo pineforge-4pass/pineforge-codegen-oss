@@ -4,7 +4,7 @@ Public probes and their unedited TradingView trade
 exports. They contain no closed or scraped source. Exported on 2026-09-26
 from TradingView on `BINANCE:ETHUSDT.P`, 15-minute chart. The tapes'
 `Date and time` column is the exporting account's chart timezone,
-Asia/Taipei (UTC+8).
+Asia/Taipei (UTC+8). A test finds a tape through `tests/_private_fixtures.py`.
 
 Export ranges on `BINANCE:ETHUSDT.P` (15-minute chart):
 
@@ -14,21 +14,19 @@ Export ranges on `BINANCE:ETHUSDT.P` (15-minute chart):
 | File | sha256 |
 |---|---|
 | `varip_coof_on.pine` | `6240083c3d74b0ade987fe8db5b2b14c02bcb6d025e1fbf26e6b12f6af6ce15b` |
-| `varip_coof_on_tv_trades.csv` (174 trades) | `41237133ac01ac31057c45efbd6b8a2e1feaca52e42ee18b89a47efcd392c0f9` |
+| `varip_coof_on_tv_trades.csv` | `41237133ac01ac31057c45efbd6b8a2e1feaca52e42ee18b89a47efcd392c0f9` |
 | `varip_coof_off.pine` | `618ce5f97ac1456fab60b563f820bc0e265f1c686dfe12858f70097f4389b1d8` |
-| `varip_coof_off_tv_trades.csv` (174 trades) | `861e26557f7d1fde5eb4f2d51822c30ff987f3bc0a06ea0656757949d0efa084` |
+| `varip_coof_off_tv_trades.csv` | `861e26557f7d1fde5eb4f2d51822c30ff987f3bc0a06ea0656757949d0efa084` |
 | `alert_freq_values.pine` | `5957a75532b4107ab28fc77d1fa0faeae8220b7e33cd5adc34bee0379d00f61d` |
-| `alert_freq_values_tv_trades.csv` (48 trades) | `075f277410261be2a32594783fe68fbbd849c85d7c9cc7ea22a86d9f327c5024` |
+| `alert_freq_values_tv_trades.csv` | `075f277410261be2a32594783fe68fbbd849c85d7c9cc7ea22a86d9f327c5024` |
 
 `varip_coof_*` count one `var` and one `varip` counter per execution and
 spell `d = varip - var` into every order comment. With calc_on_order_fills
 off, `d` stays 0: a historical bar executes once. With it on, each fill's
 recalculation adds one to `d`: TradingView rolls `var` back to the bar's
 committed state before a recalculation and leaves `varip` alone. The same
-probes over 2025-04-01..2026-05-01 (2,364 trades each; the calc_on_order_fills
-tape ends at `d` = 4,727) and a `use_bar_magnifier = true` variant were
-exported beside them and match the same way (full-year exports are kept with
-the lane's evidence, not here).
+probes over 2025-04-01..2026-05-01 and a `use_bar_magnifier = true` variant
+were exported beside them and match the same way.
 
 `alert_freq_values` reads `alert.freq_all`, `alert.freq_once_per_bar` and
 `alert.freq_once_per_bar_close` as values: its entry Signals spell
@@ -40,7 +38,7 @@ using v6-only syntax (an enum and a method; the t* and u* probes also read
 `timeframe.main_period`, which v5 lacks) under a different directive spelling,
 each exported from TradingView on `BINANCE:ETHUSDT.P`, 15-minute chart
 (`2025-04-01` through `2025-04-03`) on 2026-09-26, with TradingView's verdict:
-`v6` (23 trades, the tape's sha256), `v5`, `not a directive` (TradingView's
+`v6`, `v5`, `not a directive` (TradingView's
 compile error "Script could not be translated": without a directive the v6
 syntax does not compile; for `//\r@version=6` a syntax error at the `@` on
 line 2), or `invalid version` (the directive's value refused: "given value is
@@ -54,10 +52,10 @@ in the lane report.
 selects a `request.security` timeframe with a `switch` that has no default arm
 and matches no arm, so the switch yields `na`. Exported from TradingView on
 `BINANCE:ETHUSDT.P`, 15-minute chart (`2025-04-01` through `2025-04-03`) on 2026-09-26: `tf_switch_no_arm_tv_trades.csv`
-(41 trades, sha256 `cedd61aa508fa3b02afbb8442ea1c98e849c0a7045fd281cf1ea8ebed6f02c0e`).
-Every entry Signal reads `tf=na chart=true hour=false` and every exit Signal
-the requested close, the chart close and the hour close: the request read the
-chart's timeframe.
+(sha256 `cedd61aa508fa3b02afbb8442ea1c98e849c0a7045fd281cf1ea8ebed6f02c0e`).
+Every entry Signal says that the timeframe is na, that the requested close is
+the chart's and that it isn't the hour's, and every exit Signal spells the
+three closes: the request read the chart's timeframe.
 
 `tf_switch_na_arm.pine` (sha256 `1fa24797d4ef46ba14d5a82bde5f0e7964aada3726a57f83f270a23ee63291eb`)
 is the same probe with an arm `"none" => na` that the selector matches.
@@ -70,7 +68,7 @@ serves both.
 requests `request.security_lower_tf` with a timeframe `switch` that has no
 default arm and matches no arm. Exported with `--slug pf-popfix-lowertf-no-arm`
 (same symbol, interval and range) on 2026-09-26: `lowertf_no_arm_tv_trades.csv`
-(41 trades, sha256 `84f82b87fdccb72696d10ff79eccb7e67e95e14c12d3332b667f5ee2ea4ee63a`).
-Every entry Signal reads `n=1 chart=true` (one intrabar per chart bar, equal to
-the chart close) and every exit Signal the count, the last intrabar close and
-the chart close.
+(sha256 `84f82b87fdccb72696d10ff79eccb7e67e95e14c12d3332b667f5ee2ea4ee63a`).
+Every entry Signal says that there is one intrabar per chart bar, equal to
+the chart close, and every exit Signal spells the count, the last intrabar
+close and the chart close.

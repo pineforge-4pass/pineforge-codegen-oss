@@ -15,8 +15,8 @@
 // bar's intra-bar path.
 //
 // trail_points=8 matches the int(atr)≈8 captured at the scalping shape's
-// failing entry bar (trade 1); engine fires at entry+$0.08 (activation
-// level) and TV fires at entry+$0.97. probe 88 already proved engine + TV
+// failing entry bar; the engine fires at entry+$0.08 (the activation
+// level) and TV fires further on. probe 88 already proved engine + TV
 // agree 100% with trailTicks=20 in the same shape, so this probe
 // specifically dials trailTicks down to 8 to see whether the gap is a
 // small-trail edge case or something deeper about activation handling.

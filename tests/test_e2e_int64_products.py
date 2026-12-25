@@ -31,6 +31,7 @@ from tests._e2e import (
     Build, chart_feed_head, execute_all, ok, skip_unless_e2e_env,
 )
 from tests._security_tapes import mismatches, replay, source, tape_exits
+from tests.test_e2e_made_chart import assert_the_recording_follows
 
 FIXTURES = Path(__file__).parent / "fixtures" / "silent2_tv"
 NAME = "cgs2_int64_products"
@@ -38,10 +39,10 @@ NAME = "cgs2_int64_products"
 
 def test_the_int64_products_tape_replays(tmp_path):
     engine = skip_unless_e2e_env()
-    exits = replay(engine, tmp_path, {NAME: Build(source(NAME, FIXTURES))})[NAME]
     tape = tape_exits(NAME, FIXTURES)
+    exits = replay(engine, tmp_path, {NAME: Build(source(NAME, FIXTURES))})[NAME]
     assert len(tape) == 336
-    assert max(int(s.split("|")[3]) for s in tape.values()) == 4831200000
+    assert_the_recording_follows(f"silent2_tv/{NAME}", tape)
     missed = mismatches(tape, exits)
     assert not missed, f"{len(missed)} of {len(tape)} exits differ:\n" + "\n".join(missed[:5])
     print(f"int64 products: {len(tape)} of {len(tape)} exit Signals equal TradingView's")
@@ -53,12 +54,11 @@ def test_the_int64_followup_tape_replays(tmp_path):
     # global x, a double slot, and g's int64_t span), and a requested product
     # of a global re-evaluated as a double keeps its na.
     followup = "cgs2_int64_followup"
-    exits = replay(skip_unless_e2e_env(), tmp_path,
-                   {followup: Build(source(followup, FIXTURES))})[followup]
+    engine = skip_unless_e2e_env()
     tape = tape_exits(followup, FIXTURES)
+    exits = replay(engine, tmp_path, {followup: Build(source(followup, FIXTURES))})[followup]
     assert len(tape) == 336
-    assert all(s.startswith("4500|63|") for s in tape.values())
-    assert any(s.split("|")[2:5] == ["na", "nonneg", "na"] for s in tape.values())
+    assert_the_recording_follows(f"silent2_tv/{followup}", tape)
     missed = mismatches(tape, exits)
     assert not missed, f"{len(missed)} of {len(tape)} exits differ:\n" + "\n".join(missed[:5])
 
@@ -70,11 +70,11 @@ def test_the_int64_followup2_tape_replays(tmp_path):
     # whose parameter of that name is a float (1.5 over 3e9), and a requested
     # int script variable times 10**9 (the requested hour).
     name = "cgs2_int64_followup2"
-    exits = replay(skip_unless_e2e_env(), tmp_path,
-                   {name: Build(source(name, FIXTURES))})[name]
+    engine = skip_unless_e2e_env()
     tape = tape_exits(name, FIXTURES)
+    exits = replay(engine, tmp_path, {name: Build(source(name, FIXTURES))})[name]
     assert len(tape) == 336
-    assert all(s.startswith("15|4|30|1.5|") for s in tape.values())
+    assert_the_recording_follows(f"silent2_tv/{name}", tape)
     missed = mismatches(tape, exits)
     assert not missed, f"{len(missed)} of {len(tape)} exits differ:\n" + "\n".join(missed[:5])
 

@@ -10,9 +10,9 @@ input read there already used its getter; ``_security_var_input_call`` now
 gives a never-reassigned ``var`` input the same getter.
 
 TradingView's tape of ``fixtures/open_items_tv/sec_var_input_len``
-(BINANCE:ETHUSDT.P 15, 265 closes) spells the helper with the
+(BINANCE:ETHUSDT.P 15) spells the helper with the
 ``var`` input length, bare and under ``nz``, beside the helper with the
-literal 6; the replay compares all 265 closes, and an override of the input
+literal 6; the replay compares every close, and an override of the input
 builds the length it names.
 """
 
@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from pineforge_codegen import transpile
 from tests._e2e import Build, skip_unless_e2e_env
+from tests._made_chart import LOT
 from tests._security_tapes import mismatches, replay
 from tests._tv_tapes import FIXTURES, exits_by_time
 
@@ -40,7 +41,7 @@ def test_an_override_resizes_the_requested_indicator(tmp_path):
     source = (FIXTURES / f"{NAME}.pine").read_text()
     literal = source.replace('g(close, int(vf))', 'g(close, 9)')
     runs = replay(engine, tmp_path, {"override": Build(source), "literal": Build(literal)},
-                  params={"override": {"VF": "9"}})
+                  params={"override": {"VF": "9"}}, syminfo_metadata={"qty_step": LOT})
     fields = lambda exits: {ms: s.split("|")[:2] for ms, s in exits.items()}
     assert fields(runs["override"]) == fields(runs["literal"])
 

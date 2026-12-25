@@ -4,10 +4,10 @@
 //
 // PF probe 90 - narrow stop+limit alongside trail (scalping-distances)
 //
-// Purpose: investigate the 80 trades from a community-style scalping
-// strategy that still drift by $0.50+ even after the trail_points-ceil fix
-// (e.g. trade 23 at 2025-04-26 00:15 UTC, where engine fires trail at
-// activation 1791.12 and TV fires at 1792.00 — Δ=$0.88).
+// Purpose: investigate the trades of a community-style scalping
+// strategy that still drift even after the trail_points-ceil fix:
+// the engine fires the trail at its activation level, and TV fires
+// at a price beyond it.
 //
 // Probe 88 (trailTicks=20, far stop/limit at ±1-2%) and probe 89
 // (trailTicks=8, far stop/limit at ±5%) both match TV 100%. That scalping

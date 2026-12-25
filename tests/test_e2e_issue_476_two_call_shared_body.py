@@ -16,8 +16,8 @@ fraction whether the two calls end in one body or in two.
 
 Every expectation is independent of the transpiler: the corpus feed's close
 and plain arithmetic for every exit, and TradingView's own ``fmt(c1)`` and
-``fmt(c10)`` (fields 0 and 9 of the fixture tape's exit Signals, frozen below)
-for the seven exits the tape holds. The actual values are the exit comments of
+``fmt(c10)`` (fields 0 and 9 of the fixture tape's exit Signals)
+for the exits the tape holds. The actual values are the exit comments of
 the transpiled, compiled and executed strategy. ``@pf-trace`` records the
 median, the index and ``close % 7`` before the calls on every bar, so a wrong
 field after the call is told apart from a wrong input.
@@ -49,17 +49,7 @@ from tests._tv_tapes import tape, window_feed
 PROBE = "pf476-two-call"
 FIXTURE = "temp_names_array"
 
-# TradingView's fmt(c1), fmt(c10) and fmt(w) on the fixture tape's seven exits:
-# fields 0, 9 and 11 of each exit Signal, in trade order.
-TRADINGVIEW = (
-    ("2.5", "1", "6.08"),
-    ("2.5", "1", "6.41"),
-    ("2.5", "1", "4.61"),
-    ("2.5", "1", "6.99"),
-    ("1.5", "3", "0.8"),
-    ("2.435", "1", "2.87"),
-    ("2.5", "1", "5.42"),
-)
+TAPE_EXITS = 7
 
 # The comment each written order spells, and the median's field in it. The
 # first written call types a shared body, so both orders are probed.
@@ -106,6 +96,8 @@ def _oracle(w: float) -> tuple[float, set[int]]:
 
 
 def _tape_rows() -> list[dict]:
+    """TradingView's ``fmt(c1)``, ``fmt(c10)`` and ``fmt(w)``: fields 0, 9 and
+    11 of each exit Signal, in trade order."""
     rows = []
     for trade in tape(FIXTURE):
         fields = trade["exit"][1].split("|")
@@ -382,6 +374,7 @@ def _not_evidence(seen: dict) -> str:
 @pytest.fixture(scope="module")
 def observations(tmp_path_factory):
     engine = skip_unless_e2e_env()
+    _tape_rows()  # the runs are compared with them
     base = tmp_path_factory.mktemp("pf476_two_call")
     feed = window_feed(engine, base)
     runs = execute_all(engine, feed, base, {
@@ -392,18 +385,18 @@ def observations(tmp_path_factory):
 
 
 def test_the_frozen_tape_values_back_the_arithmetic_oracle():
-    # TradingView's own fmt(c1), fmt(c10) and fmt(w) on the fixture tape are
-    # the frozen rows, and arithmetic on each row's close % 7 gives that
-    # median and that sort index: the expectation needs no transpiler.
+    # Arithmetic on the close % 7 that TradingView spells in a row gives the
+    # median and the sort index of that row: the expectation needs no transpiler.
     rows = _tape_rows()
-    assert [(row["median"], row["index"], row["w"]) for row in rows] == list(TRADINGVIEW)
-    for median, index, w in TRADINGVIEW:
-        expected, allowed = _oracle(float(w))
-        assert abs(float(median) - expected) <= ROUNDED, (median, expected, w)
-        assert allowed == {int(index)}, (index, allowed, w)
+    assert len(rows) == TAPE_EXITS
+    for row in rows:
+        expected, allowed = _oracle(float(row["w"]))
+        assert abs(float(row["median"]) - expected) <= ROUNDED, (row, expected)
+        assert allowed == {int(row["index"])}, (row, allowed)
     # The medians change and none is integral; the integer control varies.
-    assert {median for median, _index, _w in TRADINGVIEW} == {"2.5", "1.5", "2.435"}
-    assert {index for _median, index, _w in TRADINGVIEW} == {"1", "3"}
+    medians = {float(row["median"]) for row in rows}
+    assert len(medians) == 3 and all(map(_fractional, medians)), medians
+    assert {row["index"] for row in rows} == {"1", "3"}
 
 
 @pytest.mark.parametrize("order", list(ORDERS))
@@ -413,7 +406,7 @@ def test_both_calls_run_on_pre_call_controls_that_change(observations, order, re
     # spells one field per call.
     assert seen["stage"] == "ok", _not_evidence(seen)
     assert not seen["missing"], _not_evidence(seen)
-    assert seen["control"]["tape_exits_paired"] == len(TRADINGVIEW), _not_evidence(seen)
+    assert seen["control"]["tape_exits_paired"] == TAPE_EXITS, _not_evidence(seen)
     assert seen["control"]["exits_judged"] == seen["control"]["exits"], _not_evidence(seen)
     # Before the calls the median, the index and close % 7 equal arithmetic on
     # the feed on every traced bar ...

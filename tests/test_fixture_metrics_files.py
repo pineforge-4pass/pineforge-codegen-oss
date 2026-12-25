@@ -6,8 +6,9 @@ import hashlib
 import json
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-FIXTURES_ROOT = REPO_ROOT / "tests" / "fixtures"
+from tests._private_fixtures import fixture_path
+
+REPO_ROOT = Path(__file__).parent.parent
 
 # SHA-256 digest of the unused fixture metadata key removed from metrics.json.
 REMOVED_METADATA_KEY_SHA256 = (
@@ -91,15 +92,15 @@ def _find_banned_key_paths(
     return hits
 
 
-def test_fixture_metrics_files_parse_and_omit_removed_key() -> None:
-    metrics_files = sorted(FIXTURES_ROOT.rglob("metrics.json"))
-    assert metrics_files, "No fixture metrics.json files found"
+def _metrics_files() -> dict[str, object]:
+    """Every listed file, read where ``fixture_path`` finds it."""
+    return {rel: json.loads(fixture_path(REPO_ROOT / rel).read_text(encoding="utf-8"))
+            for rel in BASE_METRICS_READER_KEYS}
 
+
+def test_fixture_metrics_files_parse_and_omit_removed_key() -> None:
     offenders: list[str] = []
-    for path in metrics_files:
-        rel = path.relative_to(REPO_ROOT).as_posix()
-        with path.open(encoding="utf-8") as fh:
-            data = json.load(fh)
+    for rel, data in _metrics_files().items():
         assert isinstance(data, dict), f"{rel} did not parse as a JSON object"
         for loc in _find_banned_key_paths(data, REMOVED_METADATA_KEY_SHA256):
             offenders.append(f"{rel}: {loc}")
@@ -111,20 +112,10 @@ def test_fixture_metrics_files_parse_and_omit_removed_key() -> None:
 
 
 def test_fixture_metrics_files_keep_base_reader_keys() -> None:
-    discovered = {
-        path.relative_to(REPO_ROOT).as_posix()
-        for path in FIXTURES_ROOT.rglob("metrics.json")
-    }
-    missing_files = sorted(set(BASE_METRICS_READER_KEYS) - discovered)
-    assert not missing_files, f"Missing fixture metrics.json files: {missing_files}"
-
     missing_keys: list[str] = []
-    for rel, expected_keys in BASE_METRICS_READER_KEYS.items():
-        path = REPO_ROOT / rel
-        with path.open(encoding="utf-8") as fh:
-            data = json.load(fh)
+    for rel, data in _metrics_files().items():
         assert isinstance(data, dict), f"{rel} did not parse as a JSON object"
-        for key in expected_keys:
+        for key in BASE_METRICS_READER_KEYS[rel]:
             if key not in data:
                 missing_keys.append(f"{rel}: missing {key}")
 

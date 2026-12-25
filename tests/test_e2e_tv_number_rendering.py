@@ -20,6 +20,7 @@ from tests._compile import run_emitted_tu
 from tests._e2e import (
     Build, derive_chart_feed, execute_all, ok, summary, skip_unless_e2e_env,
 )
+from tests._private_fixtures import fixture_path
 from pineforge_codegen import transpile
 from pineforge_codegen.pine_spelling import pine_string_literal
 
@@ -97,19 +98,22 @@ def tv_number_runs(tmp_path_factory):
     return ok(runs, "subject"), ok(runs, "reference")
 
 
-def test_number_strings_match_tv_trade_signals(tv_number_runs):
-    subject, reference = tv_number_runs
+def test_number_strings_match_tv_trade_signals():
     fixture = Path(__file__).parent / "fixtures/c6_tv_evidence"
     signals = {}
     for filename in ("number_rendering_tv_trades.csv", "number_edge_tv_trades.csv",
                      "number_pattern_tv_trades.csv"):
-        with (fixture / filename).open(encoding="utf-8-sig") as file:
+        with fixture_path(fixture / filename).open(encoding="utf-8-sig") as file:
             for row in csv.DictReader(file):
                 if row["Type"].startswith("Entry"):
                     name, value = row["Signal"].split(":", 1)
                     signals[name] = value
     for name, _, expected in CASES:
         assert signals[name] == expected, f"TradingView's {name} Signal changed"
+
+
+def test_every_format_call_gives_the_expected_string(tv_number_runs):
+    subject, reference = tv_number_runs
     checks = subject.traces["default"]
     assert len(checks) == len(CASES) * 90
     failures = [r for r in checks if r["value"] != 1]

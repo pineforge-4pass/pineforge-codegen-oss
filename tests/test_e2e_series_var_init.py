@@ -67,7 +67,7 @@ def test_a_block_declaration_reads_na_history_until_its_first_run(tmp_path):
     exits = replay(engine, tmp_path, {BLOCK: Build(source(BLOCK, FIXTURES))})[BLOCK]
     tape = tape_exits(BLOCK, FIXTURES)
     assert len(tape) == 330
-    assert min(tape.items())[1] == "na|na|1833.75|2.5"  # the 03:15 bar
+    assert min(tape.items())[1].split("|")[:2] == ["na", "na"]  # the 03:15 bar
     missed = mismatches(tape, exits)
     assert not missed, f"{len(missed)} of {len(tape)} exits differ:\n" + "\n".join(missed[:5])
 

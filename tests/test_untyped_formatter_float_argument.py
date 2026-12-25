@@ -6,8 +6,8 @@ comment calls ten times: with float values (``array.median(c)`` first,
 ``close % 7`` last) and with one int
 (``array.get(array.sort_indices(idx), 0)``). TradingView formats the value
 each call passes: its tape of that script
-(``temp_names_array_tv_trades.csv``) spells the median ``2.5``, ``1.5`` and
-``2.435`` and the index ``1`` and ``3``.
+(``temp_names_array_tv_trades.csv``) spells the median with its fraction and
+the index as a whole number.
 
 This runs that script, unchanged, over six synthetic 15m bars. It enters on
 the 00:00 UTC bar and closes on the 00:15 bar, whose close is the row's

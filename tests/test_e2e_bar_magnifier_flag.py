@@ -7,14 +7,14 @@ exactly when the script declares the magnifier; which feed and run parameters
 realise it is the host's choice. ``fixtures/bar_magnifier`` holds two
 Reference tapes of one synthetic bracket script on one instrument at 15
 (see its README): ``mi-fx-eth-15`` declares the magnifier, its twin
-``w9mag-fx-eth-15-off`` does not, and the reference exits differ on 7 of their
-24 trades.
+``w9mag-fx-eth-15-off`` does not, and some of the reference exits differ.
 
 The test is the host. It builds each script (``transpile_json``, the built
 runtime), reads the export through ctypes and runs a declaring script on the
 corpus 1m feed with ``input_tf = 1``, the 15m script timeframe and
 ``runtime_overrides.bar_magnifier``, any other on the 15m chart feed, both
-over the tapes' window. Every trade must be the tape's. The pre-lane build
+over the tapes' window and at the engine's default tick, in which the script
+measures its bracket. Every trade must be the tape's. The pre-lane build
 (``BASE``) exports nothing, so its host runs the declaring script unmagnified
 and misses its tape; the twin passes on both builds with the same C++.
 """
@@ -41,6 +41,7 @@ from tests._e2e import (
     REPO_ROOT, build_strategy_library, derive_chart_feed, reference_codegen, reference_engine,
     skip_unless_e2e_env, transpile_json,
 )
+from tests._private_fixtures import fixture_path
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "bar_magnifier"
@@ -51,7 +52,6 @@ BUILDS = ("lane", "base")
 TAPE_UTC_OFFSET_HOURS = 8
 # TradingView's chart of both tapes: 2026-01-29 .. 2026-02-01.
 WINDOW_MS = (1769644800000, 1769904000000)
-MINTICK = 0.01  # the instrument's tick; the bracket is +-400 ticks
 
 
 def _window(src: Path, out: Path) -> Path:
@@ -109,10 +109,10 @@ def _host(engine_root: Path, feeds: dict[str, Path], workdir: Path, tape: str,
         outcome.declares = export is not None and export() == 1
         if outcome.declares:
             inputs = {"input_tf": "1", "script_tf": "15",
-                      "runtime_overrides": {"bar_magnifier": True, "mintick": MINTICK}}
+                      "runtime_overrides": {"bar_magnifier": True}}
             feed = feeds["1"]
         else:
-            inputs = {"runtime_overrides": {"mintick": MINTICK}}
+            inputs = {}
             feed = feeds["15"]
         (workdir / "inputs.json").write_text(json.dumps(inputs))
         out = workdir / "engine_trades.csv"
@@ -156,8 +156,8 @@ def _outcome(outcomes: dict, tape: str, build: str) -> Outcome:
 
 
 def _tape(tape: str) -> list[tuple]:
-    rows = trades(FIXTURES / tape / "tv_trades.csv", TAPE_UTC_OFFSET_HOURS)
-    metrics = json.loads((FIXTURES / tape / "metrics.json").read_text())
+    rows = trades(fixture_path(FIXTURES / tape / "tv_trades.csv"), TAPE_UTC_OFFSET_HOURS)
+    metrics = json.loads(fixture_path(FIXTURES / tape / "metrics.json").read_text())
     assert len(rows) == metrics["trades"] > 0, tape
     return rows
 
@@ -192,14 +192,16 @@ def test_a_script_that_does_not_declare_it_is_unchanged(outcomes):
         without_ordered_na_predicate(legacy_cpp(legacy_tickerid_cpp(lane.cpp)))
     ) == legacy_cpp(without_exit_percent(base.cpp))
     assert "strategy_declares_bar_magnifier" not in lane.cpp
-    assert lane.engine == base.engine == _tape("w9mag-fx-eth-15-off")
+    # That these trades are TradingView's is test_every_trade_is_tradingviews.
+    assert lane.engine == base.engine != []
 
 
 def test_the_tapes_are_the_recorded_exports():
     for tape in TAPES:
-        metrics = json.loads((FIXTURES / tape / "metrics.json").read_text())
-        meta = json.loads((FIXTURES / tape / "meta.json").read_text())
-        digest = hashlib.sha256((FIXTURES / tape / "tv_trades.csv").read_bytes()).hexdigest()
+        metrics = json.loads(fixture_path(FIXTURES / tape / "metrics.json").read_text())
+        meta = json.loads(fixture_path(FIXTURES / tape / "meta.json").read_text())
+        digest = hashlib.sha256(
+            fixture_path(FIXTURES / tape / "tv_trades.csv").read_bytes()).hexdigest()
         pine = hashlib.sha256((FIXTURES / tape / "strategy.pine").read_bytes()).hexdigest()
         assert digest == metrics["tvTradesCsvHash"] == meta["tv_trades_sha256"], tape
         assert pine == meta["pine_sha256"], tape

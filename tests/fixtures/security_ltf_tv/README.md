@@ -7,8 +7,8 @@ trade export. It contains no closed or scraped source. It was exported on
 
 TradingView ran it from 2025-04-01 00:00 UTC (`rangeProof: covered`). The
 probe enters on the bars at minute 0 and 30 and closes on the bars at minute
-15 and 45; each close's comment spells the values it reads on that bar
-(265 trades). The `Date and time` column is Asia/Taipei (UTC+8).
+15 and 45; each close's comment spells the values it reads on that bar.
+The `Date and time` column is Asia/Taipei (UTC+8).
 
 | Probe | sha256 of the `.pine` | Tape sha256 |
 |---|---|---|
@@ -20,6 +20,6 @@ and `b`'s first element with `|`.
 What the tape shows: on a 15-minute chart both timeframes are "5" -- one a
 declaration expression over `timeframe.in_seconds()`, the other reached
 through `:=` reassignments (one inside an input-guarded `if`) -- and each
-request returns the chart bar's three 5-minute intrabars, on all 265
-closes. TradingView computes a simple timeframe on the first bar,
+request returns the chart bar's three 5-minute intrabars, on every
+close. TradingView computes a simple timeframe on the first bar,
 reassignments included.

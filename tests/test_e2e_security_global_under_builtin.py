@@ -12,10 +12,10 @@ chart for both. The visitor now hands the global and its history back to
 the builder. ``nz(s[1])`` reads the previous completed requested value.
 
 TradingView's tape of ``fixtures/open_items_tv/sec_global_builtin``
-(BINANCE:ETHUSDT.P 15, 265 closes) spells ``nz(s)``, ``nz(g)``
+(BINANCE:ETHUSDT.P 15) spells ``nz(s)``, ``nz(g)``
 with ``g`` a ta.sma, ``nz(s, -1) + 1``, ``math.max(nz(s), 0)``,
 ``nz(s) + nz(f())`` and the bare ``s`` on every close; the replay compares
-all 265.
+them all.
 """
 
 from __future__ import annotations

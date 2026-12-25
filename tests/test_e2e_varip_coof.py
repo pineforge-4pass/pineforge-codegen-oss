@@ -29,6 +29,7 @@ from pineforge_codegen import transpile
 from tests._e2e import (
     Build, closed_trades, derive_chart_feed, execute_all, ok, skip_unless_e2e_env,
 )
+from tests._private_fixtures import fixture_path
 from tests._tape_trades import assert_same_trades, tape_trades
 
 
@@ -36,9 +37,13 @@ FIXTURES = Path(__file__).parent / "fixtures" / "popfix_tv"
 TAPE_TZ = ZoneInfo("Asia/Taipei")  # the exporting account's chart timezone
 
 
+def _tape_file(name: str) -> Path:
+    return fixture_path(FIXTURES / f"{name}_tv_trades.csv")
+
+
 def _tape(name: str) -> list[dict]:
     trades: dict[str, dict] = {}
-    with (FIXTURES / f"{name}_tv_trades.csv").open(encoding="utf-8-sig") as fh:
+    with _tape_file(name).open(encoding="utf-8-sig") as fh:
         for row in csv.DictReader(fh):
             side = "entry" if row["Type"].startswith("Entry") else "exit"
             when = dt.datetime.strptime(row["Date and time"], "%Y-%m-%d %H:%M")
@@ -75,6 +80,7 @@ def _var_twin(source: str) -> str:
 @pytest.fixture(scope="session")
 def varip_runs(tmp_path_factory):
     engine = skip_unless_e2e_env()
+    _tape_file("varip_coof_on")  # each test below compares with a recording
     base = tmp_path_factory.mktemp("popfix_varip")
     feed = derive_chart_feed(engine, base / "chart.csv")
     on = (FIXTURES / "varip_coof_on.pine").read_text()
@@ -92,8 +98,11 @@ def test_varip_is_not_rolled_back_by_calc_on_order_fills(varip_runs):
     tape = _tape("varip_coof_on")
     agree, misses = _replay(tape, varip_runs["on"])
     assert agree == len(tape) == 174, misses
-    assert_same_trades(tape_trades(FIXTURES / "varip_coof_on_tv_trades.csv"), varip_runs["on"])
-    assert tape[-1]["exit"][2] == "X346"
+    assert_same_trades(tape_trades(_tape_file("varip_coof_on")), varip_runs["on"])
+    # Each of the two fills of a trade adds a calculation. An exit counts those of the trades before
+    # it, and its own entry's as well where a bar's close has placed it again before it was filled.
+    for before, trade in enumerate(tape):
+        assert trade["exit"][2] == f"X{2 * before + (trade['exit'][0] > trade['entry'][0])}"
     print(f"varip calc_on_order_fills: {agree}/{len(tape)} TradingView trades "
           f"and exit comments, d up to {tape[-1]['exit'][2]}")
 
@@ -103,7 +112,7 @@ def test_varip_equals_var_without_calc_on_order_fills(varip_runs):
     assert {t["exit"][2] for t in tape} == {"X0"}
     agree, misses = _replay(tape, varip_runs["off"])
     assert agree == len(tape) == 174, misses
-    assert_same_trades(tape_trades(FIXTURES / "varip_coof_off_tv_trades.csv"), varip_runs["off"])
+    assert_same_trades(tape_trades(_tape_file("varip_coof_off")), varip_runs["off"])
 
 
 def test_the_rolled_back_lowering_misses_the_tape(varip_runs):

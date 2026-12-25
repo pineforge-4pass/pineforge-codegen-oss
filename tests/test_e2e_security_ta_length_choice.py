@@ -13,7 +13,7 @@ out of those scans: both indicators are built from the override-aware
 ``get_input_string`` comparison, the requested one included.
 
 TradingView's tape of ``sec2_ta_len_choice`` (``fixtures/security2_tv``,
-default "B" -> SMA 10) matches on all 265 exits; an override picking "C"
+default "B" -> SMA 10) matches on every exit; an override picking "C"
 runs exactly like the same script with the literal 20.
 """
 

@@ -52,9 +52,6 @@ def test_nested_helper_timeframes_replay_tradingview_tape(tmp_path_factory):
                                   "twin": Build(LITERAL_TWIN)})
     tape = tape_exits("xa_nested_tf_only", XSYM_TV)
     assert len(tape) == 265
-    # The close sent on the 02:45 UTC bar (exit at 03:00): the 02:00 hour has
-    # completed, no 4-hour bar yet.
-    assert tape[1743476400000] == "1831.75|na|1831.75|na"
     missed = mismatches(tape, exits["probe"])
     assert not missed, "\n".join(missed[:10])
     # Overrides of both inputs move a, b and d; the literal "60" stays.

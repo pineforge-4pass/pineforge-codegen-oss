@@ -48,8 +48,8 @@ def test_a_selection_tuple_of_strings_declares_strings():
 def test_string_casts_replay_tradingview_tapes(tmp_path_factory, name):
     engine = skip_unless_e2e_env()
     base = tmp_path_factory.mktemp(name)
-    exits = replay(engine, base, {"probe": Build(source(name, FIXTURES))})
     tape = tape_exits(name, FIXTURES).only(lambda ms, signal: signal)
+    exits = replay(engine, base, {"probe": Build(source(name, FIXTURES))})
     assert len(tape) == 96
     missed = mismatches(tape, exits["probe"])
     assert not missed, "\n".join(missed[:10])

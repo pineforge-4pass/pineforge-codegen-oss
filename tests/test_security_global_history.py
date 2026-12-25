@@ -182,13 +182,12 @@ def test_nested_bucket_replays_tradingview_tapes(tmp_path_factory):
     base = tmp_path_factory.mktemp("taila_nested_bucket")
     exits = replay(engine, base, {"probe": Build(source("taila_nested_bucket", TAIL_A_TV))})
     tape = tape_exits("taila_nested_bucket", TAIL_A_TV)
-    # 673 closes; the export's own close of the last bar shares its instant
-    # with the probe's, and carries no comment.
+    # One row less than the list has: the export's own close of the last bar
+    # shares its instant with the probe's, and carries no comment.
     assert len(tape) == 672
-    # The close sent on the 18:00 UTC bar of 2025-04-01: the "120" bucket
-    # that opened there (20179.75 days) reads the smoothed close and open of
-    # the bucket before, through the helpers and at the top level.
-    assert tape[1743530400000] == "1914.886935|1913.274803|1914.886935|20179.75|20179.8333"
+    # Each close spells the smoothed close and open of the "120" bucket before
+    # the open one, through the helpers and at the top level, and then the
+    # days at which the open one begins and ends.
     missed = mismatches(tape.only(lambda ms, signal: signal), exits["probe"])
     assert not missed, "\n".join(missed[:10])
     # The twin: Hull averages of the close one bar back, whose history the

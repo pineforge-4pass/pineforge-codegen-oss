@@ -12,8 +12,9 @@ returned range, `rangeProof: covered`). Every probe trades a fixed quantity
 of 1, enters on the bars at minute 0 and 30 and closes on the bars at minute
 15 and 45; each close's comment spells the values the probe reads on that
 bar, so a tape's exit `Signal`s are TradingView's values, one sample per
-close (336 trades each). The tapes' `Date and time` column is the exporting
-account's chart timezone, Asia/Taipei (UTC+8).
+close. The tapes' `Date and time` column is the exporting
+account's chart timezone, Asia/Taipei (UTC+8). A test finds a tape through
+`tests/_private_fixtures.py`.
 
 | Probe | sha256 of the `.pine` | Tape sha256 |
 |---|---|---|
@@ -65,7 +66,7 @@ What each tape shows:
 - `cgs2_untyped_params`: a function whose parameter has no declared type
   keeps each call's argument type: `s(x) => str.tostring(x)` reads "5" for
   `s(5)` and "2.5" for `s(2.5)`, `twice(x) => x * 2` 6 and 2.5, `pad(r)`
-  over `r = close / 1000.0` the fraction (`01.82638`), `frac(x) => x -
+  over `r = close / 1000.0` the fraction, `frac(x) => x -
   math.floor(x)` 0 and the fraction, and `wrap(y) => twice(y) + 1` 5 and 2.5
   through the forwarded parameter.
 - `cgs2_int64_products`: Pine's `int` is 64-bit. `days * 86400000` over
@@ -101,7 +102,7 @@ What each tape shows:
 - `cgs2_nested_helper_payload`: `u(_x) => ta.sma(_x, 3)` requested at 60
   minutes as `u(u(close)) + u(open)` and `u(u(u(high)))` keeps a TA state
   per written call (entries start at 06:00 UTC, when every requested window
-  lies inside the tape's range; 324 trades).
+  lies inside the tape's range).
 - `cgs2_array_index_loop`: `for [i, v] in arr` reads index and element
   over a script array, a function's parameter and a string array, and as a
   function's last statement it is the last iteration's value (32).
@@ -112,13 +113,13 @@ What each tape shows:
 - `cgs2_scalar_method_global`: typed methods on a global float,
   `s5.m()` (`ta.sma(x, 3)`) and `s5.half()`, on the chart and requested at
   60 minutes (entries from 08:00 UTC on, when every requested window lies
-  inside the tape's range; 320 trades).
+  inside the tape's range).
 - `cgs2_tostring_tuple_payload`: `str.tostring` and `str.format` inside
   a `request.security` tuple payload at 60 minutes format the requested
-  bar's values (entries from 02:00 UTC on; 332 trades).
+  bar's values (entries from 02:00 UTC on).
 - `cgs2_ta_tuple_helper`: helpers whose value is a `request.security` of
   `ta.bb` at 60 minutes, destructured by their callers (entries from 08:00
-  UTC on; 320 trades). `ta.bb` keeps a finite window, so its bands do not
+  UTC on). `ta.bb` keeps a finite window, so its bands do not
   depend on history before the tape's range.
 - `cgs2_udt_array_fields`: a `Holder` built each bar from two `var` arrays
   holds the arrays themselves: `h.xs.push(1.0)` reaches `a` (`sizeA` is

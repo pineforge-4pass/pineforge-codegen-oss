@@ -13,7 +13,7 @@ the request's reads stop the run.
 TradingView's footprint delta of a range depends on the range (month slices
 of one year disagree), so a feed is pinned for the window it was captured
 over: a synthetic BITSTAMP:BTCUSD delta filter on BINANCE:BTCUSDT 15 over
-the capture's year books its 1674 trades exactly on it (kept outside this
+the capture's year books its trades exactly on it (kept outside this
 repository with the capture).
 """
 

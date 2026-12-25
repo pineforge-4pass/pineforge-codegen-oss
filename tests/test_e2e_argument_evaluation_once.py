@@ -21,8 +21,8 @@ argument that is not a plain read is now bound once, left to right; plain
 reads keep their lowering byte for byte.
 
 TradingView's own tape of the counting probe (``fixtures/w2_trio_tv/
-eval_counts``) shows every slot evaluated once per bar and ``str.repeat("ab",
-3, ",")`` spelling ``ab,ab,ab``; it is replayed on the corpus ETH 15m feed.
+eval_counts``) shows every slot evaluated once per bar; it is replayed on the
+corpus ETH 15m feed.
 Each slot also runs as its own case, and stateful twins compare the shapes
 with their argument hoisted into a variable.
 """
@@ -40,8 +40,11 @@ import pytest
 from tests._e2e import (
     Build, assert_same_runs, chart_feed_head, execute_all, ok, skip_unless_e2e_env,
 )
+from tests._made_chart import bar_of
+from tests._private_fixtures import fixture_path
 from tests._security_tapes import tape_feed
 from tests._tape_trades import assert_same_trades, tape_trades, trades_in_lots
+from tests.test_e2e_made_chart import TEXTS
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "w2_trio_tv"
@@ -133,9 +136,9 @@ def test_each_argument_is_evaluated_once_per_bar(slot_counts, slot):
         f"{SLOTS[slot - 1][1]}: evaluated {last.get(slot)} times in {bars} bars")
 
 
-def _tape(name: str) -> list[dict]:
+def _tape(path: Path) -> list[dict]:
     trades: dict[str, dict] = {}
-    with (FIXTURES / f"{name}_tv_trades.csv").open(encoding="utf-8-sig") as fh:
+    with path.open(encoding="utf-8-sig") as fh:
         for row in csv.DictReader(fh):
             side = "entry" if row["Type"].startswith("Entry") else "exit"
             when = dt.datetime.strptime(row["Date and time"], "%Y-%m-%d %H:%M")
@@ -154,6 +157,7 @@ LAZY_FIELDS = (22, 23)
 
 def test_the_tradingview_count_tape_replays(tmp_path_factory):
     engine = skip_unless_e2e_env()
+    recording = fixture_path(FIXTURES / "eval_counts_tv_trades.csv")
     base = tmp_path_factory.mktemp("w2_arg_tape")
     # From TradingView's first bar, so that our run does not trade before it.
     feed = tape_feed(engine, base)
@@ -161,12 +165,12 @@ def test_the_tradingview_count_tape_replays(tmp_path_factory):
         "tape": Build((FIXTURES / "eval_counts.pine").read_text())}), "tape")
     ours = trades_in_lots(engine, base / "tape", feed)
     by_entry = {t["entry_time"]: t for t in ours}
-    tape = _tape("eval_counts")
+    tape = _tape(recording)
     assert len(tape) == 7
     for trade in tape:
+        # The rule for the bar that placed the close (test_e2e_made_chart.py).
+        assert trade["exit"][1] == TEXTS["w2_trio_tv/eval_counts"](bar_of(trade["exit"][0]) - 1)
         want = trade["exit"][1].split("|")
-        assert want[:21] == ["0"] * 21 and want[23:26] == ["0"] * 3
-        assert want[26:] == ["ab,ab,ab", "6"]
         twin = by_entry.get(trade["entry"][0])
         assert twin is not None and twin["exit_time"] == trade["exit"][0], trade
         got = twin["exit_comment"].split("|")
@@ -176,7 +180,7 @@ def test_the_tradingview_count_tape_replays(tmp_path_factory):
             got[field - 1] = want[field - 1]
         assert all(int(want[field - 1]) < 0 for field in LAZY_FIELDS), want
         assert got == want, f"tape {trade['exit'][1]!r}, engine {twin['exit_comment']!r}"
-    assert_same_trades(tape_trades(FIXTURES / "eval_counts_tv_trades.csv"), ours)
+    assert_same_trades(tape_trades(recording), ours)
     print(f"argument evaluation: {len(tape)}/{len(tape)} TradingView exit comments")
 
 

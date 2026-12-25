@@ -246,8 +246,8 @@ def test_chart_context_conditional_ta_is_inline_without_history_read():
 
 def test_chart_context_conditional_ta_with_history_read_stands_before_the_statement():
     """With ``[1]`` on the call TradingView advances the built-in every bar
-    (TradingView probe 2026-09-03, ``... and close > ta.ema(close, 5)[1]`` 23/23 vs
-    per-call 27): the call is written before the statement."""
+    (TradingView probe 2026-09-03, ``... and close > ta.ema(close, 5)[1]``: so it gives
+    every entry, and per call too many): the call is written before the statement."""
     cpp = transpile(_strategy(
         "c = close > open\n"
         "v = c ? ta.ema(close, 20)[1] : 0.0"

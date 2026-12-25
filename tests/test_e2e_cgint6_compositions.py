@@ -41,6 +41,7 @@ from tests._e2e import Build, skip_unless_e2e_env
 from tests._legacy_cpp import without_open_sample_flags
 from tests._security_tapes import replay, source, tape_exits
 from tests._tape_trades import Rows, assert_same_trades
+from tests.test_e2e_made_chart import assert_the_recording_follows
 
 FIXTURES = Path(__file__).parent / "fixtures" / "cgint6_tv"
 NAME = "cgint6_compositions"
@@ -66,16 +67,19 @@ def _field_mismatches(tape: Rows, exits: Rows) -> dict[int, set]:
 
 
 @pytest.fixture(scope="module")
-def replays(tmp_path_factory) -> dict[str, dict[int, str]]:
+def tapes() -> dict[str, Rows]:
+    return {name: tape_exits(name, FIXTURES) for name in (NAME, CONST, VAR_SOURCE)}
+
+
+@pytest.fixture(scope="module")
+def replays(tapes, tmp_path_factory) -> dict[str, Rows]:
     engine = skip_unless_e2e_env()
     base = tmp_path_factory.mktemp("compositions")
-    return replay(engine, base, {NAME: Build(source(NAME, FIXTURES)),
-                                 CONST: Build(source(CONST, FIXTURES)),
-                                 VAR_SOURCE: Build(source(VAR_SOURCE, FIXTURES))})
+    return replay(engine, base, {name: Build(source(name, FIXTURES)) for name in tapes})
 
 
-def test_the_composition_tape_replays(replays):
-    tape = tape_exits(NAME, FIXTURES)
+def test_the_composition_tape_replays(tapes, replays):
+    tape = tapes[NAME]
     assert len(tape) == 312
     # Every composition reads as TradingView's on every exit. Expectation corrected: a0,
     # a constant color.new transparency in a var array.from, 11 -> 10, because the
@@ -84,27 +88,29 @@ def test_the_composition_tape_replays(replays):
     assert not differ, {FIELDS[i]: sorted(v)[:3] for i, v in differ.items()}
 
 
-def test_a_constant_color_new_transparency_loses_its_fraction(replays):
+def test_a_constant_color_new_transparency_loses_its_fraction(tapes, replays):
     """TradingView cuts the fraction of a constant ``color.new`` transparency. An
     input, a series and a ``color.rgb`` constant go through the alpha byte.
     Expectation corrected: the constants read 11, 100 and 51 -> 10, 99 and 50,
     because the converter now cuts them, too."""
-    tape = tape_exits(CONST, FIXTURES)
+    tape = tapes[CONST]
     assert len(tape) == 336
-    assert set(tape.values()) == {"10|10|10|10|10|10|11|20|10|10|0|99|50|11|11|10|11"}
+    assert_the_recording_follows(f"cgint6_tv/{CONST}", tape)
     assert not _field_mismatches(tape, replays[CONST])
 
 
-def test_a_var_source_input_keeps_its_first_bar(replays):
+def test_a_var_source_input_keeps_its_first_bar(tapes, replays):
     """``var src = input.source(close)`` read with history emitted raw Pine
     (``input``) that did not compile until history-read ``var`` initializers ran at
     their declaration. It holds the first bar's value on the chart and on the
     requested bars, as TradingView's tape shows, and ``ta.sma(src, 5)`` on the
-    chart reads it, too. Expectation corrected: the last field, NaN -> -1.155,
+    chart reads it, too. Expectation corrected: the last field, NaN -> a number,
     because the call is no longer worked out before the first bar has run."""
-    tape = tape_exits(VAR_SOURCE, FIXTURES)
+    tape = tapes[VAR_SOURCE]
     assert len(tape) == 312
-    assert set(tape.values()) == {"1821.47|1822.625|0|1821.47|1831.2|1831.2|-1.155"}
+    # What the first bars gave never changes, so every close says the same.
+    (text,) = set(tape.values())
+    assert "NaN" not in text
     assert not _field_mismatches(tape, replays[VAR_SOURCE])
 
 

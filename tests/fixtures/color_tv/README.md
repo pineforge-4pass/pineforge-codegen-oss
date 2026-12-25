@@ -22,11 +22,12 @@ The v6 packed ARGB inventory used by the input-color manifest is
 `white=0xFFFFFFFF`, and `yellow=0xFFFDD835`. Every value has `t=0`
 and therefore an `0xFF` alpha byte.
 
-Each directory covers the full requested range on BINANCE:ETHUSDT.P
-(15 minutes), starting at 2025-04-01 00:00 UTC. `tv_trades.csv` (times at
-UTC+8) matches the export byte for byte. `strategy.pine` matches the export
-except for the reworded comment and shorter title. `metrics.json` and `meta.json` sit
-beside them. Each strategy opens positions on even bars and closes them on
+Each tape covers the full requested range on BINANCE:ETHUSDT.P
+(15 minutes), starting at 2025-04-01 00:00 UTC. `strategy.pine` matches the
+exported script except for the reworded comment and shorter title. A test finds the
+tape itself, `tv_trades.csv` (times at UTC+8) byte for byte with its
+`metrics.json` and `meta.json`, through `tests/_private_fixtures.py`. Each
+strategy opens positions on even bars and closes them on
 odd bars, and each exit's comment spells what the script read on the bar
 before its fill:
 
@@ -40,7 +41,7 @@ PineForge refuses a `//@version=5` script, so the v5 replay uses a script
 that calls a synthetic Pine v5 library for its color reads
 (`../library_scripts/color_v5_import.pine`, `../pine_libraries`).
 
-| tape | range | trades | tv_trades.csv sha256 | strategy.pine sha256 |
-|---|---|---:|---|---|
-| `color-v6-eth15` | 2025-04-01 .. 2025-04-04 | 576 | `a15d2aae0d9c4a4a234e9dd545fcee3b571076626515adfefd01d990096132a6` | `a84dbec115570583ae09810fb1e45b87c858cfad8b5fb9580f5cd5985295a0c3` |
-| `color-v5-eth15` | 2025-04-01 .. 2025-04-04 | 576 | `6173b30fbb1a0f21ed49b98b1678b51ff8badf500cc171ec0ae3eadc13e5688c` | `022c82b9a805c4943f47864283f0242d3bd0f497542a1edfc493b02e6b41e5a9` |
+| tape | range | tv_trades.csv sha256 | strategy.pine sha256 |
+|---|---|---|---|
+| `color-v6-eth15` | 2025-04-01 .. 2025-04-04 | `a15d2aae0d9c4a4a234e9dd545fcee3b571076626515adfefd01d990096132a6` | `a84dbec115570583ae09810fb1e45b87c858cfad8b5fb9580f5cd5985295a0c3` |
+| `color-v5-eth15` | 2025-04-01 .. 2025-04-04 | `6173b30fbb1a0f21ed49b98b1678b51ff8badf500cc171ec0ae3eadc13e5688c` | `022c82b9a805c4943f47864283f0242d3bd0f497542a1edfc493b02e6b41e5a9` |

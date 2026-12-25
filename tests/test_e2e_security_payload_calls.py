@@ -13,7 +13,7 @@ builder now hands every such node back to itself while the visitor renders
 the wrapper, and inlines a typed user method like any helper.
 
 TradingView's tape of ``sec2_payload_udf`` (``fixtures/security2_tv``) reads
-each of those shapes on a 60-minute payload: all 265 exit Signals now match;
+each of those shapes on a 60-minute payload: every exit Signal now matches;
 the build before the lowering matched none of them.
 
 A function or method of several lines runs there too, as TradingView's

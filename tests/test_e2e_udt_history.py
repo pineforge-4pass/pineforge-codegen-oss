@@ -34,6 +34,8 @@ from tests._e2e import (
     skip_unless_e2e_env, transpile_json,
 )
 from tests._security_tapes import mismatches, replay, source, tape_exits
+from tests._tape_trades import Rows
+from tests.test_e2e_made_chart import assert_the_recording_follows
 
 FIXTURES = Path(__file__).parent / "fixtures" / "udt_history_tv"
 TAPES = ("udth_ref", "udth_box", "udth_box2", "udth_fn", "udth_fn2", "udth_method",
@@ -44,27 +46,32 @@ BASE = "01b4ee3514ee57b3080f33072431bfd0699597a4"
 
 
 @pytest.fixture(scope="module")
-def exits(tmp_path_factory) -> dict[str, dict[int, str]]:
+def tapes() -> dict[str, Rows]:
+    return {name: tape_exits(name, FIXTURES) for name in TAPES}
+
+
+@pytest.fixture(scope="module")
+def exits(tapes, tmp_path_factory) -> dict[str, Rows]:
     engine = skip_unless_e2e_env()
     base = tmp_path_factory.mktemp("udt_history")
     return replay(engine, base, {name: Build(source(name, FIXTURES)) for name in TAPES})
 
 
 @pytest.mark.parametrize("name", TAPES)
-def test_the_tape_replays(exits, name):
-    tape = tape_exits(name, FIXTURES)
+def test_the_tape_replays(tapes, exits, name):
+    tape = tapes[name]
     assert len(tape) == 336
     missed = mismatches(tape, exits[name])
     assert not missed, f"{len(missed)} of {len(tape)} exits differ:\n" + "\n".join(missed[:5])
 
 
-def test_the_tapes_read_references():
-    # What TradingView read, before any replay: a var object's history is the
-    # object itself (d1 = 0), a change through c[1] reaches (c[2]).n (n2 = 1).
-    ref = set(tape_exits("udth_ref", FIXTURES).values())
-    assert {s.rsplit("|", 2)[0] for s in ref} == {"-1|-1|-1|-1|-1", "0|1|1|2|0"}
-    box = set(tape_exits("udth_box", FIXTURES).values())
-    assert box == {"-1|-1|-1|x|true", "0|0|-1|live|true"}
+def test_the_tapes_read_references(tapes):
+    # What TradingView read, before any replay, is what the rule gives for the
+    # bar that placed the close (tests/test_e2e_made_chart.py): the history of
+    # a var object and of a var box is the object itself, and a change through
+    # c[1] is there in (c[2]).n one bar later.
+    for name in ("udth_ref", "udth_box"):
+        assert_the_recording_follows(f"udt_history_tv/{name}", tapes[name])
 
 
 @pytest.mark.parametrize("name", TAPES)

@@ -668,7 +668,7 @@ def test_array_index_finite_selection_native_boundaries_and_evaluation(opt: str)
 #include <string>
 #include <vector>
 int main() {
-    for (double price : {82483.49, 105.25}) {
+    for (double price : {81234.56, 105.25}) {
         const std::vector<double> original{price, price + 4.0, price + 9.0};
         std::vector<double> values = original;
         std::vector<int> order;

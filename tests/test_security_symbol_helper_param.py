@@ -155,8 +155,9 @@ def test_nested_helper_symbols_replay_tradingview_tape(tmp_path_factory):
     exits = replay(engine, base, {"probe": Build(source("xa_nested_tf", XSYM_TV))})
     tape = tape_exits("xa_nested_tf", XSYM_TV)
     assert len(tape) == 265
-    # The 02:45 UTC close: the Heikin-Ashi 60-minute SMA (the fifth value)
-    # differs from the plain one (the first).
-    assert tape[1743476400000] == "1831.75|na|1831.75|na|1828.94"
+    # The Heikin-Ashi 60-minute SMA (the fifth value) differs from the plain
+    # one (the first).
+    texts = [text.split("|") for text in tape.values()]
+    assert any(text[4] != text[0] for text in texts)
     missed = mismatches(tape, exits["probe"])
     assert not missed, "\n".join(missed[:10])

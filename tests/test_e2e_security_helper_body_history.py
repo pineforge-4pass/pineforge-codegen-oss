@@ -15,8 +15,8 @@ h()``) has a history for each call, as on the chart
 (``tests/test_requested_statements.py``).
 
 TradingView's tape of ``fixtures/open_items_tv/sec_helper_body_hist`` (lab
-tv --no-note, BINANCE:ETHUSDT.P 15, 265 closes) spells ``h()``, ``k()`` and
-``close[1]`` requested on "60" on every close; the replay compares all 265.
+tv --no-note, BINANCE:ETHUSDT.P 15) spells ``h()``, ``k()`` and
+``close[1]`` requested on "60" on every close; the replay compares them all.
 """
 
 from __future__ import annotations

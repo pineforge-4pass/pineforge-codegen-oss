@@ -33,8 +33,8 @@ PRIVATE_SKIPS = (
 # Public cases outside the reference list: dropping or failing one of them
 # breaks only the rule a test targets.
 UNREFERENCED = (
-    "tests/test_e2e_bar_magnifier_flag.py::test_the_tapes_are_the_recorded_exports",
-    "tests/test_e2e_session_ismarket.py::test_tapes_are_the_recorded_exports",
+    "tests/test_e2e_function_global_history.py::test_chart_builtins_keep_the_pre_lane_lowering",
+    "tests/test_e2e_session_ismarket.py::test_regular_flags_read_the_regular_day",
 )
 
 

@@ -1,17 +1,16 @@
 """The session.* flags are TradingView's, as its tapes prove.
 
-TradingView's own session flags on every bar of intraday and daily charts.
-The BINANCE:ETHUSDT.P tapes stay in ``fixtures/session_ismarket``; tapes for
-US-listed stocks, US futures, forex and spot metals are kept in a private
-repository and overlaid onto the paired engine's
-``tests/codegen-fixtures/session_ismarket/``. The engine's
+TradingView's own session flags on every bar of intraday and daily charts, of
+BINANCE:ETHUSDT.P, US-listed stocks, US futures, forex and spot metals. A test
+finds a tape through ``tests/_private_fixtures.py``. The engine's
 session.ismarket tapes ``hm-g236-*`` and this lane's every-flag tapes
 ``cgim-flags-*`` cover the same windows. OANDA:XAUUSD's daily bars are
 stamped at the 17:00 ET break and flagged in market: a D/W/M bar holds whole
 session days. Each probe reverses its position
 at the close of every bar (``process_orders_on_close``), so each Entry row is
 one chart bar, dated at its open, and its Signal carries the flags TradingView
-evaluated there: ``M1`` in market, ``M0`` not, and so on (see the README).
+evaluated there: ``M1`` in market, ``M0`` not, and so on (the probe's own
+first lines name every letter).
 
 TradingView flags a bar by its own open time, asked of the session day the
 instant belongs to: the extended-hours 09:00 bar, which holds the 09:30 open,
@@ -74,7 +73,8 @@ from tests._e2e import (
     REPO_ROOT, build_strategy_library, reference_codegen, reference_engine, run_strategy,
     skip_unless_e2e_env, transpile_json,
 )
-from tests._private_fixtures import private_fixture
+from tests._made_chart import START_MS, engine_or_skip
+from tests._private_fixtures import fixture_path
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "session_ismarket"
@@ -82,27 +82,7 @@ FIXTURES = Path(__file__).parent / "fixtures" / "session_ismarket"
 LEGACY = "b0ed4967b3b5ab7aea80fea3edc783b16b04b16e"
 CHARTS = ("es1-60-dst-mar", "es1-60-dst-nov", "es1-60-thanksgiving",
           "eurusd-60-dst-mar", "xauusd-60-dst-mar", "eth-60-24x7")
-TAPES = tuple(f"{kind}-{chart}" for kind in ("hm-g236", "cgim-flags") for chart in CHARTS) + (
-    "cgim-flags-aapl-60-ext", "cgim-flags-aapl-60-reg", "cgim-flags-xauusd-1d")
-PRIVATE_TAPES = (
-    "cgim-flags-aapl-60-ext",
-    "cgim-flags-aapl-60-reg",
-    "hm-g236-es1-60-dst-mar",
-    "hm-g236-es1-60-dst-nov",
-    "hm-g236-es1-60-thanksgiving",
-    "cgim-flags-es1-60-dst-mar",
-    "cgim-flags-es1-60-dst-nov",
-    "cgim-flags-es1-60-thanksgiving",
-    "hm-g236-eurusd-60-dst-mar",
-    "cgim-flags-eurusd-60-dst-mar",
-    "hm-g236-xauusd-60-dst-mar",
-    "cgim-flags-xauusd-60-dst-mar",
-    "cgim-flags-xauusd-1d",
-    "cgs2-flags-zc1-15",
-    "ksw-flags-zc1-60",
-    "ksw-flags-zc1-240",
-)
-PUBLIC_TAPES = tuple(slug for slug in TAPES if slug not in PRIVATE_TAPES)
+NEVER_CLOSED_TAPES = ("hm-g236-eth-60-24x7", "cgim-flags-eth-60-24x7")
 PRIVATE_MARKET_TAPES = (
     "hm-g236-es1-60-dst-mar",
     "hm-g236-es1-60-dst-nov",
@@ -124,9 +104,7 @@ INTERVAL_MS = {"60": HOUR, "1D": 24 * HOUR}
 
 
 def tape_file(slug: str, name: str) -> Path:
-    if slug in PRIVATE_TAPES:
-        return private_fixture(f"session_ismarket/{slug}/{name}")
-    return FIXTURES / slug / name
+    return fixture_path(FIXTURES / slug / name)
 
 
 @dataclass(frozen=True)
@@ -169,7 +147,7 @@ CASES = tuple(case for cases in (
     _cases("xauusd-60-dst-mar", "1800-1700:23456", "America/New_York", {}),
     # A 24-hour day: "0000-2400", whose "2400" is the day's end, and
     # TradingView's spelling "0000-0000": always in market. The predicate
-    # skipped the "2400" window and missed all 97 bars before the engine
+    # skipped the "2400" window and missed every bar before the engine
     # recognized "2400" as the end of the day.
     _cases("eth-60-24x7", "0000-2400", "UTC", {}),
     _cases("eth-60-24x7", "0000-0000", "UTC", {}),
@@ -330,6 +308,7 @@ def replays(tmp_path_factory):
 
     @cache
     def load(slug: str, build: str, security: bool = False) -> Replay:
+        tape_file(slug, "tv_trades.csv")  # the run is compared with it
         probe = tape_file(slug, "strategy.pine").read_text(encoding="utf-8")
         engine = skip_unless_e2e_env()
         codegen, reference_host = _session_build(build)
@@ -381,10 +360,11 @@ def _recorded_market_tape(slug: str) -> list[tuple[int, dict[str, bool]]]:
 
 
 def test_tapes_are_the_recorded_exports() -> None:
-    """Each public tape is its export byte for byte and flags every bar in
-    market, with no pre- or post-market bars. The session.ismarket tape holds
-    its every-flag twin's bars, whose last session day goes on."""
-    for slug in PUBLIC_TAPES:
+    """Each tape of a market that never closes is its export byte for byte and
+    flags every bar in market, with no pre- or post-market bars. The
+    session.ismarket tape holds its every-flag twin's bars, whose last session
+    day goes on."""
+    for slug in NEVER_CLOSED_TAPES:
         _recorded_market_tape(slug)
 
 
@@ -418,14 +398,15 @@ def test_private_tapes_are_the_recorded_exports() -> None:
     for slug in ("cgim-flags-aapl-60-ext", "cgim-flags-aapl-60-reg"):
         _recorded_tape(slug)
     zone = ZoneInfo("America/New_York")
-    by_hour: dict[str, set[str]] = {}
-    for ts, flags in read_tape(EXTENDED):
-        hour = dt.datetime.fromtimestamp(ts / 1000, zone).strftime("%H:%M")
-        by_hour.setdefault(hour, set()).add("".join(f"{k}{int(v)}" for k, v in flags.items()))
-    assert by_hour["09:00"] == {"M0P1Q0F0L0f0l0"}   # holds the 09:30 open
-    assert by_hour["10:00"] == {"M1P0Q0F0L0f1l0"}
-    assert by_hour["15:00"] == {"M1P0Q0F0L0f0l1"}
-    assert by_hour["16:00"] == {"M0P0Q1F0L0f0l0"}
+    opens = [(dt.datetime.fromtimestamp(ts / 1000, zone), flags)
+             for ts, flags in read_tape(EXTENDED)]
+    # The hours of NASDAQ:AAPL's case in CASES: before 09:30, which the 09:00
+    # bar holds, it is pre-market, from 16:00 on post-market. The regular day
+    # begins with the first bar that opens in the session and ends with the last.
+    for hour, letters in ((9, "P"), (10, "Mf"), (15, "Ml"), (16, "Q")):
+        bars = [flags for opening, flags in opens if (opening.hour, opening.minute) == (hour, 0)]
+        assert bars, hour
+        assert all(flags == {letter: letter in letters for letter in FLAGS} for flags in bars), hour
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda c: c.key)
@@ -539,6 +520,31 @@ def test_one_bar_without_timeframe_reads_the_calendar(one_bar) -> None:
     assert engine_entry_times(legacy_trades) == [SUNDAY_OPEN]
     print("session.ismarket on one Sunday-open bar without a timeframe: in market, "
           "as TradingView's tape (pre-lane build: in market)")
+
+
+def test_a_market_that_never_closes_has_every_bar_in_session(tmp_path: Path) -> None:
+    """Three made days of hourly bars, no tape. Every bar is in market and none is before or behind
+    it. A day begins at 00:00 UTC, so the bar of 23:00 is its last one. All of it holds for each way
+    to write the hours."""
+    engine = engine_or_skip()
+    hours = range(3 * 24)
+    feed = _write_feed([START_MS + hour * HOUR for hour in hours], tmp_path / "chart.csv")
+    pine = tmp_path / "strategy.pine"
+    pine.write_text(tape_file("cgim-flags-eth-60-24x7", "strategy.pine").read_text(encoding="utf-8")
+                    + TRACE, encoding="utf-8")
+    transpiled = transpile_json(pine)
+    assert transpiled["ok"], transpiled["diagnostics"]
+    build_strategy_library(transpiled["cpp"], tmp_path)
+    first, last = [hour % 24 == 0 for hour in hours], [hour % 24 == 23 for hour in hours]
+    always, never = [True for _ in hours], [False for _ in hours]
+    for run, session in enumerate(("24x7", "0000-2400", "0000-0000")):
+        overrides = {"input_tf": "60", "script_tf": "60",
+                     "runtime_overrides": {"session": session, "timezone": "UTC"}}
+        _, records, _ = run_strategy(engine, tmp_path, feed, overrides, f"run{run}", trace=True)
+        assert {letter: [value for _, value in traced(records, name)]
+                for letter, name in FLAGS.items()} == {
+            "M": always, "P": never, "Q": never,
+            "F": first, "L": last, "f": first, "l": last}, session
 
 
 def test_pine_names_of_the_emitted_helpers_stay_distinct(tmp_path: Path) -> None:

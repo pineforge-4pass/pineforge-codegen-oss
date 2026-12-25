@@ -8,23 +8,23 @@ in the table below.
 TradingView ran each from the `from` date at 00:00 UTC (the export's
 requested and returned range, `rangeProof: covered`). The tapes' `Date and
 time` column is the exporting account's chart timezone, Asia/Taipei (UTC+8).
-A probe spells the values under test in its orders: most send an entry named
+A test finds a tape through `tests/_private_fixtures.py`. A probe spells the values under test in its orders: most send an entry named
 by the text on a flat bar and close the position with the text as the comment
 on the next, so every chart bar's values are on the tape (`tests/_tail_e_tapes.py`
 reads them); `te_syminfo_timezone` and `te_generic_input` name their entries
 `L` and spell the values in both comments, and the replays read the closes.
 
-| Probe | sha256 of the `.pine` | Chart, range | Tape sha256 | Rows |
-|---|---|---|---|---|
-| `te_syminfo_timezone` | `045cae5566bd94142b1f3fc3e4432dac6b2d59283290021ef71ec76607ae371b` | BINANCE:ETHUSDT.P 15, 2025-04-01..04-02 | `65cde8b3be2a2425e2f5e82b0c8f7d451ec11c3c6d5c6dd3303dd5e7d1c2c51e` | 82 |
-| `te_syminfo_timezone` | same | BINANCE:BTCUSDT 1D, 2025-01-01..02-01 | `7dd851704029cd307296c3e854de16cff6be818177d77dab2d96a014b816b87e` | 32 |
-| `te_generic_input` | `5d2a0810a02fbc5a3e315b6af1b711c0bfae512ff940da6a418f706c11ff9252` | BINANCE:ETHUSDT.P 15, 2025-04-01..04-02 | `7751d2b2371238922024e21575bd5030544d61771ad298899da5dbea6e06354b` | 96 |
-| `te_sec_loop_helper` | `4f269118eee1c69e1a778fb39594ab4a4ab59ea3cfcea74a4f2cff0e036f7bcc` | BINANCE:ETHUSDT.P 15, 2025-04-01..04-08 | `90707961b68b80f2799328f4108fce134649cd9a89d9baadca94621891c159b0` | 672 |
-| `te_sec_loop_ltf` | `b9598c42fae92cf299e0cfa67b77811375f00bd4c7b6c98620fede1ae722c3b2` | BINANCE:ETHUSDT.P 15, 2025-04-01..04-08 | `0556e357ec8b59cb487fe1b00f418811848fbfb02035bb4f5cfcdf74cd61b5c7` | 672 |
-| `te_nested_untyped` | `f867061011c12e2147651c704c3c47823c0263b5e1e2c9e6c1fde9d82b7d1fef` | BINANCE:ETHUSDT.P 15, 2025-04-01..04-03 | `ec0641ff5408ff94de4c8d5478deb266b822bd2f405e75daeb7677b1a8888dea` | 192 |
-| `te_time_bb_chart` | `f99738effbfc0c7899be5236980ad40e58257efc0578a905046b5d4d346136d5` | BINANCE:ETHUSDT.P 15, 2025-04-01..04-03 | `0999f59d862be6fb584e54b517c4fb138c0894cf709eaefed176bff551da3fa5` | 192 |
-| `te_time_bb_tf` | `201116af10cfbf6fcbe8a8088f00ac10dcc52783e3f12889a3a32bfda5c93d1b` | BINANCE:ETHUSDT.P 15, 2025-04-01..04-03 | `ea67bc36f891ce04bcbe89e6625338430feab67a00b483112565c60ab1c6636a` | 192 |
-| `te_lazy_if_source` | `5140426dee6164e8b8e816c50e96abc157fa8f22f2d0632e496d616467e7679d` | BINANCE:ETHUSDT.P 15, 2025-04-01..04-05 | `f8b4f0cfbd12a66b4ce0b854975594957afd8dff243a58d0968f6e5c6792dcf1` | 384 |
+| Probe | sha256 of the `.pine` | Chart, range | Tape sha256 |
+|---|---|---|---|
+| `te_syminfo_timezone` | `045cae5566bd94142b1f3fc3e4432dac6b2d59283290021ef71ec76607ae371b` | BINANCE:ETHUSDT.P 15, 2025-04-01..04-02 | `65cde8b3be2a2425e2f5e82b0c8f7d451ec11c3c6d5c6dd3303dd5e7d1c2c51e` |
+| `te_syminfo_timezone` | same | BINANCE:BTCUSDT 1D, 2025-01-01..02-01 | `7dd851704029cd307296c3e854de16cff6be818177d77dab2d96a014b816b87e` |
+| `te_generic_input` | `5d2a0810a02fbc5a3e315b6af1b711c0bfae512ff940da6a418f706c11ff9252` | BINANCE:ETHUSDT.P 15, 2025-04-01..04-02 | `7751d2b2371238922024e21575bd5030544d61771ad298899da5dbea6e06354b` |
+| `te_sec_loop_helper` | `4f269118eee1c69e1a778fb39594ab4a4ab59ea3cfcea74a4f2cff0e036f7bcc` | BINANCE:ETHUSDT.P 15, 2025-04-01..04-08 | `90707961b68b80f2799328f4108fce134649cd9a89d9baadca94621891c159b0` |
+| `te_sec_loop_ltf` | `b9598c42fae92cf299e0cfa67b77811375f00bd4c7b6c98620fede1ae722c3b2` | BINANCE:ETHUSDT.P 15, 2025-04-01..04-08 | `0556e357ec8b59cb487fe1b00f418811848fbfb02035bb4f5cfcdf74cd61b5c7` |
+| `te_nested_untyped` | `f867061011c12e2147651c704c3c47823c0263b5e1e2c9e6c1fde9d82b7d1fef` | BINANCE:ETHUSDT.P 15, 2025-04-01..04-03 | `ec0641ff5408ff94de4c8d5478deb266b822bd2f405e75daeb7677b1a8888dea` |
+| `te_time_bb_chart` | `f99738effbfc0c7899be5236980ad40e58257efc0578a905046b5d4d346136d5` | BINANCE:ETHUSDT.P 15, 2025-04-01..04-03 | `0999f59d862be6fb584e54b517c4fb138c0894cf709eaefed176bff551da3fa5` |
+| `te_time_bb_tf` | `201116af10cfbf6fcbe8a8088f00ac10dcc52783e3f12889a3a32bfda5c93d1b` | BINANCE:ETHUSDT.P 15, 2025-04-01..04-03 | `ea67bc36f891ce04bcbe89e6625338430feab67a00b483112565c60ab1c6636a` |
+| `te_lazy_if_source` | `5140426dee6164e8b8e816c50e96abc157fa8f22f2d0632e496d616467e7679d` | BINANCE:ETHUSDT.P 15, 2025-04-01..04-05 | `f8b4f0cfbd12a66b4ce0b854975594957afd8dff243a58d0968f6e5c6792dcf1` |
 
 What each tape shows:
 

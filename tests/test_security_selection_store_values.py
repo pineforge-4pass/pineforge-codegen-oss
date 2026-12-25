@@ -1,13 +1,17 @@
-"""Compare plotted selection store values with the measured values."""
+"""A request for a selection whose arm also writes a plain float.
 
-import math
-import re
+TradingView gives the request the value of the arm that is chosen, and the write happens on the
+chart. The float is no ``var``, so it begins at zero on every bar: a bar plots the value of its arm,
+and one more where that arm writes.
+"""
+
 from pathlib import Path
 
 import pytest
 
 from pineforge_codegen import transpile
 from tests._compile import run_emitted_tu
+from tests._private_fixtures import fixture_path
 
 
 _IF_FIRST = """\
@@ -54,9 +58,8 @@ _SOURCES = {
     "switch_first": _SWITCH_FIRST,
     "switch_else": _SWITCH_ELSE,
 }
-_FIXTURE = Path(__file__).with_name("fixtures") / "security_selection_store_values.tsv"
-_HEADER = "case\tbar_index\tvalue"
-_DECIMAL = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+_TAPE = Path(__file__).parent / "fixtures" / "security_selection_store_values.tsv"
+_BARS = 96
 
 _FIRST_TIMESTAMP_MS = 1_743_465_600_000
 _HOUR_MS = 3_600_000
@@ -92,82 +95,34 @@ int main() {
 """
 
 
-@pytest.fixture(scope="module")
-def expected_plot_values() -> dict[str, dict[int, float]]:
-    rows: dict[str, dict[int, float]] = {case: {} for case in _SOURCES}
-    try:
-        lines = _FIXTURE.read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeError) as exc:
-        pytest.fail(f"NOT COMPARED: expected a UTF-8 fixture, got {exc}")
-
-    first = lines[0] if lines else None
-    assert first is not None and first.startswith("#"), (
-        f"NOT COMPARED: expected a first-line comment, got {first!r}"
-    )
-    records = ((n, line) for n, line in enumerate(lines, 1) if not line.startswith("#"))
-    _, header = next(records, (0, None))
-    assert header == _HEADER, f"NOT COMPARED: expected header {_HEADER!r}, got {header!r}"
-
-    for n, line in records:
-        where = f"NOT COMPARED: {_FIXTURE.name}:{n}"
-        fields = line.split("\t")
-        assert len(fields) == 3, f"{where}: expected three fields, got {line!r}"
-        case, index, value = fields
-        assert case in rows, f"{where}: expected a case in {tuple(rows)}, got {case!r}"
-        assert index.isascii() and index.isdecimal(), (
-            f"{where}: expected a nonnegative bar_index, got {index!r}"
-        )
-        bar_index = int(index)
-        assert bar_index not in rows[case], (
-            f"{where}: expected one row for {case} at bar_index {bar_index}, got 2"
-        )
-        if value == "na":
-            expected = math.nan
-        else:
-            assert _DECIMAL.fullmatch(value), f"{where}: expected a decimal or na, got {value!r}"
-            expected = float(value)
-            assert math.isfinite(expected), f"{where}: expected a finite double, got {value!r}"
-        rows[case][bar_index] = expected
-
-    for case, values in rows.items():
-        assert values, f"NOT COMPARED: {case}: expected at least one row, got 0"
-    return rows
+def _plotted(case: str, bar: int) -> int:
+    """Three times the number of an even bar, twice that of an odd one. ``switch_else`` writes on
+    the odd bars, the two others on the even ones."""
+    even = bar % 2 == 0
+    writes = even != (case == "switch_else")
+    return bar * (3 if even else 2) + writes
 
 
 @pytest.mark.parametrize("case", tuple(_SOURCES))
-def test_security_selection_store_values(case, expected_plot_values):
-    expected_rows = expected_plot_values[case]
-    count = max(expected_rows) + 1
+def test_the_recorded_plot_follows_the_rule(case):
+    lines = fixture_path(_TAPE).read_text(encoding="utf-8").splitlines()
+    header, *rows = (line.split("\t") for line in lines if not line.startswith("#"))
+    assert header == ["case", "bar_index", "value"]
+    recorded = {int(bar): float(value) for name, bar, value in rows if name == case}
+    assert len(recorded) == 24  # the hours of a day
+    assert recorded == {bar: _plotted(case, bar) for bar in recorded}
+
+
+@pytest.mark.parametrize("case", tuple(_SOURCES))
+def test_security_selection_store_values(case):
     driver = (
-        f"constexpr int bar_count = {count};\n"
+        f"constexpr int bar_count = {_BARS};\n"
         f"constexpr long long first_timestamp_ms = {_FIRST_TIMESTAMP_MS}LL;\n"
         f"constexpr long long hour_ms = {_HOUR_MS}LL;\n"
         + _DRIVER
     )
     output = run_emitted_tu(transpile(_SOURCES[case]), driver, opt="-O2", label=case).splitlines()
-    assert len(output) == count, (
-        f"NOT COMPARED: {case}: expected {count} hourly observations, got {len(output)}"
-    )
-
-    actual_values = []
-    for bar_index, line in enumerate(output):
-        where = f"NOT COMPARED: {case} bar_index {bar_index}"
-        fields = line.split("\t")
-        assert len(fields) == 2, f"{where}: expected a timestamp and value, got {line!r}"
-        stamp, value = fields
-        expected_stamp = _FIRST_TIMESTAMP_MS + bar_index * _HOUR_MS
-        assert stamp == str(expected_stamp), (
-            f"{where}: expected timestamp {expected_stamp}, got {stamp!r}"
-        )
-        try:
-            actual_values.append(float(value))
-        except ValueError:
-            pytest.fail(f"{where}: expected a double, got {value!r}")
-
-    for bar_index, expected in expected_rows.items():
-        actual = actual_values[bar_index]
-        expected_na = math.isnan(expected)
-        assert (math.isnan(actual) if expected_na else actual == expected), (
-            f"{case} bar_index {bar_index}: expected {'na' if expected_na else expected}, "
-            f"actual {actual}"
-        )
+    observed = [(int(stamp), float(value))
+                for stamp, value in (line.split("\t") for line in output)]
+    assert observed == [(_FIRST_TIMESTAMP_MS + bar * _HOUR_MS, _plotted(case, bar))
+                        for bar in range(_BARS)]

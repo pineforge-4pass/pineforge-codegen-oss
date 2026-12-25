@@ -77,7 +77,7 @@ def test_helper_tuple_declarations_match_the_tape(tmp_path_factory):
     margin depends on the equity path of the three months before the week. An
     exit instant that only one side has is therefore counted and printed by
     side, and does not fail the test by itself. So that it cannot pass on a
-    handful, 192 instants (``SHARED_FLOOR``, 3/4 of the tape's 256) must be
+    handful, ``SHARED_FLOOR`` instants, three quarters of the tape's, must be
     on both sides. A replay feed that is not the 15-minute bars TradingView
     computed, from its first bar to the week's end with none missing, fails
     as NOT COMPARED."""
