@@ -7357,9 +7357,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # Only the visitor knows which arguments are collections. The number
         # formatter that their text needs stands above this place already.
         if re.search(r"::_pf_tv_(?:array|matrix|item)<", class_code):
-            from .tv_number_format import TV_COLLECTION_TEXT_CPP, TV_MISSING_ARRAY_TEXT_CPP
-            lines.insert(support_at, TV_COLLECTION_TEXT_CPP + (
-                TV_MISSING_ARRAY_TEXT_CPP if self._uses_nullable_array_ids() else ""))
+            from .tv_number_format import TV_COLLECTION_TEXT_CPP
+            lines.insert(support_at, TV_COLLECTION_TEXT_CPP)
         # A float counter may first appear in a requested evaluator.
         if self._uses_tv_float_step_end:
             lines.insert(support_at, TV_FLOAT_STEP_END_CPP)
