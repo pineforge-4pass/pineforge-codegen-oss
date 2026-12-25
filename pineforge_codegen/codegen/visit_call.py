@@ -160,7 +160,7 @@ from ..ast_nodes import (
     VarDecl,
     WhileStmt,
 )
-from ..collection_history import history_annotation, literal_offset
+from ..collection_history import history_annotation, is_text_of_the_past, literal_offset
 from ..array_binding import array_arguments, bind_array_constructor_arguments
 from ..binding_memo import BindingMemo
 from ..block_locals import decl_key
@@ -4990,10 +4990,13 @@ class CallVisitor:
             "parameter_type": expected, "name": "value",
         }))
 
-    def _text_array(self, array: str) -> str:
-        """The C++ ``array`` for a text. An array that is na has none: the run stops, as at
-        every other call on one."""
-        return f"_pf_array_id({array})" if self._uses_nullable_array_ids() else array
+    def _text_array(self, node, array: str) -> str:
+        """The C++ ``array`` of ``node`` for a text. A past that isn't there yet has the text
+        ``NaN``. Any other array that is na stops the run, as every other call on one does:
+        TradingView's answer isn't recorded."""
+        if self._uses_nullable_array_ids() and not is_text_of_the_past(node):
+            return f"_pf_array_id({array})"
+        return array
 
     def _str_format_expr(self, fmt_node, arg_nodes, function="str.format") -> str:
         """Shared TradingView MessageFormat lowering for str.format and log.*."""
@@ -5014,7 +5017,7 @@ class CallVisitor:
                 element = self._collection_text_element(arg, spec, function)
                 if element == "double" and self._shows_whole_numbers(arg):
                     element = "const int"
-                text = f"::_pf_tv_array<{element}>({self._text_array(text)})"
+                text = f"::_pf_tv_array<{element}>({self._text_array(arg, text)})"
             rest.append(f"_PFTvFormatValue({text})")
         vec = "{" + ", ".join(rest) + "}"
         return f'pine_str_format_tv({fmt_arg}, {vec})'
@@ -5145,11 +5148,17 @@ class CallVisitor:
                 pattern = args[1] if len(args) >= 2 else "std::string()"
                 more = (self._tostring_format_args(arg_nodes[1]) if len(args) >= 2
                         else ["syminfo_mintick_"])
-                value = self._text_array(args[0]) if spec.kind == "array" else args[0]
+                value = self._text_array(val_arg, args[0]) if spec.kind == "array" else args[0]
+                past_matrix = spec.kind == "matrix" and is_text_of_the_past(val_arg)
+
+                def collection_text(a):
+                    text = (f"::_pf_tv_{spec.kind}<{element}>("
+                            f"{a[0]}, {a[1]}, {', '.join(more)})")
+                    return f'(is_na({a[0]}) ? std::string("NaN") : {text})' if past_matrix else text
+
                 return evaluate_args_once(
-                    [value, pattern], (1,),
-                    lambda a: (f"::_pf_tv_{spec.kind}<{element}>("
-                               f"{a[0]}, {a[1]}, {', '.join(more)})"), "_pf_text_arg")
+                    [value, pattern], (0, 1) if past_matrix else (1,),
+                    collection_text, "_pf_text_arg")
             # A member of an enum gives its title (an IANA name for example), not its place.
             enum = ValueBindings.text_enum(node)
             titles = self._enum_member_strings.get(enum)

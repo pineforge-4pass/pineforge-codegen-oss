@@ -199,8 +199,8 @@ ARRAY_WRITE_ANNOTATION = "pf_security_array_write"
 # with the enclosing call path's parameters substituted. These are inventory
 # sources only; the authored cell still executes in its callable.
 TIMEFRAME_SOURCES_ANNOTATION = "pf_security_timeframe_sources"
-# On the tuple that a request of an object evaluates: the types of the values
-# that are an object's, by their places (``request_objects``).
+# On the tuple that a request of an object evaluates: the places of the values
+# that are an object's (``request_objects``).
 OBJECT_PARTS_ANNOTATION = "pf_object_parts"
 # On a request whose value is worked out by lines of the script
 # (``requested_lines``): its expression as the script wrote it. And on each of

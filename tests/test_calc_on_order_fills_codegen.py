@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import re
 
-import pytest
-
 from pineforge_codegen import transpile
+from tests._saved_state import without_saved_state
 
 
 def _strategy(header: str, body: str = "") -> str:
@@ -136,22 +135,16 @@ def test_script_state_checkpoint_covers_every_mutable_state_family():
     assert "std::is_copy_assignable_v<_PFScriptState>" in cpp
 
 
-_ONE_LIST = "var a = array.from(2, 5)\na.push(7)\n"
-_ONE_OBJECT = "type Pt\n    float x\nvar Pt point = Pt.new(1.0)\npoint.x := close\n"
+def test_commit_replaces_checkpoint_with_current_live_state():
+    # Behind the commit stand the two calls of a saved run
+    # (pineforge/save/strategy.hpp). Loading one drops an old checkpoint.
+    cpp = without_saved_state(transpile(_strategy("")))
+    commit = cpp.split("void commit_script_state() override", 1)[1].split(
+        "explicit GeneratedStrategy()", 1
+    )[0]
 
-
-@pytest.mark.parametrize("body, records", [
-    ("", []),
-    (_ONE_LIST, ["this->_pf_array_journal.reset_for_run();"]),
-    (_ONE_OBJECT, ["this->_pf_udt_undo.bar_over();"]),
-], ids=["numbers", "a list", "an object"])
-def test_the_end_of_a_bar_lets_the_copy_go_and_makes_none(body, records):
-    # The engine asks for a copy ahead of a bar's first calculation before its close,
-    # and a bar never goes back to the one before it. So a copy made here had no reader.
-    cpp = transpile(_strategy(", calc_on_order_fills=true", body))
-    commit = cpp.split("    void commit_script_state() override {\n", 1)[1].split("\n    }\n", 1)[0]
-    assert [line.strip() for line in commit.splitlines()] == [
-        "_pf_script_state_checkpoint_.reset();", *records]
+    assert "snapshot_script_state();" in commit
+    assert "reset(" not in commit
 
 
 _HISTORY_ADVANCE_PROBE = '''//@version=6

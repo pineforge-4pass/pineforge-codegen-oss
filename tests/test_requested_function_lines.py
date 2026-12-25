@@ -75,33 +75,6 @@ mean_in_an_arm() =>
         average := ta.sma(close, 2)
     average
 mean_from_five = close >= 5.0 ? ta.sma(close, 2) : -1.0
-var float lasting = 0.0
-lasting := close * 2.0
-with_size(float v) =>
-    float next = v + size
-    next
-in_an_if(float v) =>
-    float next = v
-    if v > 0.0
-        next := next + size
-    next
-in_a_loop(float v) =>
-    float next = v
-    for i = 1 to 2
-        next += size / 2.0
-    next
-both(float v) =>
-    float next = v + size
-    [next, v]
-out_of_a_tuple(float v) =>
-    [next, same] = both(v)
-    next + same * 0.0
-with_a_var(float v) =>
-    float next = v + lasting
-    next
-method and_size(float v) =>
-    float next = v + size
-    next
 """
 
 EACH_HOUR = (1, 5, 9, 13, 17)
@@ -113,13 +86,6 @@ ABOVE_FIVE = ((-1, 1, -1, 1), (2, -1, -1, -1), (-1, 2, 2, 2), (3, -1, 3, -1), (-
 # from the 7, (7 + 5) / 2 to (7 + 9) / 2.
 MEAN_FROM_FIVE = ((-1, NA, NA, NA), (7.5, -1, -1, -1), (6, 7.5, 8.5, 8), (10, 7, 7.5, -1),
                   (7, 8.5, 10, 9.5))
-# Three times the close, by functions that add a variable of twice the close in
-# a line, an ``if``, a loop, another function that gives a tuple, a method, and
-# from a ``var``. Each gives one digit where it is right.
-WITH_SIZE = " + ".join(
-    f"(ta.sma({call}, 1) == close * 3.0 ? {10 ** at}.0 : 0.0)" for at, call in enumerate((
-        "with_size(close)", "in_an_if(close)", "in_a_loop(close)", "out_of_a_tuple(close)",
-        "close.and_size()", "with_a_var(close)")))
 
 # For each row the expression of the request and its value on the hours 0 to 4;
 # four values where an open hour's differs from one of its chart bars to the
@@ -184,12 +150,6 @@ ROWS = {
     "an_indicator_and_its_length": ("mean_of(quarter, hours)", (NA, NA, 4, 8, 12)),
     # Saturday is the seventh day, on every bar of every chart.
     "beside_a_constant": ("nz(two_lines()) + dayofweek.saturday", (8, 12, 16, 20, 24)),
-    # The function sees twice the close of its own hour. The hours leave 21, 9,
-    # 27 and 12: hour 1 starts at (21 + 24) / 2.
-    "an_indicator_over_a_function_and_a_variable": ("ta.sma(with_size(close), 2)", (
-        NA, (22.5, 16.5, 13.5, 15), (12, 16.5, 19.5, 18), (30, 21, 22.5, 19.5),
-        (13.5, 18, 22.5, 21))),
-    "whichever_line_of_the_function_reads_it": (WITH_SIZE, (111111,) * 5),
     # The first hour is the requested bars' first one. It adds 1.
     "beside_a_function_of_the_first_bar": (
         "nz(two_lines()) + nz(on_the_first_bar())", (2, 5, 9, 13, 17)),

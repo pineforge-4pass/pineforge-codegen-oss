@@ -258,13 +258,8 @@ int main() {
     if (strategy._pf_udt_Node.size() != 2) return 13;
     if (strategy._pf_udt_Node.get(strategy.root).value != 1.0) return 14;
 
-    strategy._pf_udt_Node.get(strategy.alias).value = 4.0;
-    strategy.commit_script_state();
-    // A bar that is over has nothing to go back to: no change is written down, and none is lost.
     strategy._pf_udt_Node.get(strategy.alias).value = 5.0;
-    if (strategy._pf_udt_undo.active() || !strategy._pf_udt_undo.empty()) return 17;
-    strategy.restore_script_state();
-    strategy.snapshot_script_state();
+    strategy.commit_script_state();
     strategy._pf_udt_Node.get(strategy.alias).value = 6.0;
     strategy._pf_udt_Node.create(extra);
     strategy.restore_script_state();

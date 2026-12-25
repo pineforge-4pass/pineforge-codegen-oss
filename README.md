@@ -57,8 +57,8 @@ PyPI shows the README as it is at the tag. -->
 
 This README ships with each release as its package description on PyPI
 (`pineforge-codegen`); releases from 0.7.0 on are also on npm as
-`@pineforge/codegen-pyodide`. It describes 2.0.2 (2026-12-25), which has the
-program of 2.0.0, and what changed since 0.10.4. A measured example names the version it was run
+`@pineforge/codegen-pyodide`. It describes 2.0.3 (2026-12-26), which is
+2.0.2 with two mends, and what changed since 0.10.4. A measured example names the version it was run
 on. The
 [PyPI release history](https://pypi.org/project/pineforge-codegen/#history)
 lists every release; the
@@ -616,6 +616,7 @@ Generated C++ is supported only with the matching engine release:
 | 1.16.0 | `v1.16.0` | Regenerate and relink. |
 | 2.0.0 | `v2.0.0` | Regenerate and relink. |
 | 2.0.2 | `v2.0.2` | The converter's program is that of 2.0.0: a script gives the same C++. Engine `v2.0.2` mends live runs. Regenerate and relink all the same. |
+| 2.0.3 | `v2.0.3` | Mends two kinds of requests that gave a wrong value ([#867](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/867)). The code of engine `v2.0.3` is that of `v2.0.2`. Regenerate and relink the scripts that have such a request. |
 | Later `X.Y.Z` releases | `vX.Y.Z` of the same version | See below. |
 
 On the 0.x line the engine and codegen versions are independent, and the
