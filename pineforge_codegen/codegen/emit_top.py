@@ -1230,7 +1230,8 @@ class TopLevelEmitter:
         The helper maps are shared by all sites, so retain their whole-map
         restore whenever any site falls back.
         """
-        names: set[str] = set()
+        # A request keeps the number that it gave during a calculation that is taken back.
+        names: set[str] = {"_pf_values_given_"}
         if self._security_calls and not any(
             info.get("chart_fallback", True) for info in self._security_eval_info
         ):

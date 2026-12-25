@@ -6663,6 +6663,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # A recorded request's missing-data flag, set where it is evaluated.
         for n in range(len(self._recorded_sites())):
             lines.append(f"    bool _pf_rec_missing_{n} = true;")
+        if any(map(self._value_numbers, self._security_calls)):
+            lines.append("    int64_t _pf_values_given_ = 0;")
         if self._security_calls:
             # Runtime instances must observe real bucket/node allocations.
             # Static-only scripts retain their existing container declaration.

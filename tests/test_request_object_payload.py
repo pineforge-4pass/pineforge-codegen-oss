@@ -344,6 +344,83 @@ def test_a_function_requests_an_object_with_a_list_of_objects():
         "actual = na(b) ? -1.0 : b.leaves.get(0).level\n") == "-1 -1 -1 16 16 16 16 14"
 
 
+# What the chart does on each bar with the object ``b`` that it has: for each row the lines of a
+# script, what the request asks for, that line, and what the chart reads. Each of them counts the
+# bars since the object came.
+COUNTED = "type Row\n    float level\n    int seen = 0\n"
+CHANGED = {
+    "by_the_constructor": (COUNTED, "Row.new(close)", "b.seen += 1", "b.seen"),
+    "by_a_variable": (COUNTED + "v = Row.new(close)\n", "v", "b.seen += 1", "b.seen"),
+    "by_a_function": (
+        COUNTED + "make() =>\n    Row.new(close)\n", "make()", "b.seen += 1", "b.seen"),
+    "an_object_in_it": (
+        "type Inner\n    int seen = 0\ntype Row\n    Inner inside\n    float level\n",
+        "Row.new(Inner.new(), close)", "b.inside.seen += 1", "b.inside.seen"),
+    "a_list_in_it": (
+        BOOK, "Book.new(array.from(high, low), hl2)", "b.values.push(close)",
+        "b.values.size() - 2"),
+    "an_object_of_a_list_in_it": (
+        LEAVES, "Row.new(array.from(Leaf.new(0 * close), Leaf.new(open)))",
+        "Leaf one = b.leaves.get(0)\n    one.level += 1", "b.leaves.get(0).level"),
+}
+
+
+@pytest.mark.parametrize("name", list(CHANGED))
+def test_what_the_chart_writes_into_a_requested_object_stays_until_the_next_one(name):
+    # Recorded on TradingView on 25 December 2026 for the first row and for the object in an
+    # object: 1, 2, 3 and 4 on the four bars of an hour, in each of 499 hours. The object was
+    # made anew on each bar: 1 on all.
+    lines, asked, change, reading = CHANGED[name]
+    assert _observe(
+        lines + f'b = request.security(syminfo.tickerid, "60", {asked})\n'
+        f"if not na(b)\n    {change}\nactual = na(b) ? -1.0 : {reading}\n"
+    ) == "-1 -1 -1 1 2 3 4 1"
+
+
+@pytest.mark.parametrize("lines, reading, expected", [
+    # One bar has the object, and the next one that has one is the last bar of the next hour.
+    # Recorded on TradingView on 25 December 2026, as is the hour without an object.
+    ('b = request.security(syminfo.tickerid, "60", Row.new(close), gaps = barmerge.gaps_on)\n',
+     "b.seen", "-1 -1 -1 1 -1 -1 -1 1"),
+    # The falling hour has no object.
+    ('b = request.security(syminfo.tickerid, "60", close > open ? Row.new(close) : na)\n',
+     "b.seen", "-1 -1 -1 1 2 3 4 -1"),
+    # A hundred times the count, and the closes, 16 and then 14.
+    ('[b, c] = request.security(syminfo.tickerid, "60", [Row.new(close), close])\n',
+     "b.seen * 100 + c", "-1 -1 -1 116 216 316 416 114"),
+    ('pull() =>\n    request.security(syminfo.tickerid, "60", Row.new(close))\nb = pull()\n',
+     "b.seen", "-1 -1 -1 1 2 3 4 1"),
+    # A half hour has two bars, so its own count goes 1, 2, 1, 2 beside that of the hour.
+    ('b = request.security(syminfo.tickerid, "60", Row.new(close))\n'
+     'c = request.security(syminfo.tickerid, "30", Row.new(close))\n'
+     "if not na(c)\n    c.seen += 1\n", "b.seen * 10 + c.seen", "-1 -1 -1 11 22 31 42 11"),
+    # With lookahead an hour's object is there from the hour's first bar on.
+    ('b = request.security(syminfo.tickerid, "60", Row.new(close), '
+     'lookahead = barmerge.lookahead_on)\n', "b.seen", "1 2 3 4 1 2 3 4"),
+], ids=["with gaps", "missing in an hour", "in a tuple", "out of a function", "beside another",
+        "with lookahead"])
+def test_a_changed_object_goes_with_the_value_that_it_came_with(lines, reading, expected):
+    assert _observe(
+        COUNTED + lines + "if not na(b)\n    b.seen += 1\n"
+        f"actual = na(b) ? -1.0 : {reading}\n") == expected
+
+
+def test_a_requested_object_is_found_in_a_list_until_the_next_one():
+    # The list gets one object an hour.
+    assert _observe(
+        COUNTED + "var held = array.new<Row>()\n"
+        'b = request.security(syminfo.tickerid, "60", Row.new(close))\n'
+        "if not na(b) and not held.includes(b)\n    held.push(b)\nactual = held.size()\n"
+    ) == "0 0 0 1 1 1 1 2"
+
+
+def test_only_a_script_that_changes_or_looks_for_something_keeps_the_object():
+    # No other one can tell it from an object that is made anew.
+    request = COUNTED + 'b = request.security(syminfo.tickerid, "60", Row.new(close))\n'
+    assert "_pf_values_given_" not in transpile(HEADER + request + "plot(b.level + b.seen)\n")
+    assert "_pf_values_given_" in transpile(HEADER + request + "if not na(b)\n    b.seen += 1\n")
+
+
 # An object as a part of a tuple: for each row lines of a script, what the request asks for,
 # what the chart reads of the object ``b`` and of ``c`` beside it, and its value on each bar.
 TUPLES = {
