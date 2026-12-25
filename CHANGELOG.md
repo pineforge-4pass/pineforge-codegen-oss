@@ -22,6 +22,8 @@ supported as exact pairs; on the 0.x line they are independent. See the
 
 ## Unreleased
 
+## 2.0.0 — 2026-12-25
+
 [#630]: https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/630
 
 - Changed: C++ that this version generates compiles only with engine 2.0.0 or newer; with an older one the compile stops with a message that says so. Convert your scripts again and build them with the new engine.
