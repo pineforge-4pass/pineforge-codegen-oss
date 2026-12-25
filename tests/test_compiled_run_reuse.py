@@ -94,7 +94,7 @@ void* fresh_handle() {
 def test_direct_average_reports_with_and_without_timeframes():
     """Compare both host routes with the converter that replayed the direct SMA."""
     skip_if_no_engine_lib()
-    pine = Path(__file__).parent / "fixtures" / "reuse_sma152.pine"
+    pine = Path(__file__).parent / "fixtures" / "plain_average_128.pine"
     main = r'''
 #include <iomanip>
 Snapshot observe(bool stream, const char* tf) {
@@ -169,8 +169,8 @@ int main() {
     assert actual == expected
 
 
-def test_corpus_sma_same_c_handle_full_short_full_matches_fresh():
-    source = (Path(__file__).parent / "fixtures" / "reuse_sma152.pine").read_text()
+def test_plain_average_same_c_handle_full_short_full_matches_fresh():
+    source = (Path(__file__).parent / "fixtures" / "plain_average_128.pine").read_text()
     main = r'''
 int main() {
     auto bars = literal_bars(200);
@@ -239,7 +239,7 @@ int main() {
 
 
 def test_compiled_sma_stream_restart_and_batch_transition_preserve_lifecycle():
-    source = (Path(__file__).parent / "fixtures" / "reuse_sma152.pine").read_text()
+    source = (Path(__file__).parent / "fixtures" / "plain_average_128.pine").read_text()
     main = r'''
 Snapshot streamed(void* handle, std::vector<Bar>& bars) {
     assert(strategy_stream_begin(handle, reinterpret_cast<const pf_bar_t*>(bars.data()),
@@ -254,8 +254,11 @@ Snapshot streamed(void* handle, std::vector<Bar>& bars) {
     assert(strategy_stream_advance_time(handle, 203 * int64_t{900000}) == 0);
     assert(strategy_stream_end(handle, 0) == 0);
     // Two new completed bars retained the warmed SMA, instead of resetting it
-    // at each tick. All summands are exact small integers in this literal tape.
-    assert(static_cast<GeneratedStrategy*>(handle)->s == (15150.0 + 204.0) / 152.0);
+    // at each tick. All summands are exact small integers in this literal tape:
+    // 126 closes of 100 and 102 in turn, and the two new ones of 102.
+    // expectation corrected: (15150 + 204) / 152 -> (12726 + 204) / 128, because the
+    // script is one of our own now, with an average of 128 bars in place of 152.
+    assert(static_cast<GeneratedStrategy*>(handle)->average == (12726.0 + 204.0) / 128.0);
     ReportC report{};
     assert(strategy_stream_fill_report(handle, reinterpret_cast<pf_report_t*>(&report)) == 0);
     assert(report.script_bars_processed == 202);

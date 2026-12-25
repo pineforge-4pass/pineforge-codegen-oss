@@ -52,7 +52,7 @@ def test_distinct_real_diff_inputs_change_the_selection():
     "pineforge_codegen/codegen/checked_settings.py",
     "pineforge_codegen/codegen/future_factory.py",
     "pineforge_codegen/analyzer/types.py",
-    "tests/golden/matrix_eigen_pca.cpp",
+    "tests/golden/largest_eigenvalue.cpp",
     "templates/new_strategy.hpp.in",
     "templates/new_strategy.cpp.j2",
     "scripts/gen_host_members.py",

@@ -32,14 +32,14 @@ from pineforge_codegen.cpp_allowlist import (
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# The two programs that are kept in the tests (``golden/matrix_eigen_pca.cpp``,
+# The two programs that are kept in the tests (``golden/largest_eigenvalue.cpp``,
 # ``fixtures/loop_tail_qualifier.cpp``) have the text of an earlier converter,
 # with questions to the engine that this one no longer writes.  These fixtures
 # are transpiled here, against the current emitter, for the positive corpus:
 # the golden's own script, settings/inputs (which emit ``<::``), timezone use
 # (the sealed timestamp calendar run), drawing and request.
 CURRENT_CODEGEN_FIXTURES = (
-    "tests/fixtures/matrix_eigen_pca.pine",
+    "tests/fixtures/largest_eigenvalue.pine",
     "tests/fixtures/input_metadata_numeric.pine",
     "tests/fixtures/drawing_lifetime/w9dg-label-collect/strategy.pine",
     "tests/fixtures/request_discovery/case_strategy.pine",
@@ -168,7 +168,7 @@ def test_standard_thread_names_are_refused(source: str):
 
 
 def test_current_matrix_output_exercises_settings_and_run_stop_macros():
-    source = (ROOT / "tests/fixtures/matrix_eigen_pca.pine").read_text(
+    source = (ROOT / "tests/fixtures/largest_eigenvalue.pine").read_text(
         encoding="utf-8"
     )
     cpp = transpile(source)

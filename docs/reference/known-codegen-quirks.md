@@ -223,8 +223,8 @@ you weaken one of these rules, its test will tell you.
    number of that type, or at its negative. A NaN narrows to `na`, and so does
    an infinity. Dynamic
    history and matrix indices use `pine_index_int_cast` for the same
-   reason. One bench slot booked 2412 trades built at `-O3` and 2411
-   (TradingView's count) at `-O1` from the same source. A plain
+   reason. One bench slot booked one trade more at `-O3` than at `-O1`
+   from the same source; TradingView agrees with `-O1`. A plain
    `(int)x` cast does NOT fix this — it only silences the warning; the
    `is_na` test is what makes it defined. Where the value is needed is
    decided by `types._emitted_value_is_double`, which is deliberately

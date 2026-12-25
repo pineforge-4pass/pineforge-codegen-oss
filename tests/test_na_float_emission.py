@@ -51,7 +51,7 @@ def _in_32_bits(cpp: str, source: str) -> str:
 
 def test_proven_non_na_emission_unchanged(tmp_path):
     tree = _previous_codegen()
-    fixture = Path(__file__).parent / "fixtures" / "reuse_sma152.pine"
+    fixture = Path(__file__).parent / "fixtures" / "plain_average_128.pine"
     old = transpile_json(fixture, tree)
     current = transpile_json(fixture)
     assert old.get("ok"), old
