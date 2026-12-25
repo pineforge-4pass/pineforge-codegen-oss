@@ -23,6 +23,7 @@ supported as exact pairs; on the 0.x line they are independent. See the
 ## Unreleased
 
 - Released with engine 2.0.2, because the two are used as [pairs](README.md#engine-pairing) of the same version. No change in the converter.
+- Changed: The text of an earlier array, as in `str.tostring(a[1])` or `str.format("{0}", a[1])`, now stops the run on a bar where there was no array yet, as TradingView does: "Cannot call array methods when id of array is na." 2.0.0 wrote `NaN` there. Ask first, as in `na(a[1]) ? "" : str.tostring(a[1])`. The text of an earlier matrix stops the run there, too ([#812](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/812)).
 
 ## 2.0.0 — 2026-12-25
 

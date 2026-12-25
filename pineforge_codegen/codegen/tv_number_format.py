@@ -736,14 +736,3 @@ static std::string _pf_tv_matrix(const Matrix& values, const Format&... format) 
     return result.done();
 }
 """
-
-# The same for the past of an array, in a script in which an array can be na.
-TV_MISSING_ARRAY_TEXT_CPP = r"""
-// Where a past array isn't there yet, its text is the one of any value that is na.
-template <typename T>
-class _PFArrayHistoryValue;
-template <class Pine, typename T, class... Format>
-static std::string _pf_tv_array(const _PFArrayHistoryValue<T>& values, const Format&... format) {
-    return values.is_na() ? std::string("NaN") : _pf_tv_array<Pine>(values.get(), format...);
-}
-"""
