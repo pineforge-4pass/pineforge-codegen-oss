@@ -378,8 +378,9 @@ def _fails_without_corpus(test):
         if pine_file is None:
             pytest.fail(
                 f"no strategy.pine under {_CORPUS_DIR}/*/: the engine checkout at "
-                f"{_ENGINE_ROOT} has no corpus to parse (corpus submodule not "
-                "initialised? `git submodule update --init corpus` in it)",
+                f"{_ENGINE_ROOT} has no corpus to parse (the engine's test corpus is "
+                "private; with access to it run `git submodule update --init "
+                "--checkout corpus` there)",
                 pytrace=False)
         return test(pine_file)
     return run

@@ -58,7 +58,7 @@ def _preparation(cpp):
 
 def test_plain_average_steps_once_per_bar_with_empty_timeframes():
     # Use the same strategy as the report comparison in test_compiled_run_reuse.
-    cpp = transpile((Path(__file__).parent / "fixtures" / "reuse_sma152.pine").read_text())
+    cpp = transpile((Path(__file__).parent / "fixtures" / "plain_average_128.pine").read_text())
     # Count at the call, including any pass over bars[i] before the real run.
     # Each close identifies one bar, and the same value reaches the real SMA.
     cpp, sites = re.subn(

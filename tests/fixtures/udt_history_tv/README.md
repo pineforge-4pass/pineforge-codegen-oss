@@ -28,6 +28,10 @@ account's chart timezone, Asia/Taipei (UTC+8).
 | `udth_clock` | `b2dbf4eda4eadc24ce195f2de3dafcea762d67a51cb7f9cb476d2535f9cb44f0` | `3d407d52759da5e14549268e3fbd4fb6e8029b15f34b0e35cd39b68f11233e93` |
 | `udth_clock_method` | `ffd9a777b36274493f4048f91276493695d1b5ad6e666d5e51bb783bb06d49be` | `b457dff115e6ac1d688ada9b59a07825420c832c6b670b596e38f99995b04a52` |
 
+The tape of `udth_line_eq` is kept in a private repository, overlaid onto the
+paired engine tree. What its closes say by the rule is checked on made prices,
+without a tape (`tests/test_e2e_made_chart.py`).
+
 Each exit Signal joins these fields with `|`, in this order:
 
 - `udth_ref`: `d1`, `n2`, `v1`, `w1`, `i1`, `mb`, `firstNa`
@@ -88,7 +92,7 @@ probes' `-1` / `x` placeholders):
   `firstNa`; `s7`); `l != l[1]` and `lb != lb[1]` hold on every bar, a `var`
   equals its history (`vl == vl[1]`, `vlb == vlb[1]`), a line equals its
   alias and not another line, and a line deleted through `l[1]` still equals
-  itself (`l[1] == l[1]`, `s9`). Every close reads `1011|1111011111`.
+  itself (`l[1] == l[1]`, `s9`).
 - `udth_expr`: the history of an expression whose value is an object is the
   reference it produced on the bar before: `(o.inner[1]).v` reads
   the previous bar's `o.inner` of a `var` object whose field is reassigned

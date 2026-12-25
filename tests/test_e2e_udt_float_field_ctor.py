@@ -95,24 +95,21 @@ def test_a_double_value_keeps_its_spelling():
 
 
 def test_the_tape_replays(tmp_path):
+    # What each close says by the rule stands in test_e2e_made_chart.py.
     engine = skip_unless_e2e_env()
-    exits = replay(engine, tmp_path, {"uctor_float": Build(source("uctor_float", FIXTURES))})
     tape = tape_exits("uctor_float", FIXTURES)
     assert len(tape) == 336
-    # TradingView: 0|na|1|0|0 on every third bar's close, 0|0|1|0|0 elsewhere.
-    assert set(tape.values()) == {"0|0|1|0|0", "0|na|1|0|0"}
+    exits = replay(engine, tmp_path, {"uctor_float": Build(source("uctor_float", FIXTURES))})
     missed = mismatches(tape, exits["uctor_float"])
     assert not missed, f"{len(missed)} of {len(tape)} exits differ:\n" + "\n".join(missed[:5])
 
 
 def test_an_assigned_int_keeps_its_na(tmp_path):
-    # TradingView: na|0 on every third bar's close, 0|0 elsewhere; the
-    # pre-lane build read -2147483648 there.
+    # The pre-lane build read -2147483648 where the int is na.
     engine = skip_unless_e2e_env()
-    exits = replay(engine, tmp_path, {"uassign_float": Build(source("uassign_float", FIXTURES))})
     tape = tape_exits("uassign_float", FIXTURES)
     assert len(tape) == 336
-    assert set(tape.values()) == {"0|0", "na|0"}
+    exits = replay(engine, tmp_path, {"uassign_float": Build(source("uassign_float", FIXTURES))})
     missed = mismatches(tape, exits["uassign_float"])
     assert not missed, f"{len(missed)} of {len(tape)} exits differ:\n" + "\n".join(missed[:5])
 

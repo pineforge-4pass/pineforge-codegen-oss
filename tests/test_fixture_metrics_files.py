@@ -18,10 +18,10 @@ READER_KEYS: tuple[str, ...] = ("trades", "tvTradesCsvHash", "symbol", "interval
 
 # Derived from every tests/fixtures/**/metrics.json blob on base
 # 9a9151318f38f38bfe3553bbf54b0796e9aa1dfc: all 48 files carried all four keys.
+# One of them is gone since.
 BASE_METRICS_READER_KEYS: dict[str, tuple[str, ...]] = {
     "tests/fixtures/bar_magnifier/mi-fx-eth-15/metrics.json": READER_KEYS,
     "tests/fixtures/bar_magnifier/w9mag-fx-eth-15-off/metrics.json": READER_KEYS,
-    "tests/fixtures/c7_tv_evidence/tv-eth/metrics.json": READER_KEYS,
     "tests/fixtures/color_tv/color-v5-eth15/metrics.json": READER_KEYS,
     "tests/fixtures/color_tv/color-v6-eth15/metrics.json": READER_KEYS,
     "tests/fixtures/drawing_lifetime/w8b-box-delete-setter/metrics.json": READER_KEYS,

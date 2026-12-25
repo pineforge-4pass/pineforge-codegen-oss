@@ -1,0 +1,31 @@
+// The larger eigenvalue of a 2 by 2 table that every bar fills again, against
+// its own average. tests/golden/largest_eigenvalue.cpp keeps its C++: a `var`
+// matrix, its cells and its eigenvalues.
+//@version=6
+strategy("Largest eigenvalue", overlay=false, initial_capital=500000, process_orders_on_close=false, pyramiding=1, commission_type=strategy.commission.percent, commission_value=0, slippage=0, default_qty_type=strategy.fixed, default_qty_value=2)
+
+avgBars = input.int(9, "Bars", minval=2)
+barBody = close - open
+barSpan = high - low
+
+bodySquare = ta.sma(barBody * barBody, avgBars)
+crossPart = ta.sma(barBody * barSpan, avgBars)
+spanSquare = ta.sma(barSpan * barSpan, avgBars)
+
+var quad = matrix.new<float>(2, 2, 0.0)
+quad.set(0, 0, bodySquare)
+quad.set(0, 1, crossPart)
+quad.set(1, 0, crossPart)
+quad.set(1, 1, spanSquare)
+
+allThere = not na(bodySquare) and not na(crossPart) and not na(spanSquare)
+float largest = na
+if allThere
+    largest := array.size(quad.eigenvalues()) > 0 ? array.get(quad.eigenvalues(), 0) : na
+
+largestMean = ta.sma(largest, avgBars)
+
+if allThere and not na(largest) and not na(largestMean) and ta.crossover(largest, largestMean)
+    strategy.entry("Up", strategy.long)
+if allThere and not na(largest) and not na(largestMean) and ta.crossunder(largest, largestMean)
+    strategy.entry("Down", strategy.short)

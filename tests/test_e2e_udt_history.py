@@ -65,7 +65,6 @@ def test_the_tapes_read_references():
     assert {s.rsplit("|", 2)[0] for s in ref} == {"-1|-1|-1|-1|-1", "0|1|1|2|0"}
     box = set(tape_exits("udth_box", FIXTURES).values())
     assert box == {"-1|-1|-1|x|true", "0|0|-1|live|true"}
-    assert set(tape_exits("udth_line_eq", FIXTURES).values()) == {"1011|1111011111"}
 
 
 @pytest.mark.parametrize("name", TAPES)

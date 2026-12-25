@@ -27,6 +27,11 @@ account's chart timezone, Asia/Taipei (UTC+8).
 | `ahist_sibling` | `04a0fa727545d2a6d364ac5db750ad79fe15d912029c3ab5c7c2419b437be142` | `7b651096759e0563ecbfd7ede637370892fba8bf64692cd53b1eb29fe7e4dbeb` |
 | `uassign_float` | `606fdba53cdc721482318cdb0712935b03d4e4a4102da5eeca3becab318345d8` | `20588f6bbbcd12f1802eb91163322e61ca3cb4afc6632a6e469d5a2322a92599` |
 
+The tapes of `ahist_field`, `uctor_float` and `uassign_float` are kept in a
+private repository, overlaid onto the paired engine tree. What the closes of
+these three say by the rule is checked on made prices, without a tape
+(`tests/test_e2e_made_chart.py`).
+
 Each exit Signal joins these fields with `|`, in this order:
 
 - `ahist_ref`: `d1`, `n2`, `g1`, `s1`, `w1`, `lp`, `cy`, `firstNa`

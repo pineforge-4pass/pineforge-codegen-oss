@@ -56,7 +56,7 @@ export PINEFORGE_EIGEN_INCLUDE=../pineforge-engine/build/_deps/eigen-src
 export PINEFORGE_GENERATED_INCLUDE=../pineforge-engine/build/include
 export PINEFORGE_ENGINE_LIB=../pineforge-engine/build/lib/libpineforge.a
 export PINEFORGE_ENGINE_CORPUS=../pineforge-engine/corpus
-git -C ../pineforge-engine submodule update --init corpus   # once
+git -C ../pineforge-engine submodule update --init --checkout corpus   # once, needs access
 git -C ../pineforge-engine/corpus lfs pull                  # once: the 1m feed is Git LFS
 ```
 
@@ -105,7 +105,7 @@ They need the native inputs from "Build and environment". Without them they skip
 | Tests | Needs (skip reason when missing) | Run when your diff touches |
 | --- | --- | --- |
 | Corpus gate: `tests/test_compile_corpus.py` (`python -m pytest -ra tests/test_compile_corpus.py`) | compiler, engine include, Eigen and the corpus (`set PINEFORGE_ENGINE_INCLUDE plus a valid pineforge-engine corpus checkout`) | anything under `pineforge_codegen/` (invariant 5) |
-| Corpus readers, no compiler needed: the corpus tests of `tests/test_parser.py`, `tests/test_codegen_golden.py`, `tests/test_checked_settings.py`, `tests/test_input_metadata_receipt.py`, `tests/test_method_call_receiver.py` | the engine checkout and its corpus (`no engine checkout`, `engine-corpus source not available`, `PINEFORGE_ENGINE_CORPUS is needed`, `the engine corpus is unavailable`) | the lexer, parser, input manifest, checked settings, or the C++ emitted for corpus-style scripts |
+| Corpus readers, no compiler needed: the corpus tests of `tests/test_parser.py`, `tests/test_checked_settings.py`, `tests/test_input_metadata_receipt.py`, `tests/test_method_call_receiver.py` | the engine checkout and its corpus (`no engine checkout`, `PINEFORGE_ENGINE_CORPUS is needed`, `the engine corpus is unavailable`) | the lexer, parser, input manifest, checked settings, or the C++ emitted for corpus-style scripts |
 | Compile-only: `tests/test_compile_smoke.py`, `tests/test_na_int_narrowing.py` and every file calling `compile_cpp` or `skip_if_no_compile_env` | a C++ compiler (`CXX compiler not found on PATH`), `PINEFORGE_ENGINE_INCLUDE` (`not set or invalid`), Eigen (`Eigen3 headers not found`); `pineforge/version.h` is found or synthesized | emitted C++: `pineforge_codegen/codegen/`, `analyzer/`, `signatures.py`, `support_checker.py` |
 | Run the emitted translation unit: files calling `run_emitted_tu` or `skip_if_no_engine_lib` (e.g. `tests/test_single_line_body_scope.py`) | also the built runtime (`No built libpineforge.a`) | what emitted code does at run time: TA, series, na and int narrowing, collections |
 | End-to-end replays: `tests/test_e2e_*.py` and every file calling `skip_unless_e2e_env` | also the engine's `scripts/run_strategy.py` and the Git LFS 1m feed `corpus/data/ohlcv_ETH-USDT-USDT_1m.csv` (`corpus 1m feed missing or an unsmudged LFS pointer`) | the behaviour a replay pins; the topic is in the file name |
