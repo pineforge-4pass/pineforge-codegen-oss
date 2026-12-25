@@ -71,7 +71,7 @@ FIFTEEN = [("tests.test_sample", "test_first")] + [
 ]
 
 
-# The workflows may run ten, fifteen or forty parts: the check reads the whole set the run
+# The workflows may run ten or fifteen parts: the check reads the whole set the run
 # uploaded, and refuses a set that is not 1 to N for an admitted N.
 @pytest.mark.parametrize("dropped, expected, words", [
     pytest.param(None, 0, ["Python 3.11: 15 = 15 over 15 parts"], id="fifteen-exact"),
@@ -109,42 +109,6 @@ def test_reader_part_count(tmp_path, dropped, expected, words):
     if expected:
         assert "::error::Python 3.11 NOT COMPARED:" in result.stdout
         assert "::error::Python 3.12" not in result.stdout
-
-
-# On main, Python 3.12 runs forty parts beside the fifteen of the other versions.
-@pytest.mark.parametrize("dropped, expected, words", [
-    pytest.param(None, 0, ["Python 3.11: 15 = 15 over 15 parts", "Python 3.12: 40 = 40 over 40 parts"],
-                 id="forty-exact"),
-    pytest.param(23, 1, ["pytest parts for Python 3.12: found [1, 2,", "before=40, parts=unavailable"],
-                 id="forty-one-missing"),
-])
-def test_reader_takes_a_finer_cut_of_one_version(tmp_path, dropped, expected, words):
-    scripts = tmp_path / "scripts"
-    scripts.mkdir()
-    shutil.copyfile(ROOT / "scripts/ci_pytest.py", scripts / "ci_pytest.py")
-    reports = tmp_path / "reports"
-    for version in VERSIONS:
-        count = 40 if version == "3.12" else 15
-        collection = reports / f"pytest-{version}-collection-1"
-        collection.mkdir(parents=True)
-        (collection / "collected.txt").write_text(f"{count}\n", encoding="utf-8")
-        for part in range(1, count + 1):
-            if version == "3.12" and part == dropped:
-                continue
-            suite = ET.Element("testsuite", tests="1")
-            ET.SubElement(suite, "testcase", classname="tests.test_sample", name=f"test_value[{part}]")
-            directory = reports / f"pytest-{version}-shard-{part}-1"
-            directory.mkdir()
-            ET.ElementTree(suite).write(directory / "pytest-results.xml", encoding="utf-8")
-
-    result = subprocess.run(
-        ["python3", "-I", "scripts/ci_pytest.py", "count"],
-        cwd=tmp_path, env={**os.environ, "GITHUB_RUN_ATTEMPT": "1"},
-        capture_output=True, text=True, timeout=60,
-    )
-    assert result.returncode == expected, result.stdout + result.stderr
-    for word in words:
-        assert word in result.stdout, result.stdout
 
 
 @pytest.mark.parametrize("collected, uploaded, expected", [

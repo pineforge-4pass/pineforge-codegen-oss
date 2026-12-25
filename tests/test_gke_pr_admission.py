@@ -625,86 +625,23 @@ def engine_cache_steps(directory):
     return checkout, restore, save
 
 
-# The engine tests replay prices that the corpus's own script loads from the exchange. One run of main
-# loads them and keeps the finished files, the other jobs take that copy. The script knows the sum of
-# each file. So the copy goes by the sum of the script, and the script runs right behind each restore:
-# it stops at a file that differs and loads one that is missing. No step reads a price before that.
-PRICE_FILES = "ohlcv_ETH-USDT-USDT_1m.csv binance_btcusdt_1h_2024_jan_feb.csv"
-PRICES_NOT_KEPT = f"        if: steps.prices.outputs.cache-hit != 'true' && {MAIN_EVENT}\n"
-
-
-def price_cache_inputs(script):
-    return ("        with:\n"
-            "          path: .native/prices\n"
-            "          key: corpus-prices-v1-${{ hashFiles('" + script + "') }}\n")
-
-
-PRICE_BUILD_STEPS = (
-    "      - id: prices\n"
-    "        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684\n"
-    + price_cache_inputs("fetch_prices.py")
-    + "          lookup-only: true\n"
-    "      - name: Load the prices once for every part\n"
-    + PRICES_NOT_KEPT
-    + "        run: |\n"
-    f"          python3 -I fetch_prices.py .native/prices {PRICE_FILES}\n"
-    "          rm -r .native/prices/archive\n"
-    "      - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684\n"
-    + PRICES_NOT_KEPT + price_cache_inputs("fetch_prices.py")
-)
-PRICE_CHECK_STEPS = (
-    "      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684\n"
-    + price_cache_inputs("fetch_prices.py")
-    + f"""      - name: Check the prices and put them where the tests read them
-        shell: bash
-        run: |
-          set -euo pipefail
-          python -I fetch_prices.py .native/prices {PRICE_FILES}
-          mkdir -p engine/corpus/data
-          mv .native/prices/ohlcv_ETH-USDT-USDT_1m.csv engine/corpus/data/
-          mv .native/prices/binance_btcusdt_1h_2024_jan_feb.csv candidate/tests/fixtures/
-""")
-
-
-def has_steps(body, expected):
-    """Whether the job has these steps one behind the other, with nothing else in or between them."""
-    steps, wanted = ([step.rstrip() for step in step_blocks(text)] for text in (body, expected))
-    return any(steps[start:start + len(wanted)] == wanted for start in range(len(steps)))
-
-
-def cache_uses(records):
-    return [v for _, k, v in records if k == "uses" and v.startswith("actions/cache")]
-
-
 def check_engine_caches(path, text, records):
-    uses = cache_uses(records)
+    uses = [v for _, k, v in records if k == "uses" and v.startswith("actions/cache")]
     if not uses:
         return
-    bodies = jobs(text)
-    if path == ".github/workflows/test.yml" and set(bodies).isdisjoint(ENGINE_BUILDS):
-        # The shared checks build and keep. Main's matrix may only take the kept prices.
-        for name, body in bodies.items():
-            count = len(cache_uses(yaml_records(body)))
-            require(not count or (count == 1 and name in {"pytest", "pytest-collect"} and takes_kept_prices(body)),
-                    f"{path} {name}: Actions cache other than the kept prices with their check behind them")
-        return
-    prices = path == SHARED_CHECKS and len(uses) == 7
-    require(path in {".github/workflows/test.yml", SHARED_CHECKS} and (prices or len(uses) == 4),
+    require(path in {".github/workflows/test.yml", SHARED_CHECKS} and len(uses) == 4,
             f"{path}: Actions cache outside the two engine builds")
+    bodies = jobs(text)
     for name, directory in ENGINE_BUILDS.items():
         body = bodies.get(name, "")
         steps = step_blocks(body)
         checkout, restore, save = engine_cache_steps(directory)
         # Pin the producer too: an arbitrary step id is not a commit.
         ids = [v for _, k, v in yaml_records(body) if k.lower() == "id"]
-        expected = ["engine", "restore"] + ["prices"] * (prices and directory == "engine")
-        require(ids == expected and len(steps) >= 4
+        require(ids == ["engine", "restore"] and len(steps) >= 4
                 and steps[0] == checkout and steps[1] == restore
                 and any(step.rstrip() == save.rstrip() for step in steps[3:]),
                 f"{name}: engine cache checkout, key or main-only save differs")
-    require(not prices or (has_steps(bodies["build-engine-main"], PRICE_BUILD_STEPS)
-                           and has_steps(bodies.get("native-check", ""), PRICE_CHECK_STEPS)),
-            f"{path}: the cache of the prices has another key, save or check")
 
 
 MATRIX_ENGINE_NEEDS = "[authz, changes, native-checks]"
@@ -733,31 +670,19 @@ MATRIX_ENGINE_STEPS = """      - uses: actions/checkout@3d3c42e5aac5ba805825da76
         if: matrix.python-version == '3.12'
         run: python -I scripts/ci_pytest.py engine-env
 """
-# The same with the kept prices. engine-env runs the corpus's script on them before it hands them out.
-_SETUP = "      - name: Set up the engine test inputs\n"
-MATRIX_ENGINE_PRICE_STEPS = MATRIX_ENGINE_STEPS.replace(
-    _SETUP,
-    "      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684\n"
-    "        if: matrix.python-version == '3.12'\n"
-    + price_cache_inputs(".native/fetch_prices.py") + _SETUP)
 
 
 def common_pytest_steps(body):
     """Validate the optional 3.12 setup separately from the steps run by every version."""
     steps = step_blocks(body)
     if value_at(body, 4, "needs") == MATRIX_ENGINE_NEEDS:
-        end = 7 if takes_kept_prices(body) else 6
-        require("".join(steps[2:end]) in (MATRIX_ENGINE_STEPS, MATRIX_ENGINE_PRICE_STEPS),
+        require("".join(steps[2:6]) == MATRIX_ENGINE_STEPS,
                 "test.yml pytest: expected the shared builds before installation")
-        return steps[:2] + steps[end:]
+        return steps[:2] + steps[6:]
     return steps
 
 
-def takes_kept_prices(body):
-    return has_steps(body, MATRIX_ENGINE_PRICE_STEPS)
-
-
-def collection_job(*, pr, docs, versions='["3.11", "3.12", "3.13", "3.14"]', engine=False, prices=False):
+def collection_job(*, pr, docs, versions='["3.11", "3.12", "3.13", "3.14"]', engine=False):
     """One unsharded collection on each interpreter, with the pytest job's inputs."""
     if pr:
         header = (
@@ -790,7 +715,7 @@ def collection_job(*, pr, docs, versions='["3.11", "3.12", "3.13", "3.14"]', eng
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: ${{ matrix.python-version }}
-""" + ((MATRIX_ENGINE_PRICE_STEPS if prices else MATRIX_ENGINE_STEPS) if engine else "") + """      - run: python -m pip install -e ".[dev]"
+""" + (MATRIX_ENGINE_STEPS if engine else "") + """      - run: python -m pip install -e ".[dev]"
       - run: python -m pytest --collect-only -q > collection.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -1345,12 +1270,9 @@ def check_balanced_jobs(push_jobs, matrix, has_engine, shared, matrix_engine):
         # Both the 3.12 collection and its JUnit parts move to this matrix.
         refresh_needs = "[pytest-engine]"
     require(set(push_jobs) == expected_jobs, "test.yml balanced job inventory differs")
-    prices = matrix_engine and takes_kept_prices(push_jobs["pytest"])
     collection = collection_job(pr=False, docs=False, versions=matrix["python-version"],
-                                engine=matrix_engine, prices=prices)
+                                engine=matrix_engine)
     require(push_jobs["pytest-collect"].strip() == collection.strip(), "test.yml pytest-collect differs")
-    require(not matrix_engine or prices == has_steps(engine_jobs["build-engine-main"], PRICE_BUILD_STEPS),
-            "test.yml takes the kept prices exactly if the shared checks keep them")
     check = push_jobs["test-check"]
     needs = ["authz", "changes", "workflow-lint", "package-files", *heavy]
     # HEAVY_JOBS is a quoted YAML scalar containing a compact JSON list.
@@ -1803,8 +1725,6 @@ def test_pytest_evidence_admission_requires_the_exact_upload():
     sources = read_sources(root, workflow_paths(root))
     # This is the real candidate, judged by the actual admission entry point.
     check_workflows(sources)
-    push = ".github/workflows/test.yml"
-    sources[push] = common_engine_turn(sources[push])
     for path in (".github/workflows/gke-pr.yml", ".github/workflows/test.yml"):
         real = sources[path]
         body = jobs(real)["pytest"]
@@ -1897,7 +1817,6 @@ def test_matching_pytest_upload_mutations_do_not_expand_trusted_policy():
     sources = read_sources(root, workflow_paths(root))
     check_workflows(sources)
     paths = (".github/workflows/gke-pr.yml", ".github/workflows/test.yml")
-    sources[paths[1]] = common_engine_turn(sources[paths[1]])
     for before, after in [
         ("actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
          "actions/upload-artifact@" + "e" * 40),
@@ -2044,7 +1963,7 @@ def balanced_fixture():
     sources = read_sources(root, workflow_paths(root))
     pr, push = ".github/workflows/gke-pr.yml", ".github/workflows/test.yml"
     if "pytest-collect" in jobs(sources[pr]):
-        return {**sources, push: common_engine_turn(sources[push])}
+        return sources
     for path in (pr, push):
         text = balanced_part_workflow(sources[path], WORKFLOW_SHARDS)
         count = collection_job(pr=path == pr, docs=False)
@@ -2263,18 +2182,6 @@ def engine_layout_fixture():
     return sources
 
 
-def common_engine_turn(text):
-    """The push workflow without the finer cut of Python 3.12: what every version shares."""
-    if "        include: " not in text:
-        return text
-    _, variable = balanced_shard_lines(WORKFLOW_SHARDS)
-    extra, divisor = engine_shard_values(WORKFLOW_SHARDS)
-    text = replace_once(text, f"        include: {extra}\n", "")
-    text = replace_once(text, f"      PF_TEST_SHARD: {divisor}\n", variable)
-    return replace_once(text, f"        run: {ENGINE_PYTEST_COMMAND}\n" + DISK_STEP,
-                        f"        run: {PYTEST_COMMAND}\n")
-
-
 def shared_engine_fixture(finer=False):
     """The installed files with both builds in the Python 3.12 rows of main's matrix.
 
@@ -2352,16 +2259,15 @@ def test_shared_builds_require_matching_collection_and_execution():
     push = ".github/workflows/test.yml"
     text = sources[push]
     collection = jobs(text)["pytest-collect"]
-    setup = MATRIX_ENGINE_PRICE_STEPS if takes_kept_prices(collection) else MATRIX_ENGINE_STEPS
     # An older branch can still use the shared workflow for native checks
     # alone, but its collection cannot be paired with engine-enabled shards.
-    plain = replace_once(collection, setup, "")
+    plain = replace_once(collection, MATRIX_ENGINE_STEPS, "")
     plain = replace_once(plain, MATRIX_ENGINE_NEEDS, "[authz, changes]")
     mixed = replace_once(text, collection, plain)
-    with pytest.raises(ValueError, match="test.yml pytest-collect differs|Actions cache outside"):
+    with pytest.raises(ValueError, match="test.yml pytest-collect differs"):
         check_workflows({**sources, push: mixed})
 
-    previous = replace_once(mixed, setup, "")
+    previous = replace_once(mixed, MATRIX_ENGINE_STEPS, "")
     previous = replace_once(previous, MATRIX_ENGINE_NEEDS, "[authz, changes]")
     previous = replace_once(previous, ENGINE_SKIP_STEPS, "")
     shared = sources[SHARED_CHECKS]
@@ -2500,7 +2406,7 @@ def test_engine_cache_uses_the_checkout_commit_and_saves_only_on_main():
     check_workflows(candidate)
     for name in ("build-engine-main", "build-reference-engine"):
         body = jobs(text)[name]
-        assert body.count("key: linux-x64-release-") == 2
+        assert body.count("key: ") == 2
         key_end = "-v1-${{ steps.engine.outputs.commit }}"
         assert body.count(key_end) == 2
         for before, after in (
@@ -2516,99 +2422,6 @@ def test_engine_cache_uses_the_checkout_commit_and_saves_only_on_main():
             assert changed != body
             with pytest.raises(ValueError, match="cache"):
                 check_workflows({**candidate, path: replace_once(text, body, changed)})
-
-
-def kept_prices_fixture():
-    """The installed files with the prices' cache: one run of main keeps the copy, each engine part takes it.
-
-    Main judges a request by the rules it already has, so they admit this form before
-    a request brings it.
-    """
-    sources = shared_engine_fixture(finer=True)
-    push = ".github/workflows/test.yml"
-    shared = sources[SHARED_CHECKS]
-    if "corpus-prices-" not in shared:
-        build, check = jobs(shared)["build-engine-main"], jobs(shared)["native-check"]
-        save = engine_cache_steps("engine")[2]
-        install = '      - name: "Install Clang and Python test dependencies"\n'
-        shared = replace_once(shared, build, replace_once(build, save, save + PRICE_BUILD_STEPS))
-        shared = replace_once(shared, check, replace_once(check, install, PRICE_CHECK_STEPS + install))
-        assert sources[push].count(MATRIX_ENGINE_STEPS) == 2
-        return {**sources, SHARED_CHECKS: shared,
-                push: sources[push].replace(MATRIX_ENGINE_STEPS, MATRIX_ENGINE_PRICE_STEPS)}
-    return sources
-
-
-def refuse_each_change(sources, path, name, changes):
-    """Every one of these changes to a job must be refused for the cache."""
-    import pytest
-
-    text = sources[path]
-    body = jobs(text)[name]
-    for before, after in changes:
-        changed = body.replace(before, after, 1)
-        assert changed != body, before
-        with pytest.raises(ValueError, match="cache"):
-            check_workflows({**sources, path: replace_once(text, body, changed)})
-
-
-def test_kept_prices_need_the_sum_of_their_script_and_its_check():
-    sources = kept_prices_fixture()
-    check_workflows(sources)
-    copy = price_cache_inputs("fetch_prices.py")
-    check = "      - name: Check the prices and put them where the tests read them\n"
-    run = f"          python -I fetch_prices.py .native/prices {PRICE_FILES}\n"
-    refuse_each_change(sources, SHARED_CHECKS, "native-check", (
-        ("key: corpus-prices-v1-", "key: other-prices-v1-"),
-        (copy, copy.replace("${{ hashFiles('fetch_prices.py') }}", "latest")),
-        (copy, copy + "          restore-keys: corpus-prices-\n"),
-        (copy, copy.replace(".native/prices", "engine/corpus/data")),
-        # Without the check, with one that can't stop, and with a reader in front of it.
-        (run, ""),
-        (run, run.replace("\n", " || true\n")),
-        (check, "      - run: cp .native/prices/* engine/corpus/data/\n" + check),
-    ))
-    load = "      - name: Load the prices once for every part\n"
-    refuse_each_change(sources, SHARED_CHECKS, "build-engine-main", (
-        ("key: corpus-prices-v1-", "key: other-prices-v1-"),
-        # Only a run of main loads them for the others and keeps them.
-        (load + PRICES_NOT_KEPT, load),
-        (PRICES_NOT_KEPT + copy, "        if: steps.prices.outputs.cache-hit != 'true'\n" + copy),
-        (PRICES_NOT_KEPT + copy, PRICES_NOT_KEPT.replace("'push'", "'pull_request_target'") + copy),
-    ))
-    setup = "      - name: Set up the engine test inputs\n"
-    push = ".github/workflows/test.yml"
-    taken = next(step for step in step_blocks(MATRIX_ENGINE_PRICE_STEPS) if "actions/cache/restore@" in step)
-    for name in ("pytest", "pytest-collect"):
-        refuse_each_change(sources, push, name, (
-            ("key: corpus-prices-v1-", "key: other-prices-v1-"),
-            ("          path: .native/prices\n", "          path: .native/engine/corpus/data\n"),
-            (setup, "      - run: cat .native/prices/*\n" + setup),
-            (taken, taken + taken),
-        ))
-    authz = jobs(sources[push])["authz"]
-    refuse_each_change(sources, push, "authz", ((authz, authz.rstrip("\n") + "\n" + taken + "\n"),))
-
-
-def test_kept_prices_come_whole_or_not_at_all():
-    import pytest
-
-    push = ".github/workflows/test.yml"
-    sources = kept_prices_fixture()
-    text, shared = sources[push], sources[SHARED_CHECKS]
-    assert text.count(MATRIX_ENGINE_PRICE_STEPS) == 2
-    unkept = replace_once(replace_once(shared, PRICE_BUILD_STEPS, ""), PRICE_CHECK_STEPS, "")
-    untaken = text.replace(MATRIX_ENGINE_PRICE_STEPS, MATRIX_ENGINE_STEPS)
-    check_workflows({**sources, push: untaken, SHARED_CHECKS: unkept})
-    for halves in ({push: untaken}, {SHARED_CHECKS: unkept}):
-        with pytest.raises(ValueError, match="takes the kept prices exactly if the shared checks keep them"):
-            check_workflows({**sources, **halves})
-    # Nor may one of main's two jobs load them for itself.
-    for name in ("pytest", "pytest-collect"):
-        body = jobs(text)[name]
-        alone = replace_once(text, body, replace_once(body, MATRIX_ENGINE_PRICE_STEPS, MATRIX_ENGINE_STEPS))
-        with pytest.raises(ValueError, match="test.yml pytest-collect differs"):
-            check_workflows({**sources, push: alone})
 
 
 # The two lines that cut the pytest job into four parts, spelled as the rule above
@@ -2703,7 +2516,6 @@ def test_real_pr_workflow_has_exactly_one_admitted_pytest_shape():
     path = ".github/workflows/gke-pr.yml"
     push_path = ".github/workflows/test.yml"
     check_workflows(sources)
-    sources[push_path] = common_engine_turn(sources[push_path])
     for filename in (path, push_path):
         current = sources[filename]
         if "pytest-collect" in jobs(current):
@@ -3044,10 +2856,9 @@ def test_test_workflow_pytest_job_is_held_to_the_admitted_shape():
     root = Path(__file__).resolve().parents[1]
     sources = read_sources(root, workflow_paths(root))
     path = ".github/workflows/test.yml"
+    real = sources[path]
     # Every control starts from an accepted text: the real files pass as they are.
     check_workflows(sources)
-    sources[path] = common_engine_turn(sources[path])
-    real = sources[path]
     body = jobs(real)["pytest"]
     assert real.count(body) == 1
     steps = common_pytest_steps(body)

@@ -192,22 +192,6 @@ def test_test_workflow_jobs_keep_canonical_conditions():
     assert_test_jobs_keep_canonical_conditions(workflow)
 
 
-def test_push_pytest_collects_and_runs_with_the_shared_builds():
-    from tests.test_gke_pr_admission import (
-        DISK_STEP, ENGINE_PYTEST_COMMAND, ENGINE_SHARDS, ENGINE_SKIP_STEPS, MATRIX_ENGINE_NEEDS,
-        MATRIX_ENGINE_STEPS, count_steps, value_at,
-    )
-
-    # Admission also accepts older branches. Pin the installed form here.
-    push = job_blocks((WORKFLOWS / "test.yml").read_text(encoding="utf-8"))
-    for name in ("pytest", "pytest-collect"):
-        assert value_at(push[name], 4, "needs") == MATRIX_ENGINE_NEEDS
-        assert MATRIX_ENGINE_STEPS in push[name]
-    assert f'{{python-version: "3.12", shard: {ENGINE_SHARDS}}}]' in push["pytest"]
-    assert f"        run: {ENGINE_PYTEST_COMMAND}\n{DISK_STEP}" in push["pytest"]
-    assert count_steps(pr=False) + ENGINE_SKIP_STEPS in push["test-check"]
-
-
 @pytest.mark.parametrize("filename", CONCURRENCY_RULES)
 def test_concurrency_cancels_only_pull_requests(filename):
     workflow = (WORKFLOWS / filename).read_text(encoding="utf-8")
@@ -357,12 +341,9 @@ def assert_hosted_pytest_evidence(workflow):
     assert len(destinations) == 1 and re.fullmatch(
         r"[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*\.xml", destinations[0]
     ), "pytest evidence: pytest must write one real JUnit XML path"
-    options = ["-rs", "--junitxml=" + destinations[0]]
-    # On main, the engine parts of Python 3.12 also drop what a passed test built.
-    retention = ["-o", "tmp_path_retention_policy=failed", "-o", "tmp_path_retention_count=1"]
     assert arguments[:6] == ["python", "-m", "pytest", "-q", "-n", "auto"] and sorted(
         arguments[6:]
-    ) in (sorted(options), sorted(options + retention)), (
+    ) == sorted(["-rs", "--junitxml=" + destinations[0]]), (
         "pytest evidence: report flags must belong to the direct pytest invocation"
     )
     assert len(uploads) == 1, "pytest evidence: one JUnit upload is required"
@@ -557,12 +538,11 @@ def assert_pytest_jobs_are_cut_the_same_way(pr_workflow, push_workflow):
     same commands, so that neither of them can silently run less than the whole suite.
     """
     from tests.test_gke_pr_admission import (
-        WORKFLOW_SHARDS as PYTEST_SHARDS, common_engine_turn, common_pytest_steps, mapping_at, runs,
+        WORKFLOW_SHARDS as PYTEST_SHARDS, common_pytest_steps, mapping_at, runs,
     )
 
-    # The admission rules hold the finer cut of Python 3.12 on main, whole or not at all.
     pr_job = job_blocks(pr_workflow)["pytest"]
-    push_job = job_blocks(common_engine_turn(push_workflow))["pytest"]
+    push_job = job_blocks(push_workflow)["pytest"]
     matrix = mapping_at(pr_job, "matrix", 6)
     assert matrix == mapping_at(push_job, "matrix", 6), PYTEST_CUT_MESSAGES["matrix"]
     env = mapping_at(pr_job, "env", 4)
@@ -599,10 +579,8 @@ def real_workflows_in_shape(shape):
     The shape is one of the two helpers of the admission tests, which work on the
     real text whichever shape it has.
     """
-    from tests.test_gke_pr_admission import common_engine_turn
-
     return [
-        shape(common_engine_turn((WORKFLOWS / name).read_text(encoding="utf-8")))
+        shape((WORKFLOWS / name).read_text(encoding="utf-8"))
         for name in ("gke-pr.yml", "test.yml")
     ]
 

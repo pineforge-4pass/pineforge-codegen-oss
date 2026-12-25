@@ -12,7 +12,7 @@ import xml.etree.ElementTree as ET
 REPORTS = Path("reports")
 VERSIONS = ("3.11", "3.12", "3.13", "3.14")
 # The part counts a workflow may run, as tests/test_gke_pr_admission.py admits them.
-PARTS = (10, 15, 40)
+PARTS = (10, 15)
 
 
 def require_native_file(path):
