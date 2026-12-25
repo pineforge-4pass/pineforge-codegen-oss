@@ -22,6 +22,8 @@ supported as exact pairs; on the 0.x line they are independent. See the
 
 ## Unreleased
 
+## 2.0.2 — 2026-12-25
+
 - Released with engine 2.0.2, because the two are used as [pairs](README.md#engine-pairing) of the same version. No change in the converter.
 
 ## 2.0.0 — 2026-12-25
