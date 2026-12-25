@@ -1068,13 +1068,14 @@ class RequestedRunEmitter:
         request ``item`` gives. None where one could."""
         listed = bool(item.get("is_lower_tf_array"))
         left = field_left(self._udt_defs, kind, lambda owner, field: (
-            hands_over(field.type_name, listed)
+            hands_over(field.type_name, self._enum_defs, listed)
             and (owner, field.name) not in self._array_ids.fields))
         if left is None:
             return None
         path, field = left
         # An array that can be na has another storage than one that a request gives.
-        missing = " and can be na" if hands_over(field.type_name, listed) else ""
+        missing = (" and can be na" if hands_over(field.type_name, self._enum_defs, listed)
+                   else "")
         return f"its field '{path}' has the type {field.type_name}{missing}"
 
     def _needs_requested_lines(self, item: dict, text: list[str]) -> bool:

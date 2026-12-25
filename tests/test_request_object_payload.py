@@ -214,6 +214,63 @@ def test_a_field_of_a_requested_object_can_hold_a_collection(name):
         f"actual = na(b) ? -1.0 : {reading}\n") == expected
 
 
+# Fields that hold a member of an enum or a point: for each row the lines of a script, what the
+# request asks for, what the chart reads of the object ``b``, and its value on each bar.
+SIDE = "enum Side\n    up\n    down\n"
+SIDE_ROW = SIDE + "type Row\n    Side side\n    float level\n"
+SPOT = "type Spot\n    chart.point at\n    float level\n"
+ENUMS_AND_POINTS = {
+    # The first hour rises and closes at 16, the second one falls and closes at 14.
+    "an_enum_by_the_constructor": (
+        SIDE_ROW, "Row.new(close > open ? Side.up : Side.down, close)",
+        "b.side == Side.up ? b.level : -b.level", "-1 -1 -1 16 16 16 16 -14"),
+    "an_enum_by_a_variable": (
+        SIDE_ROW + "v = Row.new(close > open ? Side.up : Side.down, close)\n", "v",
+        "b.side == Side.up ? b.level : -b.level", "-1 -1 -1 16 16 16 16 -14"),
+    "the_title_of_an_enum": (
+        SIDE_ROW, "Row.new(close > open ? Side.up : Side.down, close)",
+        'str.tostring(b.side) == "down" ? b.level : 0.0', "-1 -1 -1 0 0 0 0 14"),
+    "an_enum_that_only_a_rising_hour_has": (
+        SIDE_ROW + "v = Row.new(close > open ? Side.down : na, close)\n", "v",
+        "na(b.side) ? -2.0 : b.side == Side.down ? b.level : 0.0", "-1 -1 -1 16 16 16 16 -2"),
+    "an_enum_in_an_object_in_it": (
+        SIDE + "type Top\n    Side side\ntype Row\n    Top top\n",
+        "Row.new(Top.new(close > open ? Side.up : Side.down))",
+        "b.top.side == Side.up ? 1.0 : 2.0", "-1 -1 -1 1 1 1 1 2"),
+    # The hours begin at the minutes 0 and 60, and the closes stand in the points, too.
+    "a_point_by_the_constructor": (
+        SPOT, "Spot.new(chart.point.now(close), high)",
+        "b.at.time / 60000 + b.at.price", "-1 -1 -1 16 16 16 16 74"),
+    # The closes with the highs, 17 and then 22.
+    "a_point_by_a_variable": (
+        SPOT + "v = Spot.new(chart.point.now(close), high)\n", "v",
+        "b.at.price * 100 + b.level", "-1 -1 -1 1617 1617 1617 1617 1422"),
+    "a_point_that_only_a_rising_hour_has": (
+        SPOT + "v = Spot.new(close > open ? chart.point.now(close) : na, high)\n", "v",
+        "na(b.at) ? -2.0 : b.at.price", "-1 -1 -1 16 16 16 16 -2"),
+    # The high of the rising hour, 17, and the low of the falling one, 13, with the closes.
+    "a_choice_of_points": (
+        SPOT, "Spot.new(close > open ? chart.point.from_index(0, high) : "
+        "chart.point.from_index(0, low), close)",
+        "b.at.price * 100 + b.level", "-1 -1 -1 1716 1716 1716 1716 1314"),
+    # The highs with the lows, 9 and then 13.
+    "a_list_of_points": (
+        "type Path\n    array<chart.point> points\n",
+        "Path.new(array.from(chart.point.now(high), chart.point.now(low)))",
+        "b.points.get(0).price * 100 + b.points.get(1).price",
+        "-1 -1 -1 1709 1709 1709 1709 2213"),
+}
+
+
+@pytest.mark.parametrize("name", list(ENUMS_AND_POINTS))
+def test_a_field_of_a_requested_object_can_hold_an_enum_or_a_point(name):
+    # TradingView runs a script with each of these fields.
+    lines, asked, reading, expected = ENUMS_AND_POINTS[name]
+    assert _observe(
+        lines + f'b = request.security(syminfo.tickerid, "60", {asked})\n'
+        f"actual = na(b) ? -1.0 : {reading}\n") == expected
+
+
 # An object as a part of a tuple: for each row lines of a script, what the request asks for,
 # what the chart reads of the object ``b`` and of ``c`` beside it, and its value on each bar.
 TUPLES = {
@@ -244,6 +301,11 @@ TUPLES = {
     "a_text_beside_it": (
         "v = R.new(high, low)\n", '[v, close > open ? "up" : "down"]',
         'b.hi + (c == "up" ? 0.5 : 0.25)', "na na na 17.5 17.5 17.5 17.5 22.25"),
+    # The high of the rising hour, 17, and the low of the falling one, 13. The C++ held a number
+    # for a point that ``?:`` chooses, and didn't compile.
+    "a_choice_of_points": (
+        "", "[close > open ? chart.point.from_index(0, high) : chart.point.from_index(0, low), "
+        "close]", "b.price * 100 + c", "na na na 1716 1716 1716 1716 1314"),
 }
 
 
@@ -295,6 +357,15 @@ FINER = {
     "an_object_in_an_object": (
         "type Pair\n    R both\n    float mid\n", "Pair.new(R.new(high, low), hl2)",
         "seen = b.last().both.hi + b.last().mid\n", "31 36.5"),
+    # The closes, less those of the falling quarters: 11 + 13 - 12 + 16 and 21 - 18 + 19 - 14.
+    "an_enum": (
+        SIDE_ROW, "Row.new(close > open ? Side.up : Side.down, close)",
+        "seen = 0.0\nfor one in b\n    seen += one.side == Side.up ? one.level : -one.level\n",
+        "28 8"),
+    "an_enum_by_a_variable": (
+        SIDE_ROW + "v = Row.new(close > open ? Side.up : Side.down, close)\n", "v",
+        "seen = 0.0\nfor one in b\n    seen += one.side == Side.up ? one.level : -one.level\n",
+        "28 8"),
 }
 
 
@@ -427,32 +498,22 @@ def test_a_request_nothing_reaches_keeps_its_cpp(monkeypatch):
 
 # Objects of the type ``Row`` that a request can't hand to the chart: for each row lines of a
 # script, the line with the request, and the reason that the refusal gives.
-SIDE = "enum Side\n    up\n    down\n"
-SIDE_ROW = SIDE + "type Row\n    Side side\n    float level\n"
-SIDE_REQUEST = (
-    'request.security(syminfo.tickerid, "60", '
-    "Row.new(close > open ? Side.up : Side.down, close))\n")
 KEPT_BACK = {
-    "an_enum": (SIDE_ROW, "Row b = " + SIDE_REQUEST, "its field 'side' has the type Side"),
     "a_list_of_objects": (
         "type Leaf\n    float level\ntype Row\n    array<Leaf> leaves\n",
         'Row b = request.security(syminfo.tickerid, "60", '
         "Row.new(array.from(Leaf.new(close), Leaf.new(open))))\n",
         "its field 'leaves' has the type array<Leaf>"),
-    "a_point": (
-        "type Row\n    chart.point at\n",
-        'Row b = request.security(syminfo.tickerid, "60", Row.new(chart.point.now(close)))\n',
-        "its field 'at' has the type chart.point"),
     "a_drawing": (
         "type Row\n    label mark\n    float level\n",
         'Row b = request.security(syminfo.tickerid, "60", '
         "Row.new(label.new(bar_index, close), close))\n",
         "its field 'mark' has the type label"),
-    "an_enum_in_an_object_in_it": (
-        SIDE + "type Top\n    Side side\ntype Row\n    Top top\n",
+    "a_drawing_in_an_object_in_it": (
+        "type Top\n    label mark\ntype Row\n    Top top\n",
         'Row b = request.security(syminfo.tickerid, "60", '
-        "Row.new(Top.new(close > open ? Side.up : Side.down)))\n",
-        "its field 'top.side' has the type Side"),
+        "Row.new(Top.new(label.new(bar_index, close))))\n",
+        "its field 'top.mark' has the type label"),
     "one_of_its_own_type_in_it": (
         "type Row\n    float level\n    Row next\nmake() =>\n    Row.new(close, Row.new(open))\n",
         'Row b = request.security(syminfo.tickerid, "60", make())\n',
@@ -476,9 +537,9 @@ def test_an_object_that_a_request_cannot_hand_over_is_refused_with_the_reason(na
 
 
 @pytest.mark.parametrize("name, above, reading", [
-    pytest.param("an_enum", "", "b.level", id="its field"),
+    pytest.param("a_drawing", "", "b.level", id="its field"),
     pytest.param("a_list_of_objects", "", "b.leaves.size()", id="a list in it"),
-    pytest.param("an_enum", "method twice(Row this) => this.level * 2\n", "b.twice()",
+    pytest.param("a_drawing", "method twice(Row this) => this.level * 2\n", "b.twice()",
                  id="a method of the script"),
 ])
 def test_a_name_without_a_type_for_such_an_object_is_refused_in_the_same_words(
@@ -494,5 +555,6 @@ def test_a_name_without_a_type_for_such_an_object_is_refused_in_the_same_words(
 
 def test_such_a_request_that_nothing_reaches_refuses_no_script():
     # Nothing calls ``pull``.
+    lines, request, _reason = KEPT_BACK["a_drawing"]
     assert "GeneratedStrategy" in transpile(
-        HEADER + SIDE_ROW + "pull() => " + SIDE_REQUEST + "plot(close)\n")
+        HEADER + lines + "pull() => " + request.removeprefix("Row b = ") + "plot(close)\n")
