@@ -650,9 +650,10 @@ struct Stopping : Strategy {
     }
     void on_source_bar(const Bar& bar) override {
         GeneratedStrategy::on_source_bar(bar);
-        // Where calculations are taken back, the bar is done when its state is kept.
-        // On a live bar the last one stays, and each before it is taken back at once.
-        if (!_pf_script_state_checkpoint_ || (stream_is_realtime() && is_last_tick())) calculated();
+        // Over history a bar that can be calculated more than once is done at its commit.
+        // On a live bar the last calculation stays, and each before it is taken back at once.
+        const bool commits = config_.calc_on_order_fills || config_.calc_on_every_history_tick;
+        if (stream_is_realtime() ? is_last_tick() : !commits) calculated();
     }
     void commit_script_state() override {
         GeneratedStrategy::commit_script_state();

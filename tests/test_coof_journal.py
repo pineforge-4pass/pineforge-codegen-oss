@@ -454,13 +454,16 @@ int main() {
     strategy.mutate(7);
     strategy.commit_script_state();
     assert(strategy._pf_array_journal.empty());
+    strategy.snapshot_script_state();
     strategy.mutate(9);
     strategy.restore_script_state();
     assert((strategy.a == std::vector<int>{2, 5, 7}));
-    strategy.snapshot_script_state();
-    strategy.mutate(11);
     strategy.commit_script_state();
+    // A bar that is over has nothing to go back to: no change is written down, and none is lost.
+    strategy.mutate(11);
     assert(strategy._pf_array_journal.empty());
+    strategy.restore_script_state();
+    strategy.snapshot_script_state();
     strategy.mutate(13);
     strategy.restore_script_state();
     assert((strategy.a == std::vector<int>{2, 5, 7, 11}));
@@ -1078,6 +1081,7 @@ int main() {
     assert(strategy.a.empty());
     strategy.step_cs0(2);
     strategy.commit_script_state();
+    strategy.snapshot_script_state();
     strategy.step_cs0(2);
     assert((strategy.a == std::vector<int64_t>{3, 4}));
     strategy.restore_script_state();
@@ -1332,6 +1336,7 @@ int main() {
     assert(strategy.a == before);
     std::cout << old_texts() << " ";
     strategy.commit_script_state();
+    strategy.snapshot_script_state();
     std::cout << old_texts() << "\n";
 }
 '''
@@ -1438,6 +1443,7 @@ int main() {
         lists();
         change(4);
         strategy.commit_script_state();
+        strategy.snapshot_script_state();
         change(6);
         strategy.restore_script_state();
         lists();
