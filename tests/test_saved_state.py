@@ -371,6 +371,15 @@ for price in array.from(close)
 asked = request.security(syminfo.tickerid, "240", held.top)
 total += nz(asked)
 '''),
+    # The script counts its own bars in the object of the last requested one.
+    "a request whose object the script changes": ("", '''type Row
+    float price
+    int bars = 0
+Row asked = request.security(syminfo.tickerid, "240", Row.new(close))
+if not na(asked)
+    asked.bars += 1
+    total += asked.price + asked.bars * 100
+'''),
     # The rest of the requests are made while the script runs. The first three run on the bars
     # of the request that they stand in, the first one on Heikin-Ashi bars.
     "a request inside one of Heikin-Ashi bars": ("", '''before() => request.security(syminfo.tickerid, "", close[1])

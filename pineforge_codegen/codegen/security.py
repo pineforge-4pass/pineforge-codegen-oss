@@ -113,6 +113,7 @@ from .request_sources import RequestSources
 from .run_stops import list_room, request_stop
 from .saved_state import saved_request_lines
 from .setup_values import setup_cpp, setup_text
+from ..request_objects import VALUE_NUMBER
 from ..session_reads import emitted_session_reads, is_builtin_history
 from ..security_contexts import (
     GLOBAL_ANNOTATION, HEIKINASHI_CANDLES, OBJECT_PARTS_ANNOTATION, PLAIN_CANDLES,
@@ -1545,6 +1546,8 @@ class SecurityEmitter:
         written tuple, or for a value by itself, its part 0. The requested bars
         keep a point, a map or a matrix of their own, which nothing that the
         chart writes reaches."""
+        if index in self._value_numbers(self._security_calls[sec_id]):
+            return "static_cast<double>(++_pf_values_given_)"
         cpp_type = self._request_part_cpp_types.get((sec_id, index))
         if self._points_have_names and cpp_type == "ChartPoint":
             return f"this->_pf_points_.copy({value})"
@@ -1552,6 +1555,15 @@ class SecurityEmitter:
             return ("[](auto _pf_v) { return _pf_v.is_na() ? _pf_v : _pf_v.copy(); }"
                     f"({value})")
         return value
+
+    @staticmethod
+    def _value_numbers(item: dict) -> list[int]:
+        """The parts by which the chart tells one value of the request ``item`` from the
+        next one (``request_objects``). All requests count in one member, so a request in a
+        loop gives no two of its symbols or timeframes the same number."""
+        notes = getattr(item["expr_node"], "annotations", None) or {}
+        return [place for place, kind in notes.get(OBJECT_PARTS_ANNOTATION, {}).items()
+                if kind == VALUE_NUMBER]
 
     def _emit_runtime_security_evaluator(self, item: dict, lines: list[str]) -> None:
         sec_id = item["sec_id"]

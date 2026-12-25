@@ -173,7 +173,7 @@ in a line above it that leads to its value or decides whether that is written
 `tests/test_chart_values_in_a_request.py`).
 
 `request.security` gives an object of the script's own type: the request asks for
-the object's fields, and the chart makes the object from them on each of its bars
+the object's fields, and the chart makes the object from them
 (`request_objects.lower_requested_objects`). Where the expression is that type's
 constructor, `R.new(high, low)`, the fields and the defaults of the fields left
 out are the parts of a tuple. Where a variable, a function or a choice gives the
@@ -195,6 +195,17 @@ field that the script leaves `na`, an object of a type that holds itself, an obj
 variable, a function or a choice gives to a request that can't have lines of its own, and
 `request.security_lower_tf` of objects that hold a collection or a point or with
 `ignore_invalid_timeframe` (`tests/test_request_object_payload.py`).
+
+What the script writes into such an object, or into a list in it, stays there until the
+request's next value, as on TradingView: a number that the chart raises by one on each bar
+is 1, 2, 3 and 4 on the four bars of an hour (recorded on 25 December 2026, 499 of 499
+hours). A script that changes an object, a list, a map or a matrix, or looks for a value in
+a list, keeps the object in a variable of the chart, and the number of the request's value
+tells it when to make the next one (`request_objects._Parts._keep`). No other script can
+tell the two apart, and there the chart makes the object on each of its bars. With
+`gaps_on` only the bar with the new value has the object. A line that asks for several
+symbols or timeframes in turn, as in a loop, has a new object each time it asks for another
+one than before; nobody has recorded that.
 
 The width of an indentation is four columns for a tab and one for a space.
 Complete mixed tab/space nested block prefixes open blocks by that width. A line

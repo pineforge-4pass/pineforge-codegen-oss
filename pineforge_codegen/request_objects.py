@@ -75,6 +75,23 @@ from these lists::
 
 An array that can be ``na`` stays as it is, since the chart would get an empty one
 (``LISTS_OBJECTS_ANNOTATION``).
+
+What the script writes into an object of a request stays in it until the request's next
+value, as on TradingView. So a script that changes an object or a list, or looks for one in
+a list, keeps the object in a variable. A part more, the number of the value, tells it when
+to make the next one::
+
+    [hi__pfreq1, lo__pfreq2, given__pfreq3, number__pfreq4] =
+         request.security(symbol, "60", [high, low, true, 1.0])
+    var R kept__pfreq5 = na
+    var float last__pfreq6 = 0.0
+    if given__pfreq3 and number__pfreq4 != last__pfreq6
+        kept__pfreq5 := R.new(hi__pfreq1, lo__pfreq2)
+        last__pfreq6 := number__pfreq4
+    given__pfreq3 ? kept__pfreq5 : R.new(na, na)
+
+Where that ``1.0`` stands the C++ of the requests counts the values that all of them give
+(``VALUE_NUMBER``). No other script can tell whether it has the object of the bar before.
 """
 
 from __future__ import annotations
@@ -84,12 +101,12 @@ from itertools import count
 
 from .analyzer.value_bindings import ValueBindings
 from .ast_nodes import (
-    ASTNode, BoolLiteral, EnumDecl, ExprStmt, ForInStmt, FuncCall, FuncDef, Identifier,
-    MemberAccess, MethodDef, NaLiteral, Program, Ternary, TupleAssign, TupleLiteral, TypeDecl,
-    UnaryOp, VarDecl,
+    ASTNode, Assignment, BinOp, BoolLiteral, EnumDecl, ExprStmt, ForInStmt, FuncCall, FuncDef,
+    Identifier, IfStmt, MemberAccess, MethodDef, NaLiteral, NumberLiteral, Program, Ternary,
+    TupleAssign, TupleLiteral, TypeDecl, UnaryOp, VarDecl,
 )
 from .block_locals import _names
-from .requested_lines import _tuple_size
+from .requested_lines import _tuple_size, _written_into
 from .security_contexts import (
     NEEDS_LINES_ANNOTATION, OBJECT_PARTS_ANNOTATION, PayloadNames, ScriptIndex, _LITERALS,
     _reached, _request_name, _request_payload, _walk, replace_nodes, request_argument, request_key,
@@ -101,6 +118,8 @@ from .written_types import compact_type, element_type
 NOT_GIVEN_ANNOTATION = "pf_object_not_given"
 # On a function that lists a field of the objects in the array it is given.
 LISTS_OBJECTS_ANNOTATION = "pf_lists_objects"
+# Among the types of an object's parts: the number of the value that the request gives.
+VALUE_NUMBER = "the number of a value"
 
 _PLAIN_FIELDS = frozenset({"int", "float", "bool", "string", "color"})
 _POINT = "chart.point"
@@ -111,6 +130,7 @@ _HINTS = {kind: kind for kind in ("bool", "string", "color")}
 # Types in types can have any number of fields. One with more stays as it is.
 _MOST_FIELDS = 1000
 _BODIES = ("body", "else_body", "default_body")
+_LOOKS_FOR = frozenset({"includes", "indexof", "lastindexof"})
 
 
 def lower_requested_objects(program: Program, payloads: PayloadNames) -> None:
@@ -132,7 +152,7 @@ def lower_requested_objects(program: Program, payloads: PayloadNames) -> None:
 
     enums = {stmt.name for stmt in program.body if isinstance(stmt, EnumDecl)}
     index = ScriptIndex(program)
-    reached = _reached(index)
+    reached, kept = _reached(index), _tells_objects_apart(index)
     # The functions made here, each with the statement that it stands behind.
     functions: list[tuple] = []
     changed = False
@@ -153,7 +173,7 @@ def lower_requested_objects(program: Program, payloads: PayloadNames) -> None:
             continue
         if stmt is body[-1] and body is not program.body:
             names = None  # The value of a function or a block is this declaration's.
-        parts = _Parts(types, enums, fresh, names, request.loc, listed, finer=listed)
+        parts = _Parts(types, enums, fresh, names, request.loc, listed, finer=listed, kept=kept)
         values = payload.elements if isinstance(payload, TupleLiteral) else [payload]
         shown = parts.take(values, kinds, made=True) if len(values) == len(kinds) else None
         # A function stands behind the types that it names.
@@ -162,7 +182,7 @@ def lower_requested_objects(program: Program, payloads: PayloadNames) -> None:
         if shown is not None:
             asked = TupleLiteral(elements=parts.values, loc=payload.loc)
         else:
-            parts = _Parts(types, enums, fresh, names, request.loc, listed, finer=listed)
+            parts = _Parts(types, enums, fresh, names, request.loc, listed, finer=listed, kept=kept)
             held, params, given, lines = _held(index, payload, kinds, fresh)
             shown = parts.take(held, kinds, made=False)
             if shown is None:
@@ -183,17 +203,18 @@ def lower_requested_objects(program: Program, payloads: PayloadNames) -> None:
             asked = FuncCall(callee=Identifier(name=reader.name, loc=payload.loc), args=given,
                              loc=payload.loc)
             request.annotations = {**(request.annotations or {}), NEEDS_LINES_ANNOTATION: True}
-        asked.annotations = {OBJECT_PARTS_ANNOTATION: frozenset(parts.own)}
+        asked.annotations = {OBJECT_PARTS_ANNOTATION: parts.own}
         replace_nodes(request, {id(payload): asked})
         functions += ((behind, function) for function in parts.functions)
         changed = True
         if names is not None:
-            _declare_objects(index, body, stmt, kinds, shown, parts.names)
+            _declare_objects(index, body, stmt, kinds, shown, parts)
             continue
         replace_nodes(stmt, {id(request): TupleLiteral(elements=shown, loc=request.loc)
                              if size else shown[0]})
-        body.insert(_place(body, stmt), TupleAssign(
-            names=parts.names, value=request, loc=request.loc))
+        place = _place(body, stmt)
+        body[place:place] = [
+            TupleAssign(names=parts.names, value=request, loc=request.loc), *parts.keeping]
     if not changed:
         return
     for stmt in program.body:
@@ -214,10 +235,19 @@ def _can_be_no_list(request: FuncCall) -> bool:
     return ignores is not None and not (isinstance(ignores, BoolLiteral) and not ignores.value)
 
 
+def _tells_objects_apart(index: ScriptIndex) -> bool:
+    """Whether the script can tell an object that it has kept from one that is made anew: it
+    changes an object or a list, a map or a matrix, or looks for a value in a list."""
+    return any(
+        _written_into(index, node) is not None
+        or isinstance(node, FuncCall) and isinstance(node.callee, MemberAccess)
+        and node.callee.member in _LOOKS_FOR for node in _walk(index.program))
+
+
 def _declare_objects(index: ScriptIndex, body: list, stmt: TupleAssign, kinds: list,
-                     shown: list, names: list) -> None:
-    """Let the declaration ``stmt`` take the parts of its request, ``names``. A
-    line of its own behind it declares each object, ``shown``."""
+                     shown: list, parts: _Parts) -> None:
+    """Let the declaration ``stmt`` take the parts of its request. A line of its own
+    behind it declares each object, ``shown``."""
     objects = [VarDecl(name=name, value=value, loc=stmt.loc)
                for name, kind, value in zip(stmt.names, kinds, shown)
                if kind is not None and name != "_"]
@@ -225,9 +255,9 @@ def _declare_objects(index: ScriptIndex, body: list, stmt: TupleAssign, kinds: l
     for read in _walk(index.program):
         if isinstance(read, Identifier) and (made := declared.get(index.refs.get(id(read)))):
             ValueBindings.follow_declaration(read, id(made), made.name)
-    stmt.names = names
+    stmt.names = parts.names
     place = _place(body, stmt) + 1
-    body[place:place] = objects
+    body[place:place] = [*parts.keeping, *objects]
 
 
 def _held(index: ScriptIndex, payload, kinds: list, fresh) -> tuple[list, list, list, list]:
@@ -259,7 +289,7 @@ class _Parts:
     """The parts one request hands over, and the objects made from them."""
 
     def __init__(self, types: dict, enums: set, fresh, names: list | None, loc,
-                 listed: bool, *, finer: bool = False) -> None:
+                 listed: bool, *, finer: bool = False, kept: bool = False) -> None:
         self._types = types
         self._enums = enums
         self._fresh = fresh
@@ -268,6 +298,10 @@ class _Parts:
         # Whether the chart gets a list for each part, and whether the request makes
         # it of finer bars.
         self._listed, self._finer = listed, finer
+        # Whether the chart keeps an object until the next value, and the lines behind the
+        # request that do so.
+        self._kept = kept
+        self.keeping: list = []
         self.names: list[str] = []
         self.values: list = []
         # The places of those that are a part of an object, with their types.
@@ -293,11 +327,34 @@ class _Parts:
                 return None
             there = BoolLiteral(value=True, loc=value.loc) if made else _is_there(value)
             given = self._part(self._fresh("given"), there, "bool")
-            shown.append(
-                self._list_of(kind, found[0], range(first, len(self.values))) if self._listed
-                else Ternary(condition=given, true_val=found[0], false_val=found[1],
-                             loc=self._loc))
+            if self._listed:
+                shown.append(self._list_of(kind, found[0], range(first, len(self.values))))
+                continue
+            shown.append(Ternary(
+                condition=given, false_val=found[1], loc=self._loc,
+                true_val=self._keep(kind, given.name, found[0]) if self._kept else found[0]))
         return shown
+
+    def _keep(self, kind: str, given: str, made: FuncCall) -> Identifier:
+        """The chart's variable that holds the object ``made`` until the next value."""
+        loc = self._loc
+        number = self._part(
+            self._fresh("number"), NumberLiteral(value=1.0, loc=loc), VALUE_NUMBER).name
+        kept, last = self._fresh("kept"), self._fresh("last")
+
+        def read(name: str) -> Identifier:
+            return Identifier(name=name, loc=loc)
+
+        self.keeping += [
+            VarDecl(name=kept, value=NaLiteral(loc=loc), is_var=True, type_hint=kind, loc=loc),
+            VarDecl(name=last, value=NumberLiteral(value=0.0, loc=loc), is_var=True,
+                    type_hint="float", loc=loc),
+            IfStmt(
+                condition=BinOp(left=read(given), op="and", loc=loc, right=BinOp(
+                    left=read(number), op="!=", right=read(last), loc=loc)),
+                body=[Assignment(target=read(kept), value=made, loc=loc),
+                      Assignment(target=read(last), value=read(number), loc=loc)], loc=loc)]
+        return read(kept)
 
     def _part(self, name: str, value, kind: str | None = None) -> Identifier:
         """The chart's read of the part ``value``, known as ``name`` there. A
