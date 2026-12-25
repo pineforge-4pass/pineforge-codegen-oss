@@ -13,16 +13,16 @@ closes on the bars at minute 15 and 45 with a fixed 0.01 contract, each
 close's comment spelling the values it reads on that bar, so a tape's exit
 `Signal`s are TradingView's values.
 
-| Probe | sha256 of the `.pine` | Tape sha256 | Trades |
-|---|---|---|---|
-| `xa2_source_payload` | `521892b5626a7cc54570a6fc6f9acd7a7fcf633cd4efcbb81c732e5572b0c625` | `36f1dfb551510ce7850ecd2826d85e0afdc8c7db718dd64484d47896cbb908f4` | 336 |
-| `xa2_source_payload_high` | `6d628d3d8fb1cee71a672577d97c815d243a065444fb8cb7b0413ccd39e4010e` | `437a6275190a8960969c9b6eefdb5b62d0c9bf9deeaed582ca0a12ab536f7967` | 336 |
-| `xa2_source_param` | `59f293fecfcc122fe4f78f54e17b59536492c936c02f279119e5e3c7f8a98ca5` | `542b8804cb3ff7573c460b96f1305c9762f6a1119691b9f7a120d950d101616c` | 336 |
-| `xa2_source_param_low` | `94943784f3ccbdd6349ef19e7b5882859f129d5fce6c49b5858bea3561ec3735` | `2eb1b764d7af492c31cc608519cd96fae167190dd4cc9892ecc3baa0263f64ae` | 336 |
-| `xa2_single_context` | `7b5aa0e73aa5973ac112f6de0df961e576eb4d76fdeb2c3570bcef4a75d7a6ad` | `17d1b3579d9dadcd041e906c0a0e7f7e9fd741d60261af8dec2d969db504431d` | 336 |
-| `xa2_price_later` | `b4cd503f23935ab3ad82372b5e71f6e59f9c61a53f509e9f3ca0581053dbc00b` | `b259c487d8cce5fd993cea40ca4237af04c5ca9689b7d148e54064fc0f0ac456` | 336 |
-| `xa2_prologue_order` | `3bde7c98eceab704bd43fb5e137ba3bd1553cc28915e70aa03cefb33c91e92ac` | `b8780e1273a8f3750499b52b6a9ee55d69b58b8610d99858237242ac1e534003` | 336 |
-| `xa2_var_selection` | `064e0569d79c1f6ff8e89d828437bb246032ff3dda7370634e0e018824127e9c` | `affdf36033bee1003bfff749088c9bd76f1272b547c09cc9ef17c2204062319f` | 336 |
+| Probe | sha256 of the `.pine` | Tape sha256 |
+|---|---|---|
+| `xa2_source_payload` | `521892b5626a7cc54570a6fc6f9acd7a7fcf633cd4efcbb81c732e5572b0c625` | `36f1dfb551510ce7850ecd2826d85e0afdc8c7db718dd64484d47896cbb908f4` |
+| `xa2_source_payload_high` | `6d628d3d8fb1cee71a672577d97c815d243a065444fb8cb7b0413ccd39e4010e` | `437a6275190a8960969c9b6eefdb5b62d0c9bf9deeaed582ca0a12ab536f7967` |
+| `xa2_source_param` | `59f293fecfcc122fe4f78f54e17b59536492c936c02f279119e5e3c7f8a98ca5` | `542b8804cb3ff7573c460b96f1305c9762f6a1119691b9f7a120d950d101616c` |
+| `xa2_source_param_low` | `94943784f3ccbdd6349ef19e7b5882859f129d5fce6c49b5858bea3561ec3735` | `2eb1b764d7af492c31cc608519cd96fae167190dd4cc9892ecc3baa0263f64ae` |
+| `xa2_single_context` | `7b5aa0e73aa5973ac112f6de0df961e576eb4d76fdeb2c3570bcef4a75d7a6ad` | `17d1b3579d9dadcd041e906c0a0e7f7e9fd741d60261af8dec2d969db504431d` |
+| `xa2_price_later` | `b4cd503f23935ab3ad82372b5e71f6e59f9c61a53f509e9f3ca0581053dbc00b` | `b259c487d8cce5fd993cea40ca4237af04c5ca9689b7d148e54064fc0f0ac456` |
+| `xa2_prologue_order` | `3bde7c98eceab704bd43fb5e137ba3bd1553cc28915e70aa03cefb33c91e92ac` | `b8780e1273a8f3750499b52b6a9ee55d69b58b8610d99858237242ac1e534003` |
+| `xa2_var_selection` | `064e0569d79c1f6ff8e89d828437bb246032ff3dda7370634e0e018824127e9c` | `affdf36033bee1003bfff749088c9bd76f1272b547c09cc9ef17c2204062319f` |
 
 What each tape shows:
 

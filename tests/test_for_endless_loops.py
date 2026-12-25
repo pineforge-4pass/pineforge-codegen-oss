@@ -54,7 +54,7 @@ def test_fixtures_are_the_measured_sources(name):
 
 @pytest.mark.parametrize("name", OMITTED_RUNS)
 def test_tradingview_omits_the_unused_loop(name):
-    # TradingView runs these with 205 entries, each with quantity 1.
+    # TradingView runs these, and every entry has the quantity 1.
     cpp = transpile((FIXTURES / f"{name}.pine").read_text(encoding="utf-8"))
     # A receiving declaration can remain, but the loop's update cannot.
     assert not re.search(r"\bacc\s*=\s*\(acc \+ 1\)", cpp)
@@ -73,7 +73,7 @@ def test_tradingview_stops_the_used_loop_even_for_late_or_untaken_reads(name):
 
 @pytest.mark.parametrize("name", MOVING_END["runs"])
 def test_tradingview_omits_an_unread_loop_whatever_its_body_does(name):
-    # TradingView runs these to their end, with 48 entries.
+    # TradingView runs these to their end and fills their entries.
     _assert_left_out(transpile((FIXTURES / f"{name}.pine").read_text(encoding="utf-8")))
 
 

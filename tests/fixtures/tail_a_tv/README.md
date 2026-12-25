@@ -31,10 +31,10 @@ average (its lengths computed from `_len`) and an ALMA and selecting one;
 timeframe.period, close, lookahead_off) : close`. The bucket on this chart is
 "120" (the timeframe multiplier times the `Mult` input, 8).
 
-| Probe | Defaults | sha256 of the `.pine` | Tape sha256 | Trades |
-|---|---|---|---|---|
-| `taila_nested_bucket` | Kind ALMA, Lag 0 | `5c6b42f431597158b9ab3fefb5476d04db9d11f82dca80155adcf6e2886edca2` | `d6d012659353fefe16c117d0d711ccddd104b30e42b93295e50734000b8d998e` | 673 |
-| `taila_nested_bucket_hull_lag` | Kind HULL, Lag 1 | `34c724c205fb55e38e336c1cfee0eb69993e48ba1fbd91c49e1a4af4d0d5fea8` | `0764f320249155041334ea29e94f7db9675c4a838b074d3828dab4f66733dffc` | 673 |
+| Probe | Defaults | sha256 of the `.pine` | Tape sha256 |
+|---|---|---|---|
+| `taila_nested_bucket` | Kind ALMA, Lag 0 | `5c6b42f431597158b9ab3fefb5476d04db9d11f82dca80155adcf6e2886edca2` | `d6d012659353fefe16c117d0d711ccddd104b30e42b93295e50734000b8d998e` |
+| `taila_nested_bucket_hull_lag` | Kind HULL, Lag 1 | `34c724c205fb55e38e336c1cfee0eb69993e48ba1fbd91c49e1a4af4d0d5fea8` | `0764f320249155041334ea29e94f7db9675c4a838b074d3828dab4f66733dffc` |
 
 The second probe is the first with other defaults; its tape is what the first
 reads under the overrides `Kind=HULL`, `Lag=1`. There `cSrc[1]` is inlined

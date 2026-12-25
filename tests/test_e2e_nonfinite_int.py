@@ -12,52 +12,36 @@ What is written to an int decides its storage, not where it stands or who reads
 it: a number that can be infinite, missing or a fraction is a ``double``. Every
 read takes it as it is, so it compares and calculates like a float. TradingView's
 tape of ``fixtures/nonfinite_int_tv/int_inf.pine`` is replayed end to end: every
-leg's entry id and quantity and every exit comment -- the read-outs
-``i=11110000,NaN,true,-1`` and ``n=0000,NaN,true,-1`` -- equal TradingView's.
+leg's entry id and quantity and every exit comment, which reads both numbers
+out, equal TradingView's.
 """
 
 from __future__ import annotations
 
-import csv
-import datetime as dt
 import re
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 import pytest
 
 from pineforge_codegen import transpile
 from tests._compile import run_emitted_tu
 from tests._e2e import Build, closed_trades, derive_chart_feed, execute_all, ok, skip_unless_e2e_env
+from tests._private_fixtures import fixture_path
 from tests._series_sma_oracle import per_bar_driver, per_bar_rows
 from tests._tape_trades import assert_same_trades, tape_trades
+from tests.test_e2e_made_chart import INFINITE_AND_MISSING
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "nonfinite_int_tv"
-TAPE_TZ = ZoneInfo("Asia/Taipei")  # the exporting account's chart timezone
+TAPE = FIXTURES / "int_inf_tv_trades.csv"
 # TradingView's range: 2025-04-01 00:00 UTC through the 2025-04-04 00:00 bar.
 RANGE_MS = (1743465600000, 1743724800000)
-
-
-def _tape() -> list[dict]:
-    """``entry`` (ms, signal, qty) and ``exit`` (ms, signal) per closed tape
-    trade; the range end's trade (an empty exit signal) is left out."""
-    trades: dict[str, dict] = {}
-    with (FIXTURES / "int_inf_tv_trades.csv").open(encoding="utf-8-sig") as fh:
-        for row in csv.DictReader(fh):
-            when = dt.datetime.strptime(row["Date and time"], "%Y-%m-%d %H:%M")
-            ms = int(when.replace(tzinfo=TAPE_TZ).timestamp() * 1000)
-            trade = trades.setdefault(row["Trade number"], {})
-            if row["Type"].startswith("Entry"):
-                trade["entry"] = (ms, row["Signal"], float(row["Size (qty)"]))
-            else:
-                trade["exit"] = (ms, row["Signal"])
-    return [t for t in trades.values() if t["exit"][1]]
 
 
 @pytest.fixture(scope="module")
 def run(tmp_path_factory):
     engine = skip_unless_e2e_env()
+    fixture_path(TAPE)  # the run is compared with it
     base = tmp_path_factory.mktemp("nonfinite_int")
     full_feed = derive_chart_feed(engine, base / "full_chart.csv")
     feed = base / "chart.csv"
@@ -75,18 +59,21 @@ def run(tmp_path_factory):
 def test_every_leg_and_read_out_is_the_tapes(run):
     engine, feed, base, outcomes = run
     ok(outcomes, "inf")
-    tape = _tape()
-    assert len(tape) == 66
-    assert {t["exit"][1] for t in tape} == {"i=11110000,NaN,true,-1|n=0000,NaN,true,-1"}
+    recording = tape_trades(fixture_path(TAPE))
     ours = closed_trades(engine, base / "inf", feed)
-    assert_same_trades(tape_trades(FIXTURES / "int_inf_tv_trades.csv"), ours)
+    assert_same_trades(recording, ours)
+    # The last position is still open where TradingView's range ends.
+    tape = [trade for trade in recording if not trade["open_at_end"]]
+    assert len(tape) == 66
     by_entry = {t["entry_time"]: t for t in ours}
     misses = []
     for trade in tape:
-        twin = by_entry.get(trade["entry"][0])
-        got = None if twin is None else (
-            twin["entry_id"], round(twin["qty"], 8), twin["exit_time"], twin["exit_comment"])
-        want = (trade["entry"][1], trade["entry"][2], *trade["exit"])
+        # What the rule gives (tests/test_e2e_made_chart.py).
+        assert trade["exit_comment"] == INFINITE_AND_MISSING
+        twin = by_entry.get(trade["entry_time"])
+        want, got = (None if one is None else (
+            one["entry_id"], round(one["qty"], 8), one["exit_time"], one["exit_comment"])
+            for one in (trade, twin))
         if got != want:
             misses.append(f"{want} -> {got}")
     assert not misses, "\n".join(misses)

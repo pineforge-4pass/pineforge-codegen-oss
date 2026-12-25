@@ -1,10 +1,11 @@
 # Drawing lifetime tapes
 
 Which drawings does TradingView delete, and what does a deleted one read? Each
-directory is one TradingView export (BINANCE:ETHUSDT.P 15,
-2025-04-01 .. 2025-05-01; the export covers the whole requested range):
-`strategy.pine` and `tv_trades.csv` (times at UTC+8) byte for byte, alongside
-`metrics.json` and `meta.json`. The probes are synthetic, written for these cases; no closed or
+tape is one TradingView export (BINANCE:ETHUSDT.P 15,
+2025-04-01 .. 2025-05-01; the export covers the whole requested range) of the
+`strategy.pine` in its folder: `tv_trades.csv` (times at UTC+8) byte for byte with its
+`metrics.json` and `meta.json`. A test finds these three through
+`tests/_private_fixtures.py`. The probes are synthetic, written for these cases; no closed or
 scraped strategy is involved. Every readout is an entry whose comment carries
 the values the script read on its bar (the entry fills at the next bar's open).
 The `w8b-*` and `w9dg-*` tapes cover box, line and label eviction and collection.
@@ -16,9 +17,9 @@ The rules, and the tapes that pin them:
 
 1. **A deleted drawing reads like a na handle.** Every getter returns na, every
    setter does nothing (`box.set_top` / `line.set_y2` after the delete still
-   read na) and `na()` is true: `w8b-box-evict-readout` (`deleted:NaN`),
+   read na) and `na()` is true: `w8b-box-evict-readout`,
    `w8b-box-delete-setter`, `w8b-line-delete-collect`,
-   `w8b-drawing-na-after-delete` (`deleted:1100`). A getter of a na handle
+   `w8b-drawing-na-after-delete`. A getter of a na handle
    reads na too (`w8b-box-evict-setter`: D is still na at `set1` / `set5`).
 2. **The collection.** With `max_<kind>_count = N`, the live count of a kind
    may reach N + 5; the new drawing that makes it N + 6 deletes the oldest
@@ -43,26 +44,26 @@ The rules, and the tapes that pin them:
    (`w9dg-pin-holders3`: O). A non-var variable whose history is read holds
    its drawing (`w9dg-pin-holders2`: S, carried by `s := s[1]`).
 
-| tape | rows | readouts | tv_trades.csv sha256 |
-|---|---:|---|---|
-| `w8b-box-evict-readout` | 8 | `five:111`, `six-samebar:111`, `six-nextbar:111`, `deleted:NaN` | `d08ae8ee7be3374c9197ad305d47c5815b84c18a9bd9845c00c8a345c2cc64af` |
-| `w8b-box-evict-readout2` | 8 | A/B (var) read 111/222 up to 40 bars after leaving the five newest | `3d02151a0f55e71619eb6d89c5270c118c3cc5a4f804b39e0ac77fea1c251050` |
-| `w8b-box-evict-readout3` | 14 | A (var) reads 111 after 99 .. 1000 more boxes (N = 100) | `e2e25cc33072ca5e3504ff48105c13c12d00b63935c1423032aac2408cc28d9e` |
-| `w8b-box-evict-setter` | 8 | var A/B extended or not, D na then 444 | `7fc9a243de3b148a06f42a909f31f885838df082638e4ec78a64633c81242c39` |
-| `w8b-box-evict-array` | 8 | array-only B dies (`111/NaN/111`) | `19185bb44e18a9abeac3da17f3b76e9ed1dbe9eb0fad2acbd3be7d0da3e99bc1` |
-| `w8b-box-evict-timing` | 18 | B dies on the eleventh box (`111\|NaN\|333`) | `4cd7162b9b32f22eadaf14cf41e04d6eaaef624389bb3848ac04c2fc91ac4f5a` |
-| `w8b-box-gc-cap100` | 62 | boxes 100-102 read at n = 201, na at 202 | `4761d022317d44aa405bf71e13a665845ff5365222a3e404e3d6ff28daf83538` |
-| `w8b-box-gc-steps` | 120 | dead count n - 100 at n = 106 + 6k | `daab96f7e1c0330f50b06a2d6100bb72f7e47746ac3e901f1600b4840929971e` |
-| `w8b-box-delete-setter` | 8 | deleted D stays `NaN/NaN` under set_top; collected E alike | `736d96419c44fcb1440b91ef6ef41be4508a9bf67e71f9b2f446a0ff62d80d34` |
-| `w8b-line-delete-collect` | 6 | deleted D and F, collected E: `NaN/NaN` | `1006d86d8d454c0c15f74f55b1e5d6230a34721f4468f1aa949809fe14a6e80b` |
-| `w8b-drawing-na-after-delete` | 6 | `new:0000`, `deleted:1100`, `collected:1111` | `801d0b635a79dd1358152298fee10649366a76f5069376cae7fcaead962f0dd5` |
-| `w9dg-pin-holders3` | 6 | `first:NaN/NaN/103/NaN/NaN/NaN/107` (U P F Q W O R) | `ad3ea87137d949f6e3536ebe9cf8f3900419e107cd7de170fca24f58da0f9c1c` |
-| `w9dg-pin-locals` | 6 | block, function, loop locals and a bar-scoped global: all na | `f3d3ae8ae6e9a7fcb8cf25fd0110d7323cb11d368ccd5b943a6ed830c8e9b9f2` |
-| `w9dg-label-collect2` | 10 | label B dies on the eleventh label (`111\|NaN\|333\|NaN`) | `c3aed04061372459d1eaa875d6db6b537ff522fee7278c52ef8b0de804e7e73b` |
-| `w9dg-default-cap` | 28 | boxes `56:6/0` .. `128:78/0`; the one linefill never | `2bed4e6d437fdb1d4f0695648539b8ef8d7b203a2a7920102cf9824cdc520189` |
-| `w9dg-pin-holders` | 6 | `first:NaN/102/103/NaN/NaN/NaN/107` (U S F M W O R); M is the value of a `map<int, box>` | `7098c7ae594890b2144947a90af4aea28dbcaa001bea0baa94a4e8f6ac041aeb` |
-| `w9dg-pin-holders2` | 6 | S (`s := s[1]`) held: `first:NaN/102/103/NaN/NaN/107` | `684f00bdd64d614ecd17c944b6f134ea599bf4b62fdafc4a8232f85b84cbd144` |
-| `w9dg-label-collect` | 10 | a collected label's text is na (evidence only) | `3ae3510e142d37efa99ce2b2479980cdd179bc5e276a6d2655941de42162d48e` |
+| tape | what it shows | tv_trades.csv sha256 |
+|---|---|---|
+| `w8b-box-evict-readout` | a box a `var` holds stays, a deleted one is na | `d08ae8ee7be3374c9197ad305d47c5815b84c18a9bd9845c00c8a345c2cc64af` |
+| `w8b-box-evict-readout2` | A and B (var) stay after leaving the five newest | `3d02151a0f55e71619eb6d89c5270c118c3cc5a4f804b39e0ac77fea1c251050` |
+| `w8b-box-evict-readout3` | A (var) stays however many boxes come after it (N = 100) | `e2e25cc33072ca5e3504ff48105c13c12d00b63935c1423032aac2408cc28d9e` |
+| `w8b-box-evict-setter` | var A and B, extended or not, stay; D is na until it is drawn | `7fc9a243de3b148a06f42a909f31f885838df082638e4ec78a64633c81242c39` |
+| `w8b-box-evict-array` | B, in an array alone, dies | `19185bb44e18a9abeac3da17f3b76e9ed1dbe9eb0fad2acbd3be7d0da3e99bc1` |
+| `w8b-box-evict-timing` | B dies on the eleventh box | `4cd7162b9b32f22eadaf14cf41e04d6eaaef624389bb3848ac04c2fc91ac4f5a` |
+| `w8b-box-gc-cap100` | the oldest boxes die in steps, those behind them stay | `4761d022317d44aa405bf71e13a665845ff5365222a3e404e3d6ff28daf83538` |
+| `w8b-box-gc-steps` | how many are dead at each count of boxes | `daab96f7e1c0330f50b06a2d6100bb72f7e47746ac3e901f1600b4840929971e` |
+| `w8b-box-delete-setter` | a deleted box stays na under `set_top`, a collected one alike | `736d96419c44fcb1440b91ef6ef41be4508a9bf67e71f9b2f446a0ff62d80d34` |
+| `w8b-line-delete-collect` | the same of lines | `1006d86d8d454c0c15f74f55b1e5d6230a34721f4468f1aa949809fe14a6e80b` |
+| `w8b-drawing-na-after-delete` | `na()` of new, deleted and collected lines and boxes | `801d0b635a79dd1358152298fee10649366a76f5069376cae7fcaead962f0dd5` |
+| `w9dg-pin-holders3` | of U P F Q W O R only F and R are held | `ad3ea87137d949f6e3536ebe9cf8f3900419e107cd7de170fca24f58da0f9c1c` |
+| `w9dg-pin-locals` | block, function, loop locals and a bar-scoped global: none is held | `f3d3ae8ae6e9a7fcb8cf25fd0110d7323cb11d368ccd5b943a6ed830c8e9b9f2` |
+| `w9dg-label-collect2` | label B dies on the eleventh label | `c3aed04061372459d1eaa875d6db6b537ff522fee7278c52ef8b0de804e7e73b` |
+| `w9dg-default-cap` | boxes with N omitted; the one linefill never dies | `2bed4e6d437fdb1d4f0695648539b8ef8d7b203a2a7920102cf9824cdc520189` |
+| `w9dg-pin-holders` | of U S F M W O R only S, F and R are held; M is the value of a `map<int, box>` | `7098c7ae594890b2144947a90af4aea28dbcaa001bea0baa94a4e8f6ac041aeb` |
+| `w9dg-pin-holders2` | S (`s := s[1]`) is held | `684f00bdd64d614ecd17c944b6f134ea599bf4b62fdafc4a8232f85b84cbd144` |
+| `w9dg-label-collect` | a collected label's text is na (evidence only) | `3ae3510e142d37efa99ce2b2479980cdd179bc5e276a6d2655941de42162d48e` |
 
 The evidence-only tape does not replay through PineForge today: `na()` of a
 string does not compile. `-label-collect2` is its replayable
@@ -81,4 +82,5 @@ the source, each evaluated only on its readout's bars. The pre-change baseline
 drawing's data, never calls a deleted drawing na, refuses the map of boxes
 (`w9dg-pin-holders`), evicts at exactly the cap and
 halts on `box.get_top` of a na box (`w8b-box-evict-setter`); the two tapes that
-only pin `var` drawings pass on both builds.
+only pin `var` drawings pass on both builds. The same scripts also run on made
+prices there, where every readout is held to the rules above alone.

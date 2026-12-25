@@ -30,12 +30,10 @@ import pytest
 
 from tests._e2e import Build, derive_chart_feed, execute_all, ok, skip_unless_e2e_env
 from tests._pine_libraries import Layout
-from tests._private_fixtures import private_fixture
+from tests._private_fixtures import fixture_path
 from tests._tape_trades import assert_same_trades, tape_trades, trades_in_lots
 
 FIXTURES = Path(__file__).parent / "fixtures" / "tail_f_tv"
-# Trade lists of an index kept in a private repository (overlaid onto the paired engine tree); their test skips without them.
-PRIVATE_TAPES = ("barmerge_values",)
 SCRIPTS = Path(__file__).parent / "fixtures" / "library_scripts"
 TAPE_TZ = ZoneInfo("Asia/Taipei")  # the exporting account's chart timezone
 WINDOW_START_MS = int(dt.datetime(2025, 4, 1, tzinfo=dt.timezone.utc).timestamp() * 1000)
@@ -48,7 +46,7 @@ REPLAYS = {
     "arm_commas_decl": "arm_commas_decl",
     "arm_line_import": "arm_commas",
     # The last field of its exits is the size of ``held2``, which only
-    # ``addTwo(getHeld(held2))`` pushes to: 6 on the first exit.
+    # ``addTwo(getHeld(held2))`` pushes to, once on every bar.
     "array_ref_args": "array_ref_args",
     "array_ref_fresh": "array_ref_fresh",
     "overload_qualifiers": "overload_qualifiers",
@@ -64,9 +62,7 @@ LIBRARIES = {
 
 
 def _tape_file(name: str) -> Path:
-    if name in PRIVATE_TAPES:
-        return private_fixture(f"tail_f_tv/{name}_tv_trades.csv")
-    return FIXTURES / f"{name}_tv_trades.csv"
+    return fixture_path(FIXTURES / f"{name}_tv_trades.csv")
 
 
 def _tape(name: str) -> list[dict]:
@@ -100,6 +96,8 @@ def _window_feed(engine: Path, base: Path) -> Path:
 @pytest.fixture(scope="module")
 def tape_runs(tmp_path_factory):
     engine = skip_unless_e2e_env()
+    for tape in REPLAYS.values():
+        _tape_file(tape)  # every build is compared with one
     base = tmp_path_factory.mktemp("language_feature_replays")
     feed = _window_feed(engine, base)
     layout = Layout(base / "env")

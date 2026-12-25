@@ -1,11 +1,11 @@
 """A ``request.security`` timeframe ``switch`` with no default arm.
 
 ``tf = switch choice`` with a string arm per choice and no ``=>`` default was
-refused ("request.security timeframe switch requires a default arm";
-awab-hassan-zone-flow-s-r-strategy, 7 rows), where TradingView runs it. When no
+refused ("request.security timeframe switch requires a default arm"),
+where TradingView runs it. When no
 arm matches, the switch yields ``na``, and TradingView's own tape
 (``fixtures/popfix_tv/tf_switch_no_arm``: the selector matches no arm) shows
-``request.security`` then reads the chart's timeframe: on all 41 trades the
+``request.security`` then reads the chart's timeframe: on every trade the
 requested close equals the chart close and not the hour's. The registration
 time timeframe now falls back to the chart's (``script_tf_``,
 ``timeframe.period``'s spelling) when no arm matches.
@@ -113,7 +113,7 @@ def test_switch_without_default_runs_like_its_ternary(pair_runs):
 
 
 def _check_entries(tape, entry_signal):
-    rows = _tape(tape)  # TradingView runs the probe: 41 trades, each entry this Signal
+    rows = _tape(tape)  # TradingView runs the probe, and every entry has this Signal
     assert len({r["Trade number"] for r in rows}) == 41
     assert {r["Signal"] for r in rows if r["Type"].startswith("Entry")} == {entry_signal}
 

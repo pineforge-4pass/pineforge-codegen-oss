@@ -63,7 +63,7 @@ def test_if_expression_as_a_call_argument_is_a_located_refusal():
 
 @pytest.mark.parametrize("body", [
     # TradingView accepts an if expression bound to a name used as a ternary
-    # condition (its tape: 26 entries, first quantities 1,2,1,2,1,2,1).
+    # condition (its tape: quantities of 1 and of 2 in turn).
     'cond_v = if bar_index % 2 == 0\n'
     '    true\n'
     'else\n'

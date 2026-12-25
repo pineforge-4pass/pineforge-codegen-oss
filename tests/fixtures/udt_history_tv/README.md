@@ -10,7 +10,7 @@ returned range, `rangeProof: covered`). Every probe trades a fixed quantity
 of 1, enters on the bars at minute 0 and 30 and closes on the bars at minute
 15 and 45; each close's comment spells the values the probe reads on that
 bar, so a tape's exit `Signal`s are TradingView's values, one sample per
-close (336 trades each). The tapes' `Date and time` column is the exporting
+close. The tapes' `Date and time` column is the exporting
 account's chart timezone, Asia/Taipei (UTC+8).
 
 | Probe | sha256 of the `.pine` | Tape sha256 |
@@ -28,9 +28,8 @@ account's chart timezone, Asia/Taipei (UTC+8).
 | `udth_clock` | `b2dbf4eda4eadc24ce195f2de3dafcea762d67a51cb7f9cb476d2535f9cb44f0` | `3d407d52759da5e14549268e3fbd4fb6e8029b15f34b0e35cd39b68f11233e93` |
 | `udth_clock_method` | `ffd9a777b36274493f4048f91276493695d1b5ad6e666d5e51bb783bb06d49be` | `b457dff115e6ac1d688ada9b59a07825420c832c6b670b596e38f99995b04a52` |
 
-The tape of `udth_line_eq` is kept in a private repository, overlaid onto the
-paired engine tree. What its closes say by the rule is checked on made prices,
-without a tape (`tests/test_e2e_made_chart.py`).
+A test finds a tape through `tests/_private_fixtures.py`. What the closes say
+by the rule is checked on made prices, too (`tests/test_e2e_made_chart.py`).
 
 Each exit Signal joins these fields with `|`, in this order:
 

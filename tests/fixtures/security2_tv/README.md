@@ -9,12 +9,13 @@ TradingView ran each from 2025-04-01 00:00 UTC (the export's requested and
 returned range, `rangeProof: covered`). Every probe enters on the bars at
 minute 0 and 30 and closes on the bars at minute 15 and 45; each close's
 comment spells the values the probe reads on that bar, so a tape's exit
-`Signal`s are TradingView's values, one sample per close. TradingView books
-265 of the closes: sized at 100% of equity, some entries are refused for
+`Signal`s are TradingView's values, one sample per close. TradingView doesn't
+book all of them: sized at 100% of equity, some entries are refused for
 margin, which leaves their bars without a trade. The tapes' `Date and time`
-column is the exporting account's chart timezone, Asia/Taipei (UTC+8).
+column is the exporting account's chart timezone, Asia/Taipei (UTC+8). A test
+finds a tape through `tests/_private_fixtures.py`.
 
-| Probe | sha256 of the `.pine` | Tape (265 trades) sha256 |
+| Probe | sha256 of the `.pine` | Tape sha256 |
 |---|---|---|
 | `sec2_var_ctx` | `c89451fa8774a9e0d70ae9f1e7ce238271c0886be49d2ea52b453ba1e4ddbef6` | `1b04d1a2fb368dc0f23175b12596d8b6d868a4f559799a95d9cf312b4916fe12` |
 | `sec2_mixed_tuple` | `20dd8524329e9dfa784f04287f7f2a6003efd3c44bcc7fc9a460827e1a4e2f78` | `51786867a273b3e14cdf3337d6da93923df03a8efe147d26958121abe9800077` |
@@ -75,14 +76,13 @@ on BINANCE:ETHUSDT.P at 15 minutes for the week 2026-01-05 00:00 UTC to
 TradingView computed the probe from its first loaded bar, 2025-10-01 00:00
 UTC, and the list holds the trades of that week, numbered from 1. The week's
 672 bars were loaded without a gap. The probe is sized at 100% of equity, and
-the week's first listed trade already carries a `Cumulative PnL USDT` of
--10901.784: the equity it is sized from is the result of the trades since
+that equity is the result of the trades since
 2025-10-01, so which of the week's entries are refused for margin depends on
-that path. TradingView books 256 of the week's closes. The `Date and time`
+that path. The `Date and time`
 column is Asia/Taipei (UTC+8), as above, and the Signal fields are those
 listed above for this probe.
 
-| Probe | sha256 of the `.pine` | Tape (256 trades) | Tape sha256 |
+| Probe | sha256 of the `.pine` | Tape | Tape sha256 |
 |---|---|---|---|
 | `sec2_tuple_assign` | `20b360748e333ed6e1c78a95008a2264e4dac323263544f5f05e28d765fa6217` | `sec2_tuple_assign_tv_trades_2026w02.csv` | `818da0bbbcc35e2b94d45df7e6c29fb10810fcdcc0cd14116fea6557ad03aca3` |
 

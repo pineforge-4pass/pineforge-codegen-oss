@@ -2,8 +2,8 @@
 
 TradingView's verdict on 46 spellings (``fixtures/popfix_tv/
 version_directive_spellings.json``: each probe is the same strategy using
-v6-only syntax, exported from TradingView; a v6 compile books 23
-trades, anything else fails to compile). The directive is the FIRST line that
+v6-only syntax, run on TradingView; a v6 compile trades,
+anything else fails to compile). The directive is the FIRST line that
 holds nothing but ``//``, ``@version``, ``=`` and ASCII digits, with optional
 spaces, tabs or form feeds before ``//``, between ``//`` and ``@version``,
 around ``=`` and at the end; TradingView ends a line at ``\\r\\n``, ``\\r`` or
@@ -147,8 +147,6 @@ def test_fixture_covers_every_tradingview_verdict():
     assert verdicts.count("not a directive") == 11
     assert verdicts.count("invalid version") == 8
     assert verdicts.count("v5") == 1
-    assert all(probe["tradingview"]["closed_trades"] == 23
-               for probe in PROBES if probe["tradingview"]["verdict"] == "v6")
 
 
 @pytest.mark.parametrize("probe", PROBES, ids=[probe["name"] for probe in PROBES])

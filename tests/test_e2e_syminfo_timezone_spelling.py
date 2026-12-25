@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from pineforge_codegen import transpile
 from tests._e2e import skip_unless_e2e_env
+from tests._made_chart import LOT
 from tests._tail_e_tapes import (
     BAR_MS, DAY_MS, START_MS, build, engine_rows, feed, mismatches, source, tape_rows,
 )
@@ -51,7 +52,7 @@ def test_another_zone_reads_as_it_is(tmp_path):
     chart = feed(engine, tmp_path, START_MS + DAY_MS + BAR_MS)
     workdir = build(tmp_path, NAME, source(NAME))
     rows, _ = engine_rows(engine, workdir, chart, syminfo_strings=ETH,
-                          syminfo_timezone="America/New_York")
+                          syminfo_timezone="America/New_York", syminfo_metadata={"qty_step": LOT})
     zones = {value.split("|")[0] for value in rows.values() if value and "|" in value}
     assert zones == {"America/New_York"}
     assert all(value.split("|")[6:8] == ["-", "-"] for value in rows.values()

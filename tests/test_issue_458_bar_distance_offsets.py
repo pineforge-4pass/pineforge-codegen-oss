@@ -1,4 +1,4 @@
-"""Replay the 66 deciding SW3 entry IDs from TradingView (#458)."""
+"""Replay the deciding SW3 entry IDs from TradingView (#458)."""
 
 from datetime import datetime, timezone
 from pathlib import Path
@@ -7,6 +7,7 @@ from tests._e2e import (
     build_strategy_library, closed_trades, derive_chart_feed, skip_unless_e2e_env,
     transpile_json,
 )
+from tests._private_fixtures import fixture_path
 
 
 FIXTURE = Path(__file__).parent / "fixtures" / "issue_458"
@@ -16,6 +17,7 @@ INTERVAL = 900_000
 
 def test_bar_distance_offsets(tmp_path):
     engine = skip_unless_e2e_env()
+    pinned = fixture_path(FIXTURE / "tv-458sw3-ids.txt").read_text(encoding="ascii")
     full_feed = derive_chart_feed(engine, tmp_path / "full_chart.csv")
     feed = tmp_path / "chart.csv"
     # Warm the chart without reaching the call. Bar 300 requests the final
@@ -33,7 +35,6 @@ def test_bar_distance_offsets(tmp_path):
                 out.write(line)
     assert stamps == grid, f"NOT COMPARED: 15m chart grid; expected={grid}, native={stamps}"
 
-    pinned = (FIXTURE / "tv-458sw3-ids.txt").read_text(encoding="ascii")
     expected = [line for line in pinned.splitlines() if not line.startswith("#")]
     deciding = [str(b) for b in range(9, 300) if b % 9 in (0, 1)]
     fixture_bars = [entry.partition("|")[0] for entry in expected]

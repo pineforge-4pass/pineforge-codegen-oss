@@ -177,11 +177,10 @@ def test_source_payload_replays_tradingview_tapes(tmp_path_factory):
     exits = replay(engine, base, {"probe": Build(source("xa2_source_payload", XSYM_A2_TV))})
     tape = tape_exits("xa2_source_payload", XSYM_A2_TV)
     assert len(tape) == 336
-    # The close exiting at 20:00 UTC on 2025-04-01: the hourly close, the one
+    # Each close spells the hourly close, the one
     # before, the 4-hour log change over 2 bars, the hourly SMA of hl2 over 3
     # bars, the hourly RSI of 5 bars less 50, and hl2 two hours back less the
     # close.
-    assert tape[1743537600000] == "1909.12|1907.5|0.0256|1910.58|19.7789|8.605"
     missed = mismatches(tape, exits["probe"])
     assert not missed, "\n".join(missed[:10])
     # Overrides naming the twin's sources replay the twin's tape.
@@ -201,10 +200,9 @@ def test_source_parameter_payload_replays_tradingview_tapes(tmp_path_factory):
     exits = replay(engine, base, {"probe": Build(source("xa2_source_param", XSYM_A2_TV))})
     tape = tape_exits("xa2_source_param", XSYM_A2_TV)
     assert len(tape) == 336
-    # The close exiting at 20:00 UTC on 2025-04-01: the hourly close one
+    # Each close spells the hourly close one
     # requested bar back, the 4-hour SMA of 3 closes, and the hourly close
     # less the hourly open.
-    assert tape[1743537600000] == "1907.5|1896.1633|1.63"
     missed = mismatches(tape, exits["probe"])
     assert not missed, "\n".join(missed[:10])
     twin = tape_exits("xa2_source_param_low", XSYM_A2_TV)

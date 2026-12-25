@@ -31,6 +31,7 @@ import pytest
 
 from pineforge_codegen import transpile
 from tests._e2e import Build, skip_unless_e2e_env
+from tests._made_chart import LOT
 from tests._security_tapes import mismatches, replay, source, tape_exits
 from tests.test_history_on_requested_bars import _hours
 from tests.test_requested_loop_state import NA
@@ -178,7 +179,7 @@ def test_helper_ta_length_reads_its_input_through_the_getter(tmp_path_factory):
     for name in ("helper", "method"):
         cpp = transpile(builds[name].source)
         assert 'get_input_double("FLen", 6.0)' in cpp[cpp.index("void evaluate_security("):], name
-    exits = replay(engine, base, builds)
+    exits = replay(engine, base, builds, syminfo_metadata={"qty_step": LOT})
     assert len(exits["literal"]) > 200
     assert exits["helper"] == exits["literal"]
     assert exits["method"] == exits["literal"]

@@ -5,15 +5,16 @@ TradingView trade exports. They contain no closed or scraped source. Each is one
 `2025-04-01` through `2025-04-03`; the export covers the whole requested range); the tapes' `Date and time` column is the exporting
 account's chart timezone, Asia/Taipei (UTC+8). Every probe enters a long at
 00:00, 06:00, 12:00 and 18:00 UTC and closes it a bar later with an exit
-comment spelling the values under test (7 trades each).
-`tests/_tv_tapes.py` replays them.
+comment spelling the values under test.
+`tests/_tv_tapes.py` replays the tapes and finds them through
+`tests/_private_fixtures.py`.
 
 ## A history read at a fractional index
 
 | File | sha256 |
 |---|---|
 | `dyn_hist_index.pine` | `508a330f0d12fcaa1c3035a1b1ccb1967d0aa58a6e43f2f46d5c1970171030ea` |
-| `dyn_hist_index_tv_trades.csv` (7 trades, exported 2026-09-27) | `7222c6727736ad6164db38e5e13190e6b245b914ad372b15dae25442c7ea5595` |
+| `dyn_hist_index_tv_trades.csv` (exported 2026-09-27) | `7222c6727736ad6164db38e5e13190e6b245b914ad372b15dae25442c7ea5595` |
 
 `lag = (45 - 1) / (2 * 4)` is 5.5 and `29 / 10` is 2.9 (Pine v6 divides ints
 as floats). Each exit comment spells a read at the fractional index, then the
@@ -28,7 +29,7 @@ integer.
 | File | sha256 |
 |---|---|
 | `if_tail_na.pine` (slug `pf-oi-if-tail-na2`) | `99b03ab1b8093df6dff07d0b809a7b79abcdf63282e8285a516bea986e3c21c7` |
-| `if_tail_na_tv_trades.csv` (7 trades, exported 2026-09-27) | `53e5b8a8dcd07ee359169a6e118e73b36eb3780aac11df5b48be2973405aa6aa` |
+| `if_tail_na_tv_trades.csv` (exported 2026-09-27) | `53e5b8a8dcd07ee359169a6e118e73b36eb3780aac11df5b48be2973405aa6aa` |
 
 Every exit comment spells, for an if without else (an else-if chain without
 a final else, a switch without default) whose arms do not run: a function's
@@ -58,9 +59,9 @@ TradingView's compiler, whose error `tests/test_tuple_literal_value.py` pins.
 | File | sha256 |
 |---|---|
 | `kw_names.pine` | `60328ed80923922e52d90a3d65dfef122f2046821e630ceda9c395713526d96a` |
-| `kw_names_tv_trades.csv` (7 trades, exported 2026-09-27) | `3c784cada0579524f811b84e1bfa061e4cf5a2c43bee92b459b53d9fdf6e31a7` |
+| `kw_names_tv_trades.csv` (exported 2026-09-27) | `3c784cada0579524f811b84e1bfa061e4cf5a2c43bee92b459b53d9fdf6e31a7` |
 | `kw_order.pine` (slug `pf-oi-kw-order2`) | `82ea1fbaa0a7d37efbac7b839ee89e7871dd0b2a61f4f009efdd5a579b02be35` |
-| `kw_order_tv_trades.csv` (7 trades, exported 2026-09-27) | `14aa2486d7a17ef48af5b8453fd25a6736f7cf8d01e87ad19cc25b640d41a1f3` |
+| `kw_order_tv_trades.csv` (exported 2026-09-27) | `14aa2486d7a17ef48af5b8453fd25a6736f7cf8d01e87ad19cc25b640d41a1f3` |
 
 `kw_names` calls `nz(x, replacement = -1.0)`, `nz(source = x)`, `nz(source =
 x, replacement = -2.0)`, `nz(replacement = -3.0, source = x)`, `fixnan(source
@@ -83,9 +84,9 @@ not have an argument with the name ...": `nz(x = x, y = -1.0)` /
 | File | sha256 |
 |---|---|
 | `temp_names.pine` | `2e6ab484f2db25802ffee6743de2ebf0e2aaabb12f40615295ce2c08822845e3` |
-| `temp_names_tv_trades.csv` (7 trades, exported 2026-09-27) | `c0e0c856acc4b1b48c2e50d9ebf07e95b8af522abc6316cadd487f4e8789eac2` |
+| `temp_names_tv_trades.csv` (exported 2026-09-27) | `c0e0c856acc4b1b48c2e50d9ebf07e95b8af522abc6316cadd487f4e8789eac2` |
 | `temp_names_array.pine` (slug `pf-oi-temp-names-array2`) | `de4e47b11ebcf251f8ca2a500fa7a7763d5f230bf8801bba90c018d6414d529c` |
-| `temp_names_array_tv_trades.csv` (7 trades, exported 2026-09-27) | `9a59789b95bdf2cf784e0a40e7d6b6a42fcb7d022e49ad10c0b83129e3665ad5` |
+| `temp_names_array_tv_trades.csv` (exported 2026-09-27) | `9a59789b95bdf2cf784e0a40e7d6b6a42fcb7d022e49ad10c0b83129e3665ad5` |
 
 `temp_names` declares variables spelled like the C++ temporaries PineForge
 generated around nz (`_nz_v`, `_nz_y`), fixnan (`_fixnan_v`), a comparison
@@ -106,7 +107,7 @@ declared as a number (lane item 6); this one reads it through `array.get`.
 | File | sha256 |
 |---|---|
 | `untyped_collections.pine` | `d8dbb2eb750162bf327bbf2f2444b874896ff9a94ced187f49bcdc7967ef4580` |
-| `untyped_collections_tv_trades.csv` (7 trades, exported 2026-09-27) | `69e2763551f8cf51e0bdc951a25c08aee421bdc632022de1665d9e91380b6127` |
+| `untyped_collections_tv_trades.csv` (exported 2026-09-27) | `69e2763551f8cf51e0bdc951a25c08aee421bdc632022de1665d9e91380b6127` |
 
 Untyped variables bound to `matrix.row(m, 0)`, `m.row(1)`, `matrix.col(m,
 1)`, `matrix.eigenvalues(m)` and to `array.standardize` / `abs` /
@@ -118,9 +119,9 @@ sum, max, min or element) and the bar's `close % 7`.
 | File | sha256 |
 |---|---|
 | `tails_b.pine` (`pf-w2-f04_tails_b`) | `0f53dc88d7b4396f0e44697e725663dd9699c2f2e311d65ab51b63d7dbeac911` |
-| `tails_b_tv_trades.csv` (7 trades, exported 2026-09-26) | `16f790439beb79a1cf4e016a0b7a68578b61896aca44fccfb164554a0e275863` |
+| `tails_b_tv_trades.csv` (exported 2026-09-26) | `16f790439beb79a1cf4e016a0b7a68578b61896aca44fccfb164554a0e275863` |
 | `func_local_name.pine` | `bd51e5234829be1cca10c50bf24220014eeabff232cfd6b919f7565aec564805` |
-| `func_local_name_tv_trades.csv` (7 trades, exported 2026-09-27) | `188ad424004ec5f9d4c8d4d3b4e85f32676c00e1721aff9b6bcd5e88cadb2e1d` |
+| `func_local_name_tv_trades.csv` (exported 2026-09-27) | `188ad424004ec5f9d4c8d4d3b4e85f32676c00e1721aff9b6bcd5e88cadb2e1d` |
 
 `tails_b` is a function-tail probe, unedited: `fHist` keeps a float
 series `f` and a string function `f(x)` is defined after it (W2 replayed a
@@ -135,7 +136,7 @@ functions keeping them returned, `k(close)`, `g(m(close))` and the close.
 | File | sha256 |
 |---|---|
 | `from_gradient_args.pine` | `184cfe38626841b1e2b2472269315db8153f6c341b81123fb5ca1e1b51a0f063` |
-| `from_gradient_args_tv_trades.csv` (7 trades, exported 2026-09-27) | `8f5b4d06db8755f85648f53adf549be9d81e007082e1d7295110e12a9dadf612` |
+| `from_gradient_args_tv_trades.csv` (exported 2026-09-27) | `8f5b4d06db8755f85648f53adf549be9d81e007082e1d7295110e12a9dadf612` |
 
 Counting probes sit in color.from_gradient's value, bottom and top slots, by
 position and by keyword, and a helper keeping a series (`s := nz(s[1]) +
@@ -148,13 +149,13 @@ although the colour only tints the chart.
 
 This probe follows the `request.security` helper convention (`tests/fixtures/security2_tv/
 README.md`): exported with `--from 2025-04-01 --to 2025-04-08`, it enters on
-the bars at minute 0 and 30 and closes on the bars at minute 15 and 45, and
-TradingView books 265 of the closes.
+the bars at minute 0 and 30 and closes on the bars at minute 15 and 45.
+TradingView refuses some of the entries for margin, as it does there.
 
 | File | sha256 |
 |---|---|
 | `sec_global_builtin.pine` | `6df1312fc813fd3105833fc1ab06d3e4387ea82a2c96f5e88e2f7c456ffb0839` |
-| `sec_global_builtin_tv_trades.csv` (265 trades, exported 2026-09-27) | `ad910faad8e22a183943463898bb31a0e583ba4778675b2ee6cd2056144fe92b` |
+| `sec_global_builtin_tv_trades.csv` (exported 2026-09-27) | `ad910faad8e22a183943463898bb31a0e583ba4778675b2ee6cd2056144fe92b` |
 
 Each close spells, requested on "60": `nz(s)` with `s = close - open`,
 `nz(g)` with `g = ta.sma(close, 3)`, `nz(s, -1.0) + 1`, `math.max(nz(s),
@@ -164,12 +165,12 @@ equals the last on every close.
 
 ## A var input as a request.security helper's TA length
 
-The same convention (265 closes, 2025-04-01..04-08).
+The same convention (2025-04-01..04-08).
 
 | File | sha256 |
 |---|---|
 | `sec_var_input_len.pine` | `4e1e6f9e96485bfb4bc1807d0d7aa1093eaf0c4fbd4c3f9018e7105a5bd9181d` |
-| `sec_var_input_len_tv_trades.csv` (265 trades, exported 2026-09-27) | `ddb0d231143200e6933d003b50cbd367b813e2405b80de8573a0f779aee70cb4` |
+| `sec_var_input_len_tv_trades.csv` (exported 2026-09-27) | `ddb0d231143200e6933d003b50cbd367b813e2405b80de8573a0f779aee70cb4` |
 
 `var float vf = input.float(6.0, "VF")` is the length of a multi-statement
 helper `g(src, n) => y = ta.sma(src, n)`; each close spells `g(close,
@@ -180,12 +181,12 @@ method", CE10271).
 
 ## History of a helper call inside a helper body
 
-The same convention (265 closes, 2025-04-01..04-08).
+The same convention (2025-04-01..04-08).
 
 | File | sha256 |
 |---|---|
 | `sec_helper_body_hist.pine` | `10c377374a7266bd7645e8ea413ffb6fd96bbe36b4779b7cf8b0d6f89a7aeed1` |
-| `sec_helper_body_hist_tv_trades.csv` (265 trades, exported 2026-09-27) | `aa84a786d312b25428b196d33fa467316d5bfa721879bdf6c5f2622843eb7aac` |
+| `sec_helper_body_hist_tv_trades.csv` (exported 2026-09-27) | `aa84a786d312b25428b196d33fa467316d5bfa721879bdf6c5f2622843eb7aac` |
 
 With `g() => close`, each close spells `h()` for `h() => nz(g()[1])`, `k()`
 for `k() => g()[1]` and `close[1]`, all requested on "60": TradingView reads
@@ -194,12 +195,12 @@ the previous requested close in each (0 and `na` on the first close, where
 
 ## bar_index in a request.security payload
 
-The same convention (265 closes, 2025-04-01..04-08).
+The same convention (2025-04-01..04-08).
 
 | File | sha256 |
 |---|---|
 | `sec_bar_index.pine` | `af1471545b690c5e793f216aef8e124962ba2546dadab9e243544a045aa0b842` |
-| `sec_bar_index_tv_trades.csv` (265 trades, exported 2026-09-27) | `78e6428ed33cf5a44774b93b21b8942cc27485c2d198ee81b4b2f38030080de1` |
+| `sec_bar_index_tv_trades.csv` (exported 2026-09-27) | `78e6428ed33cf5a44774b93b21b8942cc27485c2d198ee81b4b2f38030080de1` |
 
 Each close spells the payload's `bar_index` on "60" and on "240", `nz(bar_index)
 + 1` and a helper's `bar_index * 2` on "60", `bar_index[1]` on "60", the

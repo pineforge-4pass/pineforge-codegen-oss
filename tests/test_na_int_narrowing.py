@@ -9,8 +9,8 @@ the engine, it must translate between the two: an *implicit* narrowing
 of a NaN is undefined behaviour ([conv.fpint]), and the compilers disagree
 about it — AppleClang arm64 and g++ aarch64 yield 0 at every ``-O``, g++
 x86-64 yields ``INT_MIN`` at ``-O0``/``-O1`` and 0 at ``-O2``/``-O3``. One
-strategy therefore booked 2412 trades built at ``-O3`` and 2411 (TradingView's
-count) at ``-O1`` from the same source.
+strategy therefore booked one trade more built at ``-O3`` than at ``-O1``, where it
+had as many as TradingView, from the same source.
 
 The three checks here are layered:
 

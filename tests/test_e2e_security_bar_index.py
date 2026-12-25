@@ -11,10 +11,10 @@ pre-existing defects). Each evaluator that reads it now keeps a counter
 sites advance.
 
 TradingView's tape of ``fixtures/open_items_tv/sec_bar_index``
-(BINANCE:ETHUSDT.P 15, 265 closes) spells the payload's
+(BINANCE:ETHUSDT.P 15) spells the payload's
 ``bar_index`` on "60" and "240", ``nz(bar_index) + 1``, a helper's
 ``bar_index * 2``, ``bar_index[1]`` and the chart timeframe's, beside the
-chart's own; the replay compares all 265 closes.
+chart's own; the replay compares every close.
 """
 
 from __future__ import annotations
@@ -29,8 +29,8 @@ NAME = "sec_bar_index"
 
 def test_the_requested_bar_index_tape_replays(tmp_path):
     engine = skip_unless_e2e_env()
-    engine_exits = replay(engine, tmp_path, {NAME: Build((FIXTURES / f"{NAME}.pine").read_text())})[NAME]
     tape = exits_by_time(NAME)
+    engine_exits = replay(engine, tmp_path, {NAME: Build((FIXTURES / f"{NAME}.pine").read_text())})[NAME]
     assert len(tape) == 265
     missed = mismatches(tape, engine_exits)
     assert not missed, f"{len(missed)} of {len(tape)}: {missed[:3]}"

@@ -5,8 +5,8 @@ of ``and``/``or``, or in a ternary's arm, is the call's value ``k`` bars ago:
 the call is a variable of the block its statement stands in, and the lazy edge
 gates only the read. TradingView's tape
 ``fixtures/lazy_call_history/tg-lazyhist-btc15`` (BINANCE:BTCUSDT 15, see its
-README) reads ``t(bar_index)[1] == bar_index - 1`` on all 95 of its
-every-third-bar reads, in functions and at the top level, and
+README) reads ``t(bar_index)[1] == bar_index - 1`` on every third bar, where it
+reads at all, in functions and at the top level, and
 ``isNew(s) => inS(s) and not inS(s)[1]`` on the first bar of every session. The
 codegen used to push the call's history only where the operand ran
 (``_hist_call_*`` in the lazy lambda), so ``[1]`` read the previous time the
@@ -22,6 +22,7 @@ bar by bar against the spelled-out every-bar reads. The lane's base build
 from __future__ import annotations
 
 import csv
+import datetime as dt
 import re
 from collections import Counter
 from pathlib import Path
@@ -33,9 +34,12 @@ from tests._e2e import (
     Build, derive_chart_feed, execute_all, ok, per_bar_mismatches,
     reference_codegen, same, skip_unless_e2e_env,
 )
+from tests._private_fixtures import fixture_path
+from tests.test_e2e_made_chart import TEXTS
 
 
 TAPE = Path(__file__).parent / "fixtures" / "lazy_call_history" / "tg-lazyhist-btc15"
+QUARTER_HOUR = dt.timedelta(minutes=15)
 # Pre-change baseline (PR #150): the call-local history.
 LEGACY = "76a5b264b7ffe3e1e97d2aabf218d122ad5d037c"
 
@@ -78,22 +82,21 @@ REFERENCE = (HEADER
              + TRACES)
 
 
+def _moment(row: dict[str, str]) -> dt.datetime:
+    return dt.datetime.strptime(row["Date and time"], "%Y-%m-%d %H:%M")
+
+
 def test_tradingview_tape_reads_the_call_on_every_bar():
-    with (TAPE / "tv_trades.csv").open(encoding="utf-8-sig") as fh:
-        exits = [row for row in csv.DictReader(fh) if row["Type"].startswith("Exit")]
-    readings = [row["Signal"].split("|") for row in exits if row["Signal"]]
-    assert len(readings) == 287
-    assert all(len(fields) == 3 for fields in readings)
-    # Off the every-third bars nothing is read; on them, the previous bar's
-    # value in functions (1001) and at the top level (01), on all 95.
-    assert Counter(fields[1] for fields in readings) == {"000-": 192, "1001": 95}
-    assert Counter(fields[2] for fields in readings) == {"0-": 192, "01": 95}
-    # isNew on the first bar of each of the range's five later sessions: an
-    # exit fills on the bar after the one it reads.
-    fired = sorted(row["Date and time"] for row in exits
-                   if row["Signal"] and row["Signal"].split("|")[0] != "00")
-    assert fired == ["2025-04-07 16:15", "2025-04-08 08:15", "2025-04-08 16:15",
-                     "2025-04-09 08:15", "2025-04-09 16:15"]
+    with fixture_path(TAPE / "tv_trades.csv").open(encoding="utf-8-sig") as fh:
+        rows = list(csv.DictReader(fh))
+    # The chart's first bar places the first entry, and the next one fills it.
+    first = min(_moment(row) for row in rows) - QUARTER_HOUR
+    readings = {(_moment(row) - first) // QUARTER_HOUR - 1: row["Signal"]
+                for row in rows if row["Type"].startswith("Exit") and row["Signal"]}
+    # From the second bar on, each bar places a close that says what it read, and
+    # that is what the rule gives (tests/test_e2e_made_chart.py).
+    rule = TEXTS["lazy_call_history/tg-lazyhist-btc15"]
+    assert readings == {bar: rule(bar) for bar in range(1, 288)}
 
 
 def test_each_marked_call_is_written_once():

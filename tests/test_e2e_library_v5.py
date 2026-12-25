@@ -13,8 +13,8 @@ spells "1D"). The import build goes through the verifier's path: the glue's
 ``transpile_json`` reads the library from the environment through the
 script's own requests manifest (``tests/_pine_libraries.py``).
 
-On BINANCE:ETHUSDT.P 15 the build reproduces all 288 exit Signals of the
-tape, on 1D all 45 (the corpus feed cut into UTC days). The same library
+On BINANCE:ETHUSDT.P 15 the build reproduces every exit Signal of the
+tape, and on 1D, too (the corpus feed cut into UTC days). The same library
 relabeled ``//@version=6`` is refused because a bool cannot be na in Pine v6.
 A negative array index stops a v5 library's
 run where v6 counts from the array's end: TradingView stops ``xc_v5_negindex``
@@ -31,15 +31,16 @@ from pathlib import Path
 import pytest
 
 from tests._e2e import Build, closed_trades, derive_chart_feed, execute_all, ok, skip_unless_e2e_env
+from tests._made_chart import BAR_MS, BARS, made_trades, write_chart
 from tests._pine_libraries import Layout, library_text
+from tests._private_fixtures import fixture_path
 from tests._security_tapes import END_MS, START_MS, TAPE_TZ
 from tests._tape_trades import assert_same_trades, tape_trades
 
 SCRIPTS = Path(__file__).parent / "fixtures" / "library_scripts"
 FIXTURES = Path(__file__).parent / "fixtures" / "xsym_lib_tv"
 DAY_MS = 86_400_000
-# The daily tape's last exit is on 2025-05-01 (UTC).
-DAILY_END_MS = 1746144000000
+DAILY_END_MS = 1746144000000  # the end of the daily chart, 2025-05-02 00:00 UTC
 
 NEGINDEX = """//@version=6
 // SPDX-License-Identifier: Apache-2.0
@@ -54,11 +55,11 @@ else
 """
 
 
-def tape_signals(name: str) -> dict[int, list[str]]:
+def tape_signals(tape: Path) -> dict[int, list[str]]:
     """Exit instant (UTC ms) -> the sorted Signals of the trades exiting then.
     A position still open at the export's end has an empty Signal."""
     signals: dict[int, list[str]] = {}
-    with (FIXTURES / name).open(encoding="utf-8-sig") as fh:
+    with tape.open(encoding="utf-8-sig") as fh:
         for row in csv.DictReader(fh):
             if row["Type"].startswith("Exit") and row["Signal"]:
                 ms = int(dt.datetime.strptime(row["Date and time"], "%Y-%m-%d %H:%M")
@@ -127,25 +128,57 @@ def runs(tmp_path_factory):
 def test_a_v5_library_replays_the_15_minute_tape(runs):
     engine, base, feed15, _feed1d, outcomes = runs
     ok(outcomes, "v5")
-    tape = tape_signals("xc_v5_lib_tv_trades.csv")
+    recording = fixture_path(FIXTURES / "xc_v5_lib_tv_trades.csv")
+    tape = tape_signals(recording)
     assert sum(map(len, tape.values())) == 288
     ours = closed_trades(engine, base / "v5", feed15)
     bad = missed(tape, engine_signals(ours))
     assert not bad, "\n".join(bad[:10])
-    assert_same_trades(tape_trades(FIXTURES / "xc_v5_lib_tv_trades.csv"), ours)
+    assert_same_trades(tape_trades(recording), ours)
 
 
 def test_a_v5_library_replays_the_daily_tape(runs):
     engine, base, _feed15, feed1d, outcomes = runs
     ok(outcomes, "v5")
-    tape = tape_signals("xc_v5_lib_eth1d_tv_trades.csv")
+    recording = fixture_path(FIXTURES / "xc_v5_lib_eth1d_tv_trades.csv")
+    tape = tape_signals(recording)
     assert sum(map(len, tape.values())) == 45
     ours = closed_trades(engine, base / "v5", feed1d)
     bad = missed(tape, engine_signals(ours))
     assert not bad, "\n".join(bad[:10])
-    assert_same_trades(tape_trades(FIXTURES / "xc_v5_lib_eth1d_tv_trades.csv"), ours)
+    assert_same_trades(tape_trades(recording), ours)
     # timeframe.period on a daily chart: v5 spells it "D".
     assert all(s.endswith(" f D") for v in tape.values() for s in v if s.startswith("k "))
+
+
+def _by_v5s_rules(bar: int, timeframe: str) -> list[str]:
+    """What the three closes of an odd bar say, sorted."""
+    ran = bar + 1  # the bars on which the library has run
+    return sorted([
+        # A whole number divided by a whole one gives a whole one if neither can change. The rest
+        # keeps its fraction: a number that starts at 7 and grows by 2 on every bar, one that a
+        # block may set, the bar's own number, what nz() gives, a sign, and three parameters.
+        f"d 2,-3,-3,2,0,4,{(7 + 2 * ran) / 2},4.5,{bar / 2},2,-2,1"
+        " 3,2,2,2,2,3.5,-0.5,3,3,3,3,6,0 2.5,2.5,2.5",
+        # ``and`` and ``or`` work out both sides, so each of the four counts every bar. ``?:`` works
+        # out one arm, here on every third bar. The end of a loop is fixed before its first pass.
+        f"e {ran},{ran},{bar // 3 + 1},{ran},{ran} l 4,3 {ran}",
+        # v5's own red, teal and yellow. As a condition a number is true unless it is 0 or na. A
+        # bool that is na is false, and ``not`` makes it true. A day is spelled without a number.
+        f"k 255,82,82|0,137,123|255,235,59 t {'T' if bar % 3 else 'F'}FFT n TFTFF FT f {timeframe}",
+    ])
+
+
+@pytest.mark.parametrize(("bar_ms", "timeframe"), [(BAR_MS, "15"), (DAY_MS, "D")],
+                         ids=["quarters", "days"])
+def test_a_v5_library_says_what_v5s_rules_give(runs, tmp_path, bar_ms, timeframe):
+    engine, base, _feed15, _feed1d, outcomes = runs
+    ok(outcomes, "v5")
+    chart = write_chart(tmp_path / "chart.csv", bar_ms=bar_ms)
+    # An odd bar places the closes, and the next bar fills them.
+    assert engine_signals(made_trades(engine, base / "v5", chart)) == {
+        START_MS + (bar + 1) * bar_ms: _by_v5s_rules(bar, timeframe)
+        for bar in range(1, BARS - 1, 2)}
 
 
 def test_the_library_relabeled_v6_refuses_bool_na(runs):

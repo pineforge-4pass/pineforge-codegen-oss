@@ -18,6 +18,7 @@ from pineforge_codegen import transpile
 from tests._compile import compile_cpp
 from tests._e2e import Build, skip_unless_e2e_env
 from tests._security_tapes import mismatches, replay, source, tape_exits
+from tests.test_e2e_made_chart import assert_the_recording_follows
 
 FIXTURES = Path(__file__).parent / "fixtures" / "silent2_tv"
 NAME = "cgs2_negated_constants"
@@ -25,9 +26,10 @@ NAME = "cgs2_negated_constants"
 
 def test_the_negated_constants_tape_replays(tmp_path):
     engine = skip_unless_e2e_env()
-    exits = replay(engine, tmp_path, {NAME: Build(source(NAME, FIXTURES))})[NAME]
     tape = tape_exits(NAME, FIXTURES)
-    assert len(tape) == 336 and set(tape.values()) == {"10|-5|2.5|5"}
+    exits = replay(engine, tmp_path, {NAME: Build(source(NAME, FIXTURES))})[NAME]
+    assert len(tape) == 336
+    assert_the_recording_follows(f"silent2_tv/{NAME}", tape)
     missed = mismatches(tape, exits)
     assert not missed, f"{len(missed)} of {len(tape)} exits differ:\n" + "\n".join(missed[:5])
     print(f"negated constants: {len(tape)} of {len(tape)} exit Signals equal TradingView's")

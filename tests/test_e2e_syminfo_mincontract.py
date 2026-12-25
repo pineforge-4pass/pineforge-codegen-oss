@@ -10,11 +10,9 @@ metadata key ``"mincontract"`` (``runtime_overrides.syminfo_metadata``, the
 same mapping that carries ``qty_step``) and stays na when the
 run declares none.
 
-TradingView probe read-outs give TradingView's value per symbol: 0.0001 on
-BINANCE:ETHUSDT.P, 0.00001 on BINANCE:BTCUSDT, 0.01 on OANDA:EURUSD and
-OANDA:XAUUSD, 1 on NSE:NIFTY, CME_MINI:ES1! and NQ1!.
-The ETH one (``fixtures/w2_trio_tv/mincontract_exit``) replays on the corpus
-feed with the fact declared: every exit comment and quantity equals
+TradingView's value is another one per symbol. Its tape of BINANCE:ETHUSDT.P
+(``fixtures/w2_trio_tv/mincontract_exit``) replays on the corpus
+feed with that symbol's fact declared: every exit comment and quantity equals
 TradingView's.
 """
 
@@ -32,22 +30,22 @@ from tests._e2e import (
     Build, chart_feed_head, closed_trades, execute_all, ok, skip_unless_e2e_env,
     summary, trade_count,
 )
+from tests._private_fixtures import fixture_path
 from tests._security_tapes import tape_feed
-from tests._tape_trades import assert_same_trades, tape_trades
+from tests._tape_trades import assert_same_trades, symbol_facts, tape_trades
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "w2_trio_tv"
 TAPE_TZ = ZoneInfo("Asia/Taipei")  # the exporting account's chart timezone
-ETH_MINCONTRACT = 0.0001  # TradingView's syminfo.mincontract on BINANCE:ETHUSDT.P
 
 
 def _declared(value: float) -> dict:
     return {"runtime_overrides": {"syminfo_metadata": {"mincontract": value}}}
 
 
-def _tape(name: str) -> list[dict]:
+def _tape(path: Path) -> list[dict]:
     trades: dict[str, dict] = {}
-    with (FIXTURES / f"{name}_tv_trades.csv").open(encoding="utf-8-sig") as fh:
+    with path.open(encoding="utf-8-sig") as fh:
         for row in csv.DictReader(fh):
             side = "entry" if row["Type"].startswith("Entry") else "exit"
             when = dt.datetime.strptime(row["Date and time"], "%Y-%m-%d %H:%M")
@@ -58,38 +56,42 @@ def _tape(name: str) -> list[dict]:
 
 
 @pytest.fixture(scope="module")
+def tape_file():
+    return fixture_path(FIXTURES / "mincontract_exit_tv_trades.csv")
+
+
+@pytest.fixture(scope="module")
 def readout(tmp_path_factory):
     engine = skip_unless_e2e_env()
     base = tmp_path_factory.mktemp("w2_mincontract_tape")
     # From TradingView's first bar, so that our run does not trade before it.
     feed = tape_feed(engine, base)
     runs = execute_all(engine, feed, base, {
-        "tape": Build((FIXTURES / "mincontract_exit.pine").read_text(),
-                      _declared(ETH_MINCONTRACT))})
+        "tape": Build((FIXTURES / "mincontract_exit.pine").read_text())})
     ok(runs, "tape")
-    return engine, base / "tape", feed, runs["tape"]
+    return engine, base / "tape", feed
 
 
-def test_the_declared_mincontract_replays_the_tradingview_tape(readout):
-    engine, workdir, feed, _ = readout
-    ours = closed_trades(
-        engine, workdir, feed, syminfo_metadata={"mincontract": ETH_MINCONTRACT})
+def test_the_declared_mincontract_replays_the_tradingview_tape(tape_file, readout):
+    engine, workdir, feed = readout
+    ours = closed_trades(engine, workdir, feed,
+                         syminfo_metadata={"mincontract": symbol_facts()["mincontract"]})
     by_entry = {t["entry_time"]: t for t in ours}
-    tape = _tape("mincontract_exit")
+    tape = _tape(tape_file)
     assert len(tape) == 8
     for trade in tape:
         twin = by_entry.get(trade["entry"][0])
         assert twin is not None, trade
         got = (twin["exit_time"], twin["exit_comment"], round(twin["qty"], 10))
         assert got == trade["exit"], f"tape {trade['exit']}, engine {got}"
-    assert_same_trades(tape_trades(FIXTURES / "mincontract_exit_tv_trades.csv"), ours)
+    assert_same_trades(tape_trades(tape_file), ours)
     print(f"mincontract: {len(tape)}/{len(tape)} TradingView exit comments and quantities")
 
 
 def test_without_a_declared_fact_it_is_na(readout):
     """A run that declares no mincontract reads na: the comments spell NaN
     and the na quantity falls back to the strategy's default of 1."""
-    engine, workdir, feed, _ = readout
+    engine, workdir, feed = readout
     trades = closed_trades(engine, workdir, feed)
     assert trades
     assert {t["exit_comment"] for t in trades} == {"mincontract=NaN|floored=NaN"}

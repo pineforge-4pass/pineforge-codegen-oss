@@ -25,7 +25,8 @@ import pytest
 
 from pineforge_codegen import transpile
 from tests._e2e import Build, execute_all, ok, skip_unless_e2e_env
-from tests._private_fixtures import private_fixture
+from tests._made_chart import BARS, bar_of, close, engine_or_skip, made_trades, write_chart
+from tests._private_fixtures import fixture_path, private_fixture
 from tests._security_tapes import (
     TAPE_TZ, engine_exits, mismatches, source, tape_exits, tape_feed,
 )
@@ -39,7 +40,7 @@ REPO = Path(__file__).resolve().parent.parent
 def _tape_trades(name: str) -> list[tuple[int, int | None]]:
     """(entry, exit) instants (UTC ms) of every trade on a tape; the exit is
     None where TradingView closed the trade at its range's end (no Signal)."""
-    with (FIXTURES / f"{name}_tv_trades.csv").open(encoding="utf-8-sig") as fh:
+    with fixture_path(FIXTURES / f"{name}_tv_trades.csv").open(encoding="utf-8-sig") as fh:
         rows = list(csv.DictReader(fh))
 
     def ms(text: str) -> int:
@@ -57,10 +58,12 @@ def _tape_trades(name: str) -> list[tuple[int, int | None]]:
 @pytest.fixture(scope="module")
 def runs(tmp_path_factory):
     engine = skip_unless_e2e_env()
-    base = tmp_path_factory.mktemp("security_epoch")
-    feed = tape_feed(engine, base)
     names = ("w9sec_epoch_security", "w9sec_epoch_var_int_daily",
              "w9sec_epoch_int_param_tuple")
+    for name in names:
+        tape_exits(name, FIXTURES)  # each run is compared with one
+    base = tmp_path_factory.mktemp("security_epoch")
+    feed = tape_feed(engine, base)
     outcomes = execute_all(engine, feed, base,
                            {name: Build(source(name, FIXTURES)) for name in names})
     return engine, feed, base, outcomes
@@ -95,6 +98,27 @@ def test_witness_trades_equal_the_tape(runs, name):
     # only: no trade of ours beside TradingView's, and its prices and size.
     assert_same_trades(tape_exits(name, FIXTURES).trades, ours)
     print(f"{name}: {len(tape)} of {len(tape)} trades equal TradingView's")
+
+
+def test_a_requested_time_passes_the_guard_of_a_typed_parameter(tmp_path):
+    """On made prices, with no tape. The script buys where the average of five closes crosses the
+    one of twenty from below, if the time of the last hour but one is there. It is there from the
+    second hour on. A time that loses its bits on the way is missing, and nothing is bought."""
+    engine = engine_or_skip()
+    name = "w9sec_epoch_int_param_tuple"
+    chart = write_chart(tmp_path / "chart.csv")
+    ok(execute_all(engine, chart, tmp_path, {name: Build(source(name, FIXTURES))}), name)
+
+    def above(bar: int) -> bool:
+        short, long = (sum(map(close, range(bar + 1 - length, bar + 1))) for length in (5, 20))
+        return 4 * short > long
+
+    crossings = [bar for bar in range(20, BARS - 1) if above(bar) != above(bar - 1)]
+    if not above(crossings[0]):
+        del crossings[0]  # there is nothing to sell yet
+    assert [(bar_of(trade["entry_time"]), bar_of(trade["exit_time"]))
+            for trade in made_trades(engine, tmp_path / name, chart)] == [
+        (up + 1, down + 1) for up, down in zip(crossings[::2], crossings[1::2])]
 
 
 def test_every_security_epoch_slot_is_int64():

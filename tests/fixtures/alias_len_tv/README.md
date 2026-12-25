@@ -10,7 +10,7 @@ returned range, `rangeProof: covered`). Every probe trades a fixed quantity
 of 1, enters on the bars at minute 0 and 30 and closes on the bars at minute
 15 and 45; each close's comment spells the values the probe reads on that
 bar, so a tape's exit `Signal`s are TradingView's values, one sample per
-close (336 trades each). The tapes' `Date and time` column is the exporting
+close. The tapes' `Date and time` column is the exporting
 account's chart timezone, Asia/Taipei (UTC+8).
 
 | Probe | sha256 of the `.pine` | Tape sha256 |

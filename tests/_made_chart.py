@@ -53,16 +53,29 @@ def engine_or_skip() -> Path:
     return engine
 
 
-def write_chart(path: Path, bars: int = BARS) -> Path:
+def write_chart(path: Path, bars: int = BARS, bar_ms: int = BAR_MS) -> Path:
     path.write_text("timestamp,open,high,low,close,volume\n" + "".join(
-        f"{START_MS + bar * BAR_MS},{open_(bar)},{high(bar)},{low(bar)},{close(bar)},{10 + bar % 7}\n"
-        for bar in range(bars)))
+        f"{START_MS + bar * bar_ms},{open_(bar)},{high(bar)},{low(bar)},{close(bar)},"
+        f"{10 + bar % 7}\n" for bar in range(bars)))
     return path
+
+
+def bar_of(time_ms: int) -> int:
+    """The number of the bar that opens at this time."""
+    return (time_ms - START_MS) // BAR_MS
+
+
+def made_trades(engine: Path, workdir: Path, chart: Path, facts: dict | None = None,
+                **run_kwargs) -> list[dict]:
+    """The trades that a built script has closed on the chart, in whole lots. ``facts`` are more
+    numbers of the made symbol, beside its lot."""
+    trades = closed_trades(engine, workdir, chart, **run_kwargs,
+                           syminfo_metadata={"qty_step": LOT, **(facts or {})})
+    return [trade for trade in trades if not trade.get("open_at_end")]
 
 
 def closing_texts(engine: Path, workdir: Path, chart: Path, **run_kwargs) -> dict[int, str]:
     """The comment of each close under the number of the bar that placed it: the order is placed
     when that bar closes and filled when the next one opens."""
-    trades = closed_trades(engine, workdir, chart, syminfo_metadata={"qty_step": LOT}, **run_kwargs)
-    return {(trade["exit_time"] - START_MS) // BAR_MS - 1: trade["exit_comment"]
-            for trade in trades if not trade.get("open_at_end")}
+    return {bar_of(trade["exit_time"]) - 1: trade["exit_comment"]
+            for trade in made_trades(engine, workdir, chart, **run_kwargs)}

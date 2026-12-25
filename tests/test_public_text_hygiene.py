@@ -155,16 +155,6 @@ KEPT_NAMES: dict[str, str] = {
     "cgint7_tv": "spells kept fixture dir tests/fixtures/cgint7_tv",
     "int_product": "kept test file name tests/fixtures/tail_f_tv/int_product.pine",
     "overload_qualifiers": "kept test file name tests/fixtures/tail_f_tv/overload_qualifiers.pine",
-    "pf-tadyn-cg-scoping-and-request-security-copies":
-        "fixture metrics strategy value tests/fixtures/ta_dynamic_length/scoping_copies/metrics.json",
-    "pf-tadyn-cg-series-extremes":
-        "fixture metrics strategy value tests/fixtures/ta_dynamic_length/series_extremes/metrics.json",
-    "pf-tadyn-cg-simple-length":
-        "fixture metrics strategy value tests/fixtures/ta_dynamic_length/simple_length/metrics.json",
-    "pf-tadyn-cg-simple-window":
-        "fixture metrics strategy value tests/fixtures/ta_dynamic_length/simple_window/metrics.json",
-    "pf-tadyn-cg-supertrend-factor":
-        "fixture metrics strategy value tests/fixtures/ta_dynamic_length/supertrend_factor/metrics.json",
     "tail_a_tv": "spells kept fixture dir tests/fixtures/tail_a_tv",
     "tail_e_tv": "spells kept fixture dir tests/fixtures/tail_e_tv",
     "tail_f_tv": "spells kept fixture dir tests/fixtures/tail_f_tv",

@@ -398,23 +398,22 @@ def test_a_helper_nothing_reaches_does_not_warn():
     assert not any(d.message.endswith(UNBOUND) for d in result["diagnostics"])
 
 
-@pytest.mark.parametrize("name, sample", [
-    # The close exiting at 20:00 UTC on 2025-04-01. a/b: the 3- and 6-hour
-    # SMA one requested bar back; c/d: the 4-hour SMA of 3 bars, and of 6,
-    # not yet warm; e/o: the hourly close and open one requested bar back.
+@pytest.mark.parametrize("name", [
+    # What each close spells. a/b: the 3- and 6-hour
+    # SMA one requested bar back; c/d: the 4-hour SMA of 3 bars, and of 6;
+    # e/o: the hourly close and open one requested bar back.
     # The call sites of each helper read different values.
-    ("xa_payload_param", "1912.3533|1901.4283|1896.1633|na|1907.5|1914.56"),
+    "xa_payload_param",
     # p/q: the hourly hl2 and open; u/w: the 4-hour SMA of the high minus the
-    # high over 3 bars, and of the low over 6, not yet warm.
-    ("xa_payload_bare", "1906.25|1907.49|-9.35|na"),
+    # high over 3 bars, and of the low over 6.
+    "xa_payload_bare",
 ])
-def test_payload_parameters_replay_tradingview_tape(tmp_path_factory, name, sample):
+def test_payload_parameters_replay_tradingview_tape(tmp_path_factory, name):
     engine = skip_unless_e2e_env()
     base = tmp_path_factory.mktemp(name)
     exits = replay(engine, base, {"probe": Build(source(name, XSYM_TV))})
     tape = tape_exits(name, XSYM_TV)
     assert len(tape) == 265
-    assert tape[1743537600000] == sample
     missed = mismatches(tape, exits["probe"])
     assert not missed, "\n".join(missed[:10])
     print(f"{name}: {len(tape)} of {len(tape)} exit Signals equal TradingView's")

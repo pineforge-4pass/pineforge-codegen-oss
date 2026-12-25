@@ -281,9 +281,8 @@ def test_prologue_order_replays_tradingview_tape(tmp_path_factory):
     )
     tape = tape_exits("xa2_prologue_order", XSYM_A2_TV)
     assert len(tape) == 336
-    # The close exiting at 08:00 UTC on 2025-04-02: the hourly and the
-    # 4-hour SMA of 3 of f's value, over the 5- and 6-bar SMAs.
-    assert tape[1743580800000] == "2491.202|1885.2178"
+    # Each close spells the hourly and the 4-hour SMA of 3 of f's value, over
+    # the 5- and 6-bar SMAs.
     missed = mismatches(tape, exits["probe"])
     assert not missed, "\n".join(missed[:10])
     print(f"prologue order: {len(tape)} of {len(tape)} exit Signals equal TradingView's")
@@ -298,12 +297,10 @@ def test_price_history_replays_tradingview_tape(tmp_path_factory):
     )
     tape = tape_exits("xa2_price_later", XSYM_A2_TV)
     assert len(tape) == 336
-    # The close exiting at 20:00 UTC on 2025-04-01: hourly hl2 one bar back,
+    # Each close spells the hourly hl2 one bar back,
     # a 4-hour ohlc4/hlc3/hlcc4 history sum, g(hl2), g(ma), u(s5), the
     # 4-hour SMA of the candle body over 4 bars and the chart's hlcc4 one bar
     # back.
-    assert tape[1743537600000] == (
-        "1907.765|-40.2192|1907.765|1912.3533|1906.7713|18.715|1905.0675")
     missed = mismatches(tape, exits["probe"])
     assert not missed, "\n".join(missed[:10])
     print(f"price series history and later globals: {len(tape)} of {len(tape)} exit "

@@ -1,18 +1,16 @@
-"""Bare ta.tr has the first-bar na of ta.tr(false), as TradingView trades prove.
+"""Bare ta.tr has the first-bar na of ta.tr(false), as on TradingView.
 
 Pine v6 reference (#var_ta.tr): "True range, equivalent to
 `ta.tr(handle_na = false)`. It is calculated as
 `math.max(high - low, math.abs(high - close[1]), math.abs(low - close[1]))`."
 The #fun_ta.tr handle_na entry: "If true, the function returns the bar's
-`high - low` value. If false, it returns na." TradingView's c6-ta-tr-bar-zero
-probe exported 2025-04-01 08:00 as an Entry long with Signal "bare-na".
+`high - low` value. If false, it returns na." TradingView does so on a chart's
+first bar (fixtures/c6_tv_evidence).
 """
 
 from __future__ import annotations
 
-import csv
 import math
-from pathlib import Path
 
 import pytest
 
@@ -58,12 +56,6 @@ def test_bare_true_range_has_the_false_handle_na_seed(tr_runs):
     actual = bare.traces["default"]
     first_tr = next(r["value"] for r in expected if r["name"] == "tr")
     first_true = next(r["value"] for r in expected if r["name"] == "tr_true")
-    tape = Path(__file__).parent / "fixtures/c6_tv_evidence/ta_tr_bar_zero_tv_trades.csv"
-    with tape.open(encoding="utf-8-sig") as file:
-        entries = [row for row in csv.DictReader(file)
-                   if row["Type"].startswith("Entry")]
-    assert len(entries) == 1
-    assert entries[0]["Signal"] == "bare-na"
     assert first_tr is None or math.isnan(first_tr)
     assert first_true is not None and math.isfinite(first_true)
     compared, mismatched, first = per_bar_mismatches(

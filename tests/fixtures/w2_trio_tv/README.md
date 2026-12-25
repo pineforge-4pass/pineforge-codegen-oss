@@ -3,7 +3,8 @@
 Synthetic public probes for lowering cases and their
 unedited TradingView trade exports. They contain no closed or scraped source.
 Each was exported from TradingView; the tapes' `Date and time` column is
-the exporting account's chart timezone, Asia/Taipei (UTC+8).
+the exporting account's chart timezone, Asia/Taipei (UTC+8). A test finds a
+tape through `tests/_private_fixtures.py`.
 
 ## fixnan over a stateful call
 
@@ -13,7 +14,7 @@ Exported from TradingView (`BINANCE:ETHUSDT.P`, 15-minute chart,
 | File | sha256 |
 |---|---|
 | `fixnan_adx.pine` | `2451cb3c343058e2de6281c49dd9f361c7fd2419bec94883882de52cb140ab2f` |
-| `fixnan_adx_tv_trades.csv` (143 trades, exported 2026-09-26) | `79d381418832bf0d27919a0179a09fd7f23e3d4acad804d491f3c32b3dbb2fee` |
+| `fixnan_adx_tv_trades.csv` (exported 2026-09-26) | `79d381418832bf0d27919a0179a09fd7f23e3d4acad804d491f3c32b3dbb2fee` |
 
 `fixnan_adx` is TradingView's DMI/ADX helper pair (`plus = fixnan(100 *
 ta.rma(plusDM, len) / truerange)` inside a user function) plus a top-level
@@ -31,7 +32,7 @@ Exported from TradingView (`BINANCE:ETHUSDT.P`, 15-minute chart,
 | File | sha256 |
 |---|---|
 | `eval_counts.pine` | `c964d87c5a86d1f9371b50cfed824f39ffc9a63e6eea4c72253314b2744664d6` |
-| `eval_counts_tv_trades.csv` (7 trades, exported 2026-09-27) | `434db5b37ecce89ac1a700b9c88d5c53e35be3a0fff2d39c36bbf93c86eb1809` |
+| `eval_counts_tv_trades.csv` (exported 2026-09-27) | `434db5b37ecce89ac1a700b9c88d5c53e35be3a0fff2d39c36bbf93c86eb1809` |
 
 `eval_counts` passes a counting probe (a function adding one to `cnt[k]` per
 call) through one argument slot of each builtin whose lowering used to read or
@@ -47,7 +48,7 @@ array (`6`).
 ## A function's last statement
 
 Each probe was exported from TradingView on `BINANCE:ETHUSDT.P`, 15-minute chart
-(`2025-04-01` through `2025-04-03`, 7 trades each). Every exit
+(`2025-04-01` through `2025-04-03`). Every exit
 comment spells what the functions returned on the exit bar, then the bar's
 close (and open).
 
@@ -93,13 +94,10 @@ Exported from TradingView (`BINANCE:ETHUSDT.P`, 15-minute chart,
 | File | sha256 |
 |---|---|
 | `mincontract_exit.pine` | `98836edb3645de664a4a5187cdb292794a294079af80308145e02e462f06d4c8` |
-| `mincontract_exit_tv_trades.csv` (8 trades, exported 2026-09-27) | `93a2acd863e1ea036d4673c27765ee735cc3cf0e9108dce6132f4c24752e9d2b` |
+| `mincontract_exit_tv_trades.csv` (exported 2026-09-27) | `93a2acd863e1ea036d4673c27765ee735cc3cf0e9108dce6132f4c24752e9d2b` |
 
 Every order is `1000 * syminfo.mincontract` and every exit comment spells the
-value and a quantity floored to it: TradingView's BINANCE:ETHUSDT.P reads
-`mincontract=0.0001|floored=2.3456`, quantity 0.1. A read-out of the same
-fact on every lane's symbol and timeframe (qty `1000 * syminfo.mincontract`,
-the value in the entry comment) gave 0.0001 on BINANCE:ETHUSDT.P (15, 1D),
-0.00001 on BINANCE:BTCUSDT (15, 1D), 0.01 on OANDA:EURUSD and OANDA:XAUUSD
-(15, 1D), and 1 on NSE:NIFTY, CME_MINI:ES1! and
-CME_MINI:NQ1! (15, 1D); those tapes stay with the lane's evidence.
+value and a quantity floored to it. `tests/test_e2e_made_chart.py` runs the
+probe with a made value, too. A read-out of the same fact on every lane's
+symbol, on 15 minutes and on days, gave one value per symbol, the same one on
+both.

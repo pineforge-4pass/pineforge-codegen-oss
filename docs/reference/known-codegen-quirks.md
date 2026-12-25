@@ -119,8 +119,8 @@ you weaken one of these rules, its test will tell you.
    times. For programs written in C++ the engine's own `str_tostring` and
    `str_format_values` read and write numbers by the same rules
    (`pineforge/str_utils.hpp`); its `str_format` puts texts into plain `{i}`.
-   `tests/test_e2e_tv_number_rendering.py` pins 28 TradingView order
-   Signals, while `tests/test_e2e_log_format.py` pins dynamic log lines.
+   `tests/test_e2e_tv_number_rendering.py` pins 28 numbers as TradingView's order
+   Signals spell them, while `tests/test_e2e_log_format.py` pins dynamic log lines.
    `signatures.py` names the first `str.format` parameter `formatString`,
    and the call visitor binds `str.format(formatString="...")`. `str.format`
    and a log call take their first two values by name as well, `arg0` and

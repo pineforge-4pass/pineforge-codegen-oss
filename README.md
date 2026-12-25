@@ -680,7 +680,7 @@ worked out at a bar's close and cut to the symbol's quantity step. It has to be
 paid at the next opening, and an entry that costs more there than the account
 holds is left out. Here the cut leaves enough for a bar that opens a tick higher.
 This run doesn't know the step, so the engine cuts a size to its first six
-digits. With the pair's own step, 0.00001, it makes the same 13 trades. Without a
+digits. With the pair's own step it makes the same 13 trades. Without a
 step 1.16.0 cut nothing off: for four of these entries the account was a cent
 short, and it made 9 trades.
 

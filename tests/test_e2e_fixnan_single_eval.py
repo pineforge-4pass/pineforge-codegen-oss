@@ -3,10 +3,9 @@
 ``fixnan(x)`` lowered to ``(is_na(x) ? prev : (prev = x))``: the argument's
 C++ appeared twice, so a stateful call inside it ran twice per bar. In
 TradingView's DMI/ADX helpers (``plus = fixnan(100 * ta.rma(plusDM, len) /
-truerange)``) the RMA stepped twice per bar and ADX inflated: an earlier fix
-(deepwintrader-legend-buy-sell read ADX 29.94 where TradingView's is 21.77 and
-booked reversals TradingView never did). The argument is now bound once, the
-way ``nz`` binds its own.
+truerange)``) the RMA stepped twice per bar and ADX inflated: a script read a
+larger ADX than TradingView's and booked reversals TradingView never did. The
+argument is now bound once, the way ``nz`` binds its own.
 
 The shape runs end to end beside a spelled-out fixnan (a ``var`` holding the
 last non-na value): identical per-bar ADX, +DI, -DI and held values, and

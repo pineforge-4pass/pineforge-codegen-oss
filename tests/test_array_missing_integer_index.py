@@ -5,9 +5,9 @@ TV provenance (2026-11-06): probe SHA256
 raw CSV SHA256
 9d9abb7ef8e3d3850aa85dd20d8a04154839284ff3c664d14246b87f57ee37ee.
 The function-spelled TV probe observed only get and element 0 after set:
-bar 0: close=82483.49, index=na, get=na, first=82483.49;
-bar 1: close=82640, index=0, get=82640, first=82641.
-Element 1 was not observed. Whole-array preservation, method spelling,
+with an index of na, get gave na and element 0 kept the close;
+with an index of 0, get gave the close and element 0 the close plus one.
+Element 1 was not observed. The prices below are made. Whole-array preservation, method spelling,
 perturbed inputs, evaluation order and journaling below are design-model
 checks, not additional TV observations.
 
@@ -25,7 +25,7 @@ from pineforge_codegen import transpile
 from tests._compile import run_emitted_tu
 
 
-_PRICE_PAIRS = ((82483.49, 82640.0), (12.5, 13.75), (0.125, 0.375))
+_PRICE_PAIRS = ((81234.56, 81300.0), (12.5, 13.75), (0.125, 0.375))
 
 
 def _get(spelling: str, receiver: str, index: str) -> str:
@@ -127,7 +127,7 @@ for i = 0 to latticeLookback - 1
 #include <iostream>
 #include <vector>
 int main() {
-    for (double seed : {82483.49, 105.25}) {
+    for (double seed : {81234.56, 105.25}) {
         std::vector<Bar> bars;
         for (int i = 0; i < 121; ++i) {
             const double price = seed + (i % 17) * 0.5;
@@ -215,7 +215,7 @@ finished = true
 #include <iostream>
 #include <vector>
 int main() {
-    for (double price : {82483.49, 105.25}) {
+    for (double price : {81234.56, 105.25}) {
         GeneratedStrategy strategy;
         Bar bar{price, price + 1.0, price - 1.0, price, 37.0, 1700000000000LL};
         strategy.run(&bar, 1);
@@ -275,7 +275,7 @@ if armed
 #include <string>
 #include <vector>
 int main() {
-    for (double price : {82483.49, 105.25}) {
+    for (double price : {81234.56, 105.25}) {
         GeneratedStrategy strategy;
         Bar bar{price, price + 1.0, price - 1.0, price, 37.0, 1700000000000LL};
         strategy.run(&bar, 1);

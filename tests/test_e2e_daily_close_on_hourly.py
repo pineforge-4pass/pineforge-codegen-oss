@@ -3,7 +3,9 @@
 The CSV contains Binance public spot klines from data.binance.vision: the
 January and February 2024 BTCUSDT-1h monthly archives and the first bar of
 the March 1 daily archive. Keep the UTC open time and source OHLCV decimals.
-The two expected request values below come independently from TradingView.
+A day closes with its last hour. TradingView gives that close from the first
+hour of the day on, and with ``close[1]`` the one of the day before (measured
+with owned scripts, 2026-11-28).
 """
 
 import csv
@@ -47,19 +49,20 @@ def chart_windows(tmp_path_factory):
     return ((FEED, stamps), (partial, stamps[cut]))
 
 
-@pytest.mark.parametrize(("expression", "opening_bar", "expected"), [
-    # measured on TradingView with owned scripts (2026-11-28)
-    pytest.param("close", JAN_1, 44179.55, id="current-day-close"),
-    # measured on TradingView with owned scripts (2026-11-28)
-    pytest.param("close[1]", MAR_1, 61130.98, id="previous-day-close"),
+@pytest.mark.parametrize(("expression", "opening_bar", "closing_bar"), [
+    pytest.param("close", JAN_1, JAN_1 + 23 * HOUR, id="current-day-close"),
+    pytest.param("close[1]", MAR_1, MAR_1 - HOUR, id="previous-day-close"),
 ])
-def test_daily_close_on_hourly_chart(expression, opening_bar, expected, chart_windows,
+def test_daily_close_on_hourly_chart(expression, opening_bar, closing_bar, chart_windows,
                                      tmp_path, monkeypatch):
     skip_if_no_engine_lib()
     engine = engine_root()
     assert engine is not None
     if not (engine / "scripts" / "run_strategy.py").is_file():
         pytest.skip(f"engine checkout {engine} has no scripts/run_strategy.py")
+
+    with FEED.open(encoding="ascii", newline="") as stream:
+        closes = {int(row["timestamp"]): float(row["close"]) for row in csv.DictReader(stream)}
 
     monkeypatch.setenv("TZ", "Asia/Taipei")
     source = ('//@version=6\nstrategy("Daily close on hourly bars")\n'
@@ -74,7 +77,7 @@ def test_daily_close_on_hourly_chart(expression, opening_bar, expected, chart_wi
         daily = [r for r in trace if r["name"] == "daily"]
         assert [r["timestamp"] for r in daily] == stamps
         if feed == FEED:
-            assert daily[stamps.index(opening_bar)]["value"] == expected
+            assert daily[stamps.index(opening_bar)]["value"] == closes[closing_bar]
         if expression == "close":
             # Both windows retain Jan 1's last hour. Its hourly bars share
             # one published close, even when the window begins at noon.

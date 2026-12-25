@@ -24,8 +24,12 @@ from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from pineforge_codegen.support_checker import SupportChecker
 from tests._compile import compile_cpp
-from tests._e2e import Build, closed_trades, execute_all, ok, skip_unless_e2e_env
-from tests._security_tapes import source, tape_feed
+from tests._e2e import (
+    Build, closed_trades, execute_all, ok, skip_unless_e2e_env, trade_count,
+)
+from tests._made_chart import engine_or_skip, write_chart
+from tests._private_fixtures import fixture_path
+from tests._security_tapes import mismatches, replay, source, tape_exits, tape_feed
 from tests._tape_trades import assert_same_trades, tape_trades, trades_in_lots
 
 
@@ -439,43 +443,53 @@ def test_request_reassigned_or_inside_an_expression_stops_where_it_is_evaluated(
         assert f'{PINNED}"); return (double)(na<double>()); }}())' in cpp
 
 
-def test_watchlist_trades_like_the_strategy_without_it(tmp_path_factory):
-    """TradingView books the same 22 trades with and without the watchlist;
-    PineForge builds both, books one set of trades for the two, and holds
-    TradingView's trades and no other."""
-    engine = skip_unless_e2e_env()
-    base = tmp_path_factory.mktemp("watchlist_replay")
-    feed = tape_feed(engine, base)
-    runs = execute_all(engine, feed, base, {
+def test_watchlist_trades_like_the_strategy_without_it(tmp_path):
+    """A watchlist of other symbols that only an alert and a table show changes no trade.
+    TradingView books the same trades with and without it, too."""
+    engine = engine_or_skip()
+    runs = execute_all(engine, write_chart(tmp_path / "chart.csv"), tmp_path, {
         "watch": Build(source("xa_watchlist", XSYM_TV)),
         "plain": Build(source("xa_watchlist_plain", XSYM_TV))})
-    for key in runs:
-        ok(runs, key)
-    assert runs["watch"].trades["default"] == runs["plain"].trades["default"]
-    tape = tape_trades(XSYM_TV / "xa_watchlist_tv_trades.csv")
-    assert len(tape) == 22
-    # The recording sizes its orders on the symbol's quantity step.
-    assert_same_trades(tape, trades_in_lots(engine, base / "watch", feed))
+    watch, plain = (ok(runs, key).trades["default"] for key in ("watch", "plain"))
+    assert trade_count(plain) > 0
+    assert watch == plain
 
 
-def test_request_read_only_in_an_arm_never_taken_runs(tmp_path_factory):
-    """TradingView never evaluates a switch arm its selector does not take:
-    with the default "Session" its ``xa_default_arm`` tape books 265 closes
-    although the "Boom" arm stops the script. PineForge reproduces every exit
-    Signal; overriding the selector to the arm reading request.earnings stops
-    the run with the request named, and to "Boom" with its runtime.error."""
+def test_watchlist_replays_the_tape(tmp_path):
     engine = skip_unless_e2e_env()
-    base = tmp_path_factory.mktemp("default_arm_replay")
-    from tests._security_tapes import mismatches, replay, tape_exits
-    exits = replay(engine, base, {"probe": Build(source("xa_default_arm", XSYM_TV))})
+    tape = tape_trades(fixture_path(XSYM_TV / "xa_watchlist_tv_trades.csv"))
+    assert len(tape) == 22
+    feed = tape_feed(engine, tmp_path)
+    ok(execute_all(engine, feed, tmp_path, {"watch": Build(source("xa_watchlist", XSYM_TV))}),
+       "watch")
+    # The recording sizes its orders on the symbol's quantity step.
+    assert_same_trades(tape, trades_in_lots(engine, tmp_path / "watch", feed))
+
+
+def test_request_read_only_in_an_arm_never_taken_runs(tmp_path):
+    """TradingView never evaluates a switch arm its selector does not take:
+    with the default "Session" its ``xa_default_arm`` tape books every close
+    although the "Boom" arm stops the script. PineForge reproduces every exit
+    Signal."""
+    engine = skip_unless_e2e_env()
     tape = tape_exits("xa_default_arm", XSYM_TV)
     assert len(tape) == 265
+    exits = replay(engine, tmp_path, {"probe": Build(source("xa_default_arm", XSYM_TV))})
     missed = mismatches(tape, exits["probe"])
     assert not missed, "\n".join(missed[:10])
-    feed = base / "tape_chart.csv"
+
+
+def test_request_read_in_the_arm_that_is_taken_stops_the_run(tmp_path):
+    """Overriding the selector to the arm reading request.earnings stops the
+    run with the request named, and to "Boom" with its runtime.error. With the
+    default the script runs (tests/test_e2e_made_chart.py)."""
+    engine = engine_or_skip()
+    chart = write_chart(tmp_path / "chart.csv")
+    ok(execute_all(engine, chart, tmp_path, {
+        "probe": Build(source("xa_default_arm", XSYM_TV))}), "probe")
     with pytest.raises(RuntimeError, match=(
             r"request\.earnings\(syminfo\.tickerid, earnings\.actual, \.\.\.\) at line 7: "
             "no data is pinned for this request, and its value was read")):
-        closed_trades(engine, base / "probe", feed, {"Anchor": "Earnings"})
+        closed_trades(engine, tmp_path / "probe", chart, {"Anchor": "Earnings"})
     with pytest.raises(RuntimeError, match="a non-default arm was evaluated"):
-        closed_trades(engine, base / "probe", feed, {"Anchor": "Boom"})
+        closed_trades(engine, tmp_path / "probe", chart, {"Anchor": "Boom"})

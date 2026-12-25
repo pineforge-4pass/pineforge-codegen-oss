@@ -14,28 +14,75 @@ now types it ``string`` and the result member is a ``std::string`` holding
 TradingView's tape of ``sec2_var_string`` (``fixtures/security2_tv``): a
 string state machine whose ``if`` conditions guard ``ta.crossover`` behind a
 lazy ``and``, on 60 and 240 minutes and on the chart; the 240-minute state
-reads empty until the first 4-hour bar completes. All 265 exit Signals
-match.
+reads empty until the first 4-hour bar completes. Every exit Signal
+matches.
 """
 
 from __future__ import annotations
 
 from pineforge_codegen import transpile
-from tests._e2e import Build, skip_unless_e2e_env
-from tests._security_tapes import mismatches, replay, source, tape_exits
+from tests._e2e import Build, execute_all, ok, skip_unless_e2e_env
+from tests._made_chart import (
+    BARS, close, closing_texts, engine_or_skip, high, low, open_, write_chart,
+)
+from tests._security_tapes import START_MS, mismatches, replay, source, tape_exits
 
 
 def test_helper_string_state_matches_the_tape(tmp_path_factory):
     engine = skip_unless_e2e_env()
     base = tmp_path_factory.mktemp("security2_var_string")
-    exits = replay(engine, base, {"probe": Build(source("sec2_var_string"))})
     tape = tape_exits("sec2_var_string")
+    exits = replay(engine, base, {"probe": Build(source("sec2_var_string"))})
     assert len(tape) == 265
-    assert tape[1743471000000] == "Neutral||Neutral"  # no 4-hour bar yet: empty
+    # The 4-hour state is empty until the first 4-hour bar has closed.
+    for closed, text in tape.items():
+        assert (text.split("|")[1] == "") is (closed < START_MS + 4 * 3_600_000), closed
     missed = mismatches(tape, exits["probe"])
     assert not missed, "\n".join(missed[:10])
     print(f"helper string state: {len(tape)} of {len(tape)} exit Signals equal "
           "TradingView's")
+
+
+def _states(length: int) -> list[str]:
+    """The state behind each bar that takes ``length`` made bars. A close that crosses the open of
+    the last falling bar says Bullish, and one that crosses the open of the last rising bar says
+    Bearish. A bar inside the one before it moves neither open."""
+    states, state = [], "Neutral"
+    fell = rose = None  # the two opens, as they stood when the bar began
+    last = None  # the close of the last bar and its two opens, its high and its low
+    for first in range(0, BARS - length + 1, length):
+        bars = range(first, first + length)
+        opened, closed = open_(first), close(bars[-1])
+        top, bottom = max(map(high, bars)), min(map(low, bars))
+        if last is not None:
+            last_close, last_fell, last_rose, *_ = last
+            if last_fell is not None and last_close <= last_fell and closed > fell:
+                state = "Bullish"
+            if last_rose is not None and last_close >= last_rose and closed < rose:
+                state = "Bearish"
+        inside = last is not None and top < last[3] and bottom > last[4]
+        last = closed, fell, rose, top, bottom
+        if closed < opened and not inside:
+            fell = opened
+        if closed > opened and not inside:
+            rose = opened
+        states.append(state)
+    return states
+
+
+def test_helper_string_state_on_made_prices(tmp_path):
+    """The same script, held to its state machine with no tape. Each request gives the state of its
+    last bar that has closed. The first five hours are left out: in them the comparison behind the
+    guard runs for the first time in the hourly request, and what the last close is for it then is
+    not this test's question."""
+    engine = engine_or_skip()
+    chart = write_chart(tmp_path / "chart.csv")
+    ok(execute_all(engine, chart, tmp_path, {"probe": Build(source("sec2_var_string"))}), "probe")
+    hours, four_hours, quarters = _states(4), _states(16), _states(1)
+    said = closing_texts(engine, tmp_path / "probe", chart)
+    assert {bar: text for bar, text in said.items() if bar > 20} == {
+        bar: f"{hours[(bar + 1) // 4 - 1]}|{four_hours[(bar + 1) // 16 - 1]}|{quarters[bar]}"
+        for bar in range(21, BARS - 1, 2)}
 
 
 def test_string_state_lives_in_the_string_series_map():

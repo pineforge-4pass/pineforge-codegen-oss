@@ -100,8 +100,8 @@ def test_an_overload_binds_by_its_arguments_qualifiers():
                     'fixed = len * 2\na = ov.pick(7)\nb = ov.pick(len)\nc = ov.pick(fixed)\n'
                     'd = ov.pick(bar_index)\ne = ov.pick(fixed + bar_index)\n'
                     'x = a + b + c + d + e\n' + TAIL, libraries=OVERLOADS)
-    # The first exit in overload_qualifiers_tv_trades.csv reads 107|103|106|900|915:
-    # three simple calls and two series calls. Widening an argument for the C++
+    # TradingView makes three simple calls and two series calls
+    # (tests/test_e2e_tail_f_tapes.py). Widening an argument for the C++
     # parameter does not change which overload Pine chose.
     # expectation corrected: pick(7) and the like -> pick( with any argument, because a
     # whole number can be widened to 64 bits where it is handed over.

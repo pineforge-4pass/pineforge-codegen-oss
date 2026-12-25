@@ -73,7 +73,7 @@ def test_native_channel_trades_and_overrides_match_the_direct_default(
         work = tmp_path / name
         work.mkdir()
         build_strategy_library(full["cpp"], work)
-        metadata = {"mincontract": 0.00001}
+        metadata = {"mincontract": 0.001}  # the sizes have three decimals
         defaults = closed_trades(root, work, feed, syminfo_metadata=metadata)
         assert len(defaults) == 4
         # Function/switch inputs have no exported settings descriptor on the

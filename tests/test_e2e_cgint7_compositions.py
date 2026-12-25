@@ -75,17 +75,20 @@ def _rows(name: str) -> Rows:
 
 
 @pytest.fixture(scope="module")
-def replays(tmp_path_factory) -> dict[str, dict[int, str]]:
+def tapes() -> dict[str, Rows]:
+    return {name: tape_exits(name, FIXTURES) for name in (PRODUCTS, LOOPS)}
+
+
+@pytest.fixture(scope="module")
+def replays(tapes, tmp_path_factory) -> dict[str, Rows]:
     engine = skip_unless_e2e_env()
     base = tmp_path_factory.mktemp("compositions")
-    return replay(engine, base, {PRODUCTS: Build(source(PRODUCTS, FIXTURES)),
-                                 LOOPS: Build(source(LOOPS, FIXTURES))})
+    return replay(engine, base, {name: Build(source(name, FIXTURES)) for name in tapes})
 
 
-def _field_differences(name: str, fields: tuple, exits: Rows) -> dict[str, set]:
+def _field_differences(tape: Rows, fields: tuple, exits: Rows) -> dict[str, set]:
     """Per field, the (TradingView, engine) pairs that differ; up to the
     tape's last exit the engine holds exactly the tape's trades."""
-    tape = tape_exits(name, FIXTURES)
     assert len(tape) == 312
     assert_same_trades(tape.trades, exits.trades)
     differ: dict[str, set] = {}
@@ -98,10 +101,10 @@ def _field_differences(name: str, fields: tuple, exits: Rows) -> dict[str, set]:
     return differ
 
 
-def test_the_int_products_tape_replays(replays):
-    differ = _field_differences(PRODUCTS, FIELDS, replays[PRODUCTS])
+def test_the_int_products_tape_replays(tapes, replays):
+    tape = tapes[PRODUCTS]
+    differ = _field_differences(tape, FIELDS, replays[PRODUCTS])
     assert not differ, {name: sorted(v)[:3] for name, v in differ.items()}
-    tape = tape_exits(PRODUCTS, FIXTURES)
     last = max(tape)
     # The tape's values leave int32 (w, p) and na stays na (zz).
     first = tape[min(tape)].split("|")
@@ -298,13 +301,16 @@ def test_a_helper_loop_reads_globals_computed_before_it(decl, call):
     compile_cpp(cpp, label="a global computed before a helper loop")
 
 
-def test_the_loop_products_tape_replays(replays):
-    differ = _field_differences(LOOPS, LOOP_FIELDS, replays[LOOPS])
-    assert not differ, {name: sorted(v)[:3] for name, v in differ.items()}
-    # The payload's counter products are 64-bit, as the chart's.
+def test_a_payload_loops_counter_product_has_64_bits():
+    # As the chart's has.
     cpp = transpile(source(LOOPS, FIXTURES))
     assert "_sec0_h_1_s += (static_cast<int64_t>(_sec0_h_3_i) * 86400000);" in cpp
-    tape = tape_exits(LOOPS, FIXTURES)
+
+
+def test_the_loop_products_tape_replays(tapes, replays):
+    tape = tapes[LOOPS]
+    differ = _field_differences(tape, LOOP_FIELDS, replays[LOOPS])
+    assert not differ, {name: sorted(v)[:3] for name, v in differ.items()}
     assert max(int(signal.split("|")[0]) for signal in tape.values()) > 2**31
 
 

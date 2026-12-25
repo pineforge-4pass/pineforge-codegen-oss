@@ -33,6 +33,7 @@ from tests._e2e import (
     Build, build_strategy_library, chart_feed_head, per_bar_mismatches, run_strategy,
     skip_unless_e2e_env,
 )
+from tests._made_chart import LOT
 from tests._security_tapes import replay
 from tests.test_long_chain_work import _calls
 
@@ -168,7 +169,8 @@ PROBE = "\n".join([
 
 def test_the_diamond_payloads_are_their_spelled_out_products(tmp_path):
     engine = skip_unless_e2e_env()
-    exits = replay(engine, tmp_path, {"diamond": Build(PROBE)})["diamond"]
+    exits = replay(engine, tmp_path, {"diamond": Build(PROBE)},
+                   syminfo_metadata={"qty_step": LOT})["diamond"]
     # Every exit the probe spells (the run's last close, at the end of the
     # feed, has no comment).
     comments = [comment for comment in exits.values() if comment]

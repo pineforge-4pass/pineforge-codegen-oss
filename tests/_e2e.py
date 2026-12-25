@@ -91,12 +91,6 @@ def derive_chart_feed(engine_root: Path, out: Path) -> Path:
     return out
 
 
-# The quantity step TradingView declares for the corpus feed's symbol. A test
-# that holds the engine's trades to a recording of that symbol hands it to the
-# run as the symbol's own syminfo fact (syminfo_metadata["qty_step"]).
-CORPUS_QTY_STEP = 0.0001
-
-
 _GLUE_MAIN = (
     "import sys\n"
     "sys.path.insert(0, sys.argv[1])\n"

@@ -65,7 +65,7 @@ def tape_feed(engine: Path, base: Path, start_ms: int = START_MS,
 
 def replay(engine: Path, base: Path, builds: dict[str, Build],
            params: dict[str, dict] | None = None,
-           feed: Path | None = None) -> dict[str, Rows]:
+           feed: Path | None = None, **run_kwargs) -> dict[str, Rows]:
     """Run each build on the tape feed, or on ``feed`` when a probe cut its
     own: its exit comments by exit instant, under ``params[key]`` (input
     overrides by title) when given."""
@@ -75,7 +75,7 @@ def replay(engine: Path, base: Path, builds: dict[str, Build],
     exits: dict[str, Rows] = {}
     for key in builds:
         ok(runs, key)
-        exits[key] = engine_exits(engine, base / key, feed, (params or {}).get(key))
+        exits[key] = engine_exits(engine, base / key, feed, (params or {}).get(key), **run_kwargs)
     return exits
 
 

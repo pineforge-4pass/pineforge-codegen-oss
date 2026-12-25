@@ -12,14 +12,17 @@ from __future__ import annotations
 
 import csv
 import datetime as dt
+import json
 from collections import Counter
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from tests._e2e import CORPUS_QTY_STEP, closed_trades
+from tests._e2e import closed_trades
+from tests._private_fixtures import private_fixture
 
 
 TAPE_TZ = ZoneInfo("Asia/Taipei")  # the exporting account's chart timezone
+RECORDED_SYMBOL = "BINANCE:ETHUSDT.P"  # of every recording that names no other one
 # The export writes a price to the symbol's tick, two decimals at most, and a
 # size as it was booked, in whole lots. Eight decimals take only binary noise
 # off our size: one that is not cut to whole lots stays a difference.
@@ -61,13 +64,22 @@ def tape_trades(path: Path) -> list[dict]:
     return list(trades.values())
 
 
+def symbol_facts(symbol: str = RECORDED_SYMBOL) -> dict[str, float]:
+    """The ``qty_step`` and the ``mincontract`` of a recorded symbol. They lie
+    beside the recordings and are found like them (``tests/_private_fixtures.py``)."""
+    return json.loads(private_fixture("symbol_facts.json").read_text(encoding="utf-8"))[symbol]
+
+
 def trades_in_lots(engine: Path, workdir: Path, feed: Path, params: dict | None = None,
                    syminfo_metadata: dict | None = None, **run_kwargs) -> list[dict]:
     """``closed_trades`` with the lot size of the recorded symbol, which
     TradingView cuts every size to. Without it an order for the whole equity
-    is booked in a fraction that no recording holds."""
-    return closed_trades(engine, workdir, feed, params, **run_kwargs, syminfo_metadata={
-        "qty_step": CORPUS_QTY_STEP, **(syminfo_metadata or {})})
+    is booked in a fraction that no recording holds. A run that is compared
+    with no recording names a ``qty_step`` of its own."""
+    metadata = dict(syminfo_metadata or {})
+    if "qty_step" not in metadata:
+        metadata["qty_step"] = symbol_facts()["qty_step"]
+    return closed_trades(engine, workdir, feed, params, **run_kwargs, syminfo_metadata=metadata)
 
 
 def _clock(ms: int) -> str:

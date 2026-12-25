@@ -10,8 +10,9 @@ returned range, `rangeProof: covered`). Every probe trades a fixed quantity
 of 1, enters on the bars at minute 0 and 30 and closes on the bars at minute
 15 and 45; each close's comment spells the values the probe reads on that
 bar, so a tape's exit `Signal`s are TradingView's values, one sample per
-close (336 trades each). The tapes' `Date and time` column is the exporting
-account's chart timezone, Asia/Taipei (UTC+8).
+close. The tapes' `Date and time` column is the exporting
+account's chart timezone, Asia/Taipei (UTC+8). A test finds a tape through
+`tests/_private_fixtures.py`.
 
 | Probe | sha256 of the `.pine` | Tape sha256 |
 |---|---|---|
@@ -49,7 +50,7 @@ What each tape shows:
 - `cgs_series_var_init`: a `var` read with history initializes once, in
   statement order, on the first bar: `var int signal = direction.neutral`
   reads the field of the `Label` object declared before it (0), `var float
-  first2 = b` the global `b = close * 2` of the first bar (3642.94, then + 1
+  first2 = b` the global `b = close * 2` of the first bar (then + 1
   per bar), `firstClose` the first close, `var float seed = len * 1.5` the
   input's value (4.5 with `Len` at 3) and `var float fx = f(open)` the first
   open + 1. `cgs_series_var_init_len5` is the same script with the input's
@@ -58,6 +59,6 @@ What each tape shows:
 - `cgs_block_var_init`: a `var` read with history declared in a block
   initializes on the first bar that runs the block (the 03:15 UTC bar), and
   its history before that is na: `fc[1]` and `k[1]` read na there, `fc` the
-  03:15 close (1833.75) and `k` 2.5. It trades 330 of the 336 closes (the block
-  runs from 03:15).
+  close of that bar and `k` 2.5. The first closes, before the block runs, place
+  no order.
 

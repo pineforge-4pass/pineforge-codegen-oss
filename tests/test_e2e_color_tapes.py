@@ -14,9 +14,10 @@ synthetic probe read in every exit comment on
 BINANCE:ETHUSDT.P 15: the r,g,b,t of the seventeen named constants and
 ``color.t`` of ``color.new`` / ``color.rgb`` over whole and half
 transparencies. The probe keys its readings on ``bar_index`` alone, so it
-replays on flat bars stamped at the chart's bars, from the range's first bar
-to the tape's last exit, and every trade carries the tape's entry id and exit
-comment at the tape's times.
+replays on flat bars stamped at the chart's bars. Every comment follows from
+the constants of TradingView's manual and from the rule above, and one test
+works it out. Where the tape is at hand, every trade also carries the tape's
+entry id and exit comment at the tape's times.
 
 PineForge transpiles Pine v6 scripts only: the ``//@version=5`` twin
 ``color-v5-eth15`` is refused, so v5's color reads reach the transpiler
@@ -36,15 +37,18 @@ import csv
 import datetime as dt
 import hashlib
 import json
+from collections.abc import Iterable
 from pathlib import Path
 
 import pytest
 
-from tests._e2e import (
-    build_strategy_library, closed_trades, skip_unless_e2e_env, transpile_json,
-)
+from tests._e2e import build_strategy_library, closed_trades, transpile_json
+from tests._made_chart import BAR_MS, START_MS, bar_of, engine_or_skip
 from tests._pine_libraries import Layout
+from tests._private_fixtures import fixture_path
 from tests._tape_trades import tape_trades
+from tests.test_e2e_made_chart import from_its_byte
+from tests.test_input_color_manifest import V6_REFERENCE
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "color_tv"
@@ -55,7 +59,10 @@ SOURCES = {
                        / "color_v5_import.pine", "pftest/ColorV5/1"),
 }
 TAPES = tuple(SOURCES)
-QUARTER_HOUR_MS = 900_000
+# Three days of 15-minute bars, and one more that fills the last orders.
+CHART_BARS = 3 * 96 + 1
+# The three constants that Pine v5 had otherwise (TradingView's v5 manual).
+V5_CONSTANTS = {"red": 0xFFFF5252, "teal": 0xFF00897B, "yellow": 0xFFFFEB3B}
 
 
 def _utc_ms(stamp: str) -> int:
@@ -64,23 +71,51 @@ def _utc_ms(stamp: str) -> int:
     return int((local - dt.timedelta(hours=8)).replace(tzinfo=dt.timezone.utc).timestamp() * 1000)
 
 
+def _tape_file(slug: str, name: str = "tv_trades.csv") -> Path:
+    return fixture_path(FIXTURES / slug / name)
+
+
 def read_tape(slug: str) -> list[tuple[int, int, str, str]]:
     """(entry time, exit time, entry id, exit comment) of every closed trade,
     in trade order; times in UTC ms."""
     trades: dict[int, dict[str, dict]] = {}
-    with (FIXTURES / slug / "tv_trades.csv").open(encoding="utf-8-sig") as fh:
+    with _tape_file(slug).open(encoding="utf-8-sig") as fh:
         for row in csv.DictReader(fh):
             trades.setdefault(int(row["Trade number"]), {})[row["Type"].split()[0]] = row
     return [(_utc_ms(t["Entry"]["Date and time"]), _utc_ms(t["Exit"]["Date and time"]),
              t["Entry"]["Signal"], t["Exit"]["Signal"]) for _, t in sorted(trades.items())]
 
 
-def chart_bars(slug: str) -> list[int]:
-    """The chart's 15-minute bars from the range's first to the tape's last exit."""
-    metrics = json.loads((FIXTURES / slug / "metrics.json").read_text())
-    first = metrics["wsProvenance"]["returnedRange"]["from"]
-    last = max(exit_ms for _, exit_ms, _, _ in read_tape(slug))
-    return list(range(first, last + 1, QUARTER_HOUR_MS))
+def _by_bar(closes: Iterable[tuple[int, str, str]]) -> dict[int, dict[str, str]]:
+    """The four comments of each bar that places closes, by the entry's id. A
+    close is ``(fill time, entry id, comment)``; the next bar fills it."""
+    said: dict[int, dict[str, str]] = {}
+    for filled, entry_id, comment in closes:
+        said.setdefault(bar_of(filled) - 1, {})[entry_id] = comment
+    return said
+
+
+def _rule(slug: str) -> dict[int, dict[str, str]]:
+    """What every odd bar says: the transparencies ``k`` and ``k + 0.5`` out of
+    their byte, and the seventeen constants as the manual has them."""
+    constants = dict(V6_REFERENCE) | (V5_CONSTANTS if slug == "color-v5-eth15" else {})
+
+    def spelled(names: str) -> str:
+        return "|".join(
+            ",".join(str((constants[name] >> shift) & 0xFF) for shift in (16, 8, 0)) + ",0"
+            for name in names.split())
+
+    said = {}
+    for bar in range(1, CHART_BARS - 1, 2):
+        k = bar // 2 % 101
+        whole, half = from_its_byte(k), from_its_byte(k + 0.5)
+        said[bar] = {
+            "A": f"t{k}:{whole},{half},{whole},{whole},{whole}",
+            "B": "n0 " + spelled("aqua black blue fuchsia gray green"),
+            "C": "n1 " + spelled("lime maroon navy olive orange purple"),
+            "D": "n2 " + spelled("red silver teal white yellow"),
+        }
+    return said
 
 
 def _replay(engine: Path, work: Path, slug: str) -> list[dict]:
@@ -94,15 +129,15 @@ def _replay(engine: Path, work: Path, slug: str) -> list[dict]:
     assert transpiled["ok"], transpiled["diagnostics"]
     build_strategy_library(transpiled["cpp"], work)
     feed = work / "chart.csv"
-    feed.write_text("timestamp,open,high,low,close,volume\n"
-                    + "".join(f"{ts},100,101,99,100.5,1\n" for ts in chart_bars(slug)))
+    feed.write_text("timestamp,open,high,low,close,volume\n" + "".join(
+        f"{START_MS + bar * BAR_MS},100,101,99,100.5,1\n" for bar in range(CHART_BARS)))
     return closed_trades(engine, work, feed)
 
 
 @pytest.fixture(scope="module")
 def replays(tmp_path_factory) -> dict[str, list[dict]]:
     """Each tape's script, transpiled by this checkout and run on its chart's bars."""
-    engine = skip_unless_e2e_env()
+    engine = engine_or_skip()  # the bars are made, so no price file is needed
     base = tmp_path_factory.mktemp("color_tapes")
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(TAPES)) as pool:
         futures = {slug: pool.submit(_replay, engine, base / slug, slug) for slug in TAPES}
@@ -110,26 +145,25 @@ def replays(tmp_path_factory) -> dict[str, list[dict]]:
 
 
 def test_tapes_are_the_recorded_exports() -> None:
-    """Every fixture is its export byte for byte; TradingView reads a half
-    transparency through the alpha byte, and v5 and v6 read the same but for
-    color.red, color.teal and color.yellow."""
+    """Every fixture is its export byte for byte, and TradingView read what the
+    rule gives: a half transparency through the alpha byte, and the same in v5
+    and v6 but for color.red, color.teal and color.yellow."""
     for slug in TAPES:
-        metrics = json.loads((FIXTURES / slug / "metrics.json").read_text())
-        tape_bytes = (FIXTURES / slug / "tv_trades.csv").read_bytes()
+        metrics = json.loads(_tape_file(slug, "metrics.json").read_text())
+        tape_bytes = _tape_file(slug).read_bytes()
         pine_bytes = (FIXTURES / slug / "strategy.pine").read_bytes()
         assert hashlib.sha256(tape_bytes).hexdigest() == metrics["tvTradesCsvHash"], slug
         assert hashlib.sha256(pine_bytes).hexdigest() == metrics["sourceArtifactHash"], slug
         assert metrics["wsProvenance"]["rangeProof"] == "covered", slug
-        assert len(read_tape(slug)) == metrics["trades"], slug
-    # t<k>: color.t of color.new(color.red, k) and of color.new(color.red, k + 0.5), ...
-    sweep = {comment.split(":")[0]: comment.split(":")[1].split(",")
-             for _, _, _, comment in read_tape("color-v6-eth15") if comment.startswith("t")}
-    assert len(sweep) == 101
-    assert sweep["t10"][:2] == ["10", "11"] and sweep["t20"][:2] == ["20", "20"]
-    v6, v5 = ({comment for _, _, _, comment in read_tape(slug)}
-              for slug in ("color-v6-eth15", "color-v5-eth15"))
-    assert v6 - v5 == {"n2 242,54,69,0|178,181,190,0|8,153,129,0|255,255,255,0|253,216,53,0"}
-    assert v5 - v6 == {"n2 255,82,82,0|178,181,190,0|0,137,123,0|255,255,255,0|255,235,59,0"}
+        tape = read_tape(slug)
+        assert len(tape) == metrics["trades"], slug
+        assert _by_bar(close[1:] for close in tape) == _rule(slug), slug
+
+
+@pytest.mark.parametrize("slug", TAPES)
+def test_every_exit_says_what_the_rule_gives(slug: str, replays) -> None:
+    assert _by_bar((t["exit_time"], t["entry_id"], t["exit_comment"])
+                   for t in replays[slug] if not t.get("open_at_end")) == _rule(slug)
 
 
 @pytest.mark.parametrize("slug", TAPES)
@@ -145,7 +179,7 @@ def test_every_exit_reads_like_the_tape(slug: str, replays) -> None:
     # The replay's bars are made up, so its prices are not TradingView's and
     # are not compared; the sizes are.
     assert ({t["qty"] for t in replays[slug]}
-            == {t["qty"] for t in tape_trades(FIXTURES / slug / "tv_trades.csv")})
+            == {t["qty"] for t in tape_trades(_tape_file(slug))})
     print(f"colors {slug}: {len(tape)} exit comments == TradingView's")
 
 

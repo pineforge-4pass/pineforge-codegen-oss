@@ -10,7 +10,7 @@ TradingView ran each from 2025-04-01 00:00 UTC (the export's requested and
 returned range, `rangeProof: covered`). Every probe enters on the bars at
 minute 0 and 30 and closes on the bars at minute 15 and 45; each close's
 comment spells the values the probe reads on that bar, so a tape's exit
-`Signal`s are TradingView's values, one sample per close (265 trades each).
+`Signal`s are TradingView's values, one sample per close.
 The tapes' `Date and time` column is the exporting account's chart timezone,
 Asia/Taipei (UTC+8).
 
