@@ -172,6 +172,23 @@ height = bar_index >= 3 ? p.price : 0.0
     assert per_bar_rows(output, 1, 8) == [(height,) for height in (0, 0, 0, 5, 6, 7, 8, second)]
 
 
+@pytest.mark.parametrize("made, asked", [
+    ("", "p = @chart.point.now(close))"),
+    ("", "[p, price] = @[chart.point.now(close), close])"),
+    ("point = chart.point.now(close)\n", "p = @point)"),
+    ("point() => chart.point.now(close)\n", "p = @point())"),
+], ids=["by itself", "in a tuple", "in a variable", "out of a function"])
+def test_a_point_of_a_requested_bar_has_the_number_of_that_bar(made, asked):
+    # The hours are the bars 0 and 1 for bar_index in a request, and end with the bars 3 and 7
+    # of the chart. A point had the chart's number, 2 and then 6.
+    request = asked.replace("@", 'request.security(syminfo.tickerid, "60", ')
+    output = run_emitted_tu(
+        transpile(f"{HEADER}{made}{request}\nplace = na(p) ? -1 : p.index\n"),
+        per_bar_driver(("place",), closes=tuple(range(1, 9)), minutes=15),
+        opt="-O0", label="the number of a point in a request")
+    assert per_bar_rows(output, 1, 8) == [(place,) for place in (-1, -1, -1, 0, 0, 0, 0, 1)]
+
+
 def test_a_script_that_writes_no_field_keeps_the_value():
     assert "_PFPoint" not in transpile(f'''{HEADER}p = chart.point.from_index(bar_index, close)
 q = chart.point.copy(p)
