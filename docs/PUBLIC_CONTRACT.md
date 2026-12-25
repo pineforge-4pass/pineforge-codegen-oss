@@ -572,9 +572,10 @@ whose symbol or timeframe changes in this way once, as `unresolvable`.
 
 A request inside another one has the symbol and the timeframe of that one where
 it names none itself. So it is listed once for each request that makes it, with
-the symbol and the timeframe that it has there. Releases up to 1.16.0 list such
-a request of another symbol as `unresolvable`, and one of the chart's own symbol
-not at all.
+the symbol and the timeframe that it has there. With `dynamic_requests = false`
+in `strategy()` it has the chart's, as on TradingView, and is listed once with
+those. Releases up to 1.16.0 list such a request of another symbol as
+`unresolvable`, and one of the chart's own symbol not at all.
 
 A request whose value reaches only plots, alerts, tables or logs is lowered to
 `na` and reads no feed; a request in a function or a method that no line of the

@@ -412,10 +412,10 @@ supported as exact pairs; on the 0.x line they are independent. See the
 
 ### Known issues
 
-- An object from `request.security` can't hold an enum, a `chart.point`, a drawing or a list of objects. The script is refused with the reason (`PF-E3131`). Ask for the parts as a tuple and make the object from them.
+- An object from `request.security` can't hold an enum, a `chart.point`, a drawing, a list of objects, a list that is `na`, or a field of its own type. The script is refused with the reason (`PF-E3131`). Ask for the parts as a tuple and make the object from them.
 - A request that changes a list or an object of the script is refused in a few rare places, such as the first value of a `var` (`PF-E3126`). Write the request on a line of its own.
 - A request in a loop is refused when it calls a function that reads what the loop changes (`PF-E3133`). Call the function in the loop itself, without a request.
-- A few more rare forms are refused, each with a message that says what to write instead.
+- A few more rare forms are refused, each with a message that says what to write instead: a variable with the name `na`; a list in an object that `copy()` made; in some kinds of requests the earlier value of `request.earnings()`, `request.splits()`, `request.financial()` or `request.currency_rate()`; one request for the value of an `if` or a `switch` and for a variable that its arms write, in a few forms; and in a loop a request that reads a variable with its value from another request.
 - Four rare forms of a request have the value of earlier versions, and a warning says what to write instead. In two of them Pine's value can be another one (`PF-W3016`, `PF-W3017`); the other two nobody has compared with Pine yet (`PF-W3020`, `PF-W3021`). In a fifth form a list that only the request changes stays as it was on the chart (`PF-W3018`).
 - A function that asks for another timeframe and reads a `var` variable can see the changes that stand below the call in the same `if`, `switch` or loop, on every requested bar. Earlier versions gave the same values, and nobody has compared this form with Pine yet. Write the request itself in that place instead of the call.
 - In a request for a symbol written in small letters, `syminfo.tickerid`, `syminfo.prefix` and `syminfo.ticker` have the chart's spelling. The prices that an order reads are right.
@@ -423,6 +423,10 @@ supported as exact pairs; on the 0.x line they are independent. See the
 - In a text the sign of a zero can be another one: a rounded number in an `int` variable and a count such as `bar_index` lose the minus sign, and a list or a matrix can write `-0`. Add `0` to the value for a plain zero.
 - `array.join()` writes `1.0,2.0`, not `1,2`, where a function whose parameter has no type joins the list that `array.abs()` makes of whole numbers. Write the type of the parameter: `array<int> l`.
 - The text of a list or a matrix from an earlier bar is `NaN` on the bars before it existed, such as `str.tostring(prices[1])` on the first bar. Pine stops the script there if it is a list of numbers; the other forms nobody has compared with Pine yet.
+- A script that writes one variable thousands of times, as with `r += ...`, converts slowly, because each read of it looks at every write. Our longest test script does so 4,000 times and takes more than 80 seconds of processor time on our machine; 200 such lines cost a tenth of a second, 800 cost two seconds. A script that needs more than 120 seconds is refused (`PF-E0010`). None of more than 9,000 other long scripts that we convert meets this, and scripts convert in about half the time of 1.16.0. Use several variables and add them up at the end: with ten of them that script takes about a quarter of the time.
+- After `value = color(x = na)`, without a type in front, `na(value)` is false; in Pine it is true. Here `value = color(na)` does the same. Write the type in front: `color value = color(na)`.
+- With `dynamic_requests = false` in `strategy()`, `request.security_lower_tf()` inside another request gives the shorter bars of the outer request's whole bar, not those of one chart bar as 1.16.0 did. Make the request for the shorter bars on the chart, outside of the other one: there it has those of each chart bar.
+- `for item in list[1]`, a loop straight over the list of the bar before, walks over today's list. Give the earlier list a name first: `earlier = list[1]`, then `for item in earlier`.
 
 ## 1.16.0 — 2026-12-10
 
