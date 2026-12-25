@@ -412,10 +412,12 @@ supported as exact pairs; on the 0.x line they are independent. See the
 
 ### Known issues
 
-- An object from `request.security` can't hold an enum, a `chart.point`, a drawing, a list of objects, a list that is `na`, or a field of its own type. The script is refused with the reason (`PF-E3131`). Ask for the parts as a tuple and make the object from them.
+- An object from `request.security` can't hold an enum, a `chart.point`, a drawing or a list of objects. The script is refused with the reason (`PF-E3131`). Ask for the parts as a tuple and make the object from them.
+- Nor can such an object hold a list that is `na` or a field of its own type: the same refusal (`PF-E3131`), the same way out.
 - A request that changes a list or an object of the script is refused in a few rare places, such as the first value of a `var` (`PF-E3126`). Write the request on a line of its own.
 - A request in a loop is refused when it calls a function that reads what the loop changes (`PF-E3133`). Call the function in the loop itself, without a request.
-- A few more rare forms are refused, each with a message that says what to write instead: a variable with the name `na`; a list in an object that `copy()` made; in some kinds of requests the earlier value of `request.earnings()`, `request.splits()`, `request.financial()` or `request.currency_rate()`; one request for the value of an `if` or a `switch` and for a variable that its arms write, in a few forms; and in a loop a request that reads a variable with its value from another request.
+- A few more rare forms are refused, each with a message that says what to write instead.
+- These rare forms are: a variable with the name `na`; a list in an object that `copy()` made; in some kinds of requests the earlier value of `request.earnings()`, `request.splits()`, `request.financial()` or `request.currency_rate()`; one request for the value of an `if` or a `switch` and for a variable that its arms write, in a few forms; and in a loop a request that reads a variable with its value from another request.
 - Four rare forms of a request have the value of earlier versions, and a warning says what to write instead. In two of them Pine's value can be another one (`PF-W3016`, `PF-W3017`); the other two nobody has compared with Pine yet (`PF-W3020`, `PF-W3021`). In a fifth form a list that only the request changes stays as it was on the chart (`PF-W3018`).
 - A function that asks for another timeframe and reads a `var` variable can see the changes that stand below the call in the same `if`, `switch` or loop, on every requested bar. Earlier versions gave the same values, and nobody has compared this form with Pine yet. Write the request itself in that place instead of the call.
 - In a request for a symbol written in small letters, `syminfo.tickerid`, `syminfo.prefix` and `syminfo.ticker` have the chart's spelling. The prices that an order reads are right.
