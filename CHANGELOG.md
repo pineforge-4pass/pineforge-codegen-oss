@@ -22,6 +22,8 @@ supported as exact pairs; on the 0.x line they are independent. See the
 
 ## Unreleased
 
+- Released with engine 2.0.2, because the two are used as [pairs](README.md#engine-pairing) of the same version. No change in the converter.
+
 ## 2.0.0 — 2026-12-25
 
 [#630]: https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/630
