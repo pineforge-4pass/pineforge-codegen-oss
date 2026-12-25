@@ -206,7 +206,9 @@ number of the request's value tells it when to make the next one
 chart makes the object on each of its bars. With `gaps_on` only the bar with the new value
 has the object, and an hour whose value is `na` has none (both recorded on the same day). A
 line that asks for several symbols or timeframes in turn, as in a loop, has a new object each
-time it asks for another one than before; nobody has recorded that.
+time it asks for another one than before; nobody has recorded that. So such a line is refused
+(`PF-E3131`) in a script that keeps the object, if that has a member of an enum, a point or an
+array of objects.
 
 The width of an indentation is four columns for a tab and one for a space.
 Complete mixed tab/space nested block prefixes open blocks by that width. A line

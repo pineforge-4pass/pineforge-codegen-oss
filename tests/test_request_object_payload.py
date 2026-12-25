@@ -421,6 +421,62 @@ def test_only_a_script_that_changes_or_looks_for_something_keeps_the_object():
     assert "_pf_values_given_" in transpile(HEADER + request + "if not na(b)\n    b.seen += 1\n")
 
 
+# Objects with a member of an enum, a point or a list of objects: for each row lines of a
+# script, what the request asks for, and what the chart changes in the object ``b``.
+IN_TURN = {
+    "an_enum": (SIDE_ROW, "Row.new(Side.up, close)", "b.level += 1"),
+    "a_point": (
+        SPOT.replace("Spot", "Row"), "Row.new(chart.point.from_index(0, high), close)",
+        "b.level += 1"),
+    "a_list_of_objects": (
+        LEAVES, "Row.new(array.from(Leaf.new(close)))", "b.leaves.push(Leaf.new(close))"),
+}
+IN_TURN_REASON = (
+    "the line can ask for several symbols or timeframes in turn, and the script changes an "
+    "object or a list, or looks for a value in a list")
+
+
+@pytest.mark.parametrize("name", list(IN_TURN))
+def test_a_loop_over_timeframes_gives_no_such_object_to_a_script_that_changes_it(name):
+    # It isn't recorded whether each timeframe has the object of its last turn.
+    lines, asked, change = IN_TURN[name]
+    request = f"b = request.security(syminfo.tickerid, period, {asked})\n"
+    with pytest.raises(CompileError) as refused:
+        transpile(
+            HEADER + lines + 'for period in array.from("60", "30")\n'
+            f"    {request}    if not na(b)\n        {change}\n")
+    [found] = refused.value.diagnostics
+    assert (found.code, found.args["type_name"], found.args["reason"], found.location.line) == (
+        "PF-E3131", "Row", IN_TURN_REASON, (HEADER + lines).count("\n") + 2)
+    # The same lines without the loop.
+    assert "_pf_values_given_" in transpile(
+        HEADER + lines + f'period = "60"\n{request}if not na(b)\n    {change}\n')
+
+
+def test_a_function_that_a_loop_calls_gives_no_such_object_either():
+    lines, asked, change = IN_TURN["an_enum"]
+    with pytest.raises(CompileError) as refused:
+        transpile(
+            HEADER + lines
+            + f"pull(string period) => request.security(syminfo.tickerid, period, {asked})\n"
+            'for period in array.from("60", "30")\n'
+            f"    b = pull(period)\n    if not na(b)\n        {change}\n")
+    [found] = refused.value.diagnostics
+    assert (found.code, found.args["reason"]) == ("PF-E3131", IN_TURN_REASON)
+
+
+@pytest.mark.parametrize("lines, asked, line", [
+    pytest.param(COUNTED, "Row.new(close)", "b.seen += 1", id="an object of plain values"),
+    pytest.param(SIDE_ROW, "Row.new(Side.up, close)", "actual += b.level",
+                 id="an object that the script only reads"),
+])
+def test_a_loop_over_timeframes_goes_on_giving_every_other_object(lines, asked, line):
+    assert "GeneratedStrategy" in transpile(
+        HEADER + lines + 'actual = 0.0\nfor period in array.from("60", "30")\n'
+        f"    b = request.security(syminfo.tickerid, period, {asked})\n"
+        f"    if not na(b)\n        {line}\n")
+
+
 # An object as a part of a tuple: for each row lines of a script, what the request asks for,
 # what the chart reads of the object ``b`` and of ``c`` beside it, and its value on each bar.
 TUPLES = {

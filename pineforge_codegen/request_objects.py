@@ -120,6 +120,9 @@ NOT_GIVEN_ANNOTATION = "pf_object_not_given"
 LISTS_OBJECTS_ANNOTATION = "pf_lists_objects"
 # Among the types of an object's parts: the number of the value that the request gives.
 VALUE_NUMBER = "the number of a value"
+# The same, with the object's type behind it, where a line that asks for several symbols or
+# timeframes in turn is refused.
+VALUE_NUMBER_OF_ONE = VALUE_NUMBER + " of one symbol and timeframe, "
 
 _PLAIN_FIELDS = frozenset({"int", "float", "bool", "string", "color"})
 _POINT = "chart.point"
@@ -338,8 +341,14 @@ class _Parts:
     def _keep(self, kind: str, given: str, made: FuncCall) -> Identifier:
         """The chart's variable that holds the object ``made`` until the next value."""
         loc = self._loc
+        # A line that asks for several symbols or timeframes in turn gets a new object at each
+        # turn. It isn't recorded whether TradingView keeps one for each of them, so the line is
+        # refused (``settle_requested_objects``). One of plain values has run before and goes on.
+        refused = self.functions or any(
+            part in self._enums or _POINT in part for part in self.own.values())
         number = self._part(
-            self._fresh("number"), NumberLiteral(value=1.0, loc=loc), VALUE_NUMBER).name
+            self._fresh("number"), NumberLiteral(value=1.0, loc=loc),
+            VALUE_NUMBER_OF_ONE + kind if refused else VALUE_NUMBER).name
         kept, last = self._fresh("kept"), self._fresh("last")
 
         def read(name: str) -> Identifier:
