@@ -2983,10 +2983,10 @@ class TypeInferer:
 
     def _is_color_value(self, node, _depth: int = 0) -> bool:
         """Whether ``node`` is a color value: a literal, a ``color.*``
-        constant, a ``color.new`` / ``rgb`` / ``from_gradient`` call, a
-        conditional selecting one, or a script variable declared ``color`` or
-        bound to one (``c1 = color.new(...)``, which the analyzer types
-        float)."""
+        constant, a ``color.new`` / ``rgb`` / ``from_gradient`` call, the cast
+        ``color(x)``, a conditional selecting one, or a script variable
+        declared ``color`` or bound to one (``c1 = color.new(...)``, which the
+        analyzer types float)."""
         if _depth > 16 or node is None:
             return False
         if isinstance(node, ColorLiteral):
@@ -2995,6 +2995,8 @@ class TypeInferer:
             return (ValueBindings.namespace_name(node.object) == "color"
                     and node.member in COLOR_CONST_MAP)
         if isinstance(node, FuncCall):
+            if isinstance(node.callee, Identifier):
+                return node.callee.name == "color" and "color" not in self._func_names
             func_name, namespace = self._resolve_callee(node.callee)
             return namespace == "color" and func_name in (
                 "new", "rgb", "from_gradient")
@@ -8566,6 +8568,9 @@ class TypeInferer:
                 return DRAWING_TYPE_TO_CPP["polyline"]
             if namespace == "color":
                 return "int64_t" if func_name in {"new", "rgb", "from_gradient"} else "int"
+            if func_name == "color" and self._is_color_value(node):
+                # In a double a missing color would be a number.
+                return "int64_t"
             if (namespace == "request" and func_name == "security"
                     and (held := self._security_call_cpp_type(node)) != "double"):
                 return held
