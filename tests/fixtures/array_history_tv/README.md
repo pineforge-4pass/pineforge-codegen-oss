@@ -114,12 +114,18 @@ decimals, `[9, 7]` for whole numbers, `[false, true]` for bools and `[x9, y]`
 for strings. In an earlier recording a script gives `b = a[1]` both to `na()`
 and to `str.tostring()`: on the first bar `na(b)` is true.
 
+Where there was no array yet, `str.tostring(a[1])` stops the run on that bar.
+Two scripts recorded on 2026-12-25 show it for numbers, both on the first bar:
+`RE10052`, "Cannot call array methods when id of array is na."
+
 `(a[1])[1]` is what `a[1]` was on the bar before: `na` on the first two bars,
 then the array of two bars before. In a block that runs on every second bar it
 is what `a[1]` was when the block ran last, so the array of three bars before.
 
-**Not covered:** The text where there was no array yet, `str.format()`, the
-text of a past matrix, or the past of the past of a matrix or a map.
+**Not covered:** The text of an array of strings or of a matrix where there was
+none yet, the text of an array or a matrix that is `na` by itself,
+`str.format()`, the text of a past matrix that is there, or the past of the
+past of a matrix or a map.
 
 ## Spellings TradingView refuses
 

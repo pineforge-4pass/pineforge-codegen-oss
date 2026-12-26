@@ -42,12 +42,13 @@ from ..errors import CompileError, Diagnostic, Phase
 from ..external_requests import request_place
 from ..limits import iter_ast_nodes
 from ..pine_spelling import _matching_paren, expr_start, member_path, name_span
-from ..request_objects import field_left, hands_over
+from ..request_objects import LISTS_OBJECTS_ANNOTATION, VALUE_NUMBER_OF_ONE, field_left
 from ..requested_lines import authored_payload, request_places, requests_for_lines
 from ..security_contexts import (
-    REQUESTED_LINE_ANNOTATION, _request_name, _request_payload, _walk, mark_of_steps, request_key,
-    step_of,
+    OBJECT_PARTS_ANNOTATION, REQUESTED_LINE_ANNOTATION, _request_name, _request_payload, _walk,
+    mark_of_steps, request_key, step_of,
 )
+from ..symbols import TypeSpec
 from .drawing import DRAWING_COLLECTED
 from .graph_journal import (
     MAP_DELTA, MAP_FULL, MAP_READ, MATRIX_DELTA, MATRIX_EAGER, MATRIX_FULL, MATRIX_MIXED,
@@ -777,8 +778,8 @@ class RequestedRunEmitter:
         """How the lines of ``item`` run on the requested bars. None where
         they can't: they read a request that can't be asked there
         (``_results_fit``, ``_reads_refused_past``), or what they give can't be
-        held, or holds an object, which the chart can't look into: it stands in
-        the request's own store."""
+        held (``_lists_a_missing_array``), or holds an object, which the chart
+        can't look into: it stands in the request's own store."""
         payload = item["expr_node"]
         parts = payload.elements if isinstance(payload, TupleLiteral) else [payload]
         types = self._requested_types(item)
@@ -802,7 +803,7 @@ class RequestedRunEmitter:
                 if held != cpp_type and not (held in _NUMBERS and cpp_type in _NUMBERS):
                     return None
             values.append(f"_pf_requested_value_<{cpp_type}>({value})")
-        if not lines:
+        if not lines or self._lists_a_missing_array(item):
             return None
         own = [lines[place] for place in sorted(lines)]
         pieces, named, functions = self._requested_choice(own, self._own_mark(item))
@@ -1037,6 +1038,8 @@ class RequestedRunEmitter:
         """Refuse the script where a request still gives an object of one of its
         types (``request_objects``) and the C++ holds a number for it, which
         doesn't compile. A part of a tuple can be held as the object that it is.
+        Nor can one line give the objects of several symbols or timeframes in turn
+        (``_objects_in_turn``).
         Only the translation that stands is asked, as in ``settle_chart_turns``:
         one before it can still wait for lines. ``for_good`` asks any other one
         for the objects that no translation hands over."""
@@ -1044,7 +1047,7 @@ class RequestedRunEmitter:
         for item in self._security_calls:
             if item.get("dead"):
                 continue
-            for index, spec in enumerate(item.get("given", ())):
+            for index, spec in enumerate((*item.get("given", ()), *self._objects_in_turn(item))):
                 kind = None if spec is None or spec.kind != "udt" else spec.name
                 if (kind not in self._udt_defs
                         or self._request_part_cpp_types.get((item["sec_id"], index))
@@ -1068,16 +1071,42 @@ class RequestedRunEmitter:
     def _object_kept_back(self, item: dict, kind: str) -> str | None:
         """Why no translation hands over an object of the type ``kind`` that the
         request ``item`` gives. None where one could."""
-        listed = bool(item.get("is_lower_tf_array"))
-        left = field_left(self._udt_defs, kind, lambda owner, field: (
-            hands_over(field.type_name, listed)
-            and (owner, field.name) not in self._array_ids.fields))
+        if self._objects_in_turn(item):
+            return ("the line can ask for several symbols or timeframes in turn, and the script "
+                    "changes an object or a list, or looks for a value in a list")
+        finer = bool(item.get("is_lower_tf_array"))
+        left = field_left(
+            self._udt_defs, self._enum_defs, kind,
+            lambda owner, field: (owner, field.name) in self._array_ids.fields,
+            listed=finer, finer=finer)
         if left is None:
             return None
-        path, field = left
+        path, field, can_be_na = left
         # An array that can be na has another storage than one that a request gives.
-        missing = " and can be na" if hands_over(field.type_name, listed) else ""
-        return f"its field '{path}' has the type {field.type_name}{missing}"
+        return (f"its field '{path}' has the type {field.type_name}"
+                + " and can be na" * can_be_na)
+
+    @staticmethod
+    def _objects_in_turn(item: dict) -> list[TypeSpec]:
+        """The types of the objects of the request ``item`` that must come from one symbol and
+        timeframe (``request_objects._Parts._keep``), where its line can ask for several."""
+        notes = getattr(item["expr_node"], "annotations", None) or {}
+        return [TypeSpec.udt(kind.removeprefix(VALUE_NUMBER_OF_ONE))
+                for kind in notes.get(OBJECT_PARTS_ANNOTATION, {}).values()
+                if "series_tf_sites" in item and kind.startswith(VALUE_NUMBER_OF_ONE)]
+
+    def _lists_a_missing_array(self, item: dict) -> bool:
+        """Whether an array of objects that ``item`` gives can be ``na`` on its bars. The
+        functions that list the fields of its objects (``request_objects``) would give the
+        chart an empty one."""
+        missing = {
+            info.name for info in self.ctx.func_infos if info.node is not None
+            and (info.name, 0) in self._array_ids.parameters
+            and LISTS_OBJECTS_ANNOTATION in (info.node.annotations or {})}
+        index = self._security_tf_inventory().index
+        return bool(missing) and any(
+            id(node) in index.call_ids and index.call_target(node) in missing
+            for node in self._nodes_behind([item["own_lines"]]))
 
     def _needs_requested_lines(self, item: dict, text: list[str]) -> bool:
         """Whether the evaluator of ``item`` works something out from the

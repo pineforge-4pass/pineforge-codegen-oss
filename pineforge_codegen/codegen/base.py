@@ -5904,6 +5904,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "        _pf_active_ = true;",
                 "        return Snapshot{_pf_generation_};",
                 "    }",
+                "    // Nothing goes back to the checkpoint any more.",
+                "    void bar_over() {",
+                "        _pf_undo_.clear();",
+                "        _pf_active_ = false;",
+                "    }",
                 "    uint64_t generation() const { return _pf_generation_; }",
                 *([
                     "    uint64_t opening() const { return _pf_opening_; }",
@@ -6093,7 +6098,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 ),
                 "",
                 "    void capture(std::size_t index) {",
-                "        if (!_pf_checkpoint_active_) return;",
+                "        if (!_pf_coordinator_->active()) return;",
                 "        auto& slot = _PF_INVARIANT_AT(_pf_records_, index);",
                 "        if (slot.logged_generation",
                 "                == _pf_checkpoint_generation_) return;",
@@ -6658,6 +6663,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # A recorded request's missing-data flag, set where it is evaluated.
         for n in range(len(self._recorded_sites())):
             lines.append(f"    bool _pf_rec_missing_{n} = true;")
+        if any(map(self._value_numbers, self._security_calls)):
+            lines.append("    int64_t _pf_values_given_ = 0;")
         if self._security_calls:
             # Runtime instances must observe real bucket/node allocations.
             # Static-only scripts retain their existing container declaration.
@@ -7357,9 +7364,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # Only the visitor knows which arguments are collections. The number
         # formatter that their text needs stands above this place already.
         if re.search(r"::_pf_tv_(?:array|matrix|item)<", class_code):
-            from .tv_number_format import TV_COLLECTION_TEXT_CPP, TV_MISSING_ARRAY_TEXT_CPP
-            lines.insert(support_at, TV_COLLECTION_TEXT_CPP + (
-                TV_MISSING_ARRAY_TEXT_CPP if self._uses_nullable_array_ids() else ""))
+            from .tv_number_format import TV_COLLECTION_TEXT_CPP
+            lines.insert(support_at, TV_COLLECTION_TEXT_CPP)
         # A float counter may first appear in a requested evaluator.
         if self._uses_tv_float_step_end:
             lines.insert(support_at, TV_FLOAT_STEP_END_CPP)
