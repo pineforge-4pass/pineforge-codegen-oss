@@ -265,7 +265,8 @@ struct _PFTvPattern {
             if (power == 0 && group > 0 && left > 1 && (left - 1) % group == 0) result += ',';
         }
         const int end = std::max(count, decimal_point + behind);
-        if (result.empty() && end <= decimal_point) result = "0";
+        // Under #E0 a zero has no digit.
+        if (power == 0 && result.empty() && end <= decimal_point) result = "0";
         if (end > decimal_point || (point && places == 0)) result += '.';
         for (int at = decimal_point; at < end; ++at) result += digit(at);
         if (power > 0) {
@@ -350,9 +351,9 @@ static std::string _pf_tv_pattern(double value, const std::string& pattern,
     const _PFTvPattern form(pattern);
     if (!message) {
         // str.tostring rounds a number to the places of its pattern before it writes it: a
-        // 5 goes up by the written digits. With a percent sign, without a place and with
-        // an exponent but no point it leaves that out. A zero has no sign.
-        if (form.whole + form.places > 0 && (form.point || form.power == 0)
+        // 5 goes up by the written digits. With a percent sign, without a place and without
+        // a point it leaves that out. A zero has no sign.
+        if (form.point && form.whole + form.places > 0
                 && pattern.find('%') == std::string::npos)
             value = _pf_tv_round_digits(value, form.places);
         value += 0.0;
@@ -416,6 +417,7 @@ static std::string pine_str_tostring_tv(double value,
     if (format_mode == "percent") return _pf_tv_pattern(value, "0.00") + "%";
     if (format_mode == "mintick")
         return pine_str_tostring(value, format_mode, mintick, pricescale);
+    std::string text;
     if (format_mode == "volume") {
         const double magnitude = std::fabs(value);
         double scale = 1.0;
@@ -424,23 +426,25 @@ static std::string pine_str_tostring_tv(double value,
         else if (magnitude >= 1.0e9) { scale = 1.0e9; unit = "B"; }
         else if (magnitude >= 1.0e6) { scale = 1.0e6; unit = "M"; }
         else if (magnitude >= 1.0e3) { scale = 1.0e3; unit = "K"; }
-        return _pf_tv_pattern(value / scale, *unit ? "#.###" : "#") + unit;
-    }
-    if (!std::isfinite(value)) return "NaN";
-    if (format_mode.empty() && !given) {
+        text = _pf_tv_pattern(value / scale, *unit ? "#.###" : "#") + unit;
+    } else if (!std::isfinite(value)) {
+        text = "NaN";
+    } else if (format_mode.empty() && !given) {
         // Without a pattern: up to ten places, by the number's exact value, and an
-        // exponent from 10^21 on and from 10^-21 down. A zero has no sign.
+        // exponent from 10^21 on and from 10^-21 down.
         const double size = std::fabs(value);
         const bool in_full = size == 0.0 || (size > 1e-21 && size < 1e21);
-        const std::string text = _pf_tv_pattern(
-            value, in_full ? "#.##########" : "0.##########E0", true);
-        return text == "-0" ? "0" : text;
+        text = _pf_tv_pattern(value, in_full ? "#.##########" : "0.##########E0", true);
+    } else {
+        if (!_pf_tv_pattern_fault(format_mode).empty()) {
+            _PF_STRING_STOP("format_pattern_invalid",
+                            ("Incorrect `format` used in `str.tostring()`: \"" + format_mode + "\".").c_str());
+        }
+        text = _pf_tv_pattern(value, format_mode);
     }
-    if (!_pf_tv_pattern_fault(format_mode).empty()) {
-        _PF_STRING_STOP("format_pattern_invalid",
-                        ("Incorrect `format` used in `str.tostring()`: \"" + format_mode + "\".").c_str());
-    }
-    return _pf_tv_pattern(value, format_mode);
+    // A text that is nothing but a zero, such as 0 or 00, has no sign.
+    if (text[0] == '-' && text.find_first_not_of("0,", 1) == std::string::npos) text.erase(0, 1);
+    return text;
 }
 
 template <class T, std::enable_if_t<std::is_integral_v<T> &&

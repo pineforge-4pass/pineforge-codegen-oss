@@ -74,8 +74,9 @@ you weaken one of these rules, its test will tell you.
    Quotes hide a sign. A `%` multiplies the number by 100, a `‰` by 1000,
    and the places behind the last comma are the size of a group. With a `%` in
    its pattern `str.tostring` rounds by the exact value too, a half up, and so it
-   does with an exponent and no point (`0.7` under `#E0` prints `.7E0`); with a `‰`
-   it rounds before it multiplies (`0.12345` under `#.##‰` prints `120‰`).
+   does without a point (`0.7` under `#E0` prints `.7E0`, `0.0678` under `#‰`
+   `68‰`); with a point and a `‰` it rounds before it multiplies (`0.12345` under
+   `#.##‰` prints `120‰`).
    A pattern that Java refuses stops the run, as on TradingView: a place that
    may stay empty on the wrong side (`0#`, `#.#0`), a comma without a place
    behind it, a second point (also behind a text: `#.## pts.`) or percent sign, an
@@ -83,7 +84,9 @@ you weaken one of these rules, its test will tell you.
    (`_pf_tv_pattern_fault`).
    `str.format` says it in Java's words, `str.tostring` in TradingView's own.
    A negative number that rounds to zero keeps its minus sign in `str.format`
-   (`-0`), in `str.tostring` only under a pattern with a `%` or without a place.
+   (`-0`), in `str.tostring` only beside a text and under a pattern with a `%`,
+   without a point or without a place: `-0.3` prints `-0 lots` under `0 lots` and
+   `000` under `000`.
    TradingView leaves an array or a matrix as it was first filled while every
    value that comes is equal to that, so a calculated minus zero can lose its
    sign there. `array.from` begins with plain zeros, here too
