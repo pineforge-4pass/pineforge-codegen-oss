@@ -59,9 +59,12 @@ A variable without `var` that a block of the script has written above the reques
 worked out on the requested bars where the expression is only the call of a function that
 reads nothing else: it is the chart's own value, on every bar of the chart, in the block and
 below it, with lookahead and without it, also behind a second function, for another market
-and where a line outside of every block writes the variable again behind the block
-(recorded). So the call of the function stands in the place of such a request
-(`requested_lines.give_charts_values`).
+and where a line outside of every block writes the variable again behind the block. In a
+loop that writes the variable each pass has its own value there, too (all recorded). So the
+call of the function stands in the place of such a request
+(`requested_lines.give_charts_values`). In a loop TradingView refuses a `var` that a
+function reads, and a function beside a number (recorded); so does PineForge, as it does
+any other function there (`PF-E3133`).
 We haven't compared timeframes shorter than the chart's, nor such a call with gaps, a
 currency or a count of bars.
 Every other variable is the requested bar's for such a function, too, as if its name stood

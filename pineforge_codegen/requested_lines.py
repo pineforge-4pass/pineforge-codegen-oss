@@ -86,10 +86,10 @@ gives::
 
 A variable without ``var`` that a block has written above the request is no such line's
 where the expression is only the call of a function which reads nothing else: it has the
-chart's own value there, on every bar of the chart (recorded). So the call of the function
-stands in the request's place (``give_charts_values``). Whatever else a function of the
-expression reads is the requested bar's, the past of such a variable too (recorded), and for
-it the request runs the lines above it in its block as well.
+chart's own value there, on every bar of the chart and in every pass of a loop (recorded).
+So the call of the function stands in the request's place (``give_charts_values``). Whatever
+else a function of the expression reads is the requested bar's, the past of such a variable
+too (recorded), and for it the request runs the lines above it in its block as well.
 
 What only another arm of an ``if`` or a ``switch`` writes never comes to a request, nor to one
 in a function that an arm calls (recorded; ``_Ways.beside_an_arm``).
@@ -183,9 +183,12 @@ def loop_names_in_requests(program: Program, traced=frozenset()) -> list[Diagnos
     the loop fills. Of an object a field counts that a function called above the request
     writes, where the expression itself reads it.
 
-    Where only a function that the expression calls reads such a variable, TradingView gives
-    it the chart's value in that pass. No way of a request leads there, so this is refused in
-    words of its own, for a request that stands in the loop itself: no other one is recorded."""
+    Where only a function that the expression calls reads such a variable, without ``var``,
+    TradingView gives it the chart's value in that pass. If the function reads nothing else and
+    the request asks for nothing else, its call stands in the request's place by now
+    (``give_charts_values``). No way of any other request leads there, so it is refused in words
+    of its own, if it stands in the loop itself. TradingView refuses some of these as well, a
+    ``var`` and a function beside a number (recorded)."""
     around: dict[int, list] = {}
     for loop in _walk(program):
         if isinstance(loop, (ForStmt, ForInStmt, WhileStmt)):
@@ -533,15 +536,16 @@ def give_charts_values(program: Program) -> None:
     function only reads variables without ``var`` that a line in a block has written above the
     request. TradingView doesn't work such a variable out on the requested bars for a function
     that the expression calls: it has the value that the chart gives it there, on every bar of
-    the chart, whichever market the request names (recorded, in the block that writes it and
-    below that one). Any other variable is worked out on the requested bars for such a function,
-    too: a ``var``, and one that no block above the request writes. So is all that a function
-    reads which reads one of each kind, the number of the bar beside such a variable, or has
-    several lines (all recorded). No bars of another market are needed for the chart's value, so
-    this comes before a value of another market is looked for
-    (``external_requests.lower_no_data_requests``). Each condition is a limit of what is
-    recorded. The same rule holds, not recorded, for a timeframe finer than the chart's and for a
-    line of a loop below the request."""
+    the chart, whichever market the request names (recorded, in the block that writes it, below
+    that one, and in each pass of a loop that writes it). Any other variable is worked out on the
+    requested bars for such a function, too: a ``var``, and one that no block above the request
+    writes. So is all that a function reads which reads one of each kind, the number of the bar
+    beside such a variable, or has several lines (all recorded). No bars of another market are
+    needed for the chart's value, so this comes before a value of another market is looked for
+    (``external_requests.lower_no_data_requests``), and before what a loop changes is refused in
+    a request (``loop_names_in_requests``). Each condition is a limit of what is recorded. The
+    same rule holds, not recorded, for a timeframe finer than the chart's and for a line of a
+    loop below the request."""
     if not any(map(_request_name, _walk(program))):
         return
     prog = ScriptIndex(program)

@@ -2906,7 +2906,7 @@ A request hands over numbers, bools, texts, colors and points, arrays, matrices 
 the expression of a request calls a function that reads '<name>', which a loop around the request changes; PineForge does not support this
 ```
 
-TradingView runs this and gives the function the value that the variable has on the chart in that pass of the loop. PineForge works the expression of a request out on the requested bars, and a loop around the request does not run there.
+TradingView gives the function the chart's value in that pass, if the variable has no var and the request asks for nothing else. PineForge does so where the function is one expression of such variables, constants and inputs. Any other one runs on the requested bars, and there the loop does not run.
 
 **What to do:** Call the function in the loop itself, without a request: the variable has the value of the chart on TradingView, too. Ask a request only for what has to come from the requested bars.
 

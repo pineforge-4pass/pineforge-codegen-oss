@@ -238,16 +238,47 @@ def test_what_a_loop_changes_is_refused_where_a_call_takes_it_to_a_request(
         lines.splitlines()[-1].rindex(place) + 1)
 
 
-def test_what_a_loop_changes_is_refused_in_other_words_where_only_a_called_function_reads_it():
-    # TradingView runs this and gives the chart's value in each pass (recorded on 2026-12-24, 192 of
-    # 192 bars).
-    lines = ("v = 0.0\nheld() => v * 1.0\nobserved = 0.0\nfor turn = 1 to 2\n    v += close\n"
+@pytest.mark.parametrize("called", [
+    pytest.param("held() => v * 1.0\n", id="by the function"),
+    pytest.param("inner() => v\nheld() => inner() * 1.0\n", id="behind a second function"),
+])
+def test_a_function_reads_what_a_loop_has_changed_with_the_charts_value_of_each_pass(called):
+    # expectation corrected: PF-E3133 -> the value, because TradingView gives the chart's value in
+    # each pass. The hour is open for all three bars and has given nothing yet: 103 of the first
+    # pass and 206 of the second one come from the chart.
+    out = run_emitted_tu(transpile(
+        HEADER + "v = 0.0\n" + called + "observed = 0.0\nfor turn = 1 to 2\n    v += close\n"
+        "    observed += " + _ask("held()", "60")),
+        DRIVER.replace("SETUP", ""), opt="-O0", label="a request that reads a loop's variable")
+    assert out.strip() == "309"
+
+
+@pytest.mark.parametrize("called", [
+    pytest.param("held() => v * close\n", id="in one expression"),
+    pytest.param("held() =>\n    price = close\n    v * price\n", id="in a line of its own"),
+])
+def test_what_a_loop_changes_is_refused_in_other_words_where_a_function_reads_a_price_beside_it(
+        called):
+    # It isn't recorded which bar TradingView takes the price from.
+    lines = ("v = 0.0\n" + called + "observed = 0.0\nfor turn = 1 to 2\n    v += close\n"
              "    observed += " + _ask("held()"))
     with pytest.raises(CompileError) as refused:
         transpile(HEADER + lines)
     [found] = refused.value.diagnostics
     assert (found.code, found.args, found.location.line, found.location.col) == (
         "PF-E3133", {"name": "v"}, (HEADER + lines).count("\n"), len("    observed += ") + 1)
+
+
+def test_a_var_that_a_loop_changes_is_refused_where_only_a_called_function_reads_it():
+    # TradingView refuses it, too (CE10052), as if the request named the variable itself. Without
+    # ``var`` the same function has the chart's value of each pass.
+    lines = ("var v = 0.0\nheld() => v\nobserved = 0.0\nfor turn = 1 to 2\n    v += close\n"
+             "    observed += " + _ask("held()"))
+    with pytest.raises(CompileError) as refused:
+        transpile(HEADER + lines)
+    [found] = refused.value.diagnostics
+    assert (found.code, found.args, found.location.line) == (
+        "PF-E3133", {"name": "v"}, (HEADER + lines).count("\n"))
 
 
 # What no recording has yet keeps the answer that it had, here a refusal at ``place`` in words that

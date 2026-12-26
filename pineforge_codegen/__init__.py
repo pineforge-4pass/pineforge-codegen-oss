@@ -299,11 +299,11 @@ def _run_pipeline(pine_source: str, check_support: bool, filename: str,
         # lose the original input call's identity.
         assign_input_keys(ast, budget)
         sites = request_sites(ast, payloads.traced)
+        give_charts_values(ast)
         # No later pass has another way for them.
         if refused := loop_names_in_requests(ast, payloads.traced):
             _restore_authored_names(ast, refused)
             raise CompileError(refused)
-        give_charts_values(ast)
         # Name a script-scope declaration apart from the built-in variable it
         # is spelled like while every read is still where the script wrote
         # it: the lowerings below copy reads into other scopes.
