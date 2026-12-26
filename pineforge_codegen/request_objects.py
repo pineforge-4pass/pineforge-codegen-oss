@@ -85,13 +85,23 @@ to make the next one::
          request.security(symbol, "60", [high, low, true, 1.0])
     var R kept__pfreq5 = na
     var float last__pfreq6 = 0.0
-    if given__pfreq3 and number__pfreq4 != last__pfreq6
+    if given__pfreq3 and not (last__pfreq6 == number__pfreq4)
         kept__pfreq5 := R.new(hi__pfreq1, lo__pfreq2)
         last__pfreq6 := number__pfreq4
     given__pfreq3 ? kept__pfreq5 : R.new(na, na)
 
 Where that ``1.0`` stands the C++ of the requests counts the values that all of them give
 (``VALUE_NUMBER``). No other script can tell whether it has the object of the bar before.
+
+A line can ask for several symbols or timeframes in turn, as in a loop, and each of them keeps
+its own object, as on TradingView. Then the two variables are maps, and one part more names
+the bars that the object is from::
+
+    from__pfreq5 = syminfo.tickerid + " " + timeframe.period  // on the requested bars
+    if given__pfreq3 and not (last__pfreq7.get(from__pfreq5) == number__pfreq4)
+        kept__pfreq6.put(from__pfreq5, R.new(hi__pfreq1, lo__pfreq2))
+        last__pfreq7.put(from__pfreq5, number__pfreq4)
+    given__pfreq3 ? kept__pfreq6.get(from__pfreq5) : R.new(na, na)
 """
 
 from __future__ import annotations
@@ -102,14 +112,15 @@ from itertools import count
 from .analyzer.value_bindings import ValueBindings
 from .ast_nodes import (
     ASTNode, Assignment, BinOp, BoolLiteral, EnumDecl, ExprStmt, ForInStmt, FuncCall, FuncDef,
-    Identifier, IfStmt, MemberAccess, MethodDef, NaLiteral, NumberLiteral, Program, Ternary,
-    TupleAssign, TupleLiteral, TypeDecl, UnaryOp, VarDecl,
+    Identifier, IfStmt, MemberAccess, MethodDef, NaLiteral, NumberLiteral, Program,
+    StringLiteral, Ternary, TupleAssign, TupleLiteral, TypeDecl, UnaryOp, VarDecl,
 )
 from .block_locals import _names
 from .requested_lines import _tuple_size, _written_into
 from .security_contexts import (
     NEEDS_LINES_ANNOTATION, OBJECT_PARTS_ANNOTATION, PayloadNames, ScriptIndex, _LITERALS,
-    _reached, _request_name, _request_payload, _walk, replace_nodes, request_argument, request_key,
+    _reached, _request_args, _request_name, _request_payload, _walk, replace_nodes,
+    request_argument, request_key,
 )
 from .written_types import compact_type, element_type
 
@@ -120,9 +131,6 @@ NOT_GIVEN_ANNOTATION = "pf_object_not_given"
 LISTS_OBJECTS_ANNOTATION = "pf_lists_objects"
 # Among the types of an object's parts: the number of the value that the request gives.
 VALUE_NUMBER = "the number of a value"
-# The same, with the object's type behind it, where a line that asks for several symbols or
-# timeframes in turn is refused.
-VALUE_NUMBER_OF_ONE = VALUE_NUMBER + " of one symbol and timeframe, "
 
 _PLAIN_FIELDS = frozenset({"int", "float", "bool", "string", "color"})
 _POINT = "chart.point"
@@ -176,7 +184,9 @@ def lower_requested_objects(program: Program, payloads: PayloadNames) -> None:
             continue
         if stmt is body[-1] and body is not program.body:
             names = None  # The value of a function or a block is this declaration's.
-        parts = _Parts(types, enums, fresh, names, request.loc, listed, finer=listed, kept=kept)
+        how = {"finer": listed, "kept": kept,
+               "several": not all(map(index.registration_value, _request_args(request)))}
+        parts = _Parts(types, enums, fresh, names, request.loc, listed, **how)
         values = payload.elements if isinstance(payload, TupleLiteral) else [payload]
         shown = parts.take(values, kinds, made=True) if len(values) == len(kinds) else None
         # A function stands behind the types that it names.
@@ -185,7 +195,7 @@ def lower_requested_objects(program: Program, payloads: PayloadNames) -> None:
         if shown is not None:
             asked = TupleLiteral(elements=parts.values, loc=payload.loc)
         else:
-            parts = _Parts(types, enums, fresh, names, request.loc, listed, finer=listed, kept=kept)
+            parts = _Parts(types, enums, fresh, names, request.loc, listed, **how)
             held, params, given, lines = _held(index, payload, kinds, fresh)
             shown = parts.take(held, kinds, made=False)
             if shown is None:
@@ -292,7 +302,8 @@ class _Parts:
     """The parts one request hands over, and the objects made from them."""
 
     def __init__(self, types: dict, enums: set, fresh, names: list | None, loc,
-                 listed: bool, *, finer: bool = False, kept: bool = False) -> None:
+                 listed: bool, *, finer: bool = False, kept: bool = False,
+                 several: bool = False) -> None:
         self._types = types
         self._enums = enums
         self._fresh = fresh
@@ -301,9 +312,9 @@ class _Parts:
         # Whether the chart gets a list for each part, and whether the request makes
         # it of finer bars.
         self._listed, self._finer = listed, finer
-        # Whether the chart keeps an object until the next value, and the lines behind the
-        # request that do so.
-        self._kept = kept
+        # Whether the chart keeps an object until the next value, whether the line can ask for
+        # more than one symbol and timeframe, and the lines behind the request that keep it.
+        self._kept, self._several = kept, several
         self.keeping: list = []
         self.names: list[str] = []
         self.values: list = []
@@ -338,32 +349,39 @@ class _Parts:
                 true_val=self._keep(kind, given.name, found[0]) if self._kept else found[0]))
         return shown
 
-    def _keep(self, kind: str, given: str, made: FuncCall) -> Identifier:
-        """The chart's variable that holds the object ``made`` until the next value."""
+    def _keep(self, kind: str, given: str, made: FuncCall) -> ASTNode:
+        """The chart's variable that holds the object ``made`` until the next value, or the
+        map with one for each symbol and timeframe of the line."""
         loc = self._loc
-        # A line that asks for several symbols or timeframes in turn gets a new object at each
-        # turn. It isn't recorded whether TradingView keeps one for each of them, so the line is
-        # refused (``settle_requested_objects``). One of plain values has run before and goes on.
-        refused = self.functions or any(
-            part in self._enums or _POINT in part for part in self.own.values())
         number = self._part(
-            self._fresh("number"), NumberLiteral(value=1.0, loc=loc),
-            VALUE_NUMBER_OF_ONE + kind if refused else VALUE_NUMBER).name
+            self._fresh("number"), NumberLiteral(value=1.0, loc=loc), VALUE_NUMBER).name
         kept, last = self._fresh("kept"), self._fresh("last")
 
         def read(name: str) -> Identifier:
             return Identifier(name=name, loc=loc)
 
-        self.keeping += [
-            VarDecl(name=kept, value=NaLiteral(loc=loc), is_var=True, type_hint=kind, loc=loc),
-            VarDecl(name=last, value=NumberLiteral(value=0.0, loc=loc), is_var=True,
-                    type_hint="float", loc=loc),
-            IfStmt(
-                condition=BinOp(left=read(given), op="and", loc=loc, right=BinOp(
-                    left=read(number), op="!=", right=read(last), loc=loc)),
-                body=[Assignment(target=read(kept), value=made, loc=loc),
-                      Assignment(target=read(last), value=read(number), loc=loc)], loc=loc)]
-        return read(kept)
+        if self._several:
+            bars = self._part(self._fresh("from"), _bars_asked_for(loc), "string").name
+            begin = [VarDecl(name=name, value=_new_map(item, loc), is_var=True, loc=loc)
+                     for name, item in ((kept, kind), (last, "float"))]
+            held, before = (_call(name, "get", loc, read(bars)) for name in (kept, last))
+            keep = [ExprStmt(expr=_call(name, "put", loc, read(bars), value), loc=loc)
+                    for name, value in ((kept, made), (last, read(number)))]
+        else:
+            begin = [VarDecl(name=name, value=value, is_var=True, type_hint=item, loc=loc)
+                     for name, value, item in (
+                         (kept, NaLiteral(loc=loc), kind),
+                         (last, NumberLiteral(value=0.0, loc=loc), "float"))]
+            held, before = read(kept), read(last)
+            keep = [Assignment(target=read(name), value=value, loc=loc)
+                    for name, value in ((kept, made), (last, read(number)))]
+        # The number of bars that were not asked for yet is ``na``, which equals nothing.
+        same = BinOp(left=before, op="==", right=read(number), loc=loc)
+        self.keeping += [*begin, IfStmt(
+            condition=BinOp(left=read(given), op="and", loc=loc,
+                            right=UnaryOp(op="not", operand=same, loc=loc)),
+            body=keep, loc=loc)]
+        return held
 
     def _part(self, name: str, value, kind: str | None = None) -> Identifier:
         """The chart's read of the part ``value``, known as ``name`` there. A
@@ -584,6 +602,22 @@ def _new_array(kind: str, loc) -> FuncCall:
     made = _call("array", "new", loc)
     made.callee.annotations = {"template_args": [kind]}
     return made
+
+
+def _new_map(kind: str, loc) -> FuncCall:
+    """An empty map from texts to values of the type ``kind``."""
+    made = _call("map", "new", loc)
+    made.callee.annotations = {"template_args": ["string", kind]}
+    return made
+
+
+def _bars_asked_for(loc) -> BinOp:
+    """The symbol and the timeframe of the bars that this is worked out on, as one text."""
+    symbol, timeframe = (
+        MemberAccess(object=Identifier(name=owner, loc=loc), member=name, loc=loc)
+        for owner, name in (("syminfo", "tickerid"), ("timeframe", "period")))
+    apart = BinOp(left=symbol, op="+", right=StringLiteral(value=" ", loc=loc), loc=loc)
+    return BinOp(left=apart, op="+", right=timeframe, loc=loc)
 
 
 def _call(owner: str, method: str, loc, *args) -> FuncCall:

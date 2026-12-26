@@ -421,60 +421,64 @@ def test_only_a_script_that_changes_or_looks_for_something_keeps_the_object():
     assert "_pf_values_given_" in transpile(HEADER + request + "if not na(b)\n    b.seen += 1\n")
 
 
-# Objects with a member of an enum, a point or a list of objects: for each row lines of a
-# script, what the request asks for, and what the chart changes in the object ``b``.
+# Objects that one line asks for on two timeframes in turn: for each row lines of a script, what
+# the request asks for, how the chart counts its bars in the object ``b``, and that count.
 IN_TURN = {
-    "an_enum": (SIDE_ROW, "Row.new(Side.up, close)", "b.level += 1"),
-    "a_point": (
-        SPOT.replace("Spot", "Row"), "Row.new(chart.point.from_index(0, high), close)",
-        "b.level += 1"),
-    "a_list_of_objects": (
-        LEAVES, "Row.new(array.from(Leaf.new(close)))", "b.leaves.push(Leaf.new(close))"),
+    "with_plain_values": (COUNTED, "Row.new(close)", "b.seen += 1", "b.seen"),
+    "with_an_enum": (
+        SIDE + "type Row\n    Side side\n    int seen = 0\n", "Row.new(Side.up)",
+        "b.seen += 1", "b.seen"),
+    "with_a_point": (
+        "type Row\n    chart.point at\n    int seen = 0\n",
+        "Row.new(chart.point.from_index(0, high))", "b.seen += 1", "b.seen"),
+    "with_a_list_of_objects": (
+        LEAVES, "Row.new(array.from(Leaf.new(close)))", "b.leaves.push(Leaf.new(close))",
+        "b.leaves.size() - 1"),
 }
-IN_TURN_REASON = (
-    "the line can ask for several symbols or timeframes in turn, and the script changes an "
-    "object or a list, or looks for a value in a list")
+IN_TURN_LOOP = 'actual = 0.0\nfor period in array.from("60", "30")\n    b = '
+
+
+def _counts_in_turn(change: str, reading: str) -> str:
+    return (f"    if not na(b)\n        {change}\n"
+            f'        actual += ({reading}) * (period == "60" ? 10 : 1)\n')
 
 
 @pytest.mark.parametrize("name", list(IN_TURN))
-def test_a_loop_over_timeframes_gives_no_such_object_to_a_script_that_changes_it(name):
-    # It isn't recorded whether each timeframe has the object of its last turn.
-    lines, asked, change = IN_TURN[name]
-    request = f"b = request.security(syminfo.tickerid, period, {asked})\n"
-    with pytest.raises(CompileError) as refused:
-        transpile(
-            HEADER + lines + 'for period in array.from("60", "30")\n'
-            f"    {request}    if not na(b)\n        {change}\n")
-    [found] = refused.value.diagnostics
-    assert (found.code, found.args["type_name"], found.args["reason"], found.location.line) == (
-        "PF-E3131", "Row", IN_TURN_REASON, (HEADER + lines).count("\n") + 2)
-    # The same lines without the loop.
-    assert "_pf_values_given_" in transpile(
-        HEADER + lines + f'period = "60"\n{request}if not na(b)\n    {change}\n')
+def test_each_timeframe_of_a_line_keeps_its_own_object(name):
+    # Ten times the bars since the hour's object came, and those since the half hour's did.
+    # As on TradingView for the first row: 1, 2, 3 and 4 beside 1, 2, 1 and 2 in each hour.
+    # expectation corrected: PF-E3131 -> the counts for the other rows, because the timeframes
+    # keep their objects there. Each turn had a new one in the first row: 1 beside 1.
+    lines, asked, change, reading = IN_TURN[name]
+    assert _observe(
+        lines + IN_TURN_LOOP + f"request.security(syminfo.tickerid, period, {asked})\n"
+        + _counts_in_turn(change, reading)) == "0 1 2 11 22 31 42 11"
 
 
-def test_a_function_that_a_loop_calls_gives_no_such_object_either():
-    lines, asked, change = IN_TURN["an_enum"]
-    with pytest.raises(CompileError) as refused:
-        transpile(
-            HEADER + lines
-            + f"pull(string period) => request.security(syminfo.tickerid, period, {asked})\n"
-            'for period in array.from("60", "30")\n'
-            f"    b = pull(period)\n    if not na(b)\n        {change}\n")
-    [found] = refused.value.diagnostics
-    assert (found.code, found.args["reason"]) == ("PF-E3131", IN_TURN_REASON)
+def test_a_function_that_a_loop_calls_keeps_an_object_for_each_timeframe():
+    lines, asked, change, reading = IN_TURN["with_an_enum"]
+    assert _observe(
+        lines + f"pull(string period) => request.security(syminfo.tickerid, period, {asked})\n"
+        + IN_TURN_LOOP + "pull(period)\n" + _counts_in_turn(change, reading)
+    ) == "0 1 2 11 22 31 42 11"
 
 
-@pytest.mark.parametrize("lines, asked, line", [
-    pytest.param(COUNTED, "Row.new(close)", "b.seen += 1", id="an object of plain values"),
-    pytest.param(SIDE_ROW, "Row.new(Side.up, close)", "actual += b.level",
-                 id="an object that the script only reads"),
-])
-def test_a_loop_over_timeframes_goes_on_giving_every_other_object(lines, asked, line):
-    assert "GeneratedStrategy" in transpile(
-        HEADER + lines + 'actual = 0.0\nfor period in array.from("60", "30")\n'
-        f"    b = request.security(syminfo.tickerid, period, {asked})\n"
-        f"    if not na(b)\n        {line}\n")
+def test_a_timeframe_that_changes_from_bar_to_bar_comes_back_to_its_object():
+    # Every second bar asks for the hour, whose object is there from the fourth bar on: it counts
+    # 1 on the fifth bar and 2 on the seventh. The bars between have a half hour's new one.
+    assert _observe(
+        COUNTED + 'period = bar_index % 2 == 0 ? "60" : "30"\n'
+        "b = request.security(syminfo.tickerid, period, Row.new(close))\n"
+        "if not na(b)\n    b.seen += 1\nactual = na(b) ? -1.0 : b.seen\n") == "-1 1 -1 1 1 1 2 1"
+
+
+def test_two_calls_of_a_function_outside_of_a_loop_keep_an_object_each():
+    lines, asked, _change, _reading = IN_TURN["with_an_enum"]
+    assert _observe(
+        lines + f"pull(string period) => request.security(syminfo.tickerid, period, {asked})\n"
+        'a = pull("60")\nb = pull("30")\n'
+        "if not na(a)\n    a.seen += 1\nif not na(b)\n    b.seen += 1\n"
+        "actual = (na(a) ? 0 : a.seen * 10) + (na(b) ? 0 : b.seen)\n") == "0 1 2 11 22 31 42 11"
 
 
 # An object as a part of a tuple: for each row lines of a script, what the request asks for,
