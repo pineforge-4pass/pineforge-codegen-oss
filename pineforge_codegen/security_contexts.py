@@ -3596,7 +3596,7 @@ class _RequestFunctions:
         roots = _worked_out_from(self.prog, request, path)
         if self.prog.whole_way:
             roots = self._with_the_scripts_lines(roots, ways.places[id(self.top)])
-        lines, wanted = self._leading(above, roots, own_lines=True, turns=False)
+        lines, wanted = self._leading(above, roots, own_lines=True, turns=False, step=self.top)
         written = [self.stands_for.get(id(line), (line, line))[1] for line in lines]
         if not any(map(ways.changed_by, written)) and not (
                 self.prog.whole_way and any(map(ways.asked_by, written))):
@@ -3737,19 +3737,23 @@ class _RequestFunctions:
         roots = [value, *beyond]
         if prog.whole_way and owner is None:
             roots = self._with_the_scripts_lines(roots, at)
-        ahead, wanted = self._leading(above, roots, own_lines, turns=shares)
+        ahead, wanted = self._leading(
+            above, roots, own_lines, turns=shares, step=request if owner is None else None)
         self._refuse_passes(body, place, wanted, lambda: (
             ways._asked if prog.whole_way else () if request is None else ways.itself(
                 request, set(map(chart_turn_of, ahead)))))
         self.around[key] = ahead, tuple(beyond)
         return self.around[key]
 
-    def _leading(self, above: list, roots: list, own_lines: bool,
-                 turns: bool) -> tuple[tuple, set[tuple]]:
+    def _leading(self, above: list, roots: list, own_lines: bool, turns: bool,
+                 step: FuncCall | None = None) -> tuple[tuple, set[tuple]]:
         """Those of the lines ``above`` that the names in ``roots`` have their values from,
         and every name that these and the lines read. With ``own_lines`` the script's
         variables, lists and objects are among them, also behind a call, and with ``turns``
-        all lines with which the chart works out what a request asks for are taken."""
+        all lines with which the chart works out what a request asks for are taken. Where they
+        stand in a block of the script around ``step``, a request or a call, those are among
+        them that change what a line ahead of the block reads on the next bar
+        (``requested_lines._Ways.behind_lines_above``)."""
         from .requested_lines import (
             _changed, _changed_names, nodes_asked_for, with_other_names,
         )
@@ -3759,8 +3763,9 @@ class _RequestFunctions:
         def names_in(parts) -> set[tuple]:
             names = {prog.refs[id(read)] for read in prog.scope_names(parts)}
             # What a request in one of the lines asks to change can be the script's.
-            script = own_lines or prog.whole_way
-            return names | ways._names_behind(parts)[1] if script else names
+            if own_lines or prog.whole_way:
+                names |= ways._names_behind(parts)[1]
+            return names if step is None else names | ways.behind_lines_above(step, names)
 
         gives = {}
         for stmt in above:

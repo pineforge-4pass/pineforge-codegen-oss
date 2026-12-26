@@ -77,7 +77,12 @@ function (all recorded, with a number as the other value). In a block such a req
 the lines above it there on each of its bars, as for a variable that it names (recorded).
 What only another arm of an `if` or a `switch` writes never comes to a request, nor to one
 in a function that an arm calls: both have the variable as it was above the block (recorded
-with an `if`; `requested_lines._Ways.beside_an_arm`).
+with an `if`; `requested_lines._Ways.beside_an_arm`). Nor does it come to them through a
+line ahead of the block that works something out of the variable, such as `before = total`,
+in the hours behind it either. What a line above the request in its own arm writes, `before`
+has with the next requested bar, since each of these bars runs that line
+(`_Ways.behind_lines_above`). Where a loop around the request changes such a variable, nobody
+has recorded it, and `before` has it as the rest of the script leaves it.
 Nobody has recorded what TradingView does with a list or an object that a function of the
 expression reads or that only another arm changes. Where a function makes the request and
 its expression calls a second one, as in `reads() => v` and `asks() =>

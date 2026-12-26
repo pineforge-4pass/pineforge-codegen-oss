@@ -93,7 +93,10 @@ else a function of the expression reads is the requested bar's, the past of such
 too (recorded), and for it the request runs the lines above it in its block as well.
 
 What only another arm of an ``if`` or a ``switch`` writes never comes to a request, nor to one
-in a function that an arm calls (recorded; ``_Ways.beside_an_arm``).
+in a function that an arm calls (recorded; ``_Ways.beside_an_arm``). The same goes for what a
+line ahead of the block works out of such a variable, as in ``before = total``. What a line
+above the request in its own arm writes, that one sees on the next requested bar, since each
+of them runs the arm's line (``_Ways.behind_lines_above``).
 
 In a function two declarations that ask for the same in the same words have one
 request (recorded; ``_ask_once``).
@@ -862,11 +865,12 @@ def _requests_without_a_turn(prog: ScriptIndex, turned: set[int], traced) -> lis
 def _calls_below(prog: ScriptIndex, traced) -> list[tuple]:
     """The same as ``_requests_without_a_turn`` for the requests that run lines above a call
     of their function (``_Ways.called_below``), with that call. The third part is None: with
-    lines of its own such a request misses nothing."""
+    lines of its own such a request misses nothing. Where only a line ahead of the block reads
+    what they change, the request does without them if it has to."""
     reached, ways = {None, *_reached(prog, traced)}, prog.ways()
     found = {(request_key(call), name): (request, name, None, call)
              for request, call, name, _where in ways.through_functions
-             if id(call) in ways.called_below.get(id(request), ())
+             if name is not None and ways.called_below.get(id(request), {}).get(id(call))
              and prog.owner.get(id(request)) in reached}
     return [found[key] for key in sorted(found)]
 
@@ -910,8 +914,8 @@ def changes_unseen(prog: ScriptIndex, traced) -> list[tuple]:
     told: set[int] = set()
     for request, call, name, where in ways.through_functions:
         known = where is not None and id(request) not in inner
-        if prog.owner.get(id(request)) not in reached or (
-                known and id(call) in ways.called_below.get(id(request), ())):
+        if name is None or prog.owner.get(id(request)) not in reached or (
+                known and ways.called_below.get(id(request), {}).get(id(call))):
             continue
         *_warning, asking = found.setdefault(
             (request_key(call), name), ("PF-W3020", call, name, set()))
@@ -994,7 +998,7 @@ class _Ways:
         # What each statement and each function of the script changes and reads.
         self._statements: dict[int, tuple[set, set]] = {}
         self._functions: dict[str, tuple[set, set, set]] = {}
-        self._above: dict[tuple, frozenset[int]] = {}
+        self._above: dict[tuple, tuple[frozenset[int], frozenset[tuple]]] = {}
         self._changes: dict[int, set[tuple]] = {}
         self._own_changes: dict[int, set[tuple]] = {}
         self._asked_by: dict[int, set[tuple]] = {}
@@ -1005,10 +1009,15 @@ class _Ways:
         a variable, or change what it holds, also under another name. A line that
         one request alone runs (``step_of``) is among them for the request
         ``asked`` only."""
-        wanted = self._names_behind(roots)[1]
-        key = place, frozenset(wanted), asked
+        return self._led_from(place, self._names_behind(roots)[1], asked)[0]
+
+    def _led_from(self, place: int, names: set[tuple],
+                  asked: tuple | None = None) -> tuple[frozenset[int], frozenset[tuple]]:
+        """``lines_above`` for the variables ``names`` of the script, and all that these lines
+        read, with ``names``."""
+        key = place, frozenset(names), asked
         if key not in self._above:
-            taken: set[int] = set()
+            wanted, taken = set(names), set()
             more = True
             while more:
                 more = False
@@ -1019,8 +1028,21 @@ class _Ways:
                         taken.add(index)
                         wanted |= read
                         more = True
-            self._above[key] = frozenset(taken)
+            self._above[key] = frozenset(taken), frozenset(wanted)
         return self._above[key]
+
+    def behind_lines_above(self, step: FuncCall, names: set[tuple]) -> frozenset[tuple]:
+        """What the script's statement with the request or the call ``step`` changes of that from
+        which the lines ahead of it work ``names`` out: such a line sees the change on the next
+        bar. Without what a loop around ``step`` changes: nobody has recorded what TradingView
+        does there."""
+        place = self.places[id(step)]
+        found = (self._led_from(place, names)[1] - names) & self._names_of(place)[0]
+        for node in _walk(self.prog.program.body[place]) if found else ():
+            if isinstance(node, (ForStmt, ForInStmt, WhileStmt)) and any(
+                    part is step for part in _walk(node.body)):
+                found -= self.changed_by(node)
+        return found
 
     def _names_of(self, index: int) -> tuple[set, set]:
         """``_names_behind`` of a top-level statement, with each name of a list or an
@@ -1252,13 +1274,16 @@ class _Ways:
         block of the script, and in a function that every bar runs. Of the others only one
         that names a list or an object can tell. A function that is made for a request
         holds these lines already, or the script does (``step_of``). In a block it can name
-        what they change itself, or a function that it calls reads a variable (recorded). Nobody
-        knows it for a list or an object that such a function reads, nor for a call that can
-        have the chart's own value (``_charts_alone``). With ``ScriptIndex.whole_way`` a line
-        above that calls a function with such a request asks for it as well, and one with a block
-        that holds it."""
+        what they change itself, a function that it calls reads a variable (recorded), or a line
+        ahead of the block reads it on the next bar (``behind_lines_above``). Nobody knows it
+        for a list or an object that such a function reads, nor for a call that can have the
+        chart's own value (``_charts_alone``). With ``ScriptIndex.whole_way`` a line above that
+        calls a function with such a request asks for it as well, and one with a block that
+        holds it."""
         prog, found = self.prog, {}
         inner = _asked_by_requests(prog)
+        a_bar_later = {id(request) for request, call, name, where in self.through_functions
+                       if call is request and name is None and where == "above"}
         for owner, requests in prog.requests.items():
             changes = {id(request): names for request in requests if id(request) not in inner
                        and (names := _changed_names(prog, _request_payload(request)))}
@@ -1287,7 +1312,7 @@ class _Ways:
                     itself, alone = self._names_in(asked)[1], self._charts_alone(request)
                     read = {name for name in read if name in itself
                             or not alone and prog.is_plain(prog.decls.get(name))}
-                if names and _names_a_thing(prog, asked) or any(
+                if names and _names_a_thing(prog, asked) or id(request) in a_bar_later or any(
                         chart_turn_of(line) is None and not read.isdisjoint(self.changed_by(line))
                         for line in (above if read else ())):
                     found[id(request)] = names
@@ -1307,24 +1332,27 @@ class _Ways:
         return [asked, *_lines_giving(self.prog, above, asked)]
 
     @cached_property
-    def called_below(self) -> dict[int, set[int]]:
+    def called_below(self) -> dict[int, dict[int, bool]]:
         """The requests in functions that a block of the script calls below a line which
-        changes what they read there, by their ids, each with the ids of these calls.
+        changes what they read there, by their ids, each with the ids of these calls, and
+        whether such a line changes that itself or only what a line ahead of the block reads.
         TradingView's request runs such a line on each of its bars, whatever the condition of
         the block says there, as if it stood in the block itself (recorded). The function made
         for this call holds the line, or the script does for it alone (``step_of``)."""
         found, inner = {}, _asked_by_requests(self.prog)
-        for request, call, _name, where in self.through_functions:
+        for request, call, name, where in self.through_functions:
             if where == "above" and call is not request and id(request) not in inner:
-                found.setdefault(id(request), set()).add(id(call))
+                calls = found.setdefault(id(request), {})
+                calls[id(call)] = calls.get(id(call), False) or name is not None
         return found
 
     @cached_property
     def beside_an_arm(self) -> set[int]:
-        """The ids of the requests that read a variable, by its name or through a function, which
-        another arm of an ``if`` or a ``switch`` of the script writes, one around the request or
-        around a call of its function. TradingView's request never runs that line (recorded). An
-        evaluator repeats it where the condition holds on the requested bar."""
+        """The ids of the requests that read a variable, by its name, through a function or through
+        a line ahead of the block, which another arm of an ``if`` or a ``switch`` of the script
+        writes, one around the request or around a call of its function. TradingView's request
+        never runs that line (recorded). An evaluator repeats it where the condition holds on the
+        requested bar."""
         prog, inner = self.prog, _asked_by_requests(self.prog)
         found = {id(request) for request, _call, _name, where in self.through_functions
                  if where == "beside"}
@@ -1355,7 +1383,12 @@ class _Ways:
         reads the variable, for a list or an object that another arm changes, or that a
         function of the expression reads, and for a call that has the chart's own value in a
         plain request (``give_charts_values``), but gaps, a currency or a count of bars beside
-        it here. A request whose lines are made already is none of them."""
+        it here. A request whose lines are made already is none of them.
+
+        The name is None where a line of the script ahead of the block stands between the two,
+        with a function or without one: it works out what the request reads, from what the block
+        changes (``behind_lines_above``). So a line ``"above"`` the call reaches the request with
+        the next bar, and one ``"beside"`` it never does."""
         prog, found = self.prog, []
 
         def names_in(asked: list) -> set[tuple]:
@@ -1406,12 +1439,28 @@ class _Ways:
                 found.extend(
                     (request, call, name, "above") for name in self._run_above(call, names))
 
+        def look_ahead(request: FuncCall, call: FuncCall, names: set[tuple]) -> None:
+            """The same for what a line of the script ahead of the block works ``names`` out of."""
+            if not names or id(call) not in self.places:
+                return
+            unknown = call is not request or self._charts_alone(request)
+            more = self.behind_lines_above(call, {
+                name for name, behind in names if not (behind and unknown)})
+            if not (more := more - {name for name, _behind in names}):
+                return
+            above, beside, _in_loop = changed_around(call)
+            if not more.isdisjoint(above):
+                found.append((request, call, None, "above"))
+            elif any(prog.is_plain(prog.decls.get(name)) for name in more & beside):
+                found.append((request, call, None, "beside"))
+
         for owner, requests in prog.requests.items():
             for request in requests:
                 payload = _request_payload(request)
                 if payload is None or WRITTEN_PAYLOAD_ANNOTATION in (payload.annotations or {}):
                     continue
                 names = names_in(self.with_lines(request, payload))
+                look_ahead(request, request, names)
                 # No function stands between a line and what the request names itself.
                 look(request, request, {(name, behind) for name, behind in names if behind})
                 known: dict[int, tuple[FuncCall, set[tuple]]] = {}
@@ -1433,6 +1482,7 @@ class _Ways:
                             pending.append(known[id(outer)])
                 for outer, names in known.values():
                     look(request, outer, names)
+                    look_ahead(request, outer, names)
         return found
 
     def _run_above(self, call: FuncCall, names: set[tuple]) -> list[str]:

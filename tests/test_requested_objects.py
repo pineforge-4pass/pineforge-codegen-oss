@@ -1207,6 +1207,69 @@ if reached
                     for bar in range(1, 21) for hour in [(bar + 3) // 4]]
 
 
+# A line above the block works something out of ``w``, and an arm of the block writes ``w``. A
+# request ``@`` in another arm never has this write, nor in the hours behind it: none of its bars
+# runs that arm. Each of them runs the lines above the block, and those above the request in its own
+# arm. For each row the lines and what the request gives in the hour n. The other arm would write
+# in the second, the third and the fifth hour.
+OTHER_ARM = "if not reached\n    w := 50\nelse\n    asked := @\n"
+COPIED_ABOVE_A_BLOCK = {
+    "a_copy": ("var int w = 7\nint copied = w\n" + OTHER_ARM, lambda n: 7),
+    "worked_out_of_it": ("var int w = 7\nint copied = w * 2\n" + OTHER_ARM, lambda n: 14),
+    "worked_out_of_one_without_var": (
+        "int w = 7\nint copied = w * 2\n" + OTHER_ARM, lambda n: 14),
+    "through_two_lines": (
+        "var int w = 7\nint first = w\nint copied = first + 1\n" + OTHER_ARM, lambda n: 8),
+    # There is no sum of two in the first hour.
+    "under_an_indicator": (
+        "var int w = 7\nfloat copied = nz(math.sum(w, 2), -2)\n" + OTHER_ARM,
+        lambda n: 14 if n > 1 else -2),
+    "as_it_was_on_the_bar_before": (
+        "int w = 7\nint copied = nz(w[1], 7)\n" + OTHER_ARM, lambda n: 7),
+    "through_a_function": (
+        "var int w = 7\nreads() => w\nint copied = reads()\n" + OTHER_ARM, lambda n: 7),
+    "in_a_sum_that_stays": (
+        "var int w = 0\nvar int copied = 0\ncopied += w\n" + OTHER_ARM, lambda n: 0),
+    "in_a_switch": (
+        "var int w = 7\nint copied = w\nswitch\n    not reached => w := 50\n    => asked := @\n",
+        lambda n: 7),
+    "in_an_inner_block": (
+        "var int w = 7\nint copied = w\nif not reached\n    w := 50\nelse\n    if bar_index >= 0\n"
+        "        asked := @\n", lambda n: 7),
+    "both_arms_in_an_inner_block": (
+        "var int w = 7\nint copied = w\nif bar_index >= 0\n    if not reached\n        w := 50\n"
+        "    else\n        asked := @\n", lambda n: 7),
+    "a_function_makes_the_request": (
+        "var int w = 7\nint copied = w\nasks() => @\nif not reached\n    w := 50\nelse\n"
+        "    asked := asks()\n", lambda n: 7),
+    "a_function_makes_it_ahead_of_the_arm_that_writes": (
+        "var int w = 7\nint copied = w\nasks() => @\nif reached\n    asked := asks()\nelse\n"
+        "    w := 50\n", lambda n: 7),
+    # The arm of the request writes it above the request: every hour runs that line, so each has
+    # the number of the hour before.
+    "its_own_arm_writes_it": (
+        "var int w = 7\nint copied = w\nif reached\n    w := bar_index + 1\n    asked := @\n",
+        lambda n: n - 1 if n > 1 else 7),
+    # Nothing changes for these.
+    "a_later_arm_writes_it": (
+        "var int w = 7\nint copied = w\nif reached\n    asked := @\nelse\n    w := 50\n",
+        lambda n: 7),
+    "a_copy_of_one_without_var": ("int w = 7\nint copied = w\n" + OTHER_ARM, lambda n: 7),
+    # A block that doesn't hold the request runs where its condition holds on the hour's own bar.
+    "another_block_writes_it": (
+        "var int w = 7\nint copied = w\nif not reached\n    w := 50\nif reached\n    asked := @\n",
+        lambda n: 50 if n > 2 else 7),
+}
+
+
+@pytest.mark.parametrize("name", list(COPIED_ABOVE_A_BLOCK))
+def test_a_request_has_what_a_line_above_its_block_worked_out_without_the_other_arm(name):
+    lines, value = COPIED_ABOVE_A_BLOCK[name]
+    bars = _shown(WRITES + lines.replace("@", AHEAD.format("copied")), ["asked"], HOURS, parts=4,
+                  chart="15")
+    assert bars == [[value((bar + 3) // 4) if bar % 3 == 1 else -1] for bar in range(1, 21)]
+
+
 # The request asks for a call of a function that only reads a variable without ``var`` which a
 # block of the script has written above it. No requested bar works that out: it is the chart's own
 # value, on every bar of the chart. Recorded on TradingView with lookahead and without it, in the
