@@ -48,6 +48,7 @@ from ..security_contexts import (
     OBJECT_PARTS_ANNOTATION, REQUESTED_LINE_ANNOTATION, _request_name, _request_payload, _walk,
     mark_of_steps, request_key, step_of,
 )
+from ..written_types import element_type
 from .drawing import DRAWING_COLLECTED
 from .graph_journal import (
     MAP_DELTA, MAP_FULL, MAP_READ, MATRIX_DELTA, MATRIX_EAGER, MATRIX_FULL, MATRIX_MIXED,
@@ -785,6 +786,16 @@ class RequestedRunEmitter:
         return [self._request_part_cpp_types.get((sec_id, 0))
                 or requested_value(item["result_type"]).cpp]
 
+    @staticmethod
+    def _spread_places(item: dict) -> set[int]:
+        """The parts of a request of finer bars that are an array on each of these bars, with
+        the values of a collection in an object (``request_objects``). The chart gets the
+        values of all of them in one list."""
+        if not item.get("is_lower_tf_array"):
+            return set()
+        own = (item["expr_node"].annotations or {}).get(OBJECT_PARTS_ANNOTATION, {})
+        return {place for place, kind in own.items() if element_type(kind) is not None}
+
     def _requested_run(self, item: dict) -> _Run | None:
         """How the lines of ``item`` run on the requested bars. None where
         they can't: they read a request that can't be asked there
@@ -798,6 +809,7 @@ class RequestedRunEmitter:
         lines: dict[int, _Piece] = {}
         values = []
         fields = (payload.annotations or {}).get(OBJECT_PARTS_ANNOTATION, ())
+        spread = self._spread_places(item)
         if len(parts) != len(types):
             return None
         for place, (part, cpp_type) in enumerate(zip(parts, types)):
@@ -812,6 +824,8 @@ class RequestedRunEmitter:
                 lines[line.place] = line
                 if held.startswith("Series<"):
                     value, held = f"{value}[0]", held[len("Series<"):-1]
+                if place in spread and held.startswith("std::vector<"):
+                    types[place] = cpp_type = held
                 if held != cpp_type and not (held in _NUMBERS and cpp_type in _NUMBERS):
                     if place in fields and held.startswith("_PFArrayHistoryValue<"):
                         self._ask_for_na_lists()
@@ -937,8 +951,15 @@ class RequestedRunEmitter:
         # Only the bars that belong to this interval of the chart are kept.
         lines = [f"        if (security_lower_tf_sub_bar_index({sec_id}) == 0) "
                  f"{{ {self._lower_tf_clear_cpp(item)} }}"]
-        lines += [f"        {target}.push_back({list_room(f'{target}.size()')}{value});"
-                  for target, value in zip(targets, values)]
+        spread = self._spread_places(item)
+        types = self._requested_types(item) if spread else []
+        for index, (target, value) in enumerate(zip(targets, values)):
+            if index in spread:
+                # No array of the script holds all of them, so none can be too large here.
+                lines.append(f"        for (const auto& _pf_v : {value}) "
+                             f"{target}.push_back(_pf_requested_value_<{types[index]}>(_pf_v));")
+                continue
+            lines.append(f"        {target}.push_back({list_room(f'{target}.size()')}{value});")
         if self._security_foreign(sec_id):
             return ["        if (is_complete) {", *("    " + line for line in lines), "        }"]
         return lines
@@ -1092,7 +1113,7 @@ class RequestedRunEmitter:
         left = field_left(
             self._udt_defs, self._enum_defs, kind,
             lambda owner, field: (owner, field.name) in self._array_ids.fields - self._na_lists,
-            listed=finer, finer=finer)
+            finer=finer)
         if left is None:
             return None
         path, field, can_be_na = left
@@ -1110,20 +1131,25 @@ class RequestedRunEmitter:
         """Whether an array of objects that ``item`` gives by itself can be ``na`` on its bars.
         The functions that list the fields of its objects (``request_objects``) would give the
         chart an empty one. For an array in a field another translation tells the two apart."""
-        missing = {
-            info.name: info.node.annotations[LISTS_OBJECTS_ANNOTATION]
-            for info in self.ctx.func_infos if info.node is not None
-            and (info.name, 0) in self._array_ids.parameters
+        listers = {
+            info.name: info.node for info in self.ctx.func_infos if info.node is not None
             and LISTS_OBJECTS_ANNOTATION in (info.node.annotations or {})}
-        if not missing:
+        if not listers:
             return False
         index = self._security_tf_inventory().index
-        called = missing.keys() & {
+        called = listers.keys() & {
             index.call_target(node) for node in self._nodes_behind([item["own_lines"]])
             if id(node) in index.call_ids}
-        if any(missing[name] for name in called):
+        in_a_field = {name: listers[name].annotations[LISTS_OBJECTS_ANNOTATION]
+                      for name in called}
+        missing = {name for name in called if in_a_field[name] is not None
+                   and (name, 0) in self._array_ids.parameters}
+        # An object in the array can have ``na`` in place of its own array, too.
+        if any(in_a_field[name] for name in missing) or any(
+                isinstance(node, ForInStmt) and id(node.iterable) in self._array_ids.expressions
+                for name in called for node in _walk(listers[name])):
             self._ask_for_na_lists()
-        return bool(called)
+        return bool(missing)
 
     def _needs_requested_lines(self, item: dict, text: list[str]) -> bool:
         """Whether the evaluator of ``item`` works something out from the

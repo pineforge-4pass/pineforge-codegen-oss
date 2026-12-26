@@ -92,10 +92,11 @@ from ..intrinsic_binding import bound_forms, number_range_refusal
 from ..matrix_overloads import is_number_type
 from ..pine_spelling import expr_start
 from ..security_contexts import (
-    CONTEXT_ANNOTATION, DEAD_ANNOTATION, OPENED_ANNOTATION, OWN_LINES_ANNOTATION,
-    request_argument, request_arguments, request_parameters,
+    CONTEXT_ANNOTATION, DEAD_ANNOTATION, OBJECT_PARTS_ANNOTATION, OPENED_ANNOTATION,
+    OWN_LINES_ANNOTATION, request_argument, request_arguments, request_parameters,
 )
 from ..symbols import PineType, TypeSpec, public_type_name, unify_pine_types
+from ..written_types import element_type
 from .. import signatures as sigs
 from .. import tv_input_choices as tv_in
 from .contracts import (
@@ -1242,7 +1243,12 @@ class CallHandlers:
                 expr_pine_type = told if told != PineType.UNKNOWN else expr_pine_type
             [expr_pine_type] = self._listed_kinds(expr_node, (expr_pine_type,))
         else:
-            tuple_types = self._listed_kinds(expr_node, shape.types)
+            # The values of an array in an object go into one list (``request_objects``).
+            own = (expr_node.annotations or {}).get(OBJECT_PARTS_ANNOTATION, {})
+            tuple_types = tuple(
+                kind if (item := element_type(own.get(place))) is None
+                else _HINT_TYPES.get(item, PineType.UNKNOWN)
+                for place, kind in enumerate(self._listed_kinds(expr_node, shape.types)))
 
         # Cache the resolved element type on the call node so the
         # ``_type_spec_from_expr`` pass can map ``request.security_lower_tf``

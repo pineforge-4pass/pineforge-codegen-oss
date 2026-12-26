@@ -287,7 +287,11 @@ calls the function, and a call that makes a list of its own (`array.copy(a)`,
 `str.split(...)`, `matrix.row(m, 0)`) has a row too. A 0 in `longest_list`,
 `longest_label` or `longest_pattern` says that the script has none. Where the
 script leaves something open, the receipt states the larger demand: both arms of
-a conditional count, for example. Generated trading code is unchanged, and a host
+a conditional count, for example. One kind of list can be longer than the end of the
+run's arrays: a `request.security_lower_tf` of objects that hold arrays, matrices or
+maps keeps the values of all of them, for one bar of the chart, in one list that is
+none of the script's arrays. The objects made from it hold these values once more.
+Generated trading code is unchanged, and a host
 that does not look for the export is unaffected.
 
 Version 1 has `version`, `declarations`, `requests`, `requirements` and `unresolved`

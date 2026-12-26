@@ -194,10 +194,13 @@ out are the parts of a tuple. Where a variable, a function or a choice gives the
 object, lines of the script make and keep it on the requested bars, and a function
 made for the request reads its fields there. A field holds a number, a bool, a
 text, a color or a `chart.point`, an array, a matrix or a map of them, a member of an
-enum, an object with such fields, or an array of objects that hold no collections. Of
+enum, an object with such fields, or an array of such objects. Of
 such an array the request gives one list for each field of its objects, and the chart
 puts them together again. So it does with an array of objects by itself or in a tuple,
-where lines of the script or a function make it. A field that has `na` in place of an
+where lines of the script or a function make it. Where the objects of a list hold an
+array, a matrix or a map themselves, the values of all of them stand in one list, one
+behind the other, and a number for each object tells how many are its own
+(`request_objects._Collection`). A field that has `na` in place of an
 array, a matrix or a map on the requested bar has it on the chart, too: a part of the
 tuple tells whether the array is there (`request_objects.ListsCanBeNa`). Before the first value, on a bar that
 `gaps_on` leaves empty, and where the requested bar has no object, the object is
@@ -210,8 +213,8 @@ object has an `na` in it. Refused with the reason (`PF-E3131`,
 `PF-E2037`): a field of another kind, such as a drawing or a map of objects, an array of
 objects by itself that can be `na`, an object of a type that holds itself, an object that a
 variable, a function or a choice gives to a request that can't have lines of its own, and
-`request.security_lower_tf` of objects that hold a collection or a point or with
-`ignore_invalid_timeframe` (`tests/test_request_object_payload.py`).
+`request.security_lower_tf` of objects that hold a point or a map with an enum's members
+for keys, or with `ignore_invalid_timeframe` (`tests/test_request_object_payload.py`).
 
 What the script writes into a field of such an object, or of an object inside it, stays
 there until the request's next value, as on TradingView: a number that the chart raises by

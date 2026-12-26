@@ -73,6 +73,21 @@ objects together from these lists::
             list__pfreq5.push(na(one__pfreq1) ? na : one__pfreq1.hi)
         list__pfreq5
 
+The objects of a list can hold arrays, matrices and maps, too. A list holds no list, so the
+request gives the values of all these arrays one behind the other, and how many each object
+has. The chart's function takes them from there in the same order::
+
+    from__pfreq10 = 0
+    for [at__pfreq7, there__pfreq8] in given__pfreq6
+        first__pfreq11 = from__pfreq10
+        values__pfreq12 = array.new<float>()
+        while from__pfreq10 < first__pfreq11 + size__pfreq5.get(at__pfreq7)
+            values__pfreq12.push(values__pfreq4.get(from__pfreq10))
+            from__pfreq10 += 1
+
+Of a matrix the request gives the values of its rows, and how many rows and columns there are,
+of a map its keys and its values.
+
 A request holds an array where the script can have ``na``. So one part more tells whether the
 array of such a field is there::
 
@@ -123,12 +138,14 @@ from __future__ import annotations
 
 import copy
 from itertools import count
+from typing import NamedTuple
 
 from .analyzer.value_bindings import ValueBindings
 from .ast_nodes import (
     ASTNode, Assignment, BinOp, BoolLiteral, EnumDecl, ExprStmt, ForInStmt, FuncCall, FuncDef,
     Identifier, IfStmt, MemberAccess, MethodDef, NaLiteral, NumberLiteral, Program,
     StringLiteral, Ternary, TupleAssign, TupleLiteral, TypeDecl, TypeField, UnaryOp, VarDecl,
+    WhileStmt,
 )
 from .block_locals import _names
 from .requested_lines import _tuple_size, _written_into
@@ -142,8 +159,8 @@ from .written_types import compact_type, element_type
 # On the constructor that stands for the object of a request that has given
 # none yet.
 NOT_GIVEN_ANNOTATION = "pf_object_not_given"
-# On a function that lists a field of the objects in the array it is given, where no part of the
-# request tells whether that array is there. True if a field holds the array.
+# On a function that lists a field of the objects in the array it is given: None where a part of
+# the request tells whether that array is there, else whether a field holds the array.
 LISTS_OBJECTS_ANNOTATION = "pf_lists_objects"
 # Among the types of an object's parts: the number of the value that the request gives.
 VALUE_NUMBER = "the number of a value"
@@ -167,6 +184,15 @@ class ListsCanBeNa(Exception):
     def __init__(self, fields: frozenset) -> None:
         super().__init__(fields)
         self.fields = fields
+
+
+class _Collection(NamedTuple):
+    """The collection that each object of a list has in one field. The chart gets the values of
+    all of them in one list, those of an object behind those of the object before it."""
+
+    kind: str  # its type
+    lists: list  # what gives the chart that list; of a map first the one of the keys
+    counts: list  # the parts with an object's number of values; of a matrix its rows and columns
 
 
 def lower_requested_objects(program: Program, payloads: PayloadNames,
@@ -345,10 +371,13 @@ class _Parts:
 
     def __init__(self, types: dict, enums: set, fresh, names: list | None, loc,
                  listed: bool, *, finer: bool = False, kept: bool = False,
-                 several: bool = False, box_of=None, na_lists: frozenset = frozenset()) -> None:
+                 several: bool = False, box_of=None, na_lists: frozenset = frozenset(),
+                 above: tuple = ()) -> None:
         self._types = types
         self._enums = enums
         self._fresh = fresh
+        # The types of the objects that hold the array whose objects these are.
+        self._above = above
         # The fields with an array that can be ``na``, each by its type and its name.
         self._na_lists = na_lists
         # Gives the type of the object that holds an array of objects by itself.
@@ -366,7 +395,11 @@ class _Parts:
         self.values: list = []
         # The places of those that are a part of an object, with their types.
         self.own: dict[int, str] = {}
-        # The functions that make lists of objects, or of a field of theirs.
+        # The collections of listed objects, by the name that a pass of the chart's loop over
+        # the objects gives each.
+        self._collections: dict[str, _Collection] = {}
+        # The functions that make lists of objects, or of a field of theirs, each ahead of
+        # those that it calls.
         self.functions: list[FuncDef] = []
 
     def take(self, values: list, kinds: list, *, made: bool) -> list | None:
@@ -428,7 +461,7 @@ class _Parts:
 
         if self._several:
             bars = self._part(self._fresh("from"), _bars_asked_for(loc), "string").name
-            begin = [VarDecl(name=name, value=_new_map(item, loc), is_var=True, loc=loc)
+            begin = [VarDecl(name=name, value=_new_map("string", item, loc), is_var=True, loc=loc)
                      for name, item in ((kept, kind), (last, "float"))]
             held, before = (_call(name, "get", loc, read(bars)) for name in (kept, last))
             keep = [ExprStmt(expr=_call(name, "put", loc, read(bars), value), loc=loc)
@@ -468,38 +501,98 @@ class _Parts:
         item = VarDecl(name=one, type_hint=kind, loc=loc, value=Ternary(
             condition=Identifier(name=there, loc=loc), true_val=made,
             false_val=NaLiteral(loc=loc), loc=loc))
-        replace_nodes(item, {
-            id(part): _call(lists[part.name], "get", loc, Identifier(name=at, loc=loc))
-            for part in _walk(made) if isinstance(part, Identifier) and part.name in lists})
-        hints = [_HINTS.get(self.own[place]) for place in places]
+        ahead, body = [], []
+        for part in _walk(made):
+            if isinstance(part, Identifier) and part.name in self._collections:
+                begin, take = self._taken_in_turn(part.name, lists)
+                ahead += begin
+                body += take
+        body.append(item)
+        for line in body:
+            replace_nodes(line, {
+                id(part): _call(lists[part.name], "get", loc, Identifier(name=at, loc=loc))
+                for part in _walk(line) if isinstance(part, Identifier) and part.name in lists})
+        hints = [_HINTS.get(element_type(self.own[place]) or self.own[place]) for place in places]
         lister = self._lister(
             kind, {name: hint and f"array<{hint}>" for name, hint in zip(lists.values(), hints)},
             ForInStmt(vars=[at, there], iterable=Identifier(name=lists[names[-1]], loc=loc),
-                      loc=loc, body=[item]),
-            kind, Identifier(name=one, loc=loc))
+                      loc=loc, body=body),
+            kind, Identifier(name=one, loc=loc), ahead=ahead)
         return FuncCall(callee=Identifier(name=lister.name, loc=loc),
                         args=[Identifier(name=name, loc=loc) for name in names], loc=loc)
 
-    def _array_of(self, kind: str, value, holders: tuple, *,
+    def _taken_in_turn(self, name: str, lists: dict[str, str]) -> tuple[list, list]:
+        """The lines that give each object of a list its own collection, ``name``
+        (``_Collection``): those ahead of the loop over the objects, and those in it.
+        ``lists`` are the names of the lists of the parts in the function of the loop."""
+        loc, held = self._loc, self._collections.pop(name)
+        item = element_type(held.kind)
+
+        def read(name: str) -> Identifier:
+            return Identifier(name=name, loc=loc)
+
+        def number(left, op: str, right) -> BinOp:
+            return BinOp(left=left, op=op, right=right, loc=loc)
+
+        place, first, sources = self._fresh("from"), self._fresh("first"), []
+        ahead = [VarDecl(name=place, value=NumberLiteral(value=0, loc=loc), loc=loc)]
+        for values in held.lists:
+            if isinstance(values, Identifier):
+                sources.append(lists[values.name])
+                continue
+            # The objects of all these arrays, which are made of lists of their own.
+            for part in values.args:
+                part.name = lists[part.name]
+            sources.append(self._fresh("all"))
+            ahead.append(VarDecl(name=sources[-1], value=values, loc=loc))
+        taken = [_call(source, "get", loc, read(place)) for source in sources]
+        # Each read of a part is a node of its own.
+        size, *columns = map(copy.deepcopy, held.counts)
+        if columns:
+            rows, across = held.counts
+            size = number(size, "*", *columns)
+            made = _call("matrix", "new", loc, copy.deepcopy(rows), copy.deepcopy(across))
+            made.callee.annotations = {"template_args": [item]}
+            row, column = (number(number(read(place), "-", read(first)), op, copy.deepcopy(across))
+                           for op in ("/", "%"))
+            put = _call(name, "set", loc, FuncCall(callee=read("int"), args=[row], loc=loc),
+                        column, *taken)
+        elif held.kind.startswith("map<"):
+            made, put = _new_map(_key_type(held.kind), item, loc), _call(name, "put", loc, *taken)
+        else:
+            made, put = _new_array(item, loc), _call(name, "push", loc, *taken)
+        onward = Assignment(
+            target=read(place), op="+=", value=NumberLiteral(value=1, loc=loc), loc=loc)
+        return ahead, [
+            VarDecl(name=first, value=read(place), loc=loc),
+            VarDecl(name=name, value=made, loc=loc),
+            WhileStmt(condition=number(read(place), "<", number(read(first), "+", size)),
+                      body=[ExprStmt(expr=put, loc=loc), onward], loc=loc)]
+
+    def _array_of(self, kind: str, value, holders: tuple, *, above: tuple = (),
                   can_be_na: bool = False) -> FuncCall | None:
         """The chart's array of the objects of the type ``kind`` that the array ``value``
         holds on the requested bars, empty where one of ``holders`` is ``na``, and where
-        ``value`` itself is, if it ``can_be_na``. None as in ``read``."""
-        loc = self._loc
+        ``value`` itself is, if it ``can_be_na``. ``above`` are the types of ``holders``.
+        None as in ``read``."""
+        loc, above = self._loc, (*self._above, *above)
+        if kind in above:
+            return None
         listed = _Parts(self._types, self._enums, self._fresh, None, loc, True,
-                        na_lists=self._na_lists)
+                        finer=self._finer, na_lists=self._na_lists, above=above)
         one = self._fresh("one")
         made = listed.take([Identifier(name=one, loc=loc)], [kind], made=False)
         if made is None:
             return None
         for place, (name, part) in enumerate(zip(listed.names, listed.values)):
             item, source = listed.own[place], self._fresh("source")
+            inside = element_type(item)
+            item = inside or item
             lister = self._lister(
                 name.rpartition("__pfreq")[0], {source: f"array<{kind}>"},
                 ForInStmt(var=one, iterable=Identifier(name=source, loc=loc), loc=loc, body=[]),
-                item, part)
-            if not can_be_na:
-                lister.annotations[LISTS_OBJECTS_ANNOTATION] = bool(holders)
+                item, part, spread=inside is not None)
+            lister.annotations[LISTS_OBJECTS_ANNOTATION] = None if can_be_na else bool(holders)
             fields = FuncCall(callee=Identifier(name=lister.name, loc=loc),
                               args=[copy.deepcopy(value)], loc=loc)
             self._part(name, _unless_na(
@@ -508,18 +601,27 @@ class _Parts:
         self.functions += listed.functions
         return made[0]
 
-    def _lister(self, stem: str, params: dict, loop: ForInStmt, kind: str, value) -> FuncDef:
+    def _lister(self, stem: str, params: dict, loop: ForInStmt, kind: str, value, *,
+                spread: bool = False, ahead: list | None = None) -> FuncDef:
         """A new function, with ``params`` and their types, that lists ``value``, which has
-        the type ``kind``, at the end of each pass of ``loop``."""
-        loc, made = self._loc, self._fresh("list")
-        loop.body.append(ExprStmt(expr=_call(made, "push", loc, value), loc=loc))
-        self.functions.append(FuncDef(
+        the type ``kind``, at the end of each pass of ``loop``. ``spread``: it is an array of
+        such values, and each of them goes into the list. ``ahead`` are lines ahead of the
+        loop, which can call functions made before."""
+        loc, made, body = self._loc, self._fresh("list"), loop.body
+        if spread:
+            each = self._fresh("each")
+            inner = ForInStmt(var=each, iterable=value, loc=loc, body=[])
+            body.append(inner)
+            body, value = inner.body, Identifier(name=each, loc=loc)
+        body.append(ExprStmt(expr=_call(made, "push", loc, value), loc=loc))
+        lister = FuncDef(
             name=self._fresh(stem), params=list(params), loc=loc,
-            body=[VarDecl(name=made, loc=loc, value=_new_array(kind, loc)), loop,
+            body=[VarDecl(name=made, loc=loc, value=_new_array(kind, loc)), *(ahead or ()), loop,
                   ExprStmt(expr=Identifier(name=made, loc=loc), loc=loc)],
             annotations={"param_type_hints": list(params.values()),
-                         "param_defaults": [None] * len(params)}))
-        return self.functions[-1]
+                         "param_defaults": [None] * len(params)})
+        self.functions.insert(0 if ahead else len(self.functions), lister)
+        return lister
 
     def objects(self, call: FuncCall) -> tuple[FuncCall, FuncCall] | None:
         """The object ``call`` makes, built from the parts, and the one that
@@ -548,8 +650,10 @@ class _Parts:
             if value is None:
                 continue
             if not isinstance(value, _LITERALS):
-                if ((call.callee.object.name, field.name) in self._na_lists or not hands_over(
-                        field.type_name, self._enums, self._listed, self._finer)):
+                # Lines on the requested bars count the values of a collection for a list.
+                if (self._listed and element_type(compact_type(field.type_name)) is not None
+                        or (call.callee.object.name, field.name) in self._na_lists
+                        or not hands_over(field.type_name, self._enums, self._finer)):
                     return None
                 value = self._part(self._fresh(field.name), value, field.type_name)
             given[field.name] = value
@@ -568,31 +672,36 @@ class _Parts:
         missing: dict[str, ASTNode] = {}
         loc = self._loc
         for field in self._types[kinds[-1]]:
-            name, nothing = field.name, _nothing(field, loc)
+            name, kind, nothing = field.name, compact_type(field.type_name), _nothing(field, loc)
             value = MemberAccess(object=copy.deepcopy(holders[-1]), member=name, loc=loc)
-            can_be_na = (kinds[-1], name) in self._na_lists
             if len(self.values) >= _MOST_FIELDS:
                 return None
-            if hands_over(field.type_name, self._enums, self._listed, self._finer):
-                if can_be_na:
-                    # A copy has the storage of any other array.
-                    array = self._field(name, _call("array", "copy", loc, copy.deepcopy(value)),
-                                        field.type_name, nothing, (*holders, value))
-                    given[name] = self._if_there(name, value, holders, array)
+            item, objects = listed_type(kind, self._types), None
+            if item is not None or hands_over(kind, self._enums, self._finer):
+                # The values of a matrix or a map don't tell whether it is there.
+                in_turn = self._listed and element_type(kind) is not None
+                can_be_na = ((kinds[-1], name) in self._na_lists
+                             or in_turn and not kind.startswith("array<"))
+                there = (*holders, value) if can_be_na else holders
+                if item is not None:
+                    objects = self._array_of(
+                        item, value, holders, above=kinds, can_be_na=can_be_na)
+                    if objects is None:
+                        return None
+                if in_turn:
+                    shown = self._collection(name, kind, value, there, objects)
+                elif objects is not None:
+                    shown = objects
                 else:
-                    given[name] = self._field(name, value, field.type_name, nothing, holders)
+                    # A copy has the storage of any other array.
+                    shown = self._field(
+                        name, _call("array", "copy", loc, copy.deepcopy(value)) if can_be_na
+                        else value, field.type_name, nothing, there)
+                given[name] = (self._if_there(name, value, holders, shown) if can_be_na
+                               else shown)
                 missing[name] = nothing
                 continue
-            item = None if self._listed else listed_type(field.type_name, self._types)
-            if item is not None:
-                array = self._array_of(item, value, holders, can_be_na=can_be_na)
-                if array is None:
-                    return None
-                given[name] = (self._if_there(name, value, holders, array) if can_be_na
-                               else array)
-                missing[name] = nothing
-                continue
-            if field.type_name not in self._types or field.type_name in kinds:
+            if kind not in self._types or kind in (*self._above, *kinds):
                 return None
             there = self._field(
                 name, _is_there(value), "bool", BoolLiteral(value=False, loc=loc), holders)
@@ -612,6 +721,41 @@ class _Parts:
         the type ``kind``: ``nothing`` where one of them is ``na``."""
         return self._part(self._fresh(name), _unless_na(value, nothing, holders), kind)
 
+    def _collection(self, name: str, kind: str, value, holders: tuple, objects) -> Identifier:
+        """The chart's read of ``value``, a collection of the type ``kind`` in an object of a
+        list (``_Collection``). It has no values where one of ``holders`` is ``na``, which can be
+        ``value`` itself. ``objects`` is the chart's list of all objects in such arrays."""
+        loc, item = self._loc, element_type(kind)
+
+        def read(owner: str, method: str) -> FuncCall:
+            return _call(owner, method, loc, copy.deepcopy(value))
+
+        if kind.startswith("matrix<"):
+            source, row = self._fresh("source"), self._fresh("row")
+            lister = self._lister(
+                name, {source: kind},
+                ForInStmt(var=row, iterable=Identifier(name=source, loc=loc), loc=loc, body=[]),
+                item, Identifier(name=row, loc=loc), spread=True)
+            listed = [(name, item, FuncCall(callee=Identifier(name=lister.name, loc=loc),
+                                            args=[copy.deepcopy(value)], loc=loc))]
+            counted = [(method, read("matrix", method)) for method in ("rows", "columns")]
+        elif kind.startswith("map<"):
+            listed = [("keys", _key_type(kind), read("map", "keys")),
+                      (name, item, read("map", "values"))]
+            counted = [("size", read("map", "size"))]
+        else:
+            # A copy has the storage of any other array.
+            listed = [] if objects is not None else [
+                (name, item, read("array", "copy") if holders[-1] is value else value)]
+            counted = [("size", read("array", "size"))]
+        lists = [self._field(stem, values, f"array<{kept}>", _new_array(kept, loc), holders)
+                 for stem, kept, values in listed]
+        counts = [self._field(stem, number, "int", NumberLiteral(value=0, loc=loc), holders)
+                  for stem, number in counted]
+        shown = self._fresh(name)
+        self._collections[shown] = _Collection(kind, lists or [objects], counts)
+        return Identifier(name=shown, loc=loc)
+
     def _if_there(self, name: str, value, holders: tuple, shown) -> Ternary:
         """``shown``, the chart's array for the field ``value``, or ``na`` where that is ``na``
         on the requested bars."""
@@ -621,13 +765,15 @@ class _Parts:
         return Ternary(condition=there, true_val=shown, false_val=NaLiteral(loc=loc), loc=loc)
 
 
-def hands_over(type_name: str, enums, listed: bool, finer: bool) -> bool:
-    """Whether a request can give a value of this type as a part of a tuple, or, if
-    ``listed``, an array of such values: also a member of one of the script's ``enums``.
-    The arrays that ``finer`` bars fill hold no points."""
+def hands_over(type_name: str, enums, finer: bool) -> bool:
+    """Whether a request can give a value of this type as a part of a tuple, or many of them
+    in arrays (``_Collection``): also a member of one of the script's ``enums``. The arrays
+    that ``finer`` bars fill hold no points, and a number for such a member, which is no key
+    of a map."""
     kind = compact_type(type_name)
-    return kind in _PLAIN_FIELDS or kind in enums or not finer and (
-        kind == _POINT or not listed and element_type(kind) in {*_PLAIN_FIELDS, _POINT})
+    held = _PLAIN_FIELDS if finer else {*_PLAIN_FIELDS, _POINT}
+    return kind in held or kind in enums or element_type(kind) in held and not (
+        finer and kind.startswith("map<") and _key_type(kind) not in _PLAIN_FIELDS)
 
 
 def listed_type(type_name: str | None, types) -> str | None:
@@ -637,7 +783,7 @@ def listed_type(type_name: str | None, types) -> str | None:
     return item if item in types and kind.startswith("array<") else None
 
 
-def field_left(types: dict, enums, kind: str, can_be_na, listed: bool, finer: bool,
+def field_left(types: dict, enums, kind: str, can_be_na, finer: bool,
                above: tuple = ()) -> tuple | None:
     """The first field that a request can't hand over, of the type ``kind`` or of an
     object in it, also of one in an array: the names that lead to it, the field, and
@@ -646,16 +792,15 @@ def field_left(types: dict, enums, kind: str, can_be_na, listed: bool, finer: bo
     above = (*above, kind)
     for field in types[kind]:
         missing = can_be_na(kind, field)
-        item = None if listed else listed_type(field.type_name, types)
+        item = listed_type(field.type_name, types)
         inside = item or field.type_name
         if not missing and inside in types and inside not in above:
-            left = field_left(types, enums, inside, can_be_na, listed or item is not None,
-                              finer, above)
+            left = field_left(types, enums, inside, can_be_na, finer, above)
             if left is not None:
                 return f"{field.name}.{left[0]}", *left[1:]
-        elif missing or not hands_over(field.type_name, enums, listed, finer):
+        elif missing or not hands_over(field.type_name, enums, finer):
             return field.name, field, missing and (
-                item is not None or hands_over(field.type_name, enums, listed, finer))
+                item is not None or hands_over(field.type_name, enums, finer))
     return None
 
 
@@ -694,11 +839,16 @@ def _new_array(kind: str, loc) -> FuncCall:
     return made
 
 
-def _new_map(kind: str, loc) -> FuncCall:
-    """An empty map from texts to values of the type ``kind``."""
+def _new_map(key: str, kind: str, loc) -> FuncCall:
+    """An empty map from keys of the type ``key`` to values of the type ``kind``."""
     made = _call("map", "new", loc)
-    made.callee.annotations = {"template_args": ["string", kind]}
+    made.callee.annotations = {"template_args": [key, kind]}
     return made
+
+
+def _key_type(kind: str) -> str:
+    """The type of the keys of a map of the type ``kind``."""
+    return kind[len("map<"):].partition(",")[0]
 
 
 def _bars_asked_for(loc) -> BinOp:

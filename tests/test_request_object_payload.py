@@ -279,6 +279,7 @@ def test_a_field_of_a_requested_object_can_hold_an_enum_or_a_point(name):
 # A field that holds a list of objects: for each row the lines of a script, what the request
 # asks for, what the chart reads of the object ``b``, and its value on each bar.
 LEAVES = "type Leaf\n    float level\ntype Row\n    array<Leaf> leaves\n"
+LEAF_LISTS = "type Leaf\n    array<float> values\ntype Row\n    array<Leaf> leaves\n"
 LISTS_OF_OBJECTS = {
     # The closes, 16 and then 14, with the opens, 10 and then 20.
     "by_the_constructor": (
@@ -330,6 +331,49 @@ LISTS_OF_OBJECTS = {
         "var v = Row.new(array.new<Leaf>())\nv.leaves.push(Leaf.new(time * 1000))\n", "v",
         "b.leaves.last().at / 1000000 + b.leaves.size() * 10000",
         "-1 -1 -1 10000 10000 10000 10000 23600"),
+    # The objects of the list hold lists themselves. A list of one number, an empty one, which
+    # the falling hour has no object for, and one of two: the open, and the high a hundred times.
+    # Ten thousand for each place in the list of objects.
+    "with_lists_in_its_objects": (
+        LEAF_LISTS,
+        "Row.new(array.from(Leaf.new(array.from(close)), "
+        "close > open ? Leaf.new(array.new<float>()) : na, Leaf.new(array.from(open, high))))",
+        "b.leaves.size() * 10000 + b.leaves.last().values.get(1) * 100 "
+        "+ b.leaves.last().values.get(0)",
+        "-1 -1 -1 31710 31710 31710 31710 32220"),
+    # The closes in lists that the script keeps, 16 and then 14, and a thousand for each number.
+    "with_a_list_that_the_script_keeps_in_its_object": (
+        LEAF_LISTS + "var v = Row.new(array.from(Leaf.new(array.new<float>())))\n"
+        "v.leaves.first().values.push(close)\n", "v",
+        "b.leaves.first().values.last() + b.leaves.first().values.size() * 1000",
+        "-1 -1 -1 1016 1016 1016 1016 2014"),
+    "with_a_list_that_can_be_na_in_its_object": (
+        LEAF_LISTS, "Row.new(array.from(Leaf.new(close > open ? array.from(close) : na)))",
+        "na(b.leaves.first().values) ? -2.0 : b.leaves.first().values.first()",
+        "-1 -1 -1 16 16 16 16 -2"),
+    # Two columns with the high and the low, and the close ten thousand times.
+    "with_a_matrix_and_a_map_in_its_object": (
+        SIDE + "type Leaf\n    matrix<float> cells\n    map<Side, float> ends\n"
+        "type Row\n    array<Leaf> leaves\n"
+        "make() =>\n    one = Leaf.new(matrix.new<float>(1, 2, high), map.new<Side, float>())\n"
+        "    one.cells.set(0, 1, low)\n    one.ends.put(Side.down, close)\n"
+        "    Row.new(array.from(one))\n", "make()",
+        "b.leaves.first().ends.get(Side.down) * 10000 + b.leaves.first().cells.get(0, 0) * 100 "
+        "+ b.leaves.first().cells.get(0, 1)",
+        "-1 -1 -1 161709 161709 161709 161709 142213"),
+    "with_a_list_of_points_in_its_object": (
+        "type Leaf\n    array<chart.point> points\ntype Row\n    array<Leaf> leaves\n",
+        "Row.new(array.from(Leaf.new(array.from(chart.point.now(high), chart.point.now(low)))))",
+        "b.leaves.first().points.get(0).price * 100 + b.leaves.first().points.get(1).price",
+        "-1 -1 -1 1709 1709 1709 1709 2213"),
+    # The second object of the list has two of its own. Each has the open or the high, 10 and 17.
+    "with_a_list_of_objects_in_its_objects": (
+        "type Twig\n    float v\ntype Leaf\n    array<Twig> twigs\n"
+        "type Row\n    array<Leaf> leaves\n",
+        "Row.new(array.from(Leaf.new(array.from(Twig.new(close))), "
+        "Leaf.new(array.from(Twig.new(open), Twig.new(high)))))",
+        "b.leaves.last().twigs.last().v * 100 + b.leaves.last().twigs.first().v",
+        "-1 -1 -1 1710 1710 1710 1710 2220"),
 }
 
 
@@ -426,6 +470,9 @@ CHANGED = {
     "an_object_of_a_list_in_it": (
         LEAVES, "Row.new(array.from(Leaf.new(0 * close), Leaf.new(open)))",
         "Leaf one = b.leaves.get(0)\n    one.level += 1", "b.leaves.get(0).level"),
+    "a_list_in_an_object_of_a_list_in_it": (
+        LEAF_LISTS, "Row.new(array.from(Leaf.new(array.from(high))))",
+        "b.leaves.first().values.push(close)", "b.leaves.first().values.size() - 1"),
     # The request has one object for all hours, and the chart a new one for each.
     "an_object_that_the_request_keeps": (
         COUNTED + "keep() =>\n    var Row kept = Row.new(close)\n    kept.level := close\n"
@@ -507,6 +554,10 @@ ARRAYS_OF_OBJECTS = {
     "with_gaps": (
         KEPT_SHELF, "v, gaps = barmerge.gaps_on", "", "b.size() * 100 + b.last().level",
         "-1 -1 -1 116 -1 -1 -1 214"),
+    "with_lists_in_its_objects": (
+        "type Leaf\n    array<float> values\nvar v = array.new<Leaf>()\n"
+        "v.push(Leaf.new(array.from(open, close)))\n", "v", "",
+        "b.size() * 100 + b.last().values.last()", "-1 -1 -1 116 116 116 116 214"),
     # The chart puts one object more into it on each bar. The next hour gives two and gets one.
     "that_the_chart_adds_to": (
         KEPT_SHELF, "v", "b.push(Leaf.new(0.0))", "b.size()", "-1 -1 -1 2 3 4 5 3"),
@@ -700,6 +751,85 @@ FINER = {
         SIDE_ROW + "v = Row.new(close > open ? Side.up : Side.down, close)\n", "v",
         "seen = 0.0\nfor one in b\n    seen += one.side == Side.up ? one.level : -one.level\n",
         "28 8"),
+    # Ten thousand for each quarter, a hundred times the last high, and the first low.
+    "a_list": (
+        BOOK, "Book.new(array.from(high, low), hl2)",
+        "seen = b.size() * 10000 + b.last().values.get(0) * 100 + b.first().values.get(1)\n",
+        "41709 42019"),
+    # One list for all quarters, which has a high more in each. The four objects have 1, 2, 3 and
+    # 4 numbers, then 5, 6, 7 and 8, a hundred for each of them, and the last ones are the highs.
+    "a_list_that_the_script_keeps": (
+        BOOK + "var v = Book.new(array.new<float>(), 0.0)\nv.values.push(high)\n", "v",
+        "seen = 0.0\nfor one in b\n    seen += one.values.size() * 100 + one.values.last()\n",
+        "1057 2684"),
+    # Two numbers in a rising quarter and none in a falling one, in the order of the quarters.
+    "a_list_that_is_empty_in_a_falling_quarter": (
+        LISTED, "Row.new(close, close > open ? array.from(high, low) : array.new<float>())",
+        "seen = 0.0\nfor one in b\n    seen := seen * 10 + one.values.size()\n", "2202 2020"),
+    # Nine stands for no list.
+    "a_list_that_is_na_in_a_falling_quarter": (
+        LISTED, RISING_LIST,
+        "seen = 0.0\nfor one in b\n"
+        "    seen := seen * 10 + (na(one.values) ? 9 : one.values.size())\n", "2292 2929"),
+    # The highs of the rising quarters, and a thousand for each quarter without an object.
+    "a_list_in_an_object_that_only_a_rising_quarter_has": (
+        BOOK, "close > open ? Book.new(array.from(high, low), hl2) : na",
+        "seen = 0.0\nfor one in b\n    seen += na(one) ? 1000 : one.values.first()\n",
+        "1043 2042"),
+    "a_list_of_large_whole_numbers": (
+        "type Row\n    array<int> times\n", "Row.new(array.from(time * 1000))",
+        "seen = b.last().times.get(0) / 1000000\n", "2700 6300"),
+    # The highs of the rising quarters, and a thousand for each missing number.
+    "a_list_with_a_missing_whole_number": (
+        "type Row\n    array<int> highs\n", "Row.new(array.from(close > open ? int(high) : na))",
+        "seen = 0.0\nfor one in b\n"
+        "    seen += na(one.highs.first()) ? 1000 : one.highs.first()\n", "1043 2042"),
+    # Five for a rising quarter and two for a falling one.
+    "lists_of_texts_and_bools": (
+        "type Row\n    array<string> words\n    array<bool> ups\n",
+        'Row.new(array.from(close > open ? "up" : "down"), array.from(close > open))',
+        "seen = 0.0\nfor one in b\n"
+        '    seen := seen * 10 + (one.words.first() == "up" ? 1 : 2) + (one.ups.first() ? 4 : 0)\n',
+        "5525 5252"),
+    # Two rows and three columns: the high in the first row, and the low in the second one.
+    "a_matrix": (
+        "type Grid\n    matrix<float> cells\nv = Grid.new(matrix.new<float>(2, 3, 0.0))\n"
+        "v.cells.set(0, 1, high)\nv.cells.set(1, 2, low)\n", "v",
+        "cells = b.last().cells\nseen = cells.rows() * 100000 + cells.columns() * 10000 "
+        "+ cells.get(0, 1) * 100 + cells.get(1, 2)\n", "231711 232013"),
+    # Ten thousand for each of the two keys, a hundred times the open, and the close.
+    "a_map": (
+        "type Ends\n    map<string, float> named\nv = Ends.new(map.new<string, float>())\n"
+        'v.named.put("open", open)\nv.named.put("close", close)\n', "v",
+        "ends = b.last().named\n"
+        'seen = ends.size() * 10000 + ends.get("open") * 100 + ends.get("close")\n',
+        "21216 21914"),
+    # One for a matrix and two for a map. A rising quarter has the first alone, a falling one the
+    # second.
+    "a_matrix_and_a_map_that_can_be_na": (
+        "type Grid\n    matrix<float> cells\n    map<string, float> names\n"
+        "make() =>\n    close > open ? Grid.new(matrix.new<float>(1, 1, high), na) : "
+        "Grid.new(na, map.new<string, float>())\n", "make()",
+        "seen = 0.0\nfor one in b\n"
+        "    seen := seen * 10 + (na(one.cells) ? 0 : 1) + (na(one.names) ? 0 : 2)\n",
+        "1121 1212"),
+    # A hundred times the last close, and the first open.
+    "a_list_of_objects": (
+        LEAVES, "Row.new(array.from(Leaf.new(close), Leaf.new(open)))",
+        "seen = b.last().leaves.get(0).level * 100 + b.first().leaves.get(1).level\n",
+        "1610 1420"),
+    # The closes again, less those of the falling quarters.
+    "a_list_of_objects_with_an_enum": (
+        SIDE + "type Leaf\n    Side side\n    float level\ntype Row\n    array<Leaf> leaves\n",
+        "Row.new(array.from(Leaf.new(close > open ? Side.up : Side.down, close)))",
+        "seen = 0.0\nfor one in b\n    Leaf leaf = one.leaves.first()\n"
+        "    seen += leaf.side == Side.up ? leaf.level : -leaf.level\n", "28 8"),
+    # A hundred times the four highs, 57 and then 84, and the four closes, 52 and then 72.
+    "lists_in_the_objects_of_a_list": (
+        LEAF_LISTS,
+        "Row.new(array.from(Leaf.new(array.from(close)), Leaf.new(array.from(open, high))))",
+        "seen = 0.0\nfor one in b\n    seen += one.leaves.get(1).values.get(1) * 100 "
+        "+ one.leaves.get(0).values.get(0)\n", "5752 8472"),
 }
 
 
@@ -711,12 +841,16 @@ def test_finer_bars_give_a_list_of_objects(name):
         + reading + "actual = seen\n", chart="60") == expected
 
 
-def test_finer_bars_give_a_list_for_each_part_of_a_tuple_with_an_object():
+@pytest.mark.parametrize("lines, asked, reading", [
+    (RANGE, "R.new(high, low)", "b.last().hi"),
+    (BOOK, "Book.new(array.from(low, high), hl2)", "b.last().values.last()"),
+], ids=["with_plain_fields", "with_a_list"])
+def test_finer_bars_give_a_list_for_each_part_of_a_tuple_with_an_object(lines, asked, reading):
     # The last high, 17 and then 20, and the last close, 16 and then 14.
     assert _observe(
-        RANGE + "[b, c] = request.security_lower_tf(\n"
-        '     syminfo.tickerid, "15", [R.new(high, low), close])\n'
-        "actual = b.last().hi * 100 + c.last()\n", chart="60") == "1716 2014"
+        lines + "[b, c] = request.security_lower_tf(\n"
+        f'     syminfo.tickerid, "15", [{asked}, close])\n'
+        f"actual = {reading} * 100 + c.last()\n", chart="60") == "1716 2014"
 
 
 @pytest.mark.parametrize("last_line", ["{}", "[one, two] = {}"], ids=["a_request", "a_declaration"])
@@ -832,11 +966,11 @@ def test_a_request_nothing_reaches_keeps_its_cpp(monkeypatch):
 # Objects of the type ``Row`` that a request can't hand to the chart: for each row lines of a
 # script, the line with the request, and the reason that the refusal gives.
 KEPT_BACK = {
-    "a_list_in_the_objects_of_a_list": (
-        "type Leaf\n    array<float> values\ntype Row\n    array<Leaf> leaves\n",
+    "a_drawing_in_the_objects_of_a_list": (
+        "type Leaf\n    label mark\ntype Row\n    array<Leaf> leaves\n",
         'Row b = request.security(syminfo.tickerid, "60", '
-        "Row.new(array.from(Leaf.new(array.from(close, open)))))\n",
-        "its field 'leaves.values' has the type array<float>"),
+        "Row.new(array.from(Leaf.new(label.new(bar_index, close)))))\n",
+        "its field 'leaves.mark' has the type label"),
     "a_list_of_its_own_type": (
         "type Row\n    float level\n    array<Row> parts\n"
         "make() =>\n    Row.new(close, array.new<Row>())\n",
@@ -871,7 +1005,7 @@ def test_an_object_that_a_request_cannot_hand_over_is_refused_with_the_reason(na
 
 @pytest.mark.parametrize("name, above, reading", [
     pytest.param("a_drawing", "", "b.level", id="its field"),
-    pytest.param("a_list_in_the_objects_of_a_list", "", "b.leaves.size()", id="a list in it"),
+    pytest.param("a_drawing_in_the_objects_of_a_list", "", "b.leaves.size()", id="a list in it"),
     pytest.param("a_drawing", "method twice(Row this) => this.level * 2\n", "b.twice()",
                  id="a method of the script"),
 ])
