@@ -3093,7 +3093,7 @@ class CallVisitor:
                 note_list(self, node, cpp_type, len(node.args))
                 made = f"{cpp_type}{{{elems}}}"
                 owner = self._func_info_map.get(getattr(self, "_active_func_name", "") or "")
-                # A whole number has a minus zero only where a text shows it.
+                # A whole number has a minus zero only where its sign counts.
                 signed = elem_spec == TypeSpec.primitive("float") or (
                     self._element_is_double(elem_spec)
                     and any(self._can_be(self._MINUS_ZERO, a, owner) for a in node.args))

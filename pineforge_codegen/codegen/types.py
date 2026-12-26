@@ -6790,7 +6790,7 @@ class TypeInferer:
         # Until the end of this walk each type is the ordinary one.
         self._index_int_widths, self._numbers_are_planned = {}, False
         self._minus_zeros = {}
-        shown = []  # what a text is given that shows the sign of a zero
+        shown = []  # where the sign of a zero counts: a text that shows it, a divisor
         self._int_binding_inventory()
         written = {}  # a place -> the values written to it and their functions
         # See ``_whole_number_parts``. A whole number can be put among floats,
@@ -6894,6 +6894,9 @@ class TypeInferer:
             *(trace.expr_node for trace in self.ctx.pf_trace_pragmas or ())]))
         for owner, body in bodies:
             for node in (part for stmt in body for part, _ in iter_ast_nodes(stmt)):
+                if getattr(node, "op", None) in ("/", "/="):
+                    # A divisor counts like a number that a text shows.
+                    shown.append((node.right if isinstance(node, BinOp) else node.value, owner))
                 if isinstance(node, VarDecl):
                     if node.type_hint in (None, "int", "float"):
                         key = (id(node), node.name)
@@ -7232,15 +7235,16 @@ class TypeInferer:
         self._index_int_widths, self._numbers_are_planned = widths, True
 
     def _plan_minus_zeros(self, shown) -> None:
-        """Find what gives a zero whose minus sign a text shows. ``shown`` are
-        the values of ``str.format`` and ``log.*()``, with their functions.
+        """Find what gives a zero whose minus sign counts. ``shown`` are the
+        values of ``str.format`` and ``log.*()``, which show it, and all divisors,
+        with their functions: one divided by a minus zero is minus infinity.
 
         A whole number of TradingView is a double: ``str.format("{0}", -n)`` is
         -0 where ``n`` is 0, and so is a name for ``math.round(x - 0.4)`` where
         ``x`` is 0 (recorded). In C++ only a double has that zero, so such a
         sign or product is worked out as one, and each place that holds it on
-        its way to the text is a double, too (``_MINUS_ZERO``). A script without
-        such a text keeps all its whole numbers."""
+        its way there is a double, too (``_MINUS_ZERO``). All other whole numbers
+        stay what they are."""
         from .constant_values import constant_number
 
         pending, came = list(shown), set()
@@ -7295,7 +7299,7 @@ class TypeInferer:
         ("format", "str"), ("info", "log"), ("warning", "log"), ("error", "log")})
     # What a value can be beside a finite whole number (``_can_be``). The fourth
     # is no number at all: a text, a bool, a color, a member of an enum. The
-    # last is a zero with the minus sign that a text shows.
+    # last is a zero whose minus sign counts (``_plan_minus_zeros``).
     _INFINITE, _MISSING, _FRACTION, _NO_NUMBER, _MINUS_ZERO = 1, 2, 4, 8, 16
     _NOT_WHOLE = _INFINITE | _MISSING | _FRACTION
     # What no line of the script writes: na, where a block ends without a value

@@ -523,7 +523,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._number_kinds: dict[tuple, bool] = {}
         self._number_nodes: dict[int | tuple, object] = {}
         self._numbers_are_planned = False
-        # What gives a zero whose minus sign a text shows, by its id
+        # What gives a zero whose minus sign counts, by its id
         # (``_plan_minus_zeros``).
         self._minus_zeros: dict[int, object] = {}
         # Whether a read is one of a number that can be missing, None where one

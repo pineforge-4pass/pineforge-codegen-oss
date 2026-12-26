@@ -126,3 +126,30 @@ int main() {
 }
 '''
     assert run_emitted_tu(cpp, driver, opt="-O0", label="a zero of int") == "11\n"
+
+
+@pytest.mark.parametrize("log", [
+    pytest.param("", id="no text shows them"),
+    pytest.param('log.info("{0} {1} {2}", turned, nearest, rest)\n', id="a text shows them"),
+])
+def test_a_line_for_the_log_changes_no_division(log):
+    # Each divisor is a minus zero, so each quotient is minus infinity.
+    cpp = transpile('//@version=6\nstrategy("Dividing by a minus zero")\n'
+                    "int nothing = bar_index - bar_index\n"
+                    "int turned = -nothing\n"
+                    "int nearest = math.round(nothing - 0.25)\n"
+                    "int rest = (nothing - 6) % 3\n"
+                    "float quotient = 10\nquotient /= rest\n"
+                    "bool bySign = 10 / -nothing < 0\nbool byName = 10 / turned < 0\n"
+                    "bool byRounded = 10 / nearest < 0\nbool byRest = quotient < 0\n" + log)
+    driver = r'''
+#include <iostream>
+int main() {
+    Bar bars[] = {Bar{10, 12, 9, 11, 1, 1743465600000LL}};
+    GeneratedStrategy strategy;
+    strategy.run(bars, 1, "1", "1");
+    std::cout << strategy.bySign << strategy.byName << strategy.byRounded << strategy.byRest
+              << '\n';
+}
+'''
+    assert run_emitted_tu(cpp, driver, opt="-O0", label="divisions by a minus zero") == "1111\n"
