@@ -12,8 +12,10 @@ A cut between the two units of an emoji leaves a lone surrogate. UTF-8 has no
 form for it, so each half is kept as its own three-byte sequence, the form
 ``str.split`` gives its parts: the length of such a half is one unit.
 
-The units are ``uint16_t`` in a ``std::vector``. Regex search can widen
-each decoded unit to one regex element, without emitting wide literals.
+The units are ``uint16_t`` in a ``std::vector``. A pattern of ``str.match``
+reads whole characters instead: the two units of an emoji are one there
+(recorded on TradingView). Regex search can widen each character to one regex
+element, without emitting wide literals.
 
 What only reads a text takes it as a view: the name of a trade
 (``lent_texts.py``) needs no string of its own for that.
@@ -185,52 +187,77 @@ inline std::string _pf_u16_rejoin(std::string text) {
     return joined;
 }
 
-// The matcher reads one byte per atom. Map each distinct non-ASCII unit
-// in order so ranges keep their ordering and ASCII regex syntax stays intact.
+// The matcher reads one byte per atom, and an atom is a whole character: the two
+// halves of an emoji are one, and a half by itself is one, too. Map each distinct
+// non-ASCII character in order so ranges keep their ordering and ASCII regex syntax
+// stays intact.
 inline std::string _pf_u8_match(const std::string& source, const std::string& pattern) {
     const auto non_ascii = [](const std::string& text) {
         return std::any_of(text.begin(), text.end(),
                            [](unsigned char byte) { return byte >= 0x80u; });
     };
     if (!non_ascii(source) && !non_ascii(pattern)) return pine_str_match(source, pattern);
-    const auto source_units = _pf_u16_decode(source);
-    const auto pattern_units = _pf_u16_decode(pattern);
-    std::vector<uint16_t> wide;
-    for (const auto unit : source_units) if (unit >= 0x80u) wide.push_back(unit);
-    for (const auto unit : pattern_units) if (unit >= 0x80u) wide.push_back(unit);
+    const auto characters = [](const std::string& text) {
+        std::vector<uint32_t> found;
+        for (const uint32_t unit : _pf_u16_decode(text)) {
+            const uint32_t before = found.empty() ? 0u : found.back();
+            if (unit >= 0xDC00u && unit < 0xE000u && before >= 0xD800u && before < 0xDC00u)
+                found.back() = 0x10000u + ((before - 0xD800u) << 10) + (unit - 0xDC00u);
+            else
+                found.push_back(unit);
+        }
+        return found;
+    };
+    const auto written = [](const std::vector<uint32_t>& text, std::size_t begin, std::size_t end) {
+        std::vector<uint16_t> units;
+        units.reserve((end - begin) * 2);
+        for (std::size_t i = begin; i < end; ++i) {
+            if (text[i] >= 0x10000u) {
+                units.push_back(static_cast<uint16_t>(0xD800u + ((text[i] - 0x10000u) >> 10)));
+                units.push_back(static_cast<uint16_t>(0xDC00u + ((text[i] - 0x10000u) & 0x3FFu)));
+            } else {
+                units.push_back(static_cast<uint16_t>(text[i]));
+            }
+        }
+        return _pf_u16_encode(units, 0, units.size());
+    };
+    const auto source_text = characters(source);
+    const auto pattern_text = characters(pattern);
+    std::vector<uint32_t> wide;
+    for (const auto letter : source_text) if (letter >= 0x80u) wide.push_back(letter);
+    for (const auto letter : pattern_text) if (letter >= 0x80u) wide.push_back(letter);
     std::sort(wide.begin(), wide.end());
     wide.erase(std::unique(wide.begin(), wide.end()), wide.end());
     if (wide.size() > 0x80u) {
-        // The alphabet no longer fits in the free bytes. Give each decoded
-        // unit one regex element, including each half of a surrogate pair.
-        const std::wstring text(source_units.begin(), source_units.end());
+        // The alphabet no longer fits in the free bytes. Give each character
+        // one regex element.
+        const std::wstring text(source_text.begin(), source_text.end());
         try {
-            const std::wregex expression(pattern_units.begin(), pattern_units.end());
+            const std::wregex expression(pattern_text.begin(), pattern_text.end());
             std::wsmatch match;
             if (!std::regex_search(text, match, expression)) return {};
             const auto& part = match[0];
-            return _pf_u16_encode(source_units, part.first - text.cbegin(),
-                                  part.second - text.cbegin());
+            return written(source_text, part.first - text.cbegin(), part.second - text.cbegin());
         } catch (const std::regex_error&) {
             return {};
         }
     }
-    const auto narrow = [&](const std::vector<uint16_t>& units) {
+    const auto narrow = [&](const std::vector<uint32_t>& text) {
         std::string mapped;
-        mapped.reserve(units.size());
-        for (const auto unit : units) {
-            const auto byte = unit < 0x80u ? unit
-                : 0x80u + (std::lower_bound(wide.begin(), wide.end(), unit) - wide.begin());
+        mapped.reserve(text.size());
+        for (const auto letter : text) {
+            const auto byte = letter < 0x80u ? letter
+                : 0x80u + (std::lower_bound(wide.begin(), wide.end(), letter) - wide.begin());
             mapped.push_back(static_cast<char>(byte));
         }
         return mapped;
     };
-    const std::string mapped = pine_str_match(narrow(source_units), narrow(pattern_units));
-    std::vector<uint16_t> units;
-    units.reserve(mapped.size());
+    const std::string mapped = pine_str_match(narrow(source_text), narrow(pattern_text));
+    std::vector<uint32_t> matched;
+    matched.reserve(mapped.size());
     for (const unsigned char byte : mapped)
-        units.push_back(byte < 0x80u ? byte : wide[byte - 0x80u]);
-    return _pf_u16_encode(units, 0, units.size());
+        matched.push_back(byte < 0x80u ? byte : wide[byte - 0x80u]);
+    return written(matched, 0, matched.size());
 }
 
 // std::string::substr in units: past the end it throws std::out_of_range with
