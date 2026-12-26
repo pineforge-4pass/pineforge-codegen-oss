@@ -474,6 +474,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                  loop_timeout_ms: int | None = None,
                  copied_types: frozenset[str] = frozenset(),
                  wide_stores: frozenset = frozenset(),
+                 na_lists: frozenset = frozenset(),
                  points_have_names: bool = False) -> None:
         validate_codegen_options(history_capacity, drawing_capacity, loop_timeout_ms, ctx.filename)
         self.ctx = ctx
@@ -485,6 +486,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._refused_copies: dict[str, Diagnostic] = {}
         # Where the numbers stand that an array has to hold in 64 bits.
         self._wide_stores = wide_stores
+        # The fields for which a request tells whether their array is there
+        # (request_objects.ListsCanBeNa).
+        self._na_lists = na_lists
         # During emission (declaration id, name) identifies a writer and
         # (None, name) the corresponding class member.
         self._plain_member_types: dict[tuple[int | None, str], str] = {}

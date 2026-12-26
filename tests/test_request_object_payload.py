@@ -341,6 +341,62 @@ def test_a_field_of_a_requested_object_can_hold_a_list_of_objects(name):
         f"actual = na(b) ? -1.0 : {reading}\n") == expected
 
 
+# A field that has ``na`` in place of a list on one of the two hours: for each row the lines of a
+# script, what the request asks for, what the chart reads of the object ``b``, and its value on
+# each bar. A field that holds ``na`` in Pine holds it on the chart as on the requested bar.
+LISTED = "type Row\n    float level\n    array<float> values\n"
+RISING_LIST = "Row.new(close, close > open ? array.from(high, low) : na)"
+MISSING_LISTS = {
+    # The rising hour has its high and its low, 17 and 9.
+    "by_the_constructor": (
+        LISTED, RISING_LIST, "na(b.values) ? -2.0 : b.values.get(0) * 100 + b.values.get(1)",
+        "-1 -1 -1 1709 1709 1709 1709 -2"),
+    "by_a_variable": (
+        LISTED + f"v = {RISING_LIST}\n", "v",
+        "na(b.values) ? -2.0 : b.values.get(0) * 100 + b.values.get(1)",
+        "-1 -1 -1 1709 1709 1709 1709 -2"),
+    # An empty list is one.
+    "beside_an_empty_one": (
+        LISTED, "Row.new(close, close > open ? array.new<float>() : na)",
+        "na(b.values) ? -2.0 : b.values.size()", "-1 -1 -1 0 0 0 0 -2"),
+    # Both hours have a list, 17 with 9 and 22 with 13. Another object of the script has none.
+    "in_another_object": (
+        LISTED + "make() =>\n    Row.new(close, array.from(high, low))\n"
+        "Row empty = Row.new(close, na)\n", "make()",
+        "b.values.get(0) * 100 + b.values.get(1)", "-1 -1 -1 1709 1709 1709 1709 2213"),
+    "in_an_object_in_it": (
+        LISTED + "type Top\n    Row row\n", f"Top.new({RISING_LIST})",
+        "na(b.row.values) ? -2.0 : b.row.values.get(0)", "-1 -1 -1 17 17 17 17 -2"),
+    # The falling hour begins at 3600000. A thousand times that needs more than 32 bits.
+    "of_large_whole_numbers": (
+        "type Row\n    array<int> times\n",
+        "Row.new(close > open ? na : array.from(time * 1000))",
+        "na(b.times) ? -2.0 : b.times.get(0) / 1000000", "-1 -1 -1 -2 -2 -2 -2 3600"),
+    # The closes, 16 and then 14.
+    "of_objects": (
+        LEAVES, "Row.new(close > open ? array.from(Leaf.new(close)) : na)",
+        "na(b.leaves) ? -2.0 : b.leaves.get(0).level", "-1 -1 -1 16 16 16 16 -2"),
+    "of_objects_in_another_object": (
+        LEAVES + "make() =>\n    Row.new(array.from(Leaf.new(close)))\nRow empty = Row.new(na)\n",
+        "make()", "b.leaves.get(0).level", "-1 -1 -1 16 16 16 16 14"),
+    # Ten where the map is missing, and one where the matrix is.
+    "a_matrix_and_a_map": (
+        "type Grid\n    matrix<float> cells\n    map<string, float> names\n"
+        "make() =>\n    close > open ? Grid.new(matrix.new<float>(1, 1, high), na) : "
+        "Grid.new(na, map.new<string, float>())\n", "make()",
+        "(na(b.names) ? 10 : 0) + (na(b.cells) ? 1 : 0)", "-1 -1 -1 10 10 10 10 1"),
+}
+
+
+@pytest.mark.parametrize("name", list(MISSING_LISTS))
+def test_a_list_that_the_requested_bar_leaves_na_is_na_on_the_chart(name):
+    # expectation corrected: a refusal (PF-E3131) for a field that can hold na -> the values.
+    lines, asked, reading, expected = MISSING_LISTS[name]
+    assert _observe(
+        lines + f'b = request.security(syminfo.tickerid, "60", {asked})\n'
+        f"actual = na(b) ? -1.0 : {reading}\n") == expected
+
+
 def test_a_function_requests_an_object_with_a_list_of_objects():
     # The closes, 16 and then 14.
     assert _observe(
@@ -363,6 +419,9 @@ CHANGED = {
         "Row.new(Inner.new(), close)", "b.inside.seen += 1", "b.inside.seen"),
     "a_list_in_it": (
         BOOK, "Book.new(array.from(high, low), hl2)", "b.values.push(close)",
+        "b.values.size() - 2"),
+    "a_list_in_it_that_can_be_na": (
+        BOOK, "Book.new(close > 0 ? array.from(high, low) : na, hl2)", "b.values.push(close)",
         "b.values.size() - 2"),
     "an_object_of_a_list_in_it": (
         LEAVES, "Row.new(array.from(Leaf.new(0 * close), Leaf.new(open)))",
@@ -766,8 +825,7 @@ def test_a_request_nothing_reaches_keeps_its_cpp(monkeypatch):
         + "wrap() => pull()\nplot(close)\n")
     cpp = transpile(source)
     monkeypatch.setattr(
-        pineforge_codegen, "lower_requested_objects", lambda program, payloads: None,
-        raising=False)
+        pineforge_codegen, "lower_requested_objects", lambda *_given: None, raising=False)
     assert transpile(source) == cpp
 
 
@@ -779,10 +837,6 @@ KEPT_BACK = {
         'Row b = request.security(syminfo.tickerid, "60", '
         "Row.new(array.from(Leaf.new(array.from(close, open)))))\n",
         "its field 'leaves.values' has the type array<float>"),
-    "a_list_of_objects_that_the_script_leaves_na": (
-        LEAVES + "make() =>\n    Row.new(array.from(Leaf.new(close)))\nRow empty = Row.new(na)\n",
-        'Row b = request.security(syminfo.tickerid, "60", make())\n',
-        "its field 'leaves' has the type array<Leaf> and can be na"),
     "a_list_of_its_own_type": (
         "type Row\n    float level\n    array<Row> parts\n"
         "make() =>\n    Row.new(close, array.new<Row>())\n",
@@ -802,11 +856,6 @@ KEPT_BACK = {
         "type Row\n    float level\n    Row next\nmake() =>\n    Row.new(close, Row.new(open))\n",
         'Row b = request.security(syminfo.tickerid, "60", make())\n',
         "its field 'next' has the type Row"),
-    "a_list_that_the_script_leaves_na": (
-        "type Row\n    array<float> values\nmake() =>\n    Row.new(array.from(high, low))\n"
-        "Row empty = Row.new(na)\n",
-        'Row b = request.security(syminfo.tickerid, "60", make())\n',
-        "its field 'values' has the type array<float> and can be na"),
 }
 
 

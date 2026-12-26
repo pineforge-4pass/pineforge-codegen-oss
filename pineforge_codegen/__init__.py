@@ -36,7 +36,7 @@ from .method_binding import validate_call_argument_order
 from .pragmas import extract_pf_trace_pragmas
 from .request_discovery import discover_requests, request_sites
 from .request_feed_inventory import build_request_feed_inventory
-from .request_objects import lower_requested_objects
+from .request_objects import ListsCanBeNa, lower_requested_objects
 from .requested_arrays import tell_missing_arrays
 from .requested_lines import (
     give_charts_values, loop_names_in_requests, requests_without_lines, write_chart_turns,
@@ -81,15 +81,18 @@ def _generate(pine_source: str, check_support: bool, filename: str,
     """Translate the script (``_generate_named``). A request it opens while it
     runs, and whose expression no pass can lower for bars chosen then, is no
     reason to refuse it: the translation starts over with that request given
-    up (``OpenedRequests``)."""
+    up (``OpenedRequests``). It also starts over where an object of a request
+    can have ``na`` in place of an array (``ListsCanBeNa``)."""
     opened = OpenedRequests()
     script = (pine_source, check_support, filename, libraries,
               TimeBudget(filename, expansion_limit), opened)
     options = {"history_capacity": history_capacity, "drawing_capacity": drawing_capacity,
-               "loop_timeout_ms": loop_timeout_ms}
+               "loop_timeout_ms": loop_timeout_ms, "na_lists": frozenset()}
     while True:
         try:
             return _generate_named(script, options)
+        except ListsCanBeNa as found:
+            options["na_lists"] |= found.fields
         except CompileError as error:
             if not opened.refused(error):
                 raise
@@ -163,6 +166,8 @@ def _generate_requested_lines(script: tuple, options: dict, wanted, *, made: boo
                                 every_bar_alone=every_bar_alone)
         try:
             answer = _generate_tree(*script, payloads=payloads, **options)
+        except ListsCanBeNa:
+            raise
         except NoRequestedRun as error:
             stopped = runs & error.requests
         except Exception as error:  # noqa: BLE001 -- the first answer stands
@@ -218,7 +223,7 @@ def _run_pipeline(pine_source: str, check_support: bool, filename: str,
                   opened: OpenedRequests, *, places: ConstantPlaces | None,
                   present: frozenset, payloads: PayloadNames,
                   history_capacity: int | None, drawing_capacity: int | None,
-                  loop_timeout_ms: int | None):
+                  loop_timeout_ms: int | None, na_lists: frozenset = frozenset()):
     """The pipeline, first without the per-call clones of functions that read
     a ``session.<flag>[k]``, as scripts compiled before such reads were
     supported; then again with the functions whose reads that C++ holds
@@ -307,7 +312,7 @@ def _run_pipeline(pine_source: str, check_support: bool, filename: str,
         try:
             ast = lower_no_data_requests(ast, bindings)
             tell_missing_arrays(ast)
-            lower_requested_objects(ast, payloads)
+            lower_requested_objects(ast, payloads, na_lists)
             write_chart_turns(ast, payloads)
             del bindings
             ast = specialize_security_contexts(
@@ -368,6 +373,8 @@ def _run_pipeline(pine_source: str, check_support: bool, filename: str,
                 options["copied_types"] = copied_types
             if wide_stores:
                 options["wide_stores"] = wide_stores
+            if na_lists:
+                options["na_lists"] = na_lists
             if points_have_names:
                 options["points_have_names"] = True
             if not timeframes_move:

@@ -73,8 +73,15 @@ objects together from these lists::
             list__pfreq5.push(na(one__pfreq1) ? na : one__pfreq1.hi)
         list__pfreq5
 
-An array that can be ``na`` stays as it is, since the chart would get an empty one
-(``LISTS_OBJECTS_ANNOTATION``).
+A request holds an array where the script can have ``na``. So one part more tells whether the
+array of such a field is there::
+
+    [values__pfreq2, values__pfreq3, given__pfreq4] = request.security(symbol, "60", ...)
+    R.new(values__pfreq3 ? values__pfreq2 : na)
+
+Which fields those are, only the C++ of the whole script tells: the script is translated once
+more with their names (``ListsCanBeNa``). An array of objects by itself that can be ``na`` stays
+as it is, since the chart would get an empty one (``LISTS_OBJECTS_ANNOTATION``).
 
 What the script writes into an object of a request stays in it until the request's next
 value, as on TradingView. So a script that changes an object or a list, or looks for one in
@@ -135,7 +142,8 @@ from .written_types import compact_type, element_type
 # On the constructor that stands for the object of a request that has given
 # none yet.
 NOT_GIVEN_ANNOTATION = "pf_object_not_given"
-# On a function that lists a field of the objects in the array it is given.
+# On a function that lists a field of the objects in the array it is given, where no part of the
+# request tells whether that array is there. True if a field holds the array.
 LISTS_OBJECTS_ANNOTATION = "pf_lists_objects"
 # Among the types of an object's parts: the number of the value that the request gives.
 VALUE_NUMBER = "the number of a value"
@@ -152,10 +160,21 @@ _BODIES = ("body", "else_body", "default_body")
 _LOOKS_FOR = frozenset({"includes", "indexof", "lastindexof"})
 
 
-def lower_requested_objects(program: Program, payloads: PayloadNames) -> None:
+class ListsCanBeNa(Exception):
+    """An object of a request can have ``na`` in place of an array. The translation that follows
+    knows the ``fields`` of the script where that can be, each by its type and its name."""
+
+    def __init__(self, fields: frozenset) -> None:
+        super().__init__(fields)
+        self.fields = fields
+
+
+def lower_requested_objects(program: Program, payloads: PayloadNames,
+                            na_lists: frozenset = frozenset()) -> None:
     """Rewrite each request of an object (module docstring). One that needs lines
     of its own waits for the translation that gives it some (``payloads.runs``),
-    and asks for that translation (``payloads.hiding``)."""
+    and asks for that translation (``payloads.hiding``). ``na_lists`` are the
+    fields with an array that can be ``na`` (``ListsCanBeNa``)."""
     types = {stmt.name: stmt.fields for stmt in program.body if isinstance(stmt, TypeDecl)}
     found = list(_requests(program.body)) if types else []
     if not found:
@@ -204,7 +223,7 @@ def lower_requested_objects(program: Program, payloads: PayloadNames) -> None:
             continue
         if stmt is body[-1] and body is not program.body:
             names = None  # The value of a function or a block is this declaration's.
-        how = {"finer": listed, "kept": kept, "box_of": box_of,
+        how = {"finer": listed, "kept": kept, "box_of": box_of, "na_lists": na_lists,
                "several": not all(map(index.registration_value, _request_args(request)))}
         parts = _Parts(types, enums, fresh, names, request.loc, listed, **how)
         values = payload.elements if isinstance(payload, TupleLiteral) else [payload]
@@ -326,10 +345,12 @@ class _Parts:
 
     def __init__(self, types: dict, enums: set, fresh, names: list | None, loc,
                  listed: bool, *, finer: bool = False, kept: bool = False,
-                 several: bool = False, box_of=None) -> None:
+                 several: bool = False, box_of=None, na_lists: frozenset = frozenset()) -> None:
         self._types = types
         self._enums = enums
         self._fresh = fresh
+        # The fields with an array that can be ``na``, each by its type and its name.
+        self._na_lists = na_lists
         # Gives the type of the object that holds an array of objects by itself.
         self._box_of = box_of
         self._declared = names
@@ -459,12 +480,14 @@ class _Parts:
         return FuncCall(callee=Identifier(name=lister.name, loc=loc),
                         args=[Identifier(name=name, loc=loc) for name in names], loc=loc)
 
-    def _array_of(self, kind: str, value, holders: tuple) -> FuncCall | None:
+    def _array_of(self, kind: str, value, holders: tuple, *,
+                  can_be_na: bool = False) -> FuncCall | None:
         """The chart's array of the objects of the type ``kind`` that the array ``value``
-        holds on the requested bars, empty where one of ``holders`` is ``na``. None as in
-        ``read``."""
+        holds on the requested bars, empty where one of ``holders`` is ``na``, and where
+        ``value`` itself is, if it ``can_be_na``. None as in ``read``."""
         loc = self._loc
-        listed = _Parts(self._types, self._enums, self._fresh, None, loc, True)
+        listed = _Parts(self._types, self._enums, self._fresh, None, loc, True,
+                        na_lists=self._na_lists)
         one = self._fresh("one")
         made = listed.take([Identifier(name=one, loc=loc)], [kind], made=False)
         if made is None:
@@ -475,10 +498,13 @@ class _Parts:
                 name.rpartition("__pfreq")[0], {source: f"array<{kind}>"},
                 ForInStmt(var=one, iterable=Identifier(name=source, loc=loc), loc=loc, body=[]),
                 item, part)
-            lister.annotations[LISTS_OBJECTS_ANNOTATION] = True
+            if not can_be_na:
+                lister.annotations[LISTS_OBJECTS_ANNOTATION] = bool(holders)
             fields = FuncCall(callee=Identifier(name=lister.name, loc=loc),
                               args=[copy.deepcopy(value)], loc=loc)
-            self._part(name, _unless_na(fields, _new_array(item, loc), holders), f"array<{item}>")
+            self._part(name, _unless_na(
+                fields, _new_array(item, loc), (*holders, value) if can_be_na else holders),
+                f"array<{item}>")
         self.functions += listed.functions
         return made[0]
 
@@ -522,7 +548,8 @@ class _Parts:
             if value is None:
                 continue
             if not isinstance(value, _LITERALS):
-                if not hands_over(field.type_name, self._enums, self._listed, self._finer):
+                if ((call.callee.object.name, field.name) in self._na_lists or not hands_over(
+                        field.type_name, self._enums, self._listed, self._finer)):
                     return None
                 value = self._part(self._fresh(field.name), value, field.type_name)
             given[field.name] = value
@@ -543,17 +570,27 @@ class _Parts:
         for field in self._types[kinds[-1]]:
             name, nothing = field.name, _nothing(field, loc)
             value = MemberAccess(object=copy.deepcopy(holders[-1]), member=name, loc=loc)
+            can_be_na = (kinds[-1], name) in self._na_lists
             if len(self.values) >= _MOST_FIELDS:
                 return None
             if hands_over(field.type_name, self._enums, self._listed, self._finer):
-                given[name] = self._field(name, value, field.type_name, nothing, holders)
+                if can_be_na:
+                    # A copy has the storage of any other array.
+                    array = self._field(name, _call("array", "copy", loc, copy.deepcopy(value)),
+                                        field.type_name, nothing, (*holders, value))
+                    given[name] = self._if_there(name, value, holders, array)
+                else:
+                    given[name] = self._field(name, value, field.type_name, nothing, holders)
                 missing[name] = nothing
                 continue
             item = None if self._listed else listed_type(field.type_name, self._types)
             if item is not None:
-                given[name], missing[name] = self._array_of(item, value, holders), nothing
-                if given[name] is None:
+                array = self._array_of(item, value, holders, can_be_na=can_be_na)
+                if array is None:
                     return None
+                given[name] = (self._if_there(name, value, holders, array) if can_be_na
+                               else array)
+                missing[name] = nothing
                 continue
             if field.type_name not in self._types or field.type_name in kinds:
                 return None
@@ -574,6 +611,14 @@ class _Parts:
         """The chart's read of ``value``, a field of the last of ``holders`` with
         the type ``kind``: ``nothing`` where one of them is ``na``."""
         return self._part(self._fresh(name), _unless_na(value, nothing, holders), kind)
+
+    def _if_there(self, name: str, value, holders: tuple, shown) -> Ternary:
+        """``shown``, the chart's array for the field ``value``, or ``na`` where that is ``na``
+        on the requested bars."""
+        loc = self._loc
+        there = self._field(
+            name, _is_there(value), "bool", BoolLiteral(value=False, loc=loc), holders)
+        return Ternary(condition=there, true_val=shown, false_val=NaLiteral(loc=loc), loc=loc)
 
 
 def hands_over(type_name: str, enums, listed: bool, finer: bool) -> bool:

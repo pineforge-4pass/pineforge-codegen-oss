@@ -197,7 +197,9 @@ text, a color or a `chart.point`, an array, a matrix or a map of them, a member 
 enum, an object with such fields, or an array of objects that hold no collections. Of
 such an array the request gives one list for each field of its objects, and the chart
 puts them together again. So it does with an array of objects by itself or in a tuple,
-where lines of the script or a function make it. Before the first value, on a bar that
+where lines of the script or a function make it. A field that has `na` in place of an
+array, a matrix or a map on the requested bar has it on the chart, too: a part of the
+tuple tells whether the array is there (`request_objects.ListsCanBeNa`). Before the first value, on a bar that
 `gaps_on` leaves empty, and where the requested bar has no object, the object is
 `na` and its fields read `na` (a bool `false`, an array empty), as a tuple's parts
 do; a field of any other `na` object stops the run. An object can be a part of a tuple,
@@ -205,8 +207,8 @@ also of one that a function gives. `request.security_lower_tf` gives a list of o
 which the chart puts together from the lists of their fields; a finer bar without an
 object has an `na` in it. Refused with the reason (`PF-E3131`,
 `requested_run.settle_requested_objects`; most of `request.security_lower_tf` with
-`PF-E2037`): a field of another kind, such as a drawing or a map of objects, an array of a
-field that the script leaves `na`, an object of a type that holds itself, an object that a
+`PF-E2037`): a field of another kind, such as a drawing or a map of objects, an array of
+objects by itself that can be `na`, an object of a type that holds itself, an object that a
 variable, a function or a choice gives to a request that can't have lines of its own, and
 `request.security_lower_tf` of objects that hold a collection or a point or with
 `ignore_invalid_timeframe` (`tests/test_request_object_payload.py`).

@@ -42,11 +42,11 @@ from ..errors import CompileError, Diagnostic, Phase
 from ..external_requests import request_place
 from ..limits import iter_ast_nodes
 from ..pine_spelling import _matching_paren, expr_start, member_path, name_span
-from ..request_objects import LISTS_OBJECTS_ANNOTATION, field_left
+from ..request_objects import LISTS_OBJECTS_ANNOTATION, ListsCanBeNa, field_left
 from ..requested_lines import authored_payload, request_places, requests_for_lines
 from ..security_contexts import (
-    REQUESTED_LINE_ANNOTATION, _request_name, _request_payload, _walk, mark_of_steps, request_key,
-    step_of,
+    OBJECT_PARTS_ANNOTATION, REQUESTED_LINE_ANNOTATION, _request_name, _request_payload, _walk,
+    mark_of_steps, request_key, step_of,
 )
 from .drawing import DRAWING_COLLECTED
 from .graph_journal import (
@@ -797,9 +797,10 @@ class RequestedRunEmitter:
         members = self._requested_members
         lines: dict[int, _Piece] = {}
         values = []
+        fields = (payload.annotations or {}).get(OBJECT_PARTS_ANNOTATION, ())
         if len(parts) != len(types):
             return None
-        for part, cpp_type in zip(parts, types):
+        for place, (part, cpp_type) in enumerate(zip(parts, types)):
             if not isinstance(part, Identifier):
                 value = self._visit_expr(part)
             else:
@@ -812,6 +813,8 @@ class RequestedRunEmitter:
                 if held.startswith("Series<"):
                     value, held = f"{value}[0]", held[len("Series<"):-1]
                 if held != cpp_type and not (held in _NUMBERS and cpp_type in _NUMBERS):
+                    if place in fields and held.startswith("_PFArrayHistoryValue<"):
+                        self._ask_for_na_lists()
                     return None
             values.append(f"_pf_requested_value_<{cpp_type}>({value})")
         if not lines or self._lists_a_missing_array(item):
@@ -1049,11 +1052,18 @@ class RequestedRunEmitter:
         doesn't compile. A part of a tuple can be held as the object that it is.
         Only the translation that stands is asked, as in ``settle_chart_turns``:
         one before it can still wait for lines. ``for_good`` asks any other one
-        for the objects that no translation hands over."""
+        for the objects that no translation hands over. A script with an object
+        whose array can be ``na`` on the requested bars is translated once more
+        (``_ask_for_na_lists``)."""
         refusals: dict[tuple, Diagnostic] = {}
         for item in self._security_calls:
             if item.get("dead"):
                 continue
+            payload = item["expr_node"]
+            if not for_good and isinstance(payload, TupleLiteral) and any(
+                    id(payload.elements[place]) in self._array_ids.expressions
+                    for place in (payload.annotations or {}).get(OBJECT_PARTS_ANNOTATION, ())):
+                self._ask_for_na_lists()
             for index, spec in enumerate(item.get("given", ())):
                 kind = None if spec is None or spec.kind != "udt" else spec.name
                 if (kind not in self._udt_defs
@@ -1081,27 +1091,39 @@ class RequestedRunEmitter:
         finer = bool(item.get("is_lower_tf_array"))
         left = field_left(
             self._udt_defs, self._enum_defs, kind,
-            lambda owner, field: (owner, field.name) in self._array_ids.fields,
+            lambda owner, field: (owner, field.name) in self._array_ids.fields - self._na_lists,
             listed=finer, finer=finer)
         if left is None:
             return None
         path, field, can_be_na = left
-        # An array that can be na has another storage than one that a request gives.
-        return (f"its field '{path}' has the type {field.type_name}"
-                + " and can be na" * can_be_na)
+        if can_be_na:
+            self._ask_for_na_lists()
+        return f"its field '{path}' has the type {field.type_name}"
+
+    def _ask_for_na_lists(self) -> None:
+        """Ask for the translation that knows the fields with an array that can be ``na``, if
+        this one doesn't yet. There one part more of the request tells whether it is there."""
+        if fields := frozenset(self._array_ids.fields) - self._na_lists:
+            raise ListsCanBeNa(fields)
 
     def _lists_a_missing_array(self, item: dict) -> bool:
-        """Whether an array of objects that ``item`` gives can be ``na`` on its bars. The
-        functions that list the fields of its objects (``request_objects``) would give the
-        chart an empty one."""
+        """Whether an array of objects that ``item`` gives by itself can be ``na`` on its bars.
+        The functions that list the fields of its objects (``request_objects``) would give the
+        chart an empty one. For an array in a field another translation tells the two apart."""
         missing = {
-            info.name for info in self.ctx.func_infos if info.node is not None
+            info.name: info.node.annotations[LISTS_OBJECTS_ANNOTATION]
+            for info in self.ctx.func_infos if info.node is not None
             and (info.name, 0) in self._array_ids.parameters
             and LISTS_OBJECTS_ANNOTATION in (info.node.annotations or {})}
+        if not missing:
+            return False
         index = self._security_tf_inventory().index
-        return bool(missing) and any(
-            id(node) in index.call_ids and index.call_target(node) in missing
-            for node in self._nodes_behind([item["own_lines"]]))
+        called = missing.keys() & {
+            index.call_target(node) for node in self._nodes_behind([item["own_lines"]])
+            if id(node) in index.call_ids}
+        if any(missing[name] for name in called):
+            self._ask_for_na_lists()
+        return bool(called)
 
     def _needs_requested_lines(self, item: dict, text: list[str]) -> bool:
         """Whether the evaluator of ``item`` works something out from the
