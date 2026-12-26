@@ -73,7 +73,8 @@ you weaken one of these rules, its test will tell you.
    end: `1.5` under `0 0` prints `02 `, `1234.5` under `# ##0.00` `1234.50 `.
    Quotes hide a sign. A `%` multiplies the number by 100, a `‰` by 1000,
    and the places behind the last comma are the size of a group. With a `%` in
-   its pattern `str.tostring` rounds by the exact value too, a half up; with a `‰`
+   its pattern `str.tostring` rounds by the exact value too, a half up, and so it
+   does with an exponent and no point (`0.7` under `#E0` prints `.7E0`); with a `‰`
    it rounds before it multiplies (`0.12345` under `#.##‰` prints `120‰`).
    A pattern that Java refuses stops the run, as on TradingView: a place that
    may stay empty on the wrong side (`0#`, `#.#0`), a comma without a place

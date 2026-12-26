@@ -332,6 +332,9 @@ CASES = (
     ("exponent_pattern_two_digits", 'pine_str_tostring_tv(12345.0, "00.#E00")', "12.3E03"),
     ("exponent_pattern_negative", 'pine_str_format_tv("{0,number,##0.###E0}", {0.00012345})',
      "123.45E-6"),
+    # Without a point nothing is rounded first (recorded on TradingView): 0.7 keeps its digit
+    # and doesn't become 1.
+    ("exponent_pattern_without_a_point", 'pine_str_tostring_tv(0.7, "#E0")', ".7E0"),
     # With a percent sign the number times 100 is rounded, by its exact value; a half goes
     # up. A number below zero then keeps its sign when it is written as zero.
     ("percent_times_hundred", 'pine_str_tostring_tv(0.07, "#.####################%")',
