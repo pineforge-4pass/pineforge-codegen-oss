@@ -55,7 +55,9 @@ def test_int_na_is_kept_in_a_double() -> None:
     )
     # A whole number that can be missing is kept in a double (quirk 9 in
     # docs/reference/known-codegen-quirks.md).
-    assert "slot = std::trunc(na<double>());" in cpp
+    # expectation corrected: std::trunc(...) -> (std::trunc(...) + 0.0), because a zero of
+    # int() has no sign (docs/reference/support-contracts.md, "Sign of a zero").
+    assert "slot = (std::trunc(na<double>()) + 0.0);" in cpp
     assert "(int)(na<double>())" not in cpp
 
 

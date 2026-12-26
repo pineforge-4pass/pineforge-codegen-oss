@@ -6653,10 +6653,8 @@ class TypeInferer:
             value = render(node.args[0])
             if self._int_cast_cpp_type(node) == "int64_t":
                 value = self._float_within_int64(value)
-            value = f"std::trunc({value})"
-            if id(node) in self._minus_zeros:
-                # ``int(-0.4)`` is a plain zero (recorded), and adding 0.0 makes one.
-                value = f"({value} + 0.0)"
+            # ``int(-0.4)`` is a plain zero (recorded), and adding 0.0 makes one.
+            value = f"(std::trunc({value}) + 0.0)"
         else:
             value = ordinary(node)
         if id(node) not in self._whole_headers:
@@ -7267,8 +7265,7 @@ class TypeInferer:
         """Whether ``value`` makes a minus zero of numbers that have none: the
         sign of a whole one that can be 0, a product of one that can be 0 with
         one below it, the rest of one below 0, or a rounded float that can lie
-        below 0 or bring such a zero itself. A constant has no sign (recorded).
-        ``int()`` makes one in C++ alone (``_index_int_expr``)."""
+        below 0 or bring such a zero itself. A constant has no sign (recorded)."""
         from .constant_values import constant_number
 
         owner = self._int_value_owners.get(id(value), owner)
@@ -7286,8 +7283,6 @@ class TypeInferer:
             found = size is not None and size[0] < 0
         elif isinstance(value, FuncCall):
             name, namespace = self._resolve_callee(value.callee)
-            if (name, namespace) == ("int", None):
-                return True
             given = (*value.args, *value.kwargs.values())
             if (namespace, name) in self._DOUBLE_EMITTING_INT_CALLS and len(given) == 1:
                 size = self._int_range(given[0], owner)

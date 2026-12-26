@@ -115,11 +115,14 @@ def integer_to_double(value: str) -> str:
 
 def whole_part(value: str) -> str:
     """The whole part of a number that can be missing, held as a double. A finite one stops
-    at 2 to the 63rd (docs/reference/known-codegen-quirks.md, 9)."""
+    at 2 to the 63rd (docs/reference/known-codegen-quirks.md, 9), and a zero has no sign
+    (docs/reference/support-contracts.md, "Sign of a zero")."""
+    # expectation corrected: std::trunc(...) -> (std::trunc(...) + 0.0), because the whole
+    # part of a number between -1 and 0 was a minus zero. TradingView's has no sign.
     return (
-        "std::trunc(([](double _pf_v) { return std::isfinite(_pf_v) "
+        "(std::trunc(([](double _pf_v) { return std::isfinite(_pf_v) "
         "? std::clamp(_pf_v, -9223372036854774784.0, 9223372036854775808.0) : _pf_v; })"
-        f"({value}))"
+        f"({value})) + 0.0)"
     )
 
 

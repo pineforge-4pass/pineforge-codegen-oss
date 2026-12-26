@@ -107,3 +107,22 @@ def test_only_a_number_whose_sign_a_text_shows_is_a_double(value, text, is_doubl
     cpp = transpile('//@version=6\nstrategy("Whole numbers")\n'
                     f"int held = 0\nheld := {value}\n{text}\n")
     assert (re.search(r"^ *(\w+) held\b", cpp, re.M)[1] == "double") is is_double
+
+
+def test_a_number_divided_by_a_zero_of_int_goes_to_plain_infinity():
+    # The whole part of -0.25 is 0 without a sign, so 10 divided by it lies above 5. It is
+    # held in a double here, because the number could be missing.
+    cpp = transpile('//@version=6\nstrategy("Dividing by a zero of int")\n'
+                    "float maybe = bar_index < 0 ? na : close - close - 0.25\n"
+                    "int cut = int(maybe)\n"
+                    "bool direct = 10 / int(maybe) > 5\nbool held = 10 / cut > 5\n")
+    driver = r'''
+#include <iostream>
+int main() {
+    Bar bars[] = {Bar{10, 12, 9, 11, 1, 1743465600000LL}};
+    GeneratedStrategy strategy;
+    strategy.run(bars, 1, "1", "1");
+    std::cout << strategy.direct << strategy.held << '\n';
+}
+'''
+    assert run_emitted_tu(cpp, driver, opt="-O0", label="a zero of int") == "11\n"
