@@ -40,6 +40,10 @@ behind = array.from(4, under % 2)
 front = array.from(under % 2, 4)
 named = map.new<string, int>()
 named.put("rest", under % 3)
+string first = ""
+for turn = -nothing to 1
+    if first == ""
+        first := str.format("{0}", turn)
 '''
 SIGNS = {
     # A rounded number below zero and a remainder, out of what holds them.
@@ -61,6 +65,8 @@ SIGNS = {
     "math.ceil(-nothing)": "-0",
     "1 / -nothing": "-∞",
     "1 / rest": "-∞",
+    # A loop begins with what it starts from.
+    "first": "-0",
     # A zero of int() is plain, so turning its sign makes a minus zero.
     "int(-nothing)": "0",
     "int(small)": "0",
@@ -74,6 +80,8 @@ SIGNS = {
     "rest + 0": "0",
     "str.tostring(rest)": "0",
     'array.join(behind, "|")': "4|0",
+    # Nor does the text of a whole array of whole numbers.
+    "behind": "[4, 0]",
     # array.from begins with plain zeros: one in front of the first other number leaves them.
     "front.get(0)": "0",
 }
@@ -153,3 +161,19 @@ int main() {
 }
 '''
     assert run_emitted_tu(cpp, driver, opt="-O0", label="divisions by a minus zero") == "1111\n"
+
+
+@pytest.mark.parametrize("header, line, is_double", [
+    ("-bar_index to 3", 'log.info("{0}", turn)', True),
+    ("-bar_index to 3", "part := 10 / turn", True),
+    # The sign of this counter doesn't count ...
+    ("-bar_index to 3", "part := turn", False),
+    # ... and these two never begin with a minus zero. No step makes one.
+    ("bar_index to 3", 'log.info("{0}", turn)', False),
+    ("0 to 3 by bar_index * -1", 'log.info("{0}", turn)', False),
+])
+def test_a_loop_counts_in_doubles_only_from_a_minus_zero_whose_sign_counts(
+        header, line, is_double):
+    cpp = transpile('//@version=6\nstrategy("Loops")\n'
+                    f"float part = 0\nfor turn = {header}\n    {line}\n")
+    assert (re.search(r"for \((\w+) turn = ", cpp)[1] == "double") is is_double

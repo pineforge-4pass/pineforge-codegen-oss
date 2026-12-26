@@ -7142,8 +7142,9 @@ class TypeInferer:
         signed = self._MINUS_ZERO if self._minus_zeros else 0
 
         def is_double(value, owner, kinds=self._NOT_WHOLE):
-            kinds = (kinds & self._counter_takes(headers[id(value)]) if id(value) in headers
-                     else kinds | signed)
+            kinds |= signed
+            if id(value) in headers:
+                kinds &= self._counter_takes(headers[id(value)], value)
             return self._can_be(kinds, value, owner) or self._leaves_exact_range(value, owner)
 
         # Every read of an element asks for one of these: their answers first.
@@ -7468,20 +7469,24 @@ class TypeInferer:
         if not values and written is None:
             return self._MISSING | self._FRACTION, ()
         hint = declaration.type_hint if isinstance(declaration, VarDecl) else None
-        header, taken = (), 0
+        takes = {}
         if isinstance(declaration, ForStmt):
-            header = id(declaration.start), id(declaration.step)
-            taken = wanted & self._counter_takes(declaration)
+            takes = {id(part): self._counter_takes(declaration, part)
+                     for part in (declaration.start, declaration.step)}
         return 0 if hint in (None, "int", "float") else self._NO_NUMBER, [
-            (value, owner, taken if id(value) in header else wanted)
+            (value, owner, wanted & takes.get(id(value), wanted))
             for value, owner in (*values, *(written or ()))]
 
-    def _counter_takes(self, loop: ForStmt) -> int:
-        """What the counter of a loop can be by its start and its step. It is
-        never missing: a loop from na makes no pass, and one by na only the
-        first. In a library of version 5 it is always a whole number, so the
-        header loses its fractions."""
-        return self._INFINITE | (0 if loop.rules.counter_type == PineType.INT else self._FRACTION)
+    def _counter_takes(self, loop: ForStmt, part) -> int:
+        """What the counter of a loop can be by ``part``, its start or its
+        step. It is never missing: a loop from na makes no pass, and one by na
+        only the first. A minus zero that it starts from is its first number
+        (recorded), and no step makes one. In a library of version 5 it is
+        always a whole number, so the header loses its fractions."""
+        if loop.rules.counter_type == PineType.INT:
+            return self._INFINITE
+        signed = self._MINUS_ZERO if part is loop.start else 0
+        return self._INFINITE | self._FRACTION | signed
 
     def _parameter_number_parts(self, info, index, wanted):
         """``_whole_number_parts`` of a parameter: the arguments of all calls.
