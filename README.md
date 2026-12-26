@@ -14,15 +14,18 @@ runtime.
 To see a result first, start with our [ready image](https://github.com/pineforge-4pass/pineforge-release#see-a-backtest):
 one block to copy converts a script and runs its backtest. It needs only Docker.
 
-**Measured <!-- pf:scoreboard.date -->2026-12-25<!-- /pf -->** on release 2.0.2, engine <!-- pf:scoreboard.engineCommit|short-code -->`99e74e6d`<!-- /pf --> with codegen-oss <!-- pf:scoreboard.codegenCommit|short-code -->`09e93490`<!-- /pf --> (baseline <!-- pf:scoreboard.id|code -->`pineforge-parity-baseline-20261225-release-tag-5739034d`<!-- /pf -->, snapshot <!-- pf:scoreboard.snapshotSha256|short-code -->`5739034d`<!-- /pf -->): <!-- pf:scoreboard.excellent|int -->11,080<!-- /pf --> of <!-- pf:scoreboard.graded|int -->11,080<!-- /pf --> TradingView probes
-graded excellent. <!-- pf:scoreboard.anomaliesExcluded|int -->18<!-- /pf --> more probes had been set aside before 2.0.0; on 2.0.0 11 of them agree with
-TradingView's list in every trade, 7 do not, and why is being looked at.
-This line is renewed when a release's baseline is recorded.
-A probe is a strategy exported from TradingView with its trade list and replayed
-trade for trade on the same bars. The engine's
-[validation scoreboard](https://github.com/pineforge-4pass/pineforge-engine#validation-scoreboard)
-describes how a probe is graded. The grades say what was measured, not what any
-other script will do.
+**We ran more than 1,000 strategies on <!-- pf:scoreboard.markets|int -->11<!-- /pf --> markets and compared them with TradingView <!-- pf:scoreboard.graded|int -->11,080<!-- /pf --> times:
+every trade is the same.**
+One comparison is one strategy on one market and timeframe: the trades of TradingView's list
+against ours, on the same bars. What counts as the same stands in the engine's
+[validation scoreboard](https://github.com/pineforge-4pass/pineforge-engine#validation-scoreboard),
+and the whole test in the [white paper](https://pineforge.dev/en/white-paper/). This says what was
+measured, not what any other script will do.
+
+Measured <!-- pf:scoreboard.date -->2026-12-25<!-- /pf --> on release 2.0.2, engine <!-- pf:scoreboard.engineCommit|short-code -->`99e74e6d`<!-- /pf --> with codegen-oss <!-- pf:scoreboard.codegenCommit|short-code -->`09e93490`<!-- /pf --> (baseline <!-- pf:scoreboard.id|code -->`pineforge-parity-baseline-20261225-release-tag-5739034d`<!-- /pf -->, snapshot <!-- pf:scoreboard.snapshotSha256|short-code -->`5739034d`<!-- /pf -->): <!-- pf:scoreboard.excellent|int -->11,080<!-- /pf --> graded excellent.
+<!-- pf:scoreboard.anomaliesExcluded|int -->18<!-- /pf --> more had been set aside before 2.0.0 and are not counted; run again, every trade of theirs is the
+same as well, for 7 of them with the lists that TradingView gave on 26 December 2026.
+This part is renewed when a release's baseline is recorded.
 
 <!-- Maintainers: these numbers come from facts/facts.json in the pineforge-release repository. "lab facts render" fills them in, "lab facts check" reports drift. -->
 
