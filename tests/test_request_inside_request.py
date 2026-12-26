@@ -474,6 +474,29 @@ def test_without_dynamic_requests_an_inner_request_asks_for_the_charts_symbol(bo
         == reads.split()
 
 
+# The chart of 15 minutes is made of bars of five minutes here, and the k-th one closes at k.
+SHORT_BARS = DRIVER.replace("k <= 12", "k <= 36").replace("900000LL", "300000LL").replace(
+    '12, "15", "15"', '36, "5", "15"')
+
+
+@pytest.mark.parametrize("lookahead, reads", [
+    pytest.param("", "na na na 112 112 112 112 1312 1312 1312 1312 2512", id="as usual"),
+    pytest.param(", lookahead = barmerge.lookahead_on",
+                 "112 112 112 112 1312 1312 1312 1312 2512 2512 2512 2512", id="with lookahead"),
+])
+def test_without_dynamic_requests_an_inner_array_has_the_bars_of_the_outer_one(lookahead, reads):
+    # A hundred times the first close in the array, and how many it has, as on TradingView: all
+    # twelve bars of the hour, as with dynamic requests, and with lookahead from the hour's first
+    # bar on.
+    cpp = transpile_full(
+        FIXED + "inside() =>\n"
+        '    closes = request.security_lower_tf(syminfo.tickerid, "5", close)\n'
+        "    closes.size() == 0 ? 0 : closes.first() * 100 + closes.size()\n"
+        f'v = request.security(syminfo.tickerid, "60", inside(){lookahead})\n' + TAPE)["cpp"]
+    assert run_emitted_tu(cpp, SHORT_BARS, opt="-O0",
+                          label="shorter bars inside a request").split() == reads.split()
+
+
 def test_a_copied_read_belongs_to_the_nearest_request():
     # A read that is copied alone belongs to the request that it was written for. One that is
     # copied with its function belongs to the request in that copy.

@@ -1177,7 +1177,7 @@ class SecurityEmitter:
         """Whether ``request``, inside another one, has the symbol, timeframe and
         candles of that one where it names none. With ``dynamic_requests = false``
         it has the chart's: TradingView evaluates each call on its own then. An
-        array of lower bars keeps the outer ones, as no recording shows it."""
+        array of lower bars has those of the outer one's bar all the same (recorded)."""
         return (self._security_tf_inventory().index.dynamic_requests
                 or bool(request.get("is_lower_tf_array")))
 
