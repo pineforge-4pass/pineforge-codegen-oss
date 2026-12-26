@@ -124,8 +124,7 @@ def _generate_named(script: tuple, options: dict):
         refusal = error
     wanted = (result[0].requests_to_run if refusal is None
               else getattr(refusal, "requests_to_run", payloads.requests))
-    answer = _generate_requested_lines(
-        script, options, wanted | payloads.hiding, made=payloads.left)
+    answer = _generate_requested_lines(script, options, wanted | payloads.hiding, payloads)
     if answer is None and (payloads.wrong or refusal is not None and payloads.left):
         try:
             answer = _generate_tree(*script, payloads=PayloadNames(made=True), **options)
@@ -135,7 +134,7 @@ def _generate_named(script: tuple, options: dict):
     first = answer or result
     if payloads.asks_inside and (first is None or first[0].requests_to_run):
         nested = _generate_requested_lines(
-            script, options, payloads.requests, made=payloads.left, nested=True)
+            script, options, payloads.requests, payloads, nested=True)
         # No line of the chart changes what an inner request changes (``turnless``).
         if nested is not None and not nested[0].turnless and (
                 first is None or not nested[0].requests_to_run):
@@ -149,12 +148,13 @@ def _generate_named(script: tuple, options: dict):
     return answer
 
 
-def _generate_requested_lines(script: tuple, options: dict, wanted, *, made: bool,
+def _generate_requested_lines(script: tuple, options: dict, wanted, found: PayloadNames, *,
                               nested: bool = False):
     """The translation in which lines of the script work out what the requests
     ``wanted`` ask for (``requested_lines``), None where there is none. A
     request whose lines can't run on the requested bars is left out, and the
-    others are tried again. ``made``: a payload can need a function made for it;
+    others are tried again. ``found`` says whether a payload can need a function made
+    for it, and is told whether such a function makes a request itself.
     ``nested``: a request inside another one gets lines, too.
 
     What the chart works out in a line that a bar can pass by can take the lines
@@ -162,7 +162,7 @@ def _generate_requested_lines(script: tuple, options: dict, wanted, *, made: boo
     (``settle_chart_turns``)."""
     runs, left_out, every_bar_alone = set(wanted), set(), False
     while runs:
-        payloads = PayloadNames(made=made, runs=frozenset(runs), nested=nested,
+        payloads = PayloadNames(made=found.left, runs=frozenset(runs), nested=nested,
                                 every_bar_alone=every_bar_alone)
         try:
             answer = _generate_tree(*script, payloads=payloads, **options)
@@ -186,6 +186,8 @@ def _generate_requested_lines(script: tuple, options: dict, wanted, *, made: boo
                 continue
             if not payloads.turns_passed_by or runs.isdisjoint(answer[0].requests_to_run):
                 return answer
+        finally:
+            found.asks_inside = found.asks_inside or payloads.asks_inside
         if payloads.turns_passed_by:
             every_bar_alone = True
             continue

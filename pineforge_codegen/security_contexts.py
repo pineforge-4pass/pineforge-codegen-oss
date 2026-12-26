@@ -122,8 +122,10 @@ Any other name that the function, or a block of the script, declares has its
 value from lines above the request. In the second translation they stand in the
 function made for the request, which runs them on the requested bars. The
 codegen refuses the read of a name that no function can take so
-(``SecurityEmitter._security_refuse_local_read``): the counter of a loop, or a
-value that holds a request which a parameter or a name of the function decides.
+(``SecurityEmitter._security_refuse_local_read``): the counter of a loop. Such a
+line can make a request as well. Where a parameter or a name of the function decides
+what that one asks for, the pass goes over the made function once more
+(``_RequestFunctions.unsettled``).
 A ``var`` and a variable with a past are declared for every method of the class;
 where no function can take such a one, the request reads the chart's, with a
 warning. A variable of the script or of Pine with the same name doesn't stand
@@ -225,6 +227,9 @@ _REQUEST_FUNCS = ("security", "security_lower_tf")
 # Nodes a payload parameter's value may hold: a value doubling through nested
 # helpers (``h(x) => g(x + x)``) keeps the earlier lowering. A local's value too.
 _MAX_PAYLOAD_NODES = 256
+# The requests that read a name of their function and that a function made for another
+# request takes along: with each of them what is copied can double.
+_MAX_LINKED_REQUESTS = 3
 # The types of a value that can be written a second time. An object, a
 # collection or a drawing is one thing, which a copy would make again.
 _PLAIN_TYPES = frozenset({"int", "float", "number", "bool", "string", "color", "plain"})
@@ -2138,8 +2143,12 @@ def specialize_security_contexts(program: Program, filename: str = "<input>", *,
     opened: set[int] = set()
     while True:
         try:
-            return _specialize(
-                program, filename, method_bindings, offsets_by_value, budget, payloads, opened)
+            if not _specialize(program, filename, method_bindings, offsets_by_value, budget,
+                               payloads, opened):
+                return program
+            # A function made for a request makes another one: that is worked out there
+            # as in any function of the script.
+            opened = set()
         except _Opened as exc:
             # No context is rewritten before the plan holds, and a local's value
             # is right under every plan: the pass starts over with these
@@ -2149,7 +2158,9 @@ def specialize_security_contexts(program: Program, filename: str = "<input>", *,
 
 def _specialize(program: Program, filename: str, method_bindings: dict | None,
                 offsets_by_value: bool, budget: TimeBudget | None,
-                payloads: PayloadNames, opened: set[int]) -> Program:
+                payloads: PayloadNames, opened: set[int]) -> bool:
+    """One round of ``specialize_security_contexts``. Whether it needs another one
+    (``_RequestFunctions.unsettled``)."""
     prog = ScriptIndex(program, method_bindings)
     if _write_local_values(prog, budget, lengths=payloads.made):
         prog = ScriptIndex(program, method_bindings)
@@ -2203,7 +2214,7 @@ def _specialize(program: Program, filename: str, method_bindings: dict | None,
                 owned.setdefault(owner, []).append(request)
     while True:
         if not owned:
-            return program
+            return False
         try:
             leads, instances, detail, top = _plan(
                 prog, reached, owned, context_owned, payload_reads, placed, filename)
@@ -2291,7 +2302,10 @@ def _specialize(program: Program, filename: str, method_bindings: dict | None,
             if (call := dict(payload).get(None)) is not None:
                 here.extend(prog.made.definitions(call))
         here.append(defs[signature][0])
-    idle = _idle_originals(prog, instances, homes, reached, payloads.traced)
+    unsettled = [] if prog.made is None else [
+        called for name, called in prog.made.unsettled.items() if name in prog.made.written]
+    idle = _idle_originals(prog, instances, homes, reached, payloads.traced,
+                           set().union(*unsettled))
     body = []
     for index, stmt in enumerate(program.body):
         body.extend(ahead.get(index, ()))
@@ -2303,7 +2317,12 @@ def _specialize(program: Program, filename: str, method_bindings: dict | None,
         if isinstance(stmt, (FuncDef, MethodDef)):
             body.extend(new_defs.get(prog.definition_key(stmt), ()))
     program.body = body
-    return program
+    if unsettled and prog.method_bindings:
+        # A node of the next round can have the id of a method's call that is gone.
+        here = {id(node) for node in _walk(program)}
+        for key in [key for key in prog.method_bindings if key[0] not in here]:
+            del prog.method_bindings[key]
+    return bool(unsettled)
 
 
 def _made_homes(prog: ScriptIndex, detail: dict, top: list) -> dict[tuple, int]:
@@ -2330,12 +2349,14 @@ def _made_homes(prog: ScriptIndex, detail: dict, top: list) -> dict[tuple, int]:
 
 
 def _idle_originals(prog: ScriptIndex, instances: dict, homes: dict,
-                    reached: set[str], traced: set[str]) -> set[int]:
+                    reached: set[str], traced: set[str], called: set[str]) -> set[int]:
     """The ids of the definitions every call of which now names a copy. One
     that a trace or a helper nothing reaches still names stays, and its
-    requests never run."""
+    requests never run. One of ``called`` stays for the next round, which gives
+    the functions made in this one their own copies."""
     unused = {func for func, sigs in instances.items() if all(sig in homes for sig in sigs)}
     copied = set(instances) - unused
+    unused -= called
     idle = {func for func in unused if func.rsplit(".", 1)[-1] not in traced}
     while still := {func for func in idle for call in prog.calls[func]
                     if (owner := prog.owner.get(id(call))) is not None
@@ -3399,7 +3420,8 @@ class _RequestFunctions:
 
     So do the lines above a call whose arguments read such a name. One of these
     lines can make a request, too, which then runs on the bars of the outer one.
-    It has to be the same request in both functions (``_asks_the_same``).
+    Where a parameter or a name of the function decides what that one asks for, it is
+    worked out in the made function, in a round of its own (``unsettled``).
 
     And so do the lines around the request that change a list or an object which it
     names, where its bars run them (``requested_lines._Ways.shares``). They are lines of
@@ -3426,6 +3448,9 @@ class _RequestFunctions:
         # call's value in the parameter's place.
         self.made: dict[str, FuncDef] = {}
         self.written: set[str] = set()
+        # The names of those that make a request which isn't the same in them
+        # (``_asks_the_same``), each with the functions that it leads to.
+        self.unsettled: dict[str, set[str]] = {}
         # The call of the script from which ``_plan`` follows the way, and name -> the lines
         # above it that the script holds for the request there.
         self.top: FuncCall | None = None
@@ -3708,10 +3733,12 @@ class _RequestFunctions:
         if key in self.names:
             return self.names[key]
         lines, behind = self._lines_around(owner, value, request)
-        if not self._asks_the_same([*lines, value, *behind]):
+        taken = [*lines, value, *behind]
+        settled = self._asks_the_same(taken)
+        if not settled and not self._can_wait(taken):
             raise _Unresolvable("it holds a request")
         reads = set()
-        for node in _walk([*lines, value, *behind]):
+        for node in _walk(taken):
             binding = self.prog.refs.get(id(node)) if isinstance(node, Identifier) else None
             if binding is None or binding[0] != "param":
                 continue
@@ -3723,7 +3750,28 @@ class _RequestFunctions:
         self.names[key] = name
         self.parts[name] = (params, lines, value, behind)
         self.made[name] = self._definition(name, owner)
+        if not settled:
+            self.unsettled[name] = self._led_to(taken)
         return name
+
+    def _can_wait(self, taken: list) -> bool:
+        """Whether the next round can work out the requests that ``taken`` makes, in the
+        function that is made of it. It doesn't know which method a call in a copy of these
+        lines means. And each request in them that reads a name of the function takes the
+        lines above it along once more (``_MAX_LINKED_REQUESTS``)."""
+        prog, nodes = self.prog, list(_walk(taken))
+        linked = [node for node in nodes
+                  if _request_name(node) and prog.own_names(_request_payload(node))]
+        return len(linked) <= _MAX_LINKED_REQUESTS and not any(
+            id(node) in prog.method_targets for node in nodes)
+
+    def _led_to(self, root) -> set[str]:
+        """The functions that ``root`` leads to."""
+        from .requested_lines import _nodes_behind
+
+        prog = self.prog
+        return {prog.call_target(node) for node in _nodes_behind(prog, [root])
+                if id(node) in prog.call_ids}
 
     def _fresh(self, stem: str) -> str:
         """A name that nothing has yet."""

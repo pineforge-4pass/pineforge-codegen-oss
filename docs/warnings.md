@@ -757,7 +757,7 @@ On TradingView a request inside another one runs on the bars of the outer one. P
 A request reads '<name>' on the chart's bar; TradingView works it out on the requested bar.
 ```
 
-On TradingView the lines that a requested variable has its value from run on the requested bars. PineForge can't run them there if a loop around the request changes the variable, or if one of them makes a request that a value of the function decides. The request then gets the chart's value.
+On TradingView the lines that a requested variable has its value from run on the requested bars. PineForge can't run them there if a loop around the request changes the variable. A chain of over five requests, or a method in these lines, can stop it, too. The request then gets the chart's value.
 
 **What to do:** Put the lines that work it out into a function of their own, and ask for a call of that function.
 

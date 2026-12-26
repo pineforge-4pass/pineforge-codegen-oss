@@ -319,6 +319,8 @@ def _write_lines(program: Program, payloads: PayloadNames,
     prog = ScriptIndex(program, method_bindings)
     ways = prog.ways()
     inner = _asked_by_requests(prog)
+    # A function made for a request can make another one.
+    payloads.asks_inside = payloads.asks_inside or bool(inner)
     fresh = names_after("pf_requested", taken_names(prog))
 
     lines: dict[int, list] = {}

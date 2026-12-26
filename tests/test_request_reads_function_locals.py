@@ -60,6 +60,11 @@ def _ask(expression: str, timeframe: str = "15") -> str:
     pytest.param("f() =>\n    var float top = 0.0\n    top := math.max(top, close)\n    "
                  + _ask("top") + "g() =>\n    var float top = 1.0\n    top += 1\n    top\n"
                  "observed = f() + g()\n", "107", id="kept by two functions"),
+    # The half hour that is over closes at 102, above 0. So k is 1 and not the 2 of the script,
+    # and that is the close of the bar before.
+    pytest.param("k = 2\nf(int k) => " + _ask("close[k]") + "g(string frame) => "
+                 "f(request.security(syminfo.tickerid, frame, close) > 0 ? 1 : 2)\n"
+                 'observed = g("30")\n', "102", id="an offset that another request decides"),
 ])
 def test_a_request_reads_a_variable_of_its_function(body, expected):
     out = run_emitted_tu(transpile(HEADER + body), DRIVER.replace("SETUP", ""), opt="-O0",
@@ -297,10 +302,14 @@ def test_a_field_that_a_function_writes_in_the_loop_above_a_request_is_refused_i
 
 def test_a_parameter_without_a_value_is_refused_beside_a_variable_of_its_name():
     # The argument makes a request, and a parameter decides what that one asks for.
+    # expectation corrected: a function hands it in -> a method does, whose line calls another
+    # method. Such a function gives the value now ("an offset that another request decides" above).
     with pytest.raises(CompileError) as refused:
         transpile(HEADER + "k = 2\nasked(int k) => " + _ask("close[k]")
-                  + "hands(string frame) => asked(request.security(syminfo.tickerid, frame, close)"
-                  + ' > 0 ? 1 : 2)\nobserved = hands("30")\n')
+                  + "method back(float price) => price > 0 ? 1 : 2\n"
+                  "method hands(string frame) =>\n"
+                  "    price = request.security(syminfo.tickerid, frame, close)\n"
+                  '    asked(price.back())\nhalf = "30"\nobserved = half.hands()\n')
     [found] = refused.value.diagnostics
     assert found.location.line == 4
     assert found.message.startswith(
