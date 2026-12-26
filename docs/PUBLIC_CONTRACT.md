@@ -80,6 +80,7 @@ Translation also preserves these value contracts:
 - Literal `na` in emitted strategy string slots uses the host's empty-string sentinel, including `from_entry`, `id`, `comment` and `oca_name`.
 - Array bindings from helper tuple destructuring retain their element type for built-in method lowering.
 - `request.security` whose expression gives an object of one of the script's own types, by the type's constructor, a variable, a function or a choice, gives the chart an object whose fields are worked out on the requested bars, also as a part of a tuple; until the first value the object is `na` and its fields read `na`. What the script writes into a field of the object, or of an object inside it, stays there until the request's next value. `request.security_lower_tf` of such an expression gives a list of objects, one for each finer bar. See [Support contracts](reference/support-contracts.md#support-contracts).
+- An array that `request.security` gives is `na` until the request's first value and, with gaps, on each bar without a new one, wherever the script asks `na()` of it. It can be read there as an empty array.
 - `array.new<T>(size, ...)` and its supported typed aliases create an empty
   array for an `na` size, and execution continues. Invalid sizes other than
   `na` stop the run.

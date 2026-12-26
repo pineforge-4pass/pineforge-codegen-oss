@@ -223,6 +223,18 @@ line that can ask for several symbols or timeframes in turn, as in a loop, keeps
 for each of them, as on TradingView. The
 variable is a map then, and the request names the symbol and the timeframe of its bars for it.
 
+An array out of `request.security` is `na` where the request has no value: ahead of the first
+one, and with `gaps_on` on each bar without a new one, as on TradingView, for arrays of
+numbers and of objects. The C++ holds an empty array there. Where the
+script asks `na()` of such an array, by its name or another one, through a function or a
+parameter, as a part of a tuple, as a field or of a bar before, the request is asked a second
+time, for `true`, and the array is `na` where that has no value either
+(`requested_arrays.tell_missing_arrays`, `tests/test_requested_arrays.py`). It can be read there
+as an empty one all the same: the chart begins at its first bar here, and a script that reads
+the array without asking runs on. We haven't recorded what TradingView does with such a script.
+Not followed: a method of the script that asks, and an array that is made of another one, as by
+`array.copy(id)`, where nothing in the script tells its type; `na()` is `false` there.
+
 The width of an indentation is four columns for a tab and one for a space.
 Complete mixed tab/space nested block prefixes open blocks by that width. A line
 whose width is no multiple of four continues the logical line above it, behind a

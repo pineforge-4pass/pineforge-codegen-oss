@@ -62,6 +62,8 @@ pineforge_codegen/
 │                                   script's own type: a request of its
 │                                   fields, and the object made on the
 │                                   chart.
+├── requested_arrays.py             An array that request.security has not
+│                                   given yet is na, where the script asks.
 ├── security_contexts.py            request.security symbol/timeframe
 │                                   and the helper parameters a payload
 │                                   reads, resolved through helper call

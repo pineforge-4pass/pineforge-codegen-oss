@@ -37,6 +37,7 @@ from .pragmas import extract_pf_trace_pragmas
 from .request_discovery import discover_requests, request_sites
 from .request_feed_inventory import build_request_feed_inventory
 from .request_objects import lower_requested_objects
+from .requested_arrays import tell_missing_arrays
 from .requested_lines import (
     give_charts_values, loop_names_in_requests, requests_without_lines, write_chart_turns,
     write_requested_lines,
@@ -305,6 +306,7 @@ def _run_pipeline(pine_source: str, check_support: bool, filename: str,
         bind_table_methods(ast, budget)
         try:
             ast = lower_no_data_requests(ast, bindings)
+            tell_missing_arrays(ast)
             lower_requested_objects(ast, payloads)
             write_chart_turns(ast, payloads)
             del bindings

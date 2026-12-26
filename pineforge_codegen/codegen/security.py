@@ -7959,7 +7959,7 @@ class SecurityEmitter:
         chart's, including a helper's integer history read."""
         if (cpp_type and cpp_type.startswith("_PFArrayHistoryValue<")
                 and self._selection_node_is_na(value)):
-            return f"{cpp_type}{{}}"
+            return self._missing_array(cpp_type, value)
         if cpp_type not in _SECURITY_SCALAR_CPP:
             return expr_cpp
         if value is None or isinstance(value, NaLiteral):
@@ -14462,7 +14462,7 @@ class SecurityEmitter:
             expected_type = self._array_history_value_expr_cpp_type(expr_node)
         if (expected_type and expected_type.startswith("_PFArrayHistoryValue<")
                 and self._selection_node_is_na(expr_node)):
-            return f"{expected_type}{{}}"
+            return self._missing_array(expected_type, expr_node)
         if expected_type in ("std::string", "int64_t") and self._selection_node_is_na(expr_node):
             return f"na<{expected_type}>()"
         if expr_node is None:

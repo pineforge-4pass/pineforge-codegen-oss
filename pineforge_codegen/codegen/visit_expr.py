@@ -446,10 +446,10 @@ class ExprVisitor:
                 node.false_val, string_na, ternary_cpp_type
             )
             if array_history_type is not None:
-                t = (f"{array_history_type}{{}}" if self._is_na_expr(node.true_val)
-                     else f"{array_history_type}({t})")
-                f = (f"{array_history_type}{{}}" if self._is_na_expr(node.false_val)
-                     else f"{array_history_type}({f})")
+                t = (self._missing_array(array_history_type, node.true_val)
+                     if self._is_na_expr(node.true_val) else f"{array_history_type}({t})")
+                f = (self._missing_array(array_history_type, node.false_val)
+                     if self._is_na_expr(node.false_val) else f"{array_history_type}({f})")
             return f"(({c}) ? ({t}) : ({f}))"
         arms = []
         for link in links:
@@ -460,15 +460,15 @@ class ExprVisitor:
                 link.true_val, string_na, ternary_cpp_type
             )
             if array_history_type is not None:
-                t = (f"{array_history_type}{{}}" if self._is_na_expr(link.true_val)
-                     else f"{array_history_type}({t})")
+                t = (self._missing_array(array_history_type, link.true_val)
+                     if self._is_na_expr(link.true_val) else f"{array_history_type}({t})")
             arms.append(f"({c}) ? ({t}) : ")
         tail = self._ternary_arm(
             links[-1].false_val, string_na, ternary_cpp_type
         )
         if array_history_type is not None:
-            tail = (f"{array_history_type}{{}}" if self._is_na_expr(links[-1].false_val)
-                    else f"{array_history_type}({tail})")
+            tail = (self._missing_array(array_history_type, links[-1].false_val)
+                    if self._is_na_expr(links[-1].false_val) else f"{array_history_type}({tail})")
         return f"({''.join(arms)}({tail}))"
 
     def _ternary_string_na(self, links: list[Ternary]) -> bool:
@@ -739,7 +739,7 @@ class ExprVisitor:
                 # Maps and matrices use default construction for a typed
                 # ``na`` ID. Their ``*.new`` factories create a valid ID,
                 # including a valid empty collection.
-                return f"{target_cpp_type}{{}}"
+                return self._missing_array(target_cpp_type, value_node)
             if target_cpp_type in ("std::string", "int", "int64_t", "bool"):
                 return f"na<{target_cpp_type}>()"
             if (

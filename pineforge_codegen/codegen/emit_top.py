@@ -1102,18 +1102,28 @@ class TopLevelEmitter:
 
         if self._array_ids:
             # The vector traits save both the binding and the elements of
-            # a named array. A missing ID needs neither.
+            # a named array. A missing ID needs neither, but whether it is one that
+            # a request has not given yet, where a script has such.
+            waits = self._requests_wait
+            contents = "std::optional<typename vector_traits::snapshot_type>"
             lines.extend([
                 "template <typename _PFVector>",
                 f"struct {checkpoint_traits}<_PFArrayHistoryValue<_PFVector>> {{",
                 "    using handle = _PFArrayHistoryValue<_PFVector>;",
                 f"    using vector_traits = {checkpoint_traits}<_PFVector>;",
-                "    using snapshot_type = std::optional<typename vector_traits::snapshot_type>;",
+                (f"    struct snapshot_type {{ {contents} contents; bool waits; }};" if waits else
+                 f"    using snapshot_type = {contents};"),
                 "    static snapshot_type take(const handle& value) {",
-                "        if (value.is_na()) return std::nullopt;",
-                "        return vector_traits::take(value.get());",
+                "        if (value.is_na()) return "
+                + ("{std::nullopt, value.is_not_given()};" if waits else "std::nullopt;"),
+                "        return "
+                + ("{vector_traits::take(value.get()), false};" if waits
+                   else "vector_traits::take(value.get());"),
                 "    }",
-                "    static void restore(handle& value, const snapshot_type& snapshot) {",
+                "    static void restore(handle& value, const snapshot_type& "
+                + ("saved) {" if waits else "snapshot) {"),
+                *(("        if (saved.waits) { value = handle::not_given(); return; }",
+                   "        const auto& snapshot = saved.contents;") if waits else ()),
                 "        if (!snapshot) { value = handle{}; return; }",
                 "        if (value.is_na()) value = handle(_PFVector{});",
                 "        vector_traits::restore(value.get(), *snapshot);",
