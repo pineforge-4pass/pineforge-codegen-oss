@@ -423,14 +423,23 @@ class RequestedRunEmitter:
                           *map(self._udt_arena_member_name, self._udt_defs)))
 
     @cached_property
+    def _requested_sharers(self) -> frozenset:
+        """What lets an object and its copy hold one list until the bar of the copy
+        ends (``retained_alias``). Each bar begins with nothing in them."""
+        return frozenset(self._retained_alias_plan.copies.values())
+
+    @cached_property
     def _requested_kinds(self) -> dict[str, set[str]]:
         """The kinds of collections that several names can hold, for each member
         that holds one, or an object, which can lead to one in a field."""
         fields = getattr(self, "_udt_record_fields", {})
+        # The list of an object that the script copies can have other names, too.
+        copied = f"{self._retained_alias_plan.cpp_name}<"
         inside = set(_SHARED.findall(" ".join(
-            cpp for name in self._udt_defs for _field, cpp in fields.get(name, ()))))
-        types = {name: cpp for name, cpp in self._requested_members.items()
-                 if name not in self._requested_stores}
+            cpp.replace(copied, "_PFArrayField<")
+            for name in self._udt_defs for _field, cpp in fields.get(name, ()))))
+        apart = self._requested_stores | self._requested_sharers
+        types = {name: cpp for name, cpp in self._requested_members.items() if name not in apart}
         kinds = {name: set(_SHARED.findall(cpp)) | (inside if _OBJECT in cpp else set())
                  for name, cpp in types.items()}
         if "_PFArrayField" in inside.union(*kinds.values()):
@@ -532,6 +541,9 @@ class RequestedRunEmitter:
                     if name in members and _PLAIN.fullmatch(members[name]) is None}
         # Each place that draws a number has a sequence of its own.
         changed.discard(self._requested_streams)
+        if piece.stmt is not None or piece.block is not None:
+            # No copy depends on another one: only the end of the bar parts their lists.
+            changed -= self._requested_sharers
         return changed | piece.locals
 
     @cached_property
@@ -806,10 +818,8 @@ class RequestedRunEmitter:
             return None
         own = [lines[place] for place in sorted(lines)]
         pieces, named, functions = self._requested_choice(own, self._own_mark(item))
-        plan = self._retained_alias_plan
         if (not self._results_fit(item, named) or self._reads_refused_past(item, named)
                 or not named.isdisjoint(getattr(self, "_array_journal_members", {}))
-                or not named.isdisjoint((*plan.sources.values(), *plan.copies.values()))
                 or any("::pfudt::" in cpp_type for cpp_type in types)):
             return None
         objects = not named.isdisjoint(self._requested_stores)

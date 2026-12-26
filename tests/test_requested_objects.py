@@ -126,6 +126,26 @@ first = shelf.first()
 sums = first.copy().sums
 sums.put("a", nz(sums.get("a")) + close)
 """, 'byName.get("a")', sum),
+    # Every other bar copies the object. Until that bar ends both hold one list, so the copy has
+    # its close too; the close of the next bar is only in the list of the original.
+    "a_copy_of_an_object_with_a_list": ("""type Book
+    array<float> closes
+var one = Book.new(array.new<float>())
+var Book two = na
+if bar_index % 2 == 0
+    two := one.copy()
+one.closes.push(close)
+""", "one.closes.sum() + 100 * two.closes.sum()",
+        lambda closes: sum(closes) + 100 * sum(closes[:(len(closes) - 1) // 2 * 2 + 1])),
+    # One list under four names: two variables, and the field of an object and of its copy.
+    "a_list_of_a_copied_object_under_another_name": ("""type Book
+    array<float> prices
+held = array.new<float>()
+book = Book.new(held)
+other = book.copy()
+taken = other.prices
+taken.push(close)
+""", "held.last() + 100 * book.prices.size()", lambda closes: closes[-1] + 100),
     # The close and 100 times the one before it, which another object holds.
     "a_chain_of_objects": ("""type Link
     float price
@@ -1651,19 +1671,17 @@ OPEN_AND_CLOSE = """both() =>
 """
 
 
-def test_a_request_beside_a_copied_object_names_the_way_out():
-    script = OPEN_AND_CLOSE + """type Level
+@pytest.mark.parametrize("second", ["one.copy()", "Level.copy(one)", "Level.new(one.closes)"])
+def test_a_request_runs_a_loop_beside_a_second_object_with_the_same_list(second):
+    # expectation corrected: a refusal (PF-E3026) -> the values, because a copy holds the list of
+    # its original until its bar ends, on the requested bars as on the chart.
+    script = OPEN_AND_CLOSE + f"""type Level
     array<float> closes
 var one = Level.new(array.new<float>())
-two = @
+two = {second}
 two.closes.push(close)
 p = """ + HOUR.format("nz(both()) + two.closes.size()") + "\n"
-    with pytest.raises(CompileError) as refused:
-        transpile(HEAD + script.replace("@", "one.copy()") + "plot(p)\n")
-    found, = refused.value.diagnostics
-    assert found.code == "PF-E3026"
-    assert "two = T.new(one.a) instead of two = one.copy()" in found.hint
-    bars = _shown(script.replace("@", "Level.new(one.closes)"), ["p"], HOURS, parts=4, chart="15")
+    bars = _shown(script, ["p"], HOURS, parts=4, chart="15")
     # Each hour has one price only and puts one number more into the list.
     assert [p for p, in bars[3::4]] == [2 * close + hour for hour, close in enumerate(HOURS, 1)]
 

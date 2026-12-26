@@ -184,29 +184,24 @@ TEXT_DELTAS = {
             "value before the loop, or ask for it in a request of its own."
         ),
     } for number in range(3030, 3040)},
-    # Most requests can run such a function now. An object that copy() makes is the form that is
-    # known to be left: another way to write the function didn't help there.
+    # Most requests can run such a function now. The text says the way out for the others.
+    # expectation corrected: both texts sent the user around copy(), which such a request runs now.
     "PF-E3026": {
         "hint": (
-            "Make a copied object from its fields, two = T.new(one.a) instead of two = one.copy(). "
-            "If there is none, write the function without for ... in, break, continue and a switch "
-            "on a line of its own."
+            "Write the function without for ... in, break, continue and a switch on a line of its own."
         ),
         "explanation": (
             "Most requests run such a function with the lines of the script on their own bars. This "
-            "one can't, because of an object that copy() makes. Make that object from its fields. If "
-            "there is none, write the function without for ... in, break, continue and a switch on a "
+            "one can't. Write the function without for ... in, break, continue and a switch on a "
             "line of its own."
         ),
     },
-    # Such a request had no way out in its text. An object that copy() makes is the form that is
-    # known to be left.
+    # Such a request had no way out in its text.
     "PF-E3054": {
         "explanation": (
             "The request.security expression reads something that PineForge knows on the chart's bar "
-            "alone. An object that copy() makes is one: make it from its fields, two = T.new(one.a) "
-            "instead of two = one.copy(). In a block, a loop or a function, write the request on a "
-            "line of its own ahead of it."
+            "alone. In a block, a loop or a function, write the request on a line of its own ahead "
+            "of it."
         ),
     },
     # Most requests keep such a copy now. The text says the way out for the others.

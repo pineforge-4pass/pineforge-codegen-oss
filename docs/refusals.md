@@ -1972,9 +1972,9 @@ A multi-statement request.security helper must end with an expression, declarati
 request.security does not support multi-statement helpers with control flow
 ```
 
-Most requests run such a function with the lines of the script on their own bars. This one can't, because of an object that copy() makes. Make that object from its fields. If there is none, write the function without for ... in, break, continue and a switch on a line of its own.
+Most requests run such a function with the lines of the script on their own bars. This one can't. Write the function without for ... in, break, continue and a switch on a line of its own.
 
-**What to do:** Make a copied object from its fields, two = T.new(one.a) instead of two = one.copy(). If there is none, write the function without for ... in, break, continue and a switch on a line of its own.
+**What to do:** Write the function without for ... in, break, continue and a switch on a line of its own.
 
 ### PF-E3027
 
@@ -2224,7 +2224,7 @@ A multi-statement helper is used inside a request.security expression at a spot 
 the payload reads '<func_name>' on the chart's bar
 ```
 
-The request.security expression reads something that PineForge knows on the chart's bar alone. An object that copy() makes is one: make it from its fields, two = T.new(one.a) instead of two = one.copy(). In a block, a loop or a function, write the request on a line of its own ahead of it.
+The request.security expression reads something that PineForge knows on the chart's bar alone. In a block, a loop or a function, write the request on a line of its own ahead of it.
 
 ### PF-E3055
 

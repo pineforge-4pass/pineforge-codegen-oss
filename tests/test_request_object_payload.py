@@ -192,6 +192,11 @@ COLLECTIONS = {
     "a_list_that_the_script_keeps": (
         BOOK + "var v = Book.new(array.new<float>(), 0.0)\nv.values.push(high)\n", "v",
         "b.values.sum() * 100 + b.values.size()", "-1 -1 -1 1701 1701 1701 1701 3902"),
+    # A copy of that object has its list, too.
+    "a_list_in_a_copied_object": (
+        BOOK + "var kept = Book.new(array.new<float>(), 0.0)\nkept.values.push(high)\n",
+        "kept.copy()",
+        "b.values.sum() * 100 + b.values.size()", "-1 -1 -1 1701 1701 1701 1701 3902"),
     "a_matrix_and_a_map": (
         "type Grid\n    matrix<float> cells\n    map<string, float> names\n"
         "v = Grid.new(matrix.new<float>(1, 1, high), map.new<string, float>())\n"

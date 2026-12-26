@@ -10126,9 +10126,8 @@ class SecurityEmitter:
                     node,
                     "request.security does not support multi-statement helpers with control flow",
                     hint=(
-                        "Make a copied object from its fields, two = T.new(one.a) instead of "
-                        "two = one.copy(). If there is none, write the function without for ... in, "
-                        "break, continue and a switch on a line of its own."),
+                        "Write the function without for ... in, break, continue and a switch on a "
+                        "line of its own."),
                 )
             if isinstance(stmt, (ForStmt, WhileStmt)) or id(stmt) in own_writes:
                 continue
