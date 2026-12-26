@@ -481,6 +481,47 @@ int main() {
         }, f"bar {bar}"
 
 
+# On TradingView a date before 15 October 1582 counts by the calendar of that time, in which
+# every hundredth year is a leap year too, and in a zone by its standard time of today
+# (recorded). The moments here are worked out by that rule. In 1200, and in 1300 ahead of March,
+# the old calendar is seven days behind today's. In the year 0 it is two days ahead of it. On
+# the first bar ``year[1]`` is missing and counts as that year, a missing month as the December
+# before.
+OLD_DATES = {
+    "missing_year": ("timestamp(year[1], 5, 17)", -62_155_555_200_000),
+    "old_date": ("timestamp(1200, 5, 17)", -24_286_435_200_000),
+    "missing_month": ("timestamp(1200, month[1], 17)", -24_299_568_000_000),
+    "in_a_zone": ('timestamp("Asia/Tokyo", 1200, 5, 17)', -24_286_467_600_000),
+    "july_in_a_zone": ('timestamp("Europe/Berlin", 1200, 7, 1)', -24_282_550_800_000),
+    "by_an_offset": ('timestamp("GMT+0530", 1200, 5, 17)', -24_286_455_000_000),
+    "leap_day_of_1300": ("timestamp(1300, 2, 29)", -21_137_414_400_000),
+    # The readers of a time count by today's calendar, there too.
+    "read_back": ("dayofmonth(timestamp(1200, 5, 17))", 24),
+    # The day behind 4 October 1582 was the 15th.
+    "one_day": ("timestamp(1582, 10, 15) - timestamp(1582, 10, 4)", 86_400_000),
+    "new_calendar": ("timestamp(1600 + bar_index, 2, 29)", -11_670_998_400_000),
+}
+
+
+def test_a_date_before_1582_counts_by_the_old_calendar():
+    script = ('//@version=6\nstrategy("Old dates")\n'
+              + "".join(f"{name} = {date}\n" for name, (date, _moment) in OLD_DATES.items()))
+    driver = """
+#include <iostream>
+int main() {
+    Bar bar{10, 10, 10, 10, 1, 1709618820000LL};
+    GeneratedStrategy strategy;
+    strategy.run(&bar, 1, "1", "1");
+    for (double seen : {""" + ", ".join(f"double(strategy.{name})" for name in OLD_DATES) + """})
+        std::cout << static_cast<int64_t>(seen) << "\\n";
+    std::cout << strategy.last_error();
+}
+"""
+    out = run_emitted_tu(transpile(script), driver, opt="-O0", label="old dates").splitlines()
+    assert dict(zip(OLD_DATES, map(int, out), strict=True)) == {
+        name: moment for name, (_date, moment) in OLD_DATES.items()}
+
+
 # On the first bar ``bar_index`` is 0 and ``n`` is missing.
 _NA_ELEMENT_PINE = """//@version=6
 strategy("na element", overlay=true)

@@ -268,8 +268,12 @@ you weaken one of these rules, its test will tell you.
    `timestamp()` of numbers is never na: on TradingView a missing part of the
    date, as `month[1]` is on the first bar, counts as 0
    (`visit_call._date_parts_that_can_lack`). Month 0 is the December before, day
-   0 the last day of the month before. A missing year is the year 0, which
-   TradingView counts by the old calendar, two days earlier than PineForge.
+   0 the last day of the month before. A missing year is the year 0. A date
+   before 15 October 1582 counts by the old calendar, and in a zone by its
+   standard time of today, as on TradingView (`tables.OLD_DATE_BODY`).
+   `str.format_time()` writes it by the old calendar, too. `year()` and the
+   other readers of a time count by today's calendar, there too: the day of
+   `timestamp(1200, 5, 17)` is the 24th.
    The whole numbers in all arrays, matrices and maps of a script, the keys of
    maps too, are one place, with the variables of `for ... in` over them: an
    array has many names, and each can write to it. An inverse of whole numbers

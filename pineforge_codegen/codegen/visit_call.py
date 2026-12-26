@@ -259,6 +259,7 @@ from .tables import (
     infinite_line_stop,
     is_place,
     NAN_ONLY_IS_NA_CPP,
+    OLD_DATE_BODY,
     TIMESTAMP_CALENDAR_BODY,
     _math_arguments,
     _math_minmax_na_expr,
@@ -421,9 +422,10 @@ _DATE_PARTS = ("_yr", "_mo", "_dy", "_hr", "_min", "_sc")
 
 
 def _timestamp_calendar_lambda(tz: str, yr: str, mo: str, dy: str,
-                               hr: str, mn: str, sc: str, lacking=()) -> str:
+                               hr: str, mn: str, sc: str, lacking=(), old=False) -> str:
     """Inline C++ lambda turning calendar fields in timezone ``tz`` into Unix ms.
     One of the parts ``lacking``, those that can be missing, counts as 0 then.
+    ``old``: the year can lie before 1583 (``OLD_DATE_BODY``).
 
     Shared by both ``timestamp(...)`` overloads: the tz-first form passes the
     explicit tz expression, the numeric form passes ``syminfo_.timezone``
@@ -441,6 +443,7 @@ def _timestamp_calendar_lambda(tz: str, yr: str, mo: str, dy: str,
         f"int _yr = ({yr}); int _mo = ({mo}); int _dy = ({dy}); "
         f"int _hr = ({hr}); int _min = ({mn}); int _sc = ({sc}); "
         + "".join(f"if (is_na({part})) {part} = 0; " for part in lacking)
+        + (OLD_DATE_BODY if old else "")
         + TIMESTAMP_CALENDAR_BODY
     )
 
@@ -3445,7 +3448,8 @@ class CallVisitor:
                 mn = fields[5] if len(fields) > 5 and fields[5] is not None else "0"
                 sc = fields[6] if len(fields) > 6 and fields[6] is not None else "0"
                 return _timestamp_calendar_lambda(
-                    tz, yr, mo, dy, hr, mn, sc, self._date_parts_that_can_lack(bound[1:]))
+                    tz, yr, mo, dy, hr, mn, sc, self._date_parts_that_can_lack(bound[1:]),
+                    self._year_can_be_old(bound[1]))
             else:
                 # Numeric form requires year, month, and day (hour/minute/
                 # second default to 0). Anything shorter used to emit "0".
@@ -3482,7 +3486,7 @@ class CallVisitor:
                 # dateString as GMT+0, which _parse_pine_datestring_ms does.)
                 return _timestamp_calendar_lambda(
                     "syminfo_.timezone", yr, mo, dy, hr, mn, sc,
-                    self._date_parts_that_can_lack(merged))
+                    self._date_parts_that_can_lack(merged), self._year_can_be_old(merged[0]))
 
         # A bare barssince(...): the support checker refuses it with this
         # code and its ta.barssince(...) hint, but only warns in a switch
@@ -5049,6 +5053,16 @@ class CallVisitor:
         owner = self._func_info_map.get(getattr(self, "_active_func_name", "") or "")
         return [name for name, part in zip(_DATE_PARTS, parts)
                 if self._can_be(self._MISSING | self._INFINITE, part, owner)]
+
+    def _year_can_be_old(self, part) -> bool:
+        """Whether ``part``, the year of a ``timestamp()``, can lie before 1583. A
+        number written out tells, and the year of the bar never does."""
+        number = constant_number(self, self.ctx.ast, part)
+        if number is not None:
+            return number < 1583
+        return not (isinstance(part, Identifier) and part.name == "year"
+                    and ValueBindings.declaration_of(part) is None
+                    and self.ctx.identifier_decl_bindings.get(id(part)) is None)
 
     def _visit_format_time_call(self, node) -> str:
         """``str.format_time(time, format, timezone)``, each argument at its own slot.
