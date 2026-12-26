@@ -722,6 +722,9 @@ HINT_CORRECTIONS = {
 BEFORE_MAP_HISTORY = ["array", "matrix"]
 HISTORY_KINDS = ["array", "map", "matrix"]
 
+# The warnings and notes of a call that only draws or alerts. The older catalogs didn't say it.
+VISUAL_ONLY = {"PF-W1502", "PF-W1506", "PF-W1507", "PF-W1508", "PF-W1509", "PF-W1553"}
+
 # The cases in which another symbol's feed is read
 # (docs/reference/support-contracts.md, "Requests of other symbols").
 FEED_CASES = {code: [
@@ -735,6 +738,10 @@ FEED_CASES = {code: [
 
 
 def _assert_catalog_delta(catalog):
+    catalog = copy.deepcopy(catalog)
+    said = {code: entry.pop("visual_only") for code, entry in catalog.items() if "visual_only" in entry}
+    assert set(said) == {code for code in catalog if code.startswith("PF-W")}
+    assert {code for code, only_draws in said.items() if only_draws} == VISUAL_ONLY
     assert set(catalog) == set(BEFORE) | CATALOG_ADDITIONS
     for code, expected in CATALOG_ENTRY_ADDITIONS.items():
         assert catalog[code] == expected, code
@@ -881,6 +888,10 @@ def test_catalog_legacy_bytes_only_have_the_declared_delta():
             field = ', "user_message": ' + json.dumps(catalog[code]["user_message"], ensure_ascii=False)
             assert line.count(field) == 1
             line = line.replace(field, "")
+            if code.startswith("PF-W"):
+                field = ', "visual_only": ' + json.dumps(code in VISUAL_ONLY)
+                assert line.count(field) == 1, code
+                line = line.replace(field, "")
             if code in NOTE_CODES:
                 line = line.replace('"severity": "note"', '"severity": "warning"', 1)
             if code in LOOKAHEAD_MIGRATION:
@@ -909,7 +920,8 @@ def test_catalog_legacy_bytes_only_have_the_declared_delta():
     assert "".join(restored).encode() == (FIXTURES / "catalog.before.json").read_bytes()
 
 
-@pytest.mark.parametrize("mutation", ["message", "hint", "explanation", "args", "severity", "user_message"])
+@pytest.mark.parametrize("mutation", ["message", "hint", "explanation", "args", "severity", "user_message",
+                                      "visual_only"])
 def test_catalog_delta_rejects_malformed_candidate(mutation):
     bad = copy.deepcopy(diagnostics_catalog()["codes"])
     # A genuine warning outside the migration is the positive control's subject.

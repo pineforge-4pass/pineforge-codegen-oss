@@ -341,7 +341,7 @@ entry = diagnostics_catalog()["codes"]["PF-W1067"]
 # {'severity': 'warning', 'area': 'support',
 #  'message': '{name} diverges from TradingView semantics in PineForge.',
 #  'hint': '...', 'explanation': '...', 'args': {'name': {'kind': 'identifier'}},
-#  'user_message': '...'}
+#  'user_message': '...', 'visual_only': False}
 ```
 
 The catalog (`pineforge_codegen/diagnostics_catalog.json`, also attached to
@@ -353,7 +353,9 @@ application can translate a diagnostic by its code. `user_message` is a
 separate short English ICU template (since 1.5.0) over the same `args` (it may be constant):
 the translation source and the fallback for a code an application does not
 know. It is a template, not pre-rendered English, and each `Diagnostic` and
-JSON diagnostic entry carries it as `user_message` too. Codes are never reused.
+JSON diagnostic entry carries it as `user_message` too. For a warning or a note
+`visual_only` says whether the call that it names only draws or alerts, as
+`plot` does. Codes are never reused.
 See [Diagnostic codes](https://github.com/pineforge-4pass/pineforge-codegen-oss/blob/main/docs/PUBLIC_CONTRACT.md#diagnostic-codes).
 
 Two pages list every code that this version gives, with its message, its meaning and what to do:

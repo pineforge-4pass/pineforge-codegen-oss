@@ -925,13 +925,15 @@ def merge(catalog: dict, templates: list[dict]) -> list[str]:
             # possibly unbounded raw diagnostic into the presentation field.
             "user_message": "",
         }
+        if t["severity"] != ERR:
+            codes[code]["visual_only"] = None  # authored as well: true or false
         by_key[key] = code
         added.append(code)
         if area == 1 and t["severity"] == ERR:
             twin = "PF-W" + code[4:]
             twin_key = (WARN, t["message"], t["hint"])
             if twin not in codes and twin_key not in by_key:
-                codes[twin] = dict(codes[code], severity=WARN)
+                codes[twin] = dict(codes[code], severity=WARN, visual_only=None)
                 codes[twin]["args"] = {k: dict(v) for k, v in codes[code]["args"].items()}
                 by_key[twin_key] = twin
                 added.append(twin)
@@ -1006,6 +1008,7 @@ def ensure_uncatalogued(catalog: dict) -> None:
             "args": {"message": {"kind": "text"}, "hint": {"kind": "text"}},
             "user_message": ("PineForge reported an unrecognized compilation error."
                              if severity == ERR else "PineForge reported an unrecognized diagnostic."),
+            **({} if severity == ERR else {"visual_only": False}),
         })
 
 
@@ -1030,12 +1033,19 @@ def invalid_user_messages(catalog: dict) -> list[str]:
     return invalid
 
 
+def undecided_visual_only(catalog: dict) -> list[str]:
+    """The warnings and notes that don't say whether the call they name only draws or alerts."""
+    return [code for code, entry in catalog["codes"].items()
+            if entry["severity"] != ERR and type(entry.get("visual_only")) is not bool]
+
+
 def dump(catalog: dict) -> str:
     """One code per line: compact for the Pyodide bundle, readable in a diff."""
     codes = sorted(catalog["codes"].items())
     lines = [f'{{"schema": {json.dumps(CATALOG_SCHEMA)},', ' "codes": {']
     for i, (code, entry) in enumerate(codes):
-        ordered = {k: entry[k] for k in ("severity", "area", "message", "hint", "explanation", "args", "user_message")
+        ordered = {k: entry[k] for k in ("severity", "area", "message", "hint", "explanation", "args", "user_message",
+                                         "visual_only")
                    if k in entry}
         tail = "," if i < len(codes) - 1 else ""
         lines.append(f"  {json.dumps(code)}: {json.dumps(ordered, ensure_ascii=False)}{tail}")
@@ -1305,7 +1315,10 @@ def main(argv=None) -> int:
         invalid = invalid_user_messages(catalog)
         for code in invalid:
             print(f"author a short user_message template over existing args: {code}")
-        return 1 if invalid else 0
+        undecided = undecided_visual_only(catalog)
+        for code in undecided:
+            print(f"write true or false as visual_only, whether the call only draws or alerts: {code}")
+        return 1 if invalid or undecided else 0
     have = {(e["severity"], e["message"], e.get("hint")) for e in catalog["codes"].values()}
     missing = [t for t in templates if (t["severity"], t["message"], t["hint"]) not in have]
     for t in missing:
@@ -1313,6 +1326,9 @@ def main(argv=None) -> int:
     invalid = invalid_user_messages(catalog)
     for code in invalid:
         print(f"invalid or missing user_message: {code}")
+    undecided = undecided_visual_only(catalog)
+    for code in undecided:
+        print(f"visual_only is neither true nor false: {code}")
     stale_reasons = catalog["codes"]["PF-E3111"]["args"]["reason"] != {
         "kind": "vocab", "values": SERIES_TIMEFRAME_REASONS,
     }
@@ -1322,7 +1338,7 @@ def main(argv=None) -> int:
                    if not (DOCS / name).is_file() or (DOCS / name).read_text(encoding="utf-8") != text]
     for name in stale_pages:
         print(f"docs/{name} differs from the catalog")
-    return 1 if missing or invalid or stale_reasons or stale_pages else 0
+    return 1 if missing or invalid or undecided or stale_reasons or stale_pages else 0
 
 
 if __name__ == "__main__":

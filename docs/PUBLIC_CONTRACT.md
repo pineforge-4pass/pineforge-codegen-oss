@@ -1133,7 +1133,10 @@ change) and is attached to each GitHub release
 Per code it gives `severity` (`error`, `warning` or, since 1.5.0, `note`),
 `area`, the English ICU MessageFormat `message` template, the `hint` template
 or `null`, a one-line `explanation`, `args` and, since 1.5.0, the short
-`user_message` template. `args` gives each argument's
+`user_message` template. A warning or a note also has `visual_only`: `true` if
+the call that it names, such as `plot(...)`, only draws or alerts and so moves
+no value and no trade, else `false`. An error has no such key. `args` gives
+each argument's
 `kind` — `identifier`, `type`, `keyword`, `number`, `vocab`
 (an English word or phrase the transpiler picks from the closed set listed in
 `values`, which an application may translate) or `text` (open English text the

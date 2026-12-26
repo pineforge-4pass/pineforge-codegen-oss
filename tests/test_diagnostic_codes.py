@@ -80,6 +80,10 @@ def test_catalog_entries_are_well_formed():
                 assert spec["values"] and all(isinstance(v, str) for v in spec["values"]), (code, name)
             else:
                 assert "values" not in spec, (code, name)
+        if entry["severity"] == "error":
+            assert "visual_only" not in entry, code
+        else:  # whoever shows the warnings goes by it, so none comes without
+            assert type(entry.get("visual_only")) is bool, code
 
 
 def test_catalog_codes_are_pinned():
@@ -121,6 +125,20 @@ def test_mincontract_warning_explains_symbol_metadata():
     source = '//@version=6\nstrategy("Minimum contract")\nplot(syminfo.mincontract)\n'
     [warning] = [d for d in transpile_full(source)["diagnostics"] if d.code == "PF-W1520"]
     assert (warning.level, warning.args, warning.message) == (Level.WARNING, args, message)
+
+
+def test_catalog_tells_the_calls_that_only_draw_or_alert():
+    """The container gives these one line together, by the call that each message begins with."""
+    for code, entry in CATALOG.items():
+        if entry.get("visual_only"):
+            assert re.match(r"[\w.{}]+\(\.\.\.\) ", entry["message"]), code
+
+    def found(lines):
+        source = '//@version=6\nstrategy("Warnings")\n' + lines
+        return {d.code: CATALOG[d.code]["visual_only"] for d in transpile_full(source)["diagnostics"]}
+    assert found('plot(close)\nalert("up")\n') == {"PF-W1508": True}
+    assert found('held = syminfo.root == "ES"\n')["PF-W1520"] is False
+    assert found('day = request.security(syminfo.ticker, "D", close)\n')["PF-W2020"] is False
 
 
 # A function keeps the history of what it declares, of its parameters and of the
