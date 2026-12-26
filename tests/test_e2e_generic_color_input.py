@@ -10,10 +10,10 @@ import re
 import subprocess
 import sys
 from decimal import Decimal, InvalidOperation
-from pathlib import Path
 
 from tests import _compile as native
 from tests._e2e import REPO_ROOT, _GLUE_MAIN
+from tests._made_chart import write_chart
 
 
 GENERIC = """//@version=6
@@ -31,9 +31,7 @@ TYPED = GENERIC.replace('lineCol = input(', 'lineCol = input.color(', 1)
 TITLE = "Line color"
 DEFAULT = 4278249078
 OVERRIDE = 4278255360
-FEED = Path(__file__).parent / "fixtures" / "binance_btcusdt_1h_2024_jan_feb.csv"
-FEED_SHA256 = "46306ea9a90a6df0f1d2e18f29d929a1e36caaacc8536310503136e8cfdababf"
-FIRST_MS, LAST_MS, HOUR_MS = 1704067200000, 1709251200000, 3600000
+BARS, HOUR_MS = 1441, 3_600_000
 GETTER = re.compile(r'\blineCol\s*=\s*(get_input_\w+)\("Line color",')
 DRIVER_SOURCE = r"""// Compile each unmodified generated translation unit with the same driver.
 #include "generated.cpp"
@@ -200,21 +198,6 @@ def _command(directory, name, argv, **kwargs):
     return result.returncode
 
 
-def _feed(out):
-    data = FEED.read_bytes()
-    digest = hashlib.sha256(data).hexdigest()
-    reader = csv.DictReader(io.StringIO(data.decode("ascii")))
-    assert reader.fieldnames == ["timestamp", "open", "high", "low", "close", "volume"]
-    stamps = [int(row["timestamp"]) for row in reader]
-    _json(out / "feed.json", {
-        "path": str(FEED), "sha256": digest, "bars": len(stamps),
-        "first_ms": stamps[0] if stamps else None, "last_ms": stamps[-1] if stamps else None,
-    })
-    assert digest == FEED_SHA256
-    assert stamps == list(range(FIRST_MS, LAST_MS + HOUR_MS, HOUR_MS))
-    return FEED, len(stamps)
-
-
 def _run_arm(root, label, source, feed):
     arm = root / label
     arm.mkdir()
@@ -291,15 +274,9 @@ def _run_arm(root, label, source, feed):
             data = tape.read_bytes()
             rows = list(csv.DictReader(io.StringIO(data.decode("ascii"))))
             count = len(rows)
-            net = Decimal(observed["net"])
             observed.update(
                 trade_count=count, trade_csv_sha256=hashlib.sha256(data).hexdigest(),
                 open_trades=sum(row["state"] == "open" for row in rows),
-                difference_from_reporter={
-                    "trades": count - 26,
-                    "net": (str(net.quantize(Decimal("0.01")) - Decimal("29.93"))
-                            if net.is_finite() else None),
-                },
             )
     return evidence
 
@@ -390,7 +367,7 @@ def _check_arm(label, arm, bars, unexpected, defect):
 def test_generic_color_input_checked_round_trip(tmp_path):
     output = tmp_path / "issue-416"
     output.mkdir()
-    feed, bars = _feed(output)
+    feed, bars = write_chart(output / "feed.csv", BARS, HOUR_MS), BARS
     native.skip_if_no_engine_lib()
     arms = {label: _run_arm(output, label, source, feed)
             for label, source in (("typed", TYPED), ("generic", GENERIC))}

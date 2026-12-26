@@ -42,6 +42,10 @@ other-symbol series requests retain the existing missing-data lowering.
 The native module takes the hourly OHLCV CSV from
 `PINEFORGE_BTCUSDT_1H_FEED` and uses the usual `PINEFORGE_ENGINE_INCLUDE`,
 `PINEFORGE_ENGINE_LIB`, `PINEFORGE_EIGEN_INCLUDE` and generated-header setup.
+The bars aren't in this repository. `scripts/fetch_prices.py` of
+`pineforge-data` builds them from the exchange's archive, as
+`binance_btcusdt_1h_2024_jan_feb.csv`. Without the variable the module
+takes the file of that name beside the private tapes.
 It selects the inclusive UTC window January 1 00:00 through March 1 00:00,
 2024, and requires every hourly bar. Missing native inputs produce named
 skips; an incomplete or malformed feed fails. No warm-up entries are excluded.

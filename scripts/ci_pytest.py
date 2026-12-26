@@ -45,10 +45,9 @@ def engine_env():
     eigen = engine / "build/_deps/eigen-src"
     corpus = engine / "corpus"
     feed = corpus / "data/ohlcv_ETH-USDT-USDT_1m.csv"
-    hourly = Path.cwd() / "tests/fixtures/binance_btcusdt_1h_2024_jan_feb.csv"
     for path in (engine / "include/pineforge/engine.hpp",
                  reference / "include/pineforge/source/pine_strategy_host.hpp",
-                 eigen / "Eigen/Dense", feed, hourly):
+                 eigen / "Eigen/Dense", feed):
         require_native_file(path)
     size = feed.stat().st_size
     if size < 1_000_000:
@@ -68,7 +67,6 @@ def engine_env():
         "PINEFORGE_EIGEN_INCLUDE": eigen,
         "PINEFORGE_ENGINE_CORPUS": corpus,
         "PINEFORGE_REFERENCE_ENGINE": reference,
-        "PINEFORGE_BTCUSDT_1H_FEED": hourly,
     }
     with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as output:
         for name, path in paths.items():
