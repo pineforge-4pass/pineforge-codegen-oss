@@ -445,6 +445,21 @@ class _SecurityTAReach:
 
 
 @dataclass(frozen=True)
+class _SecurityPlace:
+    """Where an evaluator writes a value (``_security_moves_an_indicator``)."""
+
+    # The variable and the arguments whose text it is part of.
+    owners: tuple = ()
+    # The arms that can leave it out in the script, on its variable's line or in its call.
+    arms: int = 0
+    # Whether an arm around the read of an owner can leave it out besides.
+    missed: bool = False
+    # Whether a block of C++ statements holds it, and a call with a clock of its own.
+    block: bool = False
+    clock: bool = False
+
+
+@dataclass(frozen=True)
 class _SecurityArgumentCall:
     result_history: bool
     globals: tuple[Identifier, ...]
@@ -12561,6 +12576,166 @@ class SecurityEmitter:
                     guarded=True, repeated=len(reaches) > 1 or reaches[0].repeated)
         return lazy
 
+    @staticmethod
+    def _security_choice(node) -> tuple[list, list] | None:
+        """What ``node`` reads on every bar, and its arms, of which a bar takes
+        one (``None`` is an arm with nothing in it). None for any other node."""
+        if isinstance(node, Ternary):
+            return [node.condition], [node.true_val, node.false_val]
+        if isinstance(node, IfStmt):
+            return [node.condition], [node.body, node.else_body]
+        if isinstance(node, SwitchStmt):
+            return ([node.expr, *(case for case, _body in node.cases)],
+                    [*(body for _case, body in node.cases), node.default_body])
+        if isinstance(node, BinOp) and short_circuits(node):
+            return [node.left], [node.right, None]
+        if isinstance(node, VarDecl) and (node.is_var or node.is_varip):
+            return [], [node.value, None]
+        return None
+
+    def _security_moves_an_indicator(
+        self, sec_id: int, expr_node, info: dict, ahead: set, asks: bool = False,
+    ) -> bool:
+        """Whether an indicator runs on other requested bars than in the script.
+
+        Pine runs the line of a variable on every bar, and works an argument
+        out where its call stands. The evaluator writes the value of both
+        where they are read. So an indicator in that text misses each bar on
+        which an arm leaves the read out, unless the evaluator works it out
+        ahead, on every bar (``ahead``, by site and signature). And one of
+        these runs too often if an arm holds it in the script. A condition
+        that is the same on all bars leaves nothing out.
+        """
+        if not info.get("ta_indices"):
+            return False
+        variables = getattr(self.ctx, "global_expr_map", {}) or {}
+        history = self._security_ta_hist_idx_by_sec.get(sec_id, ())
+        clocks = self._security_sparse_call_paths.get(sec_id, ())
+        # The frame of a call -> itself, the call's place, its arguments that
+        # run at the call. An owner, missed or not -> what its text reads.
+        calls: dict[int, tuple] = {}
+        texts: dict[tuple, set] = {}
+        # The owners that an arm can leave unread, those with an indicator
+        # that waits for the read, and those that every bar reads.
+        missed, waiting, every = set(), set(), set()
+        moved = False
+
+        def runs_ahead(name, value, place) -> bool:
+            """Whether a variable's whole line runs ahead of the arm that
+            reads it (``_ordinary_security_expr``)."""
+            if (name in self._security_arg_globals or name in self._direct_program_tuple_bindings
+                    or (sec_id, name) in self._security_sampled_globals
+                    or name in getattr(
+                        self, "_security_bound_history_globals", {}).get(sec_id, ())
+                    or self._security_makes_array(name)):
+                return True
+            stateful = (self._security_sparse_children or {}).get((), ())
+            return (place.block or not self._security_subtree_ids(value).isdisjoint(stateful)
+                    ) and not self._security_global_has_expr_hist(sec_id, name)
+
+        def text_of(owner, value, place, stack) -> set:
+            """An owner and what its text reads whenever it is read itself."""
+            key = owner, place.missed
+            if key not in texts:
+                texts[key] = set()
+                texts[key] = read_with(value, place, stack)
+            return {owner} | texts[key]
+
+        def of_name(node, place, stack) -> set:
+            if self._security_identifier_is_global_binding(node):
+                value = variables.get(node.name)
+                if value is None or node.name in self._global_mutable_infos:
+                    return set()
+                out = place.missed or place.arms > 0
+                first = out and runs_ahead(node.name, value, place)
+                if out and not first:
+                    missed.add(node.name)
+                found = text_of(node.name, value, _SecurityPlace(
+                    (node.name,), missed=out and not first), ())
+                if first:
+                    every.update(found)
+                return found
+            for frame in reversed(stack):
+                if frame.func_info is not stack[-1].func_info:
+                    break  # a local, or a name of the code around the request
+                if node.name in frame:
+                    _frame, at, early = calls[id(frame)]
+                    owner, value = (id(frame), node.name), frame[node.name]
+                    if id(value) in early:
+                        place = at
+                    elif place.arms > at.arms:
+                        missed.add(owner)
+                        place = replace(place, arms=at.arms, missed=True)
+                    return text_of(owner, value, replace(
+                        place, owners=(*place.owners, owner)), frame.caller_stack)
+            return set()
+
+        def of_call(node, place, stack) -> set:
+            nonlocal moved
+            path = (*self._security_argument_call_path(stack), id(node))
+            if (id(node) in path[:-1]
+                    or self._security_shared_call_key(node, stack) is not None):
+                return set()
+            plan = self._security_helper_call_plan(node, stack)
+            inner = plan["binding_stack"]
+            frames = inner[len(stack):]
+            early = {id(value) for _name, value in self._security_arguments_ahead(node, stack)}
+            calls.update((id(frame), (frame, place, early)) for frame in frames)
+            place = replace(place, clock=place.clock or path in clocks)
+            # Its statements run ahead of an arm that reads its value, unless
+            # it has a clock of its own.
+            lines = place if place.clock else replace(place, missed=False)
+            found = (read_with(plan["body"], lines, inner, True)
+                     | read_with(plan["expr"], place, inner))
+            moved |= any(owner in missed and owner in waiting and owner not in found
+                         for frame in frames for owner in ((id(frame), key) for key in frame))
+            return found
+
+        def read_with(node, place, stack, line=False) -> set:
+            """The owners that are read whenever ``node`` is. ``line``: it is
+            a statement, or a list of them."""
+            nonlocal moved
+            if isinstance(node, (list, tuple)):
+                return set().union(*(read_with(part, place, stack, line) for part in node))
+            if not isinstance(node, ASTNode):
+                return set()
+            if isinstance(node, Identifier):
+                return of_name(node, place, stack)
+            if self._security_user_call_key(node) is not None:
+                return of_call(node, place, stack)
+            line = line and isinstance(node, (IfStmt, SwitchStmt, ForStmt, ForInStmt, WhileStmt))
+            inside = replace(place, block=place.block or not place.clock) if line else place
+            choice = self._security_choice(node)
+            if choice is None:
+                found = read_with([*self._security_dependency_children(node)], inside, stack, line)
+            else:
+                asked, arms = choice
+                found = read_with(asked, place, stack)
+                ranks = self._security_parameters(stack) if asks else {}
+                if not (asks and asked and all(
+                        part is None or self._fixed_values.is_fixed(part, ranks)
+                        for part in asked)):
+                    inside = replace(inside, arms=place.arms + 1)
+                found |= set.intersection(*(read_with(arm, inside, stack, line) for arm in arms))
+            site = self._get_ta_site(node)
+            idx = self._ta_index_by_site_id.get(id(site)) if site is not None else None
+            if idx is not None and idx not in history:
+                if (idx, self._security_binding_stack_signature(stack)) in ahead:
+                    moved |= place.arms > 0
+                elif place.missed:
+                    waiting.update(place.owners)
+            return found
+
+        above = self._security_relevant_top_level_stmts(
+            info.get("mutable_globals") or [], info.get("lines_above") or {})
+        every |= read_with(above, _SecurityPlace(), (), True)
+        every |= read_with(expr_node, _SecurityPlace(), ())
+        moved |= any(owner in variables for owner in (missed & waiting) - every)
+        # So far every condition counted as one that changes. Which of them do
+        # is asked only where that has found an indicator.
+        return moved and (asks or self._security_moves_an_indicator(
+            sec_id, expr_node, info, ahead, asks=True))
+
     def _security_history_complete(self, sec_id: int) -> str:
         info = self._security_eval_info[sec_id]
         if info.get("is_lower_tf_array") and not info.get("runtime_context"):
@@ -13336,6 +13511,12 @@ class SecurityEmitter:
                for idx, read in self._collect_security_ta_binding_stacks(
                    stmt, set(self._global_mutable_infos)).items()
                for signature in read):
+            self._security_eval_info[sec_id]["misses_a_line"] = True
+        # The same goes for one that would run on other bars than in the script.
+        ahead = {(idx, variant["signature"]) for idx in ta_indices
+                 for variant in prologue_variants(idx)
+                 if not self._security_call_owns_ta(sec_id, variant)} - lazy_ta_keys.keys()
+        if self._security_moves_an_indicator(sec_id, expr_node, info, ahead):
             self._security_eval_info[sec_id]["misses_a_line"] = True
 
         def register_sample(samples, idx, variant):
