@@ -84,3 +84,61 @@ def test_a_request_runs_the_lines_above_it_and_none_below(name):
     assert dict(zip(expected, map(list, zip(*bars)))) == {
         variable: pytest.approx(_on_the_chart(hours), nan_ok=True)
         for variable, hours in expected.items()}
+
+
+# A line works something out of ``size``, a later line changes ``size``, and the request stands
+# below both. It has what the first line gave, as the chart has it. For each row the lines, what
+# the request asks for, and its value for each of the five hours, which close at 7, 3, 9, 4 and 10.
+ON_EVERY_BAR = "float size = 7.0\n"
+THAT_STAYS = "var float size = 5.0\n"
+WORKED_OUT_BEFORE_A_CHANGE = {
+    "twice_a_number": (
+        ON_EVERY_BAR + "twice = size * 2\nsize := close\n", "twice", (14,) * 5),
+    # Twice what the hour before has left: 5 at first, then the closes.
+    "twice_a_number_that_stays": (
+        THAT_STAYS + "twice = size * 2\nsize := close\n", "twice", (10, 14, 6, 18, 8)),
+    # Only 7, 9 and 10 are above all before them.
+    "a_close_above_all_before_it": (
+        "var float top = 0.0\nbroke = close > top ? 1 : 0\ntop := math.max(top, close)\n", "broke",
+        (1, 0, 1, 0, 1)),
+    "through_a_second_line": (
+        ON_EVERY_BAR + "twice = size * 2\nmore = twice + 1\nsize := close\n", "more", (15,) * 5),
+    "through_a_function": (
+        ON_EVERY_BAR + "doubled() => size * 2\ntwice = doubled()\nsize := close\n", "twice",
+        (14,) * 5),
+    "a_part_of_a_tuple": (
+        ON_EVERY_BAR + "pair() => [size, size * 2]\n[one, twice] = pair()\nsize := close\n",
+        "twice", (14,) * 5),
+    # 5 + 7, 7 + 3, 3 + 9 and 9 + 4. There is no sum of two in the first hour.
+    "under_an_indicator": (
+        THAT_STAYS + "both = math.sum(size, 2)\nsize := close\n", "both", (NA, 12, 10, 12, 13)),
+    "the_size_of_a_list": (
+        "var held = array.new<float>()\ncount = held.size()\nheld.push(close)\n", "count",
+        (0, 1, 2, 3, 4)),
+    "a_block_changes_it": (
+        ON_EVERY_BAR + "twice = size * 2\nif close > 5.0\n    size := close\n", "twice",
+        (14,) * 5),
+    # Twice the close, and the close and 1 added to that.
+    "a_third_line_reads_both": (
+        "float size = close\ntwice = size * 2\nsize := size + 1.0\nfloat both = 0.0\n"
+        "both := twice + size\n", "both", (22, 10, 28, 13, 31)),
+    # Nothing changes for these: a plain copy, and what only the changing line itself reads.
+    "a_plain_copy": (
+        THAT_STAYS + "before = size\nsize := close\n", "before", (5, 7, 3, 9, 4)),
+    "read_by_the_changing_line_alone": (
+        "float size = close\ntwice = size * 2\nsize := twice + 1.0\n", "size",
+        (15, 7, 19, 9, 21)),
+}
+
+
+@pytest.mark.parametrize("ask", [
+    pytest.param("p = @\n", id="on_a_line"),
+    pytest.param("asks() => @\np = asks()\n", id="in_a_function"),
+])
+@pytest.mark.parametrize("name", list(WORKED_OUT_BEFORE_A_CHANGE))
+def test_a_request_has_what_a_line_worked_out_before_a_later_line_changed_its_source(name, ask):
+    lines, expression, hours = WORKED_OUT_BEFORE_A_CHANGE[name]
+    bars = _shown(
+        lines + ask.replace("@", f'request.security(syminfo.tickerid, "60", {expression})'), ["p"],
+        HOURS, parts=4, chart="15")
+    assert [value for value, in bars] == pytest.approx(_on_the_chart(hours), nan_ok=True)

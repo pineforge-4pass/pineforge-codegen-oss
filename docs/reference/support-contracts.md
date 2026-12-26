@@ -103,7 +103,11 @@ line below the request changes. No recording has it: the request has what the de
 or an earlier bar has left there.
 A request in a function sees the lines of the script above the call of that
 function; one that is called below different lines has a copy for each such call
-(`security_contexts._placed_requests`, `tests/test_request_at_its_line.py`). So
+(`security_contexts._placed_requests`, `tests/test_request_at_its_line.py`). These
+lines run in their order: after `twice = size * 2` and then `size := close`, a request for
+`twice` has twice of what `size` was on the first of the two. An evaluator works such a line
+out behind the change, so the request has lines of its own
+(`requested_lines._worked_out_before_a_change`). So
 what the rows below refuse or leave on the chart holds only for a request (for one inside another request see "Requests inside requests") that
 can't have such lines: a loop around the request, or the way to a request in a function,
 changes a variable, a list or an object of the script that it reads (a line below the request in such a loop doesn't count for a variable, as on TradingView);

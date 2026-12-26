@@ -49,7 +49,9 @@ list holds, and so it is refused here (``loop_names_in_requests``). A variable t
 line below the request writes has its value from ahead of the loop there, in every pass:
 that is where the new line stands.
 
-A request sees the lines above its own one, with what other requests ask for there. Of
+A request sees the lines above its own one in their order, with what other requests ask for
+there. Where one of them worked something out before the next changed its source, only lines
+of the request's own give that (``_worked_out_before_a_change``). Of
 its own line it sees nothing: neither what the chart changes there, nor what a call on
 the way to it is given, nor the request of another call, as in ``asks() + asks()``
 (recorded). Those that a line writes out itself are one row, though, whatever their
@@ -549,8 +551,9 @@ def requests_for_lines(prog: ScriptIndex) -> list[FuncCall]:
     around it (``_Ways.shares``) or above a call of its function (``_Ways.called_below``);
     one that reads a variable which another arm writes (``_Ways.beside_an_arm``);
     one that reads a name of a block of the script which more than its declaration gives its
-    value: the class knows it as the chart's; and one that reads what lines put into an array,
-    a map or a matrix (``_reads_what_lines_fill``)."""
+    value: the class knows it as the chart's; one that reads what lines put into an array,
+    a map or a matrix (``_reads_what_lines_fill``); and one that reads what a line worked out
+    before a later one changed its source (``_worked_out_before_a_change``)."""
     turned = {id(request): request for *_line, request in requests_with_a_turn(prog)}
     return [*turned.values(), *(
         request for owner, requests in prog.requests.items() for request in requests
@@ -559,7 +562,8 @@ def requests_for_lines(prog: ScriptIndex) -> list[FuncCall]:
             or id(request) in prog.ways().called_below
             or id(request) in prog.ways().beside_an_arm
             or owner is None and _reads_a_written_name(prog, _request_payload(request))
-            or _reads_what_lines_fill(prog, owner, request)))]
+            or _reads_what_lines_fill(prog, owner, request)
+            or _worked_out_before_a_change(prog, owner, request)))]
 
 
 def _reads_what_lines_fill(prog: ScriptIndex, owner: str | None, request: FuncCall) -> bool:
@@ -578,6 +582,48 @@ def _reads_what_lines_fill(prog: ScriptIndex, owner: str | None, request: FuncCa
     return bool(filled) and any(
         (prog.type_of(prog.decls.get(name)) or "").startswith(("array<", "map<", "matrix<"))
         for name in filled & ways._names_behind([payload, *above])[1])
+
+
+def _worked_out_before_a_change(prog: ScriptIndex, owner: str | None, request: FuncCall) -> bool:
+    """Whether ``request`` reads what a line of the script worked out of a variable or a list
+    before a later line above the request changed that, as ``twice`` here::
+
+        twice = size * 2
+        size := close
+        x = request.security(syminfo.tickerid, "60", twice)
+
+    A request runs the lines above it in their order. An evaluator works such a line out where
+    something reads its value, so behind the change. It runs a line in its place only where that
+    writes a variable again, keeps a ``var``, or is a plain copy of such a one."""
+    ways, payload = prog.ways(), _request_payload(request)
+    place = ways.place(owner, request)
+    if payload is None or place is None:
+        return False
+    roots = ways.with_lines(request, payload)
+    # The last place at which an evaluator reads each variable, and the next change of each.
+    read_at = dict.fromkeys(ways._names_behind(roots)[1], place)
+    changed_at: dict[tuple, int] = {}
+    for index in sorted(ways.lines_above(place, roots), reverse=True):
+        line, at = prog.program.body[index], index
+        changed, read = ways._names_of(index)
+        if not (_runs_in_its_place(prog, line) or prog.declared(line) <= prog.reassigned):
+            at = max(read_at.get(name, index) for name in prog.declared(line))
+            if any(changed_at.get(name, at) < at for name in read):
+                return True
+        changed_at.update(dict.fromkeys(changed, index))
+        for name in read:
+            read_at[name] = max(read_at.get(name, index), at)
+    return False
+
+
+def _runs_in_its_place(prog: ScriptIndex, line) -> bool:
+    """Whether an evaluator runs ``line`` of the script in its place whatever else writes there:
+    it declares nothing, or a ``var``, or a plain copy of a variable that can change."""
+    if isinstance(line, TupleAssign):
+        return False
+    if not isinstance(line, VarDecl) or line.is_var or line.is_varip:
+        return True
+    return prog.is_plain(line.value) and prog.refs.get(id(line.value)) in prog.unstable
 
 
 def _reads_a_written_name(prog: ScriptIndex, payload) -> bool:
