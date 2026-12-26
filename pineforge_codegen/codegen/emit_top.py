@@ -145,6 +145,7 @@ TV_NUMBER_FORMAT_INCLUDES = (
 ENUM_STRING_INCLUDE = '#include <pineforge/source/pine_policy_support.hpp>'
 PINE_MATH_INCLUDE = '#include <pineforge/source/pine_math.hpp>'
 LOOP_CLOCK_INCLUDE = '#include <array>\n#include <chrono>'
+LOOP_PASSES_INCLUDE = '#include <any>'  # for LOOP_PASSES_CPP (loop_passes.py)
 LOOP_WATCHDOG_CPP = """struct @TYPE@ {
     static constexpr unsigned interval = 256;
     struct State {
@@ -152,7 +153,7 @@ LOOP_WATCHDOG_CPP = """struct @TYPE@ {
         unsigned remaining = interval;
         PF_SAVED_INSIDE(State) {
             visit(self.bar);
-            visit(self.remaining);
+            // not saved: remaining, it says only when a loop looks at the clock next
         }
     };
     std::int64_t bar;

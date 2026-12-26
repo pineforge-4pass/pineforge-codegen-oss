@@ -492,6 +492,19 @@ if bar_index % 10 == 4
     strategy.close_all()
 total += passes + ticks
 '''),
+    # The loop goes on behind the passes that it has made. In a loaded run it makes them all once more.
+    "sums over closed trades": (EVERY_TICK, '''if bar_index % 4 == 0
+    strategy.entry("L", strategy.long)
+if bar_index % 4 == 2
+    strategy.close("L")
+float won = 0.0
+string names = ""
+if strategy.closedtrades > 0
+    for i = 0 to strategy.closedtrades - 1
+        won += strategy.closedtrades.profit(i)
+        names := strategy.closedtrades.entry_id(i) + str.tostring(i)
+total += won + str.length(names)
+'''),
     # The first 30 bars are history. The run stops between two ticks of a bar, too.
     "a varip in a live run": (EVERY_TICK, '''varip int ticks = 0
 varip array<float> seen = array.new<float>()
@@ -910,6 +923,7 @@ KEEPS_NOTHING = {
     "_PFLocalArrayHistory::Slot": "gone with the call that opened it",
     "_PFCachedCollectionHistory::Writer": "gone with the statement that writes by it",
     "_pf_LoopWatchdog": "gone with the loop that it watches",
+    "_PFLoopPasses": "gone with the loop that asks it, and a loaded run makes the passes once more",
     "_PFListRoom": "gone with the value that it counts",
     "_PFText": "gone with the text that it puts together",
     "_PFTvFormatValue": "gone with the text that it stands in",

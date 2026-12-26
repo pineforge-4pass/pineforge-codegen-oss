@@ -203,6 +203,9 @@ pineforge_codegen/
     ├── lent_texts.py               The names and comments of trades, which the
     │                               C++ reads where the engine keeps them, and
     │                               the places that make a string of one.
+    ├── loop_passes.py              Finds the loops over closed trades that go
+    │                               on behind the passes that they have made,
+    │                               and the C++ class that keeps those.
     ├── drawing.py                  Drawing objects as data (line / box /
     │                               label / linefill arenas) and their
     │                               lifetime rules (DRAWING_LIFETIME_CPP,

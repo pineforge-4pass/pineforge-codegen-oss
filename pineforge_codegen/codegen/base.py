@@ -401,9 +401,10 @@ from .requested_run import RequestedRunEmitter
 # (_emit_func_def / _emit_udt_method_cpp_name) used by both regular
 # Pine functions and UDT instance methods.
 from .emit_top import (
-    ENUM_STRING_INCLUDE, LOOP_CLOCK_INCLUDE, LOOP_WATCHDOG_CPP, PINE_MATH_INCLUDE,
-    TopLevelEmitter,
+    ENUM_STRING_INCLUDE, LOOP_CLOCK_INCLUDE, LOOP_PASSES_INCLUDE, LOOP_WATCHDOG_CPP,
+    PINE_MATH_INCLUDE, TopLevelEmitter,
 )
+from .loop_passes import LOOP_PASSES_CPP
 
 # StmtVisitor owns the statement-level visitors (_visit_stmt dispatcher
 # plus the per-kind handlers for var-decl, assignment, tuple-assign,
@@ -541,6 +542,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._drawing_capacity = drawing_capacity
         self._loop_timeout_ms = 60_000 if loop_timeout_ms is None else loop_timeout_ms
         self._loop_watchdog_count = 0
+        # The loops that go on behind the passes that they have made, and how
+        # many loops are open around the statement that is written
+        # (codegen/loop_passes.py).
+        self._kept_loop_count = 0
+        self._open_loops = 0
         self._max_bars_back_cap = None
         # How many bars the script asks for of each series, and of the one it
         # reads deepest (codegen/capacities.py).
@@ -7273,6 +7279,14 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             _script_state_members.append(sites)
             _kept_behind.append(sites)
             lines.insert(watchdog_reset_at, f"        this->{sites} = {{}};")
+        if self._kept_loop_count:
+            # A calculation that is taken back takes the passes along that its
+            # loops over closed trades have made.
+            kept = self._kept_passes_member()
+            _script_state_hooks.append(
+                f"    std::array<std::any, {self._kept_loop_count}> {kept}{{}};")
+            _script_state_members.append(kept)
+            lines.insert(watchdog_reset_at, f"        this->{kept} = {{}};")
         # Evaluator emission has also settled what a requested loop steps, and
         # met the last timeframe.change. The state types of requests name
         # these members, so they come first.
@@ -7379,8 +7393,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             support = [] if "stop" in self._endless_for_actions.values() else [
                 self._loop_timeout_constant(), ""]
             support.extend([LOOP_WATCHDOG_CPP.replace("@TYPE@", self._loop_watchdog_type()), ""])
+            if self._kept_loop_count:
+                support.extend([LOOP_PASSES_CPP.replace("@TYPE@", self._loop_passes_type()), ""])
             lines[support_at:support_at] = support
             lines.insert(0, LOOP_CLOCK_INCLUDE)
+            if self._kept_loop_count:
+                lines.insert(0, LOOP_PASSES_INCLUDE)
         elif self._random_streams:
             lines.insert(0, "#include <array>")
         # Function bodies and security evaluators can select the enum lookup.

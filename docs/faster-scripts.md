@@ -7,9 +7,8 @@ way that gives the same trades. This page shows thirteen of them. The numbers
 are nanoseconds (ns) a bar for a whole small strategy. A thousand ns a bar are
 one second for a million bars, almost two years of minutes.
 
-- Keep the sums over your closed trades instead of
-  [adding them all up on every bar](#1-adding-up-all-closed-trades-on-every-bar):
-  with 2,500 trades from 18,000 to 2,880.
+- Begin a loop over closed trades at the first one that still counts instead of
+  [asking all of them on every bar](#1-adding-up-all-closed-trades-on-every-bar).
 - Use the built-in functions instead of
   [a loop over the last bars](#2-going-through-the-last-bars-in-a-loop): with
   2,000 bars from 105,000 to 3,620.
@@ -78,58 +77,65 @@ short length a strategy often trades more, and trades take time too.
 
 ## 1. Adding up all closed trades on every bar
 
+A closed trade never changes. So a loop `for i = 0 to strategy.closedtrades - 1`
+that adds up `strategy.closedtrades.profit(i)` reads each trade once: on the
+next bar it goes on behind the last one, with the sum that it had there. Every
+`for` loop does so whose passes read nothing but closed trades and variables
+with the same values as on the bar before, and change nothing but plain
+variables.
+
+This one also reads the time of the bar in each pass. That is another one on
+every bar, so every bar asks all trades again.
+
 Slow ([whole script](faster-scripts/01-closed-trades-slow.pine)):
 
 ```pine
-// Money won and lost so far, added up from the first trade on every bar.
-float won = 0.0
-float lost = 0.0
+// Money of the trades that closed in the last 24 hours. Every bar asks all trades.
+float recent = 0.0
 if strategy.closedtrades > 0
     for i = 0 to strategy.closedtrades - 1
-        profit = strategy.closedtrades.profit(i)
-        if profit > 0
-            won += profit
-        else
-            lost -= profit
+        if strategy.closedtrades.exit_time(i) > time - 86400000
+            recent += strategy.closedtrades.profit(i)
 ```
 
-On every bar the loop reads every trade that has closed so far. After 10,000
-trades it reads 10,000 of them, although hardly ever more than one is new.
-Keep the sums, and add only the new trades.
+After 10,000 trades the loop asks 10,000 of them on every bar, although only the
+last few can be so young. Keep the number of the first one that still counts,
+and begin there.
 
 Fast ([whole script](faster-scripts/01-closed-trades-fast.pine)):
 
 ```pine
-// Money won and lost so far. Each trade is added once, when it is new.
-var float won = 0.0
-var float lost = 0.0
-var int counted = 0
-while counted < strategy.closedtrades
-    profit = strategy.closedtrades.profit(counted)
-    if profit > 0
-        won += profit
-    else
-        lost -= profit
-    counted += 1
+// Money of the trades that closed in the last 24 hours. `first` is the oldest of them.
+var int first = 0
+while first < strategy.closedtrades and strategy.closedtrades.exit_time(first) <= time - 86400000
+    first += 1
+float recent = 0.0
+if first < strategy.closedtrades
+    for i = first to strategy.closedtrades - 1
+        recent += strategy.closedtrades.profit(i)
 ```
 
-| Closed trades at the end | Slow | Fast |
-|---:|---:|---:|
-| 1,000 | 8,270 | 2,620 |
-| 2,500 | 18,000 | 2,880 |
-
-Often only a table or a label on the last bar shows the sums. Then the loop can
-stay as it is. Put it behind `if barstate.islast`, and it runs once. With 10,000
-trades a small script takes as long with such a loop as without any: 2,890 and
-2,960 ns a bar.
+Often only a table or a label on the last bar shows the result. Then the loop
+can stay as it is. Put it behind `if barstate.islast`, and it runs once. With
+10,000 trades a small script takes as long with such a loop as without any:
+2,890 and 2,960 ns a bar.
 
 Look out:
 
-- The sums and the counter must be `var`, and no other line may change them.
+- A loop also asks all trades on every bar if a pass reads a price, an
+  indicator, an earlier value such as `won[1]`, an array, an open trade or a
+  value of the running strategy such as `strategy.equity`; if it calls a function
+  of your script; if it changes an array, a field of an object or a drawing,
+  sends an order or writes into the log; and if it can end early with `break`. So
+  does a `while` loop that begins with the first trade.
+- Some loops begin at another trade whenever one more has closed: one that counts
+  down from the newest, and one over the newest 20, such as
+  `for i = strategy.closedtrades - 20 to strategy.closedtrades - 1`. Such a loop
+  makes all its passes again on that bar, but none on the bars up to the next
+  trade.
 - PineForge keeps every closed trade, as TradingView does in a run over a chosen
-  range. On the chart itself TradingView keeps the newest 9,000 trades. There
-  the loop no longer finds the older ones, while the kept sums have already
-  counted them.
+  range. On the chart itself TradingView keeps the newest 9,000 trades, so a sum
+  over all of them leaves the older ones out there.
 
 ## 2. Going through the last bars in a loop
 
