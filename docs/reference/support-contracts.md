@@ -156,16 +156,31 @@ Recorded on 24 December 2026, with 192 of 192 bars for each script:
   other, and in a block of the script, each has its own (recorded on 25 December 2026).
 
 A function made for the request holds these lines (`security_contexts._RequestFunctions`).
-Where none can, the request or the chart would miss a change without a word. So the script
-is refused (PF-E3126), and the message names the list or the object: where a function that
-makes the request gives a `var` its first value, since nobody has recorded when
-TradingView works that out; where a line above it in its block or loop, or in a function
-around the call, calls another function that makes such a request or holds one in a block
-of its own; where a function around the call changes the thing itself; where one line of a
-loop calls the function twice;
-and where the expression makes a request itself or its lines can't run on the requested
-bars. If the expression can't be worked out for the request either, that is said first
-(PF-E3054).
+A script that would be refused because a request changes a list or an object is translated
+once more by one rule for each step of the way to the request, in a block, in a loop or in a
+function: its bars run the lines above that step, with what the requests in them ask for, and
+nothing else of the step (`PayloadNames.whole_way`, `requested_lines._Ways._misses_a_change`).
+So a request sees the change of a line above it in its block, its loop or its function that
+calls another function with such a request, or that holds one in a block of its own. The line
+is taken without the request, which nobody reads there (`_RequestFunctions._without_requests`).
+It sees what a function around the call changes itself, if every bar makes that call. Two calls
+in one line of a loop both have the one value of the requested bar. And a request in the
+expression gets a line of its own ahead of the statement (`requested_lines._ask_ahead`). With
+another symbol and an empty timeframe the chart then asks for that market in its own timeframe,
+as Pine's chart does: the run needs that feed as well. These ways to a request aren't recorded
+one by one: each gives what the same requests give on lines of their own
+(`tests/test_requested_objects.py`).
+
+Where no line can stand for the request, it or the chart would miss a change without a word. So
+the script is refused (PF-E3126), and the message names the list or the object: where a
+function that makes the request gives a `var` its first value, since nobody has recorded when
+TradingView works that out; where a bar can pass by the function that changes the thing itself,
+or the call that does in the line above (`?:`, `and`, `or`); where a line above changes it by
+what a request gave, or a loop there that holds a request has a `break` or a `continue`; where the
+condition of a block around the request calls a function with such a request; where the request
+in the expression changes something, too, or reads what the script changes there; and where the
+lines can't run on the requested bars. If the expression can't be worked out for the request
+either, that is said first (PF-E3016, PF-E3019, PF-E3054).
 
 If each bar makes the list or the object anew, nothing in it outlives the bar: a request
 with lines of its own takes from that of its own bars, the chart reads what its bar made,

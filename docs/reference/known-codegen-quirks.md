@@ -721,7 +721,7 @@ you weaken one of these rules, its test will tell you.
     request follows the same order, because its lines run as lines of the
     script (`requested_lines.py`; `tests/test_requested_call_arguments.py`).
     A request that changes a list of the script and can't have lines of its
-    own, as where one line of a loop calls its function twice, is refused (PF-E3126;
+    own, as where its function gives a `var` its first value, is refused (PF-E3126;
     [#779](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/779)).
     Some lowerings bind their arguments anyway:
     `helpers.evaluate_args_once` (quirk 16) those a template reads more than

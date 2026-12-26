@@ -43,7 +43,7 @@ from .requested_lines import (
     write_requested_lines,
 )
 from .security_contexts import (
-    PayloadNames, specialize_method_security_payloads, specialize_security_contexts,
+    PayloadNames, request_key, specialize_method_security_payloads, specialize_security_contexts,
 )
 from .block_locals import rename_block_locals
 from .support_checker import check_support as _support_diagnostics
@@ -113,7 +113,9 @@ def _generate_named(script: tuple, options: dict):
     (``PayloadNames.nested``).
     The translation that stands says what its requests change without the chart
     (``settle_chart_turns``), and which of them give an object that the chart
-    can't get (``settle_requested_objects``)."""
+    can't get (``settle_requested_objects``). Where the script would be refused and a
+    request changes a list or an object, a last one follows the whole way to each request
+    (``_generate_whole_way``)."""
     payloads = PayloadNames()
     result = refusal = None
     try:
@@ -139,31 +141,62 @@ def _generate_named(script: tuple, options: dict):
         if nested is not None and not nested[0].turnless and (
                 first is None or not nested[0].requests_to_run):
             answer = nested
-    if answer is None:
-        if refusal is not None:
-            raise refusal
-        answer = result
-    answer[0].settle_chart_turns()
-    answer[0].settle_requested_objects()
+    try:
+        if answer is None:
+            if refusal is not None:
+                raise refusal
+            answer = result
+        answer[0].settle_chart_turns()
+        answer[0].settle_requested_objects()
+    except CompileError:
+        answer = _generate_whole_way(script, options, payloads, wanted)
+        if answer is None:
+            raise
     return answer
 
 
+def _generate_whole_way(script: tuple, options: dict, payloads: PayloadNames, wanted):
+    """The translation in which each request runs the lines above every step of the way to
+    it (the docstring of ``requested_lines``), for a script that is refused without it.
+    ``payloads`` of the first translation knows the requests that change a list or an object
+    (``turnless``). A request inside another one gets lines, too, if none of the two changes
+    anything without the chart. None where there is no such request or no such translation, or
+    where the chart or a request would still miss a change."""
+    changing = {request_key(request) for request, *_change in payloads.turnless}
+    for nested in (False, True) if changing else ():
+        answer = _generate_requested_lines(
+            script, options, wanted | payloads.hiding | changing, payloads,
+            nested=nested, whole_way=True) if payloads.asks_inside or not nested else None
+        if answer is None or nested and any(
+                anew is not None for _request, _name, anew, _place in answer[0].turnless):
+            continue
+        try:
+            answer[0].settle_chart_turns()
+            answer[0].settle_requested_objects()
+        except CompileError:
+            continue
+        return answer
+    return None
+
+
 def _generate_requested_lines(script: tuple, options: dict, wanted, found: PayloadNames, *,
-                              nested: bool = False):
+                              nested: bool = False, whole_way: bool = False):
     """The translation in which lines of the script work out what the requests
     ``wanted`` ask for (``requested_lines``), None where there is none. A
     request whose lines can't run on the requested bars is left out, and the
     others are tried again. ``found`` says whether a payload can need a function made
     for it, and is told whether such a function makes a request itself.
-    ``nested``: a request inside another one gets lines, too.
+    ``nested``: a request inside another one gets lines, too. ``whole_way``: as in
+    ``PayloadNames``; each request that a change reaches gets lines, and any can need
+    such a function.
 
     What the chart works out in a line that a bar can pass by can take the lines
     from a request below it. Then the chart leaves that out, and a warning says so
     (``settle_chart_turns``)."""
     runs, left_out, every_bar_alone = set(wanted), set(), False
     while runs:
-        payloads = PayloadNames(made=found.left, runs=frozenset(runs), nested=nested,
-                                every_bar_alone=every_bar_alone)
+        payloads = PayloadNames(made=found.left or whole_way, runs=frozenset(runs), nested=nested,
+                                every_bar_alone=every_bar_alone, whole_way=whole_way)
         try:
             answer = _generate_tree(*script, payloads=payloads, **options)
         except ListsCanBeNa:
@@ -171,7 +204,7 @@ def _generate_requested_lines(script: tuple, options: dict, wanted, found: Paylo
         except NoRequestedRun as error:
             stopped = runs & error.requests
         except Exception as error:  # noqa: BLE001 -- the first answer stands
-            if getattr(error, "grown", False) and not nested:
+            if getattr(error, "grown", False) and not nested and not whole_way:
                 raise
             if getattr(error, "limit", False):
                 return None
@@ -181,7 +214,10 @@ def _generate_requested_lines(script: tuple, options: dict, wanted, found: Paylo
             place = getattr(error, "request_place", None)
             stopped = {request for request in runs if request[:2] in lines or request == place}
         else:
-            if more := answer[0].requests_to_run - runs - left_out:
+            more = set(answer[0].requests_to_run)
+            if whole_way:
+                more.update(request_key(request) for request, *_change in answer[0].turnless)
+            if more := more - runs - left_out:
                 runs |= more
                 continue
             if not payloads.turns_passed_by or runs.isdisjoint(answer[0].requests_to_run):
