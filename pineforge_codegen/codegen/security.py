@@ -113,7 +113,7 @@ from .request_sources import RequestSources
 from .run_stops import list_room, request_stop
 from .saved_state import saved_request_lines
 from .setup_values import setup_cpp, setup_text
-from ..request_objects import VALUE_NUMBER
+from ..request_objects import ONE_ARRAY_ANNOTATION, VALUE_NUMBER
 from ..session_reads import emitted_session_reads, is_builtin_history
 from ..security_contexts import (
     GLOBAL_ANNOTATION, HEIKINASHI_CANDLES, OBJECT_PARTS_ANNOTATION, PLAIN_CANDLES,
@@ -1520,7 +1520,8 @@ class SecurityEmitter:
         if not item.get("is_lower_tf_array"):
             return value
         own, sec_id = self._own_arrays(value), item["sec_id"]
-        if self._ignores_larger_timeframe(sec_id) is None:
+        if item.get("returns_tuple") or self._ignores_larger_timeframe(sec_id) is None:
+            # The arrays of a tuple are empty where the timeframe is too large.
             return own
         array = f"decltype({value})"
         array_id = f"_PFArrayHistoryValue<{array}>"
@@ -1623,7 +1624,7 @@ class SecurityEmitter:
         result_type = "decltype(" + self._runtime_security_result(
             item, f"std::declval<_RuntimeSec{sec_id}&>().") + ")"
         ignores = self._ignores_larger_timeframe(sec_id) is not None
-        if ignores:
+        if ignores and not item.get("returns_tuple"):
             result_type = f"_PFArrayHistoryValue<{result_type}>"
         lines.extend((
             "        });",
@@ -2164,15 +2165,18 @@ class SecurityEmitter:
 
     def _security_ignore_timeframe_expr(self, item) -> str | None:
         """The request's ``ignore_invalid_timeframe`` as registration computes it,
-        None where its array cannot be na. Several arrays never are, and a value that
-        only the run knows is not followed: too large a timeframe stops the run then,
-        and a warning says so."""
+        None where its array cannot be na. Several arrays never are, unless they are the
+        parts of one object (``ONE_ARRAY_ANNOTATION``), and a value that only the run
+        knows is not followed: too large a timeframe stops the run then, and a warning
+        says so."""
         node = item.get("ignore_timeframe_node")
         if node is None:
             return None
         if item.get("dead"):
             return "false"
-        if not item["returns_tuple"]:
+        one_array = (not item["returns_tuple"]
+                     or ONE_ARRAY_ANNOTATION in (node.annotations or {}))
+        if one_array:
             index = self._security_tf_inventory().index
             value = index.immutable_source(node)
             if isinstance(value, BoolLiteral):
@@ -2186,7 +2190,7 @@ class SecurityEmitter:
             self._security_unused_arguments.add(place)
             self._codegen_warning(node, *unused_request_argument(
                 "security_lower_tf", "ignore_invalid_timeframe"))
-        return None if item["returns_tuple"] else "false"
+        return "false" if one_array else None
 
     def _security_tf_unresolved(self, tf_node, what: str) -> None:
         """Refuse a request.security timeframe registration cannot compute."""

@@ -28,15 +28,14 @@ keeps its C++. A method that asks isn't followed: nothing tells yet which one a 
 
 from __future__ import annotations
 
-import copy
 from types import SimpleNamespace
 
 from .ast_nodes import (
-    BoolLiteral, FuncCall, FuncDef, Identifier, MemberAccess, MethodDef, NaLiteral, Program,
-    Ternary, TupleAssign, TupleLiteral, VarDecl,
+    FuncCall, FuncDef, Identifier, MemberAccess, MethodDef, NaLiteral, Program, Ternary,
+    TupleAssign, TupleLiteral, VarDecl,
 )
-from .request_objects import _declare_objects, _requests
-from .requested_lines import _changed_names, _index_of, _tuple_size, names_after
+from .request_objects import _asked_again, _declare_objects, _requests
+from .requested_lines import _index_of, _tuple_size, names_after
 from .security_contexts import (
     ScriptIndex, _request_name, _request_payload, _walk, replace_nodes, taken_names,
 )
@@ -145,18 +144,3 @@ def _asked_for_na(index: ScriptIndex) -> set[tuple]:
                 tuples.add((id(value), place))
                 pending.append((value.elements[place:place + 1], 0))
     return asked
-
-
-def _asked_again(index: ScriptIndex, request: FuncCall) -> FuncCall | None:
-    """``request`` for ``true`` instead of its expression. None where working out its other
-    arguments a second time would change a list or an object of the script."""
-    payload = _request_payload(request)
-    others = [value for value in (*request.args, *request.kwargs.values()) if value is not payload]
-    if _changed_names(index, others):
-        return None
-    again = copy.deepcopy(request)
-    replace_nodes(again, {
-        id(_request_payload(again)): BoolLiteral(value=True, loc=payload.loc)})
-    # Requests are told apart by their places in the script.
-    again.loc = others[0].loc or request.loc
-    return again

@@ -148,7 +148,7 @@ from .ast_nodes import (
     WhileStmt,
 )
 from .block_locals import _names
-from .requested_lines import _tuple_size, _written_into
+from .requested_lines import _changed_names, _tuple_size, _written_into
 from .security_contexts import (
     NEEDS_LINES_ANNOTATION, OBJECT_PARTS_ANNOTATION, PayloadNames, ScriptIndex, _LITERALS,
     _reached, _request_args, _request_name, _request_payload, _walk, replace_nodes,
@@ -162,6 +162,9 @@ NOT_GIVEN_ANNOTATION = "pf_object_not_given"
 # On a function that lists a field of the objects in the array it is given: None where a part of
 # the request tells whether that array is there, else whether a field holds the array.
 LISTS_OBJECTS_ANNOTATION = "pf_lists_objects"
+# On the ``ignore_invalid_timeframe`` of a request of finer bars whose tuple holds the parts of
+# one object: the script gets one array, and another request tells whether it is ``na``.
+ONE_ARRAY_ANNOTATION = "pf_one_array"
 # Among the types of an object's parts: the number of the value that the request gives.
 VALUE_NUMBER = "the number of a value"
 
@@ -233,10 +236,13 @@ def lower_requested_objects(program: Program, payloads: PayloadNames,
         if (owner := index.owner.get(id(request))) is not None and owner not in reached:
             continue
         listed = _request_name(request) == "security_lower_tf"
-        if listed and _can_be_no_list(request):
-            continue
         payload = _request_payload(request)
         size = _tuple_size(index, payload)
+        # The arrays of a tuple stop the run where the timeframe is too large, as ever.
+        can_be_na = listed and not size and _can_be_no_list(request)
+        again = _asked_again(index, request) if can_be_na else None
+        if can_be_na and again is None:
+            continue
         kinds = ([index.part_type_of(payload, at) for at in range(size)] if size
                  else [_built_type(payload, types) or index.type_of(payload)])
         # An evaluator gives an array of objects as it is, if it can work one out.
@@ -289,6 +295,8 @@ def lower_requested_objects(program: Program, payloads: PayloadNames,
         if names is not None:
             _declare_objects(index, body, stmt, kinds, shown, parts)
             continue
+        if can_be_na:
+            shown = [_na_with(again, fresh("asked"), shown[0], parts, request)]
         replace_nodes(stmt, {id(request): TupleLiteral(elements=shown, loc=request.loc)
                              if size else shown[0]})
         place = _place(body, stmt)
@@ -310,10 +318,36 @@ def _place(body: list, stmt) -> int:
 
 
 def _can_be_no_list(request: FuncCall) -> bool:
-    """Whether a request of finer bars gives ``na`` instead of its lists where
-    its timeframe is too large. The lists of a tuple don't tell that."""
+    """Whether a request of finer bars gives ``na`` instead of its array where
+    its timeframe is too large."""
     ignores = request_argument(request, "ignore_invalid_timeframe")
     return ignores is not None and not (isinstance(ignores, BoolLiteral) and not ignores.value)
+
+
+def _na_with(again: FuncCall, name: str, shown: FuncCall, parts: _Parts,
+             request: FuncCall) -> Ternary:
+    """``shown``, the chart's array of the objects that ``request`` gives, or ``na`` where the
+    array of ``again`` is, which ``name`` holds. The lists of the parts are empty there."""
+    loc, ignores = request.loc, request_argument(request, "ignore_invalid_timeframe")
+    ignores.annotations = {**(ignores.annotations or {}), ONE_ARRAY_ANNOTATION: True}
+    parts.keeping.append(VarDecl(name=name, value=again, loc=loc))
+    return Ternary(condition=_is_na(Identifier(name=name, loc=loc)),
+                   true_val=NaLiteral(loc=loc), false_val=shown, loc=loc)
+
+
+def _asked_again(index: ScriptIndex, request: FuncCall) -> FuncCall | None:
+    """``request`` for ``true`` instead of its expression. None where working out its other
+    arguments a second time would change a list or an object of the script."""
+    payload = _request_payload(request)
+    others = [value for value in (*request.args, *request.kwargs.values()) if value is not payload]
+    if _changed_names(index, others):
+        return None
+    again = copy.deepcopy(request)
+    replace_nodes(again, {
+        id(_request_payload(again)): BoolLiteral(value=True, loc=payload.loc)})
+    # Requests are told apart by their places in the script.
+    again.loc = others[0].loc or request.loc
+    return again
 
 
 def _tells_objects_apart(index: ScriptIndex) -> bool:

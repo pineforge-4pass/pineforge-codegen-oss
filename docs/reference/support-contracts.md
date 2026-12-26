@@ -214,7 +214,9 @@ object has an `na` in it. Refused with the reason (`PF-E3131`,
 objects by itself that can be `na`, an object of a type that holds itself, an object that a
 variable, a function or a choice gives to a request that can't have lines of its own, and
 `request.security_lower_tf` of objects that hold a point or a map with an enum's members
-for keys, or with `ignore_invalid_timeframe` (`tests/test_request_object_payload.py`).
+for keys (`tests/test_request_object_payload.py`). With `ignore_invalid_timeframe` the
+array of objects is `na` where the timeframe is too large: a second request, for `true`,
+tells that.
 
 What the script writes into a field of such an object, or of an object inside it, stays
 there until the request's next value, as on TradingView: a number that the chart raises by

@@ -853,6 +853,41 @@ def test_finer_bars_give_a_list_for_each_part_of_a_tuple_with_an_object(lines, a
         f"actual = {reading} * 100 + c.last()\n", chart="60") == "1716 2014"
 
 
+LARGER = "-1 -1 -1 -1 -1 -1 -1 -1"
+CHANGING = 'frame = bar_index < 4 ? "30" : "15"\n'
+
+
+@pytest.mark.parametrize("lines, timeframe, asked, ignore, expected", [
+    (RANGE, '"30"', "R.new(high, low)", "true", LARGER),
+    (RANGE + "v = R.new(high, low)\n", '"30"', "v", "true", LARGER),
+    (BOOK, '"30"', "Book.new(array.from(high, low), hl2)", "true", LARGER),
+    (RANGE + "ignore = input.bool(true)\n", '"30"', "R.new(high, low)", "ignore", LARGER),
+    # The chart's own timeframe isn't larger: each bar has one object.
+    (RANGE, '"15"', "R.new(high, low)", "true", "1 1 1 1 1 1 1 1"),
+    # Half hours in the first hour and quarters in the second one.
+    (RANGE + CHANGING, "frame", "R.new(high, low)", "true", "-1 -1 -1 -1 1 1 1 1"),
+    (BOOK + CHANGING, "frame", "Book.new(array.from(high, low), hl2)", "true",
+     "-1 -1 -1 -1 1 1 1 1"),
+], ids=["by a constructor", "by a variable", "with a list", "with an input",
+        "the chart's own timeframe", "a timeframe that changes",
+        "a list and a timeframe that changes"])
+def test_objects_of_a_larger_timeframe_are_na_where_the_script_asks_for_that(
+        lines, timeframe, asked, ignore, expected):
+    # TradingView's reference: with that argument the function gives na for a timeframe that is
+    # larger than the chart's, and the run goes on.
+    assert _observe(
+        lines + f"b = request.security_lower_tf(syminfo.tickerid, {timeframe}, {asked},\n"
+        f"     ignore_invalid_timeframe = {ignore})\nactual = na(b) ? -1.0 : b.size()\n"
+    ) == expected
+
+
+def test_a_tuple_with_an_object_of_a_larger_timeframe_stops_the_run():
+    # As any tuple of arrays does.
+    assert "must be finer than script timeframe" in _observe(
+        RANGE + '[b, c] = request.security_lower_tf(syminfo.tickerid, "30",\n'
+        "     [R.new(high, low), close], ignore_invalid_timeframe = true)\nactual = b.size()\n")
+
+
 @pytest.mark.parametrize("last_line", ["{}", "[one, two] = {}"], ids=["a_request", "a_declaration"])
 def test_a_function_hands_on_the_tuple_of_its_request(last_line):
     request = 'request.security(syminfo.tickerid, "60", [R.new(high, low), close])'
