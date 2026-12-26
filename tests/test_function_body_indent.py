@@ -9,6 +9,7 @@ from pineforge_codegen.ast_nodes import BinOp, FuncDef, MethodDef, NumberLiteral
 from pineforge_codegen.errors import CompileError, Level, Phase
 from pineforge_codegen.lexer import Lexer, TokenType
 from pineforge_codegen.parser import Parser
+from tests import _series_sma_oracle as oracle
 from tests._compile import compile_cpp
 from tests._e2e import (
     build_strategy_library,
@@ -16,6 +17,7 @@ from tests._e2e import (
     closed_trades,
     skip_unless_e2e_env,
 )
+from tests.test_variables_named_like_namespaces import rows
 
 
 _TWO_SPACE_FUNCTION = """//@version=6
@@ -270,7 +272,7 @@ strategy.entry("L", strategy.long, qty = quantity(true))
 ]
 
 
-_RESERVED_OBJECT_SCRIPTS = [
+_POSITION_OBJECT_SCRIPTS = [
     pytest.param(
         """//@version=6
 strategy("Method body")
@@ -311,24 +313,12 @@ strategy.entry("L", strategy.long, qty = position.units)
 ]
 
 
-@pytest.mark.parametrize("source", _RESERVED_OBJECT_SCRIPTS)
-def test_namespace_name_is_refused_for_a_user_defined_object(source: str) -> None:
-    with pytest.raises(CompileError) as caught:
-        transpile(source, filename="namespace-object.pine")
-    assert len(caught.value.diagnostics) == 1
-    diagnostic = caught.value.diagnostics[0]
-    assert diagnostic.level is Level.ERROR
-    assert diagnostic.phase is Phase.ANALYZER
-    # A user-defined object named position collides with the built-in namespace.
-    assert diagnostic.code == "PF-E2065"
-    assert diagnostic.message == (
-        "Invalid object name: position. Namespaces of built-ins cannot be used."
-    )
-    assert diagnostic.args == {"name": "position"}
-    assert diagnostic.hint is None
-    assert diagnostic.location.file == "namespace-object.pine"
-    # Two header lines, two type lines and two callable lines put position at 7:1.
-    assert (diagnostic.location.line, diagnostic.location.col) == (7, 1)
+@pytest.mark.parametrize("source", _POSITION_OBJECT_SCRIPTS)
+def test_position_object_entry_quantity(source: str) -> None:
+    # Recorded on TradingView: an object named position runs when the script
+    # uses nothing of the namespace. Each body gives the order five units.
+    filled = rows(source + "float held = strategy.position_size\n", "held")
+    assert oracle.column(filled) == [0] + [5] * (oracle.BARS - 1)
 
 
 def _transpile_checked(

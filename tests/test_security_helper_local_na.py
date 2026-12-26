@@ -1,14 +1,13 @@
-"""``request.security`` helper locals keep ``na`` and integer narrowing as the
-chart's locals do.
+"""``request.security`` helper locals keep ``na`` as the chart's locals do.
 
 The linear helper emitter declared a local of its declaration's C++ type
 from the builder's text as is: ``int k = na`` became ``int ... =
 na<double>()`` (a NaN narrowed implicitly: undefined, 0 on arm64), and
-``int k = math.round(x)`` narrowed a double
-without the na-preserving cast (CLAUDE.md quirk 9). A local now takes
-``na<T>()`` of its own type and narrows through ``_coerce_int_slot``, on its
-declaration and on each ``:=``. Every earlier build had the defect in a bare
-payload's helper.
+``int k = math.round(x)`` narrowed a double without asking for na. A local now
+takes ``na<T>()`` of its own type, on its declaration and on each ``:=``, and a
+whole number that can be missing is a double
+(docs/reference/known-codegen-quirks.md, 9). Every earlier build had the defect
+in a bare payload's helper.
 """
 
 from __future__ import annotations
@@ -17,7 +16,10 @@ import re
 
 from pineforge_codegen import transpile
 from tests import _compile as compile_env
-from tests._numeric_expected import ROUND_WHOLE
+from tests._numeric_expected import ROUND_WHOLE, integer_to_double
+
+# The text around a number that goes into a double: na where it is missing.
+READ, HANDED_ON = map(re.escape, integer_to_double("\0").split("\0"))
 
 
 def _eval_bodies(cpp: str) -> str:
@@ -46,10 +48,13 @@ plot(a + b)
 """
     cpp = transpile(src)
     body = _eval_bodies(cpp)
-    assert re.search(r"int _sec0_f_\d+_k = na<int>\(\);", body), body
-    assert re.search(r"_sec0_f_\d+_k = na<int>\(\);", body.split("= na<int>();", 1)[1]), body
+    # expectation corrected: int and na<int>() -> double and na<double>(), because k
+    # can be missing (docs/reference/known-codegen-quirks.md, 9).
+    declared, later = body.split("_k = na<double>();", 1)
+    assert re.search(r"double _sec0_f_\d+$", declared), body
+    assert re.search(r"_sec0_f_\d+_k = na<double>\(\);", later), body
     assert re.search(r"std::string _sec1_g_\d+_s = na<std::string>\(\);", body), body
-    assert "na<double>()" not in body, body
+    assert "na<int>()" not in body, body
     compile_env.compile_cpp(cpp, label="security-helper-na-locals")
 
 
@@ -64,20 +69,16 @@ plot(v)
 """
     cpp = transpile(src)
     body = _eval_bodies(cpp)
-    # math.round is a 64-bit int in Pine: the helper's local is int64_t and
-    # narrows na-preserving into the 64-bit slot.
+    # expectation corrected: a cast to int64_t -> a double, because the rounded
+    # quotient can be missing (docs/reference/known-codegen-quirks.md, 9).
     assert re.search(
-        r"int64_t _sec0_f_\d+_k = \[&\]\(\)\{ auto _pf_v = \("
-        rf"{re.escape(ROUND_WHOLE)}\(.*\)\); "
-        r"if constexpr \(std::is_floating_point_v<decltype\(_pf_v\)>\) .*? "
-        r"else return is_na\(_pf_v\) \? na<int64_t>\(\) : \(int64_t\)_pf_v; \}\(\);",
-        body,
+        rf"double _sec0_f_\d+_k = {READ}{re.escape(ROUND_WHOLE)}\(.*\){HANDED_ON};", body,
     ), body
     compile_env.compile_cpp(cpp, label="security-helper-int-narrowing")
 
 
 def test_int_locals_read_from_helper_state_narrow_without_losing_na():
-    # A narrow local needs its own sentinel when it reads a wide series.
+    # A local that takes a count kept from bar to bar takes its na as well.
     src = """//@version=6
 strategy("helper state narrowing")
 mc(float x) =>
@@ -91,11 +92,11 @@ plot(v)
 """
     cpp = transpile(src)
     body = _eval_bodies(cpp)
+    # expectation corrected: a cast to int from a history of whole numbers -> a double
+    # from one of doubles, because the count can be missing
+    # (docs/reference/known-codegen-quirks.md, 9).
     assert re.search(
-        r"int _sec0_mc_\d+_c2 = \[&\]\(\)\{ auto _pf_v = "
-        r"\(_security_helper_series_int_\[\"[^\"]+\"\]\[0\]\); "
-        r"if constexpr \(std::is_floating_point_v<decltype\(_pf_v\)>\) .*? "
-        r"else return is_na\(_pf_v\) \? na<int>\(\) : \(int\)_pf_v; \}\(\);",
+        rf'double _sec0_mc_\d+_c2 = {READ}_security_helper_series_\["[^"]+"\]\[0\]{HANDED_ON};',
         body,
     ), body
     compile_env.compile_cpp(cpp, label="security-helper-state-narrowing")

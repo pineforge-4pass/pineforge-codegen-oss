@@ -13,10 +13,25 @@ from pineforge_codegen.parser import Parser
 def engine_call(function, argument):
     if function == "change":
         return (
-            "tf_change(prev_bar_timestamp_, current_bar_.timestamp, "
+            "tf_change(_pf_period_from(_pf_period_1, current_bar_.timestamp), "
+            "current_bar_.timestamp, "
             + argument + ", syminfo_.timezone, syminfo_.session)"
         )
     return "tf_to_seconds(" + argument + ")"
+
+
+def selected_call(function, lowered):
+    """The C++ of a call with a text that only the run knows."""
+    # expectation corrected for in_seconds: tf_to_seconds() behind a test for an empty text -> a
+    # function of the program that does both, because a text that is no timeframe stops the run
+    # there in words of its own, as on TradingView (tests/test_timeframe_string_tu.py).
+    if function == "in_seconds":
+        return "::_pf_timeframe_seconds(" + lowered + ", script_tf_)"
+    return (
+        "((" + lowered + ").empty() ? "
+        + engine_call(function, "script_tf_") + " : "
+        + engine_call(function, lowered) + ")"
+    )
 
 
 @pytest.mark.parametrize("function", ["change", "in_seconds"])
@@ -31,11 +46,14 @@ def test_empty_plain_argument_selects_chart_and_nonempty_selects_argument(functi
         'frameChoice = input.timeframe("")\n'
         f"value = timeframe.{function}({argument})\n"
     )
-    expected = (
-        "((" + lowered + ").empty() ? "
-        + engine_call(function, "script_tf_") + " : "
-        + engine_call(function, lowered) + ")"
-    )
+    expected = selected_call(function, lowered)
+    if (function, argument) == ("in_seconds", '"240"'):
+        # A written timeframe is one in every run.
+        expected = (
+            "((" + lowered + ").empty() ? "
+            + engine_call(function, "script_tf_") + " : "
+            + engine_call(function, lowered) + ")"
+        )
     assert expected in cpp
 
 
@@ -47,6 +65,9 @@ def test_call_argument_is_evaluated_once_before_chart_selection(function):
         'chosenFrame() => frameChoice\n'
         f"value = timeframe.{function}(chosenFrame())\n"
     )
+    if function == "in_seconds":
+        assert cpp.count(selected_call(function, "chosenFrame()")) == 1
+        return
     assert "const std::string _pf_timeframe_arg = " in cpp
     selected = "(_pf_timeframe_arg.empty() ? script_tf_ : _pf_timeframe_arg)"
     assert engine_call(function, selected) in cpp
@@ -61,13 +82,7 @@ def test_na_argument_uses_string_missing_value_before_chart_selection(function, 
         '//@version=6\nstrategy("Missing timeframe")\n'
         f"value = timeframe.{function}({argument})\n"
     )
-    missing = "na<std::string>()"
-    expected = (
-        "((" + missing + ").empty() ? "
-        + engine_call(function, "script_tf_") + " : "
-        + engine_call(function, missing) + ")"
-    )
-    assert expected in cpp
+    assert selected_call(function, "na<std::string>()") in cpp
     assert "(na<double>()).empty()" not in cpp
 
 
@@ -79,12 +94,7 @@ def test_helper_string_parameter_keeps_chart_selection(function, parameter):
         f"withFrame({parameter}) => timeframe.{function}(frameArg)\n"
         'value = withFrame("")\n'
     )
-    expected = (
-        "((frameArg).empty() ? "
-        + engine_call(function, "script_tf_") + " : "
-        + engine_call(function, "frameArg") + ")"
-    )
-    assert expected in cpp
+    assert selected_call(function, "frameArg") in cpp
 
 
 @pytest.mark.parametrize("function", ["change", "in_seconds"])

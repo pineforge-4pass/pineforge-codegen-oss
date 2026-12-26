@@ -2,14 +2,13 @@
 import json
 import os
 import re
-import shutil
 from pathlib import Path
 
 import pytest
 
 from pineforge_codegen import transpile
 from tests._compile import compile_cpp, run_emitted_tu
-from tests._legacy_cpp import without_max_unfilled_orders
+from tests._legacy_cpp import with_checksum_helpers, without_max_unfilled_orders
 from tests._numeric_expected import integer_store
 
 
@@ -39,7 +38,7 @@ def test_metadata_and_exception_wrappers_are_emitted():
                    "strategy_set_input_checked", "strategy_set_override_checked",
                    "strategy_get_effective_settings", "run_backtest_full_checked"):
         assert symbol in cpp
-    assert '#if __has_include(<pineforge/checked_settings.hpp>)' in cpp
+    assert '#include <pineforge/checked_settings.hpp>' in cpp
     assert '{"Length", "int"' in cpp
     assert '{"Mode", "string"' in cpp and '{std::string("fast"), std::string("slow")}' in cpp
     assert '{"Side.long", "Side.short"}' in cpp
@@ -58,37 +57,88 @@ def test_metadata_and_exception_wrappers_are_emitted():
         assert f'{recorder}"{entrypoint}", "unknown C++ exception"{reason})' in cpp
     assert 'bool _pf_setting_failed_ = false;' in cpp
     assert 'std::string _pf_setting_failure_;' in cpp
-    assert 'throw ::pineforge::checked_settings::LatchedSettingsFailure(' in cpp
+    # A converter release works with one engine release only (CLAUDE.md, invariant 1):
+    # one kind of failure and one place that makes the strategy.
+    assert 'throw _pf_latched_setting_error(' in cpp
     assert '        _pf_require_settings_ok();\n        _pf_script_state_checkpoint_.reset();' in cpp
     assert 'unknown input key' in cpp and 'unknown override key' in cpp
-    assert 'return new GeneratedStrategy();' in cpp
+    assert '*out = new GeneratedStrategy();' in cpp
 
 
-_UNFILLED_ORDER_BLOCK = re.compile(
-    r"^ *#ifdef PINEFORGE_HAS_MAX_UNFILLED_ORDERS_V1\n(.*?)^ *#endif\n",
-    re.MULTILINE | re.DOTALL,
-)
-
-
-def test_unfilled_order_limit_guards_the_setter_descriptor_and_receipt():
+def test_unfilled_order_limit_reaches_the_setter_descriptor_and_receipt():
     cpp = transpile(SOURCE)
-    blocks = _UNFILLED_ORDER_BLOCK.findall(cpp)
-    assert len(blocks) == 3
-    setter, descriptor, receipt = blocks
-    assert 'else if (key == "max_unfilled_orders")' in setter
-    assert "overrides.max_unfilled_orders = std::stoll(value);" in setter
-    assert 'value.empty() || value.find_first_not_of("0123456789") != std::string::npos' in setter
-    assert "throw std::invalid_argument" in setter
+    assert 'else if (key == "max_unfilled_orders")' in cpp
+    assert "overrides.max_unfilled_orders = std::stoll(value);" in cpp
+    assert 'value.empty() || value.find_first_not_of("0123456789") != std::string::npos' in cpp
+    assert 'throw std::invalid_argument("max_unfilled_orders must be a nonnegative integer");' in cpp
     assert (
         '{"max_unfilled_orders", "int", std::to_string(_pf_defaults.max_unfilled_orders), '
         '{}, 0.0, _pf_nan, _pf_nan, 64},'
-    ) in descriptor
-    assert receipt.startswith("        _pf_document += ',';\n")
+    ) in cpp
     assert (
-        "describe(_pf_overrides[10], std::to_string((override_.max_unfilled_orders < 0 ? "
-        "config_.max_unfilled_orders : override_.max_unfilled_orders)))"
-    ) in receipt
+        "        _pf_document += ',';\n"
+        "        _pf_document += ::pineforge::checked_settings::describe(_pf_overrides[10], "
+        "std::to_string((override_.max_unfilled_orders < 0 ? "
+        "config_.max_unfilled_orders : override_.max_unfilled_orders)));\n"
+    ) in cpp
     assert "max_unfilled_orders" not in without_max_unfilled_orders(cpp)
+
+
+def test_fill_limit_reaches_the_setter_descriptor_and_receipt():
+    cpp = transpile(SOURCE)
+    assert (
+        '        } else if (key == "backtest_fill_limits_assumption") {\n'
+        "            overrides.backtest_fill_limits_assumption = std::stoi(value);\n"
+    ) in cpp
+    assert (
+        '{"backtest_fill_limits_assumption", "int", ::pineforge::checked_settings::number('
+        "_pf_defaults.backtest_fill_limits_assumption), {}, 0.0},"
+    ) in cpp
+    assert (
+        "        _pf_document += ',';\n"
+        "        _pf_document += ::pineforge::checked_settings::describe(_pf_overrides[11], "
+        "::pineforge::checked_settings::number((override_.backtest_fill_limits_assumption < 0 ? "
+        "config_.backtest_fill_limits_assumption : "
+        "override_.backtest_fill_limits_assumption)));\n"
+    ) in cpp
+
+
+def test_receipt_reads_the_fill_limit_that_a_run_is_given():
+    source = '//@version=6\nstrategy("Fill limits", backtest_fill_limits_assumption = 3)\n'
+    driver = r'''
+#include <cassert>
+#include <iostream>
+#include <vector>
+int main() {
+    void* strategy = strategy_create(nullptr);
+    const char* key = "backtest_fill_limits_assumption";
+    char error[256]{};
+    auto print_receipt = [&] {
+        size_t required = 0;
+        assert(strategy_get_effective_settings(strategy, nullptr, 0, &required, error, sizeof(error)) == PF_SETTINGS_BUFFER_TOO_SMALL);
+        std::vector<char> receipt(required);
+        assert(strategy_get_effective_settings(strategy, receipt.data(), receipt.size(), &required, error, sizeof(error)) == PF_SETTINGS_OK);
+        std::cout << receipt.data() << "\n";
+    };
+    print_receipt();
+    strategy_set_override(strategy, key, "4");
+    print_receipt();
+    assert(strategy_set_override_checked(strategy, key, "-1", error, sizeof(error)) == PF_SETTINGS_INVALID_ARGUMENT);
+    assert(strategy_set_override_checked(strategy, key, "2x", error, sizeof(error)) == PF_SETTINGS_INVALID_ARGUMENT);
+    print_receipt();
+    assert(strategy_set_override_checked(strategy, key, "0", error, sizeof(error)) == PF_SETTINGS_OK);
+    print_receipt();
+    strategy_free(strategy);
+}
+'''
+    receipts = run_emitted_tu(transpile(source), driver, opt="-O0", label="fill limit of a run")
+    limits = [next(entry for entry in json.loads(receipt)["overrides"]
+                   if entry["name"] == "backtest_fill_limits_assumption")
+              for receipt in receipts.splitlines()]
+    # As declared, as set, unchanged by the two refused values, and none at all.
+    assert [(limit["default"], limit["effective_value"]) for limit in limits] == [
+        ("3", "3"), ("3", "4"), ("3", "4"), ("3", "0"),
+    ]
 
 
 def test_without_the_unfilled_order_limit_the_generated_strategy_is_unchanged(tmp_path):
@@ -104,8 +154,8 @@ def test_without_the_unfilled_order_limit_the_generated_strategy_is_unchanged(tm
     before = transpile_json(pine, root=reference)
     assert before["ok"], before["diagnostics"]
     cpp = transpile(SOURCE)
-    assert cpp.count("PINEFORGE_HAS_MAX_UNFILLED_ORDERS_V1") == 3
-    assert without_max_unfilled_orders(cpp) == before["cpp"]
+    # This revision has the symbol helpers that the stored checksums are of.
+    assert with_checksum_helpers(without_max_unfilled_orders(cpp)) == before["cpp"]
 
 
 @pytest.mark.parametrize("optimization", ["-O0", "-O2"])
@@ -335,7 +385,7 @@ SETTINGS_MEMBER_NAMES = (
     "_pf_setting_failed_", "_pf_setting_failure_",
     "_pf_refuse_failed_setting", "_pf_settings_declared_config", "_pf_settings_inputs",
     "_pf_settings_overrides", "_pf_set_input_checked", "_pf_set_override_checked",
-    "_pf_settings_receipt",
+    "_pf_apply_override", "_pf_settings_receipt",
     "_pf_close_entries_rule_word", "_pf_default_qty_type_word", "_pf_commission_type_word",
     "LatchedSettingsFailure", "Error", "Setting", "require", "copy_error", "boundary",
     "number", "integer", "real", "quote", "validate", "describe", "receipt", "checked_settings",
@@ -383,6 +433,9 @@ def test_settings_name_reservations_keep_default_corpus_emission_identical(monke
     if not corpus:
         pytest.skip("PINEFORGE_ENGINE_CORPUS is needed for emitted-byte comparison")
     sources = sorted(Path(corpus).glob("*/*/strategy.pine"))
+    if not sources:
+        pytest.skip("the engine's test corpus is private; PINEFORGE_ENGINE_CORPUS holds none: "
+                    f"{corpus}")
     assert len(sources) >= 300
     current_reserved = helpers.CPP_RESERVED
     previous_reserved = current_reserved - set(SETTINGS_MEMBER_NAMES)
@@ -418,41 +471,18 @@ def test_settings_helpers_are_not_shadowed_by_script_declarations(shape):
     compile_cpp(transpile(source), label=f"settings helpers as {shape}")
 
 
-def test_settings_namespace_names_are_root_qualified_and_version_guarded():
+def test_settings_namespace_names_are_root_qualified():
     cpp = transpile(SOURCE)
     assert "using namespace pineforge::checked_settings" not in cpp
-    # Coded settings exceptions add a nested, optional feature guard.
-    guards = []
-    for line in cpp.splitlines():
-        if re.match(r"#if(?:def|ndef)?\b", line):
-            guards.append("PF_SETTINGS_API_VERSION" in line)
-        elif line.startswith("#elif"):
-            guards[-1] = "PF_SETTINGS_API_VERSION" in line
-        elif line == "#else":
-            guards[-1] = False
-        elif line == "#endif":
-            guards.pop()
-        guarded = any(guards)
-        if "pineforge::checked_settings::" in line:
-            assert guarded, line
-            assert re.search(r"(?<!:)\bpineforge::checked_settings::", line) is None
-        if guarded:
-            for name in SETTINGS_HELPER_NAMES:
-                assert re.search(rf"(?<![\w:]){name}\s*(?:\(|\{{|\*)", line) is None, line
-
-
-def test_generated_tu_compiles_without_settings_header(tmp_path, monkeypatch):
-    from tests import _compile
-
-    _compile.skip_if_no_compile_env()
-    header_tree = tmp_path / "include"
-    shutil.copytree(_compile._ENGINE_INC, header_tree)
-    (header_tree / "pineforge" / "checked_settings.hpp").unlink()
-    public_header = header_tree / "pineforge" / "pineforge.h"
-    public_header.write_text(re.sub(r"^#define PF_SETTINGS_API_VERSION.*\n", "",
-                                   public_header.read_text(), flags=re.MULTILINE))
-    monkeypatch.setattr(_compile, "_ENGINE_INC", header_tree)
-    compile_cpp(transpile(SOURCE), label="legacy engine without checked settings header")
+    assert "pineforge::checked_settings::" in cpp
+    assert re.search(r"(?<!:)\bpineforge::checked_settings::", cpp) is None
+    members = cpp.split("_pf_settings_declared_config() {", 1)[1].split(
+        'return _pf_document + "]}";', 1)[0]
+    exports = cpp.split("uint32_t strategy_settings_api_version(void)", 1)[1].split(
+        "int strategy_reads_trade_history(void)", 1)[0]
+    for line in (members + exports).splitlines():
+        for name in SETTINGS_HELPER_NAMES:
+            assert re.search(rf"(?<![\w:]){name}\s*(?:\(|\{{|\*)", line) is None, line
 
 
 @pytest.mark.parametrize("options,supported", [
@@ -479,9 +509,102 @@ def test_unresolved_enum_default_does_not_read_script_member_in_receipt():
     assert 'defaultSide' not in metadata
     assert '"Side", "enum", std::string("na")' in metadata
     assert ', false,' in metadata
-    receipt = cpp.split('std::string _pf_settings_receipt()', 1)[1].split('#endif', 1)[0]
+    receipt = cpp.split('std::string _pf_settings_receipt()', 1)[1].split('return _pf_document', 1)[0]
     assert 'defaultSide' not in receipt
-    assert f'get_input_int("Side", {integer_store("defaultSide")})' in cpp
+    # expectation corrected: the member defaultSide -> Side.long, which its line gives it, because
+    # the inputs are read ahead of the script's lines, where the member is still na
+    # (docs/reference/support-contracts.md). The same script without var has Side.long, too
+    # (test_enum_options_supply_type_for_nonliteral_default).
+    assert f'get_input_int("Side", {integer_store("(Side__long_)")})' in cpp
+
+
+def test_both_override_setters_read_a_key_and_its_value_in_one_place():
+    cpp = transpile(SOURCE)
+    checked = cpp.split("    void _pf_set_override_checked(", 1)[1].split("\n    }\n", 1)[0]
+    older = cpp.split("    void strategy_set_override(void* s,", 1)[1].split("\n    }\n", 1)[0]
+    for setter in (checked, older):
+        assert setter.count("_pf_apply_override(") == 1
+        assert "set_strategy_override(" not in setter
+
+
+# A key that no override has, and values that their keys don't take.
+REFUSED_OVERRIDES = (
+    ("margin_long", "50"), ("default_qty_type", "percentage"), ("commission_type", "per_order"),
+    ("close_entries_rule", "LIFO"), ("process_orders_on_close", "yes"),
+    ("calc_on_order_fills", "True"), ("pyramiding", "3x"), ("slippage", "-1"),
+)
+
+
+def test_the_older_override_setter_names_what_it_does_not_know():
+    """A wrong key or value stops the run with the words of the checked setter."""
+    pairs = ", ".join(f'{{"{key}", "{value}"}}' for key, value in REFUSED_OVERRIDES)
+    driver = r'''
+#include <cassert>
+#include <vector>
+int main() {
+    Bar bars[]{{100, 101, 99, 100, 1000, 1577836800000LL}};
+    for (const auto& refused : std::vector<std::pair<const char*, const char*>>{PAIRS}) {
+        void* strategy = strategy_create(nullptr);
+        char error[256]{};
+        assert(strategy_set_override_checked(strategy, refused.first, refused.second,
+                                             error, sizeof(error)) == PF_SETTINGS_INVALID_ARGUMENT);
+        strategy_set_override(strategy, refused.first, refused.second);
+        assert(error[0]);
+        assert(strategy_get_last_error(strategy) == std::string("strategy_set_override: ") + error);
+        ReportC report{};
+        report.total_trades = 99;
+        run_backtest(strategy, bars, 1, &report);
+        assert(report.total_trades == 0 && strategy_last_run_status(strategy) == 1);
+        strategy_free(strategy);
+    }
+}
+'''.replace("PAIRS", pairs)
+    run_emitted_tu(transpile(SOURCE), driver, opt="-O0", label="refused overrides")
+
+
+def test_an_override_given_during_a_run_counts_for_the_next_run():
+    """The older setter may be called while a stream is open; the checked one refuses then."""
+    driver = r'''
+#include <cassert>
+#include <iostream>
+int main() {
+    GeneratedStrategy strategy;
+    Bar bars[]{{100, 101, 99, 100, 1000, 1577836800000LL}};
+    assert(strategy.stream_begin(bars, 1, "1", "1"));
+    strategy_set_override(&strategy, "default_qty_value", "7");
+    assert(strategy.last_error().empty());
+    std::cout << strategy._pf_settings_receipt() << '\n';
+    assert(strategy.stream_end() && strategy.stream_begin(bars, 1, "1", "1"));
+    std::cout << strategy._pf_settings_receipt() << '\n';
+    assert(strategy.stream_end());
+}
+'''
+    this_run, next_run = run_emitted_tu(transpile(SOURCE), driver, opt="-O0",
+                                        label="override during a run").splitlines()
+    for receipt, quantity in ((this_run, "1"), (next_run, "7")):
+        overrides = {entry["name"]: entry["effective_value"]
+                     for entry in json.loads(receipt)["overrides"]}
+        assert overrides["default_qty_value"] == quantity
+
+
+def test_a_refused_setting_shows_in_the_run_status_at_once():
+    """1 also means a refused setter: ``strategy_last_run_status`` in the engine's pineforge.h."""
+    driver = r'''
+#include <cassert>
+int main() {
+    GeneratedStrategy idle, streaming;
+    assert(strategy_last_run_status(&idle) == 0);
+    strategy_set_override(&idle, "initial_capital", "abc");
+    assert(strategy_last_run_status(&idle) == 1);
+    // An open stream keeps its status; the text tells of the setter.
+    Bar bars[]{{100, 101, 99, 100, 1000, 1577836800000LL}};
+    assert(streaming.stream_begin(bars, 1, "1", "1"));
+    strategy_set_override(&streaming, "initial_capital", "abc");
+    assert(strategy_last_run_status(&streaming) == 0);
+    assert(streaming.last_error() == idle.last_error() && !idle.last_error().empty());
+}
+'''
+    run_emitted_tu(transpile(SOURCE), driver, opt="-O0", label="status of a refused setting")
 
 
 def test_legacy_setter_failure_is_readable_and_prevents_execution():

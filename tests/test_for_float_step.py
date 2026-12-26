@@ -8,13 +8,14 @@ from pineforge_codegen import transpile, transpile_full
 from pineforge_codegen.errors import CompileError
 from tests import _compile as compile_env
 from tests._e2e import reference_codegen, transpile_json
-from tests._legacy_cpp import legacy_tickerid_cpp, without_loop_watchdog
+from tests._legacy_cpp import legacy_tickerid_cpp, with_whole_loop_ends, without_loop_watchdog
 from tests._for_counter_header_cases import MAIN_COMMIT as LOOP_CPP_REFERENCE
 from tests._for_float_step import (
     DIVISION_STARTS, DIVISION_VALUE_STARTS,
     assert_float_step_refused, loop_step_source,
 )
-from tests._for_fractional_carriers import CARRIER_FAMILIES, CARRIER_SOURCES
+from tests._for_fractional_carriers import CARRIER_SOURCES
+from tests._numeric_expected import prior_int_widths
 
 # TradingView refuses this form.
 COUNTER_DEPENDENT_STEP = """//@version=6
@@ -377,6 +378,15 @@ def test_unproved_division_uses_double_headers(prefix, start):
     assert_float_step_refused(loop_step_source(start, prefix=prefix))
 
 
+# Whole numbers 32 bits may not hold: a loop that starts at one counts in 64.
+# Recorded on TradingView: a whole number has 64 bits. By the start: the C++ of
+# the operand that is widened before it is used, if there is one.
+# expectation corrected: 64 bits -> 32 for the rounded half of a setting, because it is half of
+# a number of 32 bits. Its loop ends at 6 and goes by one, so the step behind the last pass is
+# 5 or 7.
+_STARTS_OF_64_BITS = {"n * 2": ("n",)}
+
+
 @pytest.mark.parametrize("prefix,start,end", [
     pytest.param("", "2", "6", id="int-literal"),
     pytest.param("", "1 + 1", "6", id="int-addition"),
@@ -393,7 +403,12 @@ def test_unproved_division_uses_double_headers(prefix, start):
 ])
 def test_integer_counter_keeps_frozen_cpp(prefix, start, end, tmp_path):
     source = loop_step_source(start, prefix=prefix, end=end, step=None)
-    cpp = transpile(source)
+    # expectation corrected: an end with a fraction isn't cut any more. Recorded on
+    # TradingView: 4 / 2 to 0.5 counts 2 and 1.
+    cpp = with_whole_loop_ends(transpile(source))
+    if start in _STARTS_OF_64_BITS:
+        cpp = prior_int_widths(cpp, *_STARTS_OF_64_BITS[start],
+                               names=("i", *(rf"_for_{slot}_\d+" for slot in ("start", "end", "step"))))
     assert re.search(r"\bfor \(int i = ", cpp), cpp
     for slot in ("start", "end", "step"):
         assert re.search(rf"\bint _for_{slot}_\d+ = ", cpp), cpp
@@ -440,30 +455,65 @@ int main() {
 
 @pytest.mark.parametrize("name", sorted(CARRIER_SOURCES))
 def test_fractional_carrier_keeps_its_current_counter_family(name):
-    # A double counter alone cannot establish value parity: the separately
-    # named native gaps catch a fraction lost before the loop starts.
-    family = CARRIER_FAMILIES[name]
+    # A double counter alone cannot establish value parity: the native rows of
+    # the same loops catch a fraction lost before the loop starts. A function's
+    # parameter hands one on, too: helper_param is recorded as 10.5.
     cpp = transpile(CARRIER_SOURCES[name])
-    assert re.search(rf"\bfor \({family} i = ", cpp), cpp
-    other = "int" if family == "double" else "double"
-    assert not re.search(rf"\bfor \({other} i = ", cpp), cpp
+    assert re.findall(r"\bfor \((\w+) i = _for_start_\d+;", cpp) == ["double"]
     for slot in ("start", "end", "step"):
-        assert re.search(rf"\b{family} _for_{slot}_\d+ = ", cpp), cpp
+        assert re.findall(rf"\b(\w+) _for_{slot}_\d+ = ", cpp) == ["double"]
 
 
-@pytest.mark.parametrize("argument", ["0", "0.0", "4 / 2"])
-def test_untyped_parameter_start_keeps_documented_call_argument_gap(argument):
-    # TradingView refuses the measured int call and accepts the float call.
-    # Shared inference leaves the parameter unknown even for a division
-    # argument, so each call keeps the float-step route here.
-    source = _script(
-        "measure(first) =>\n"
+def _called_loop(
+    call: str, *, head: str = "measure(first)", before: str = "", lines: str = "",
+    after: str = "", start: str = "first", step: str = "0.25",
+) -> str:
+    return _script(
+        f"{before}{head} =>\n"
         "    float acc = 0.0\n"
-        "    for i = first to 1.0 by 0.25\n"
+        f"{lines}"
+        f"    for i = {start} to 1.0 by {step}\n"
         "        acc += 1.0\n"
         "    acc\n"
-        f"plot(measure({argument}))\n"
+        f"{after}"
+        f"plot({call})\n"
     )
+
+
+# expectation corrected: a call that gives the start an int was taken. TradingView types a
+# function without types for each of its calls and refuses this one at the step
+# (helper_int_argument_float_step in tradingview_quantities.json, CE10106).
+@pytest.mark.parametrize("source", [
+    pytest.param(_called_loop("measure(0)"), id="int"),
+    # An int divided by an int is an int to the check, as in DIVISION_STARTS.
+    pytest.param(_called_loop("measure(4 / 2)"), id="int-division"),
+    pytest.param(_called_loop("measure(0.0) + measure(0)"), id="beside-a-float"),
+    pytest.param(_called_loop("measure(0)", lines="    begin = first + 1\n", start="begin"),
+                 id="through-a-local"),
+    pytest.param(_called_loop("outer(0)", after="outer(value) => measure(value)\n"),
+                 id="through-another-function"),
+    pytest.param(_called_loop("measure(0.25)", start="0", step="first"), id="step-of-the-call"),
+    # A method has to read its first parameter.
+    pytest.param(_called_loop("close.measure(0)", head="method measure(float this, first)",
+                              lines="    price = this\n"), id="method"),
+])
+def test_a_call_that_gives_the_start_an_int_forbids_a_float_step(source):
+    assert_float_step_refused(source)
+
+
+@pytest.mark.parametrize("source", [
+    pytest.param(_called_loop("measure(0.0)"), id="float"),
+    pytest.param(_called_loop("measure(4 / 2.0)"), id="float-division"),
+    pytest.param(_called_loop("outer(0.0)", after="outer(value) => measure(value)\n"),
+                 id="through-another-function"),
+    # The int goes to ``measure`` and not to the parameter of the same name.
+    pytest.param(_called_loop("measure(0)", before="whole(first) => first\n",
+                              start="whole(0.0)"), id="namesake-in-another-function"),
+    # No recording refuses the call in a body that never runs.
+    pytest.param(_called_loop("measure(0.0)", after="unused() => measure(0)\n"),
+                 id="beside-an-uncalled-function"),
+])
+def test_a_call_that_gives_the_start_a_float_keeps_the_step(source):
     cpp = transpile(source)
     assert re.search(r"\bfor \(double i = ", cpp)
 
@@ -490,9 +540,13 @@ def test_float_steps_in_v5_library_bodies_still_translate(source: str) -> None:
 
 @pytest.mark.parametrize("source", [COUNTER_DEPENDENT_STEP, VARIABLE_STEP])
 def test_top_level_v5_keeps_its_existing_version_diagnostic(source: str) -> None:
-    # Only library bodies accept v5; top-level scripts already require v6.
+    # TradingView's "To Pine Script version 6", Introduction: convert v5 first.
     with pytest.raises(CompileError) as caught:
         transpile(source.replace("//@version=6", "//@version=5"))
     diagnostic, = caught.value.diagnostics
-    assert diagnostic.code != "PF-E2079"
-    assert diagnostic.message == "PineForge supports PineScript v6 only (found //@version=5)."
+    assert diagnostic.code == "PF-E2102"
+    assert diagnostic.message == "PineForge supports Pine Script v6 only (found //@version=5)."
+    assert diagnostic.hint == (
+        "Open the script in TradingView's Pine Editor. "
+        'In the "Manage script" menu (three dots), choose "Convert code to v6".'
+    )

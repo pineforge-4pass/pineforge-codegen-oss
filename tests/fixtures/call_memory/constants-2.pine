@@ -1,0 +1,52 @@
+//@version=6
+// The past of a constant in nested blocks, in two calls of one function, behind "and" and "or", at an offset that changes, in a loop that begins later, in a block that runs from bar 0 on, and of a constant that the block itself declares.
+// Each text: bar=answers; n = a number, - = na.
+strategy("The past of a constant in more places", overlay = false, initial_capital = 1000000, default_qty_type = strategy.fixed, default_qty_value = 1, pyramiding = 1)
+seventh = 1.0 / 7.0
+p(float x) => na(x) ? "-" : "n"
+past(int back) => seventh[2]
+var string nested = ""
+var string calls = ""
+var string lazy = ""
+var string offsets = ""
+var string loops = ""
+var string early = ""
+var string own = ""
+string bar = " " + str.tostring(bar_index) + "="
+bool outer = bar_index >= 10 and bar_index <= 24
+if outer
+    if bar_index % 3 == 0
+        nested += bar + p(seventh[1]) + p(seventh[2]) + p(seventh[3]) + p(seventh[5])
+if outer
+    calls += bar + p(past(2))
+    if bar_index >= 14
+        calls += "/" + p(past(2))
+if outer
+    bool viaAnd = bar_index % 4 == 0 and na(seventh[3])
+    bool viaOr = bar_index % 4 == 0 or na(seventh[3])
+    lazy += bar + (viaAnd ? "-" : ".") + (viaOr ? "-" : ".")
+if outer
+    int far = math.max(bar_index - 11, 0)
+    int near = math.max(bar_index - 9, 0)
+    offsets += bar + p(seventh[far]) + p(seventh[near])
+if outer
+    if bar_index > 12
+        for i = 1 to bar_index % 2 == 0 ? 2 : 1
+            loops += bar + p(seventh[i]) + p(seventh[3])
+if bar_index <= 6
+    early += bar + p(seventh[1]) + p(seventh[3])
+if outer
+    float local = 1.0 / 3.0
+    own += bar + p(local[1]) + p(local[3])
+if bar_index == 30
+    strategy.entry("r1", strategy.long, comment = "nested:" + nested)
+if bar_index == 32
+    strategy.close("r1", comment = "calls:" + calls)
+if bar_index == 34
+    strategy.entry("r2", strategy.long, comment = "lazy:" + lazy)
+if bar_index == 36
+    strategy.close("r2", comment = "offsets:" + offsets)
+if bar_index == 38
+    strategy.entry("r3", strategy.long, comment = "loops:" + loops)
+if bar_index == 40
+    strategy.close("r3", comment = "early:" + early + " own:" + own)

@@ -24,9 +24,9 @@ replayed beside each case to show what it missed:
   A function doing all three equals the same function ending in ``acc``;
   main returned the default 0.0.
 * ``CodeGen._prepare_inline_history_members``: session-flag history keeps a flag read
-  at an offset in a function by the calls of its call site
-  (``_session_call_*``), and function global history keeps a script variable read through
-  history there by the chart bars at its call site (``_fn_global_hist_*``).
+  at an offset in a function (``_session_call_*``), and function global history keeps a
+  script variable read through history there (``_fn_global_hist_*``), both by the chart
+  bars at its call site.
   A function reading both, called on irregular bars, equals the two reads in
   functions of their own called on the same bars, and each differs from the
   chart's history of the same expression.
@@ -36,8 +36,8 @@ replayed beside each case to show what it missed:
   length on the constructor, and dynamic TA length refuses one evaluator whose call
   sites pass different lengths. Two calls passing different input choices now
   get an evaluator each, and each equals its literal twin at the default and
-  under an override; main refused them, and a simple ``syminfo`` length, which
-  context specialization does not copy, is still refused
+  under an override; main refused them. Two calls passing different simple
+  ``syminfo`` lengths have an evaluator each too
   (``tests/test_e2e_lane_compositions.py``).
 """
 
@@ -358,7 +358,7 @@ def test_a_flags_and_a_variables_history_in_one_body(two_clock_run):
     match = re.search(r"double fboth_cs0\(\) \{(.*?)\n    \}\n", cpp, re.S)
     assert match, "fboth has one emitted body per call site"
     body = match.group(1)
-    assert re.search(r"_session_call_\d+\.push\(", body), body
+    assert re.search(r"_session_call_\d+\.update\(", body), body
     assert re.search(r"_fn_global_hist_\d+\.update\(", body), body
     n = len(_replay_stamps(EXTENDED))
     both, apart = _values(records, "both"), _values(records, "apart")

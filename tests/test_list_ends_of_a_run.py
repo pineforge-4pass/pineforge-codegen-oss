@@ -76,7 +76,8 @@ int main() {
 
 
 def test_an_array_a_matrix_and_a_map_end_where_the_caller_says():
-    # The loop that fills a map takes longer than the 2,000 ms a loop has by default.
+    # Filling a map takes a while. On a slow machine the minute that a loop has by
+    # default may not be enough.
     cpp = transpile(SCRIPT, loop_timeout_ms=600_000)
     output = run_emitted_tu(cpp, DRIVER, opt="-O2", label="ends of a run")
     assert output.splitlines() == [

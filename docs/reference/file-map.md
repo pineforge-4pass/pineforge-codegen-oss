@@ -2,14 +2,14 @@
 
 ```
 pineforge_codegen/
-├── lexer.py / tokens.py            Token stream
+├── lexer.py                        Token stream
 ├── parser.py / ast_nodes.py        Pine v6 AST
-├── limits.py                      Located source/complexity/time budgets
-├── builtin_keywords.py             nz / fixnan / math / timeframe.* / trade
-│                                   accessor / matrix.new keyword arguments
-│                                   rewritten to their positions after the
-│                                   support check (TradingView's parameter
-│                                   order)
+├── limits.py                      Located source/complexity/time/growth budgets
+├── builtin_keywords.py             Keyword arguments of the built-ins without
+│                                   a namespace, math, timeframe.*, the trade
+│                                   accessors and matrix.new rewritten to
+│                                   their positions after the support check
+│                                   (TradingView's parameter order)
 ├── loop_types.py                   Counted-loop counter-family evidence,
 │                                   shared by analyzer and emitter, with a
 │                                   memo per declaration in each query;
@@ -20,8 +20,17 @@ pineforge_codegen/
 │                                   right side, grouped from the left as
 │                                   TradingView works them out, before the
 │                                   analysis.
+├── constant_places.py              Constants worked out with all digits and
+│                                   handed to the running script with 16
+│                                   places, as TradingView does, before the
+│                                   analysis.
+├── constant_functions.py           exp, log and the angle functions of those
+│                                   constants, with the last digit that
+│                                   TradingView gives them.
 ├── operator_chains.py              The shallow tree of a long chain of one
-│                                   operator, and its operands in order.
+│                                   operator, its operands in order, and the
+│                                   written form of an operation that the
+│                                   grouping changed.
 ├── pragmas.py                      // @pf-trace extraction
 ├── library_modules.py              A Pine library source parsed as a
 │                                   module: its library() declaration,
@@ -37,35 +46,53 @@ pineforge_codegen/
 ├── block_locals.py                 A top-level block declaration whose
 │                                   type the member of its name cannot
 │                                   hold, named apart (a second run).
-├── library_v5.py                   v5 rules inside an inlined v5
-│                                   library's bodies: V5_RULES gives
-│                                   every v5->v6 change a disposition
+├── namespace_calls.py              Whose function X.f(...) is beside a
+│                                   value named X: the namespace's, the
+│                                   type's, or a method of the value.
+├── library_v5.py                   v5 rules for the code of an inlined
+│                                   v5 library: V5_RULES gives every
+│                                   v5->v6 change a disposition
 │                                   (lowered, refused, not applicable).
 ├── external_requests.py            Requests with no data (other symbols,
 │                                   fundamentals): the trade slice that
 │                                   lowers a display-only one to na, and
 │                                   the run-time missing-data reads of one
 │                                   lowered onto pinned data.
+├── request_objects.py              request.security of an object of the
+│                                   script's own type: a request of its
+│                                   fields, and the object made on the
+│                                   chart.
 ├── security_contexts.py            request.security symbol/timeframe
 │                                   and the helper parameters a payload
 │                                   reads, resolved through helper call
-│                                   paths (one context per value) before
-│                                   the analyzer; refuses what
-│                                   registration cannot compute.
+│                                   paths (one context per value, and per
+│                                   set of lines above the call) before
+│                                   the analyzer; the functions made for
+│                                   payloads that read names of the
+│                                   function or block around them. What
+│                                   registration cannot compute it refuses
+│                                   for the chart's symbol, and opens
+│                                   during the run for another one.
+├── requested_lines.py              What a request asks for, written as a
+│                                   line of the script ahead of it
+│                                   (codegen/requested_run.py runs it).
 ├── request_discovery.py            transpile_full()'s requests: the
 │                                   other symbols' feeds a script reads,
-│                                   keyed as registration computes them
-│                                   (after generation; the C++ unchanged).
-├── session_reads.py                The session.<flag>[k] reads the generated
-│                                   C++ holds (analyzer and codegen share it).
-├── builtin_constants.py            Typed scalar constant values shared by
-│                                   analysis, emission and input proofs;
-│                                   nominal builtin enums retain TypeSpec identity.
+│                                   keyed as registration computes them or
+│                                   as the script names them (after
+│                                   generation; the C++ unchanged).
+├── session_reads.py                The reads of a built-in name's past
+│                                   (session.<flag>[k], ta.tr[1]) and the calls of
+│                                   timeframe.change the generated C++ holds
+│                                   (analyzer and codegen share it).
+├── builtin_constants.py            The one table of Pine's builtin constants:
+│                                   the type and the value of each, read by
+│                                   analysis, emission and input proofs.
 ├── signatures.py                   Pine v6 builtin signature registry
 │                                   (TA / math / str / strategy / input /
 │                                    map / built-ins) — single source of
 │                                    truth for kwargs + return types.
-├── support_checker.py              SUPPORTED_* whitelists + HARD_REJECT
+├── support_checker.py              SUPPORTED_* whitelists + NO_DATA_*
 │                                   tables; raises CompileError for any
 │                                   construct codegen would otherwise
 │                                   silently miscompile.
@@ -84,11 +111,11 @@ pineforge_codegen/
 ├── pine_spelling.py                String-literal-safe helpers for the Pine
 │                                   spellings of TA ctor args (inline
 │                                   input calls kept whole; see quirk 10)
-├── finite_ta_length.py             Finite-choice ta.highest / ta.lowest
-│                                   lengths: one fixed extrema history per
-│                                   choice, selected per bar.
 ├── method_binding.py               Typed Pine methods inventoried before
 │                                   analysis, bound in source order.
+├── function_overloads.py           Which definition of a repeated name a call
+│                                   means, by type and qualifier: each one gets
+│                                   a name of its own before the support check.
 ├── written_types.py                The type a script's declarations show for
 │                                   a method's receiver: a table, which has no
 │                                   C++ value, is told by it.
@@ -96,9 +123,14 @@ pineforge_codegen/
 │                                   they do not give out the object or the
 │                                   collection their last line sets.
 ├── analyzer/
-│   ├── base.py        (~6.9k loc)  Analyzer class — workhorse.
+│   ├── base.py        (~10.8k loc) Analyzer class — workhorse.
 │   ├── call_handlers.py            Per-call-namespace lowering helpers.
 │   ├── contracts.py                AnalyzerContext + sub-info dataclasses.
+│   ├── growth.py                   Asks how far a script grows before the
+│   │                               analyzer copies the state of a function
+│   │                               or follows the names a request reads.
+│   ├── silent_values.py            Finds what the C++ leaves out or holds
+│   │                               as zero, for a warning at its place.
 │   ├── tables.py                   TA_CLASS_MAP, TA_PERIOD_ARG,
 │   │                               TA_TUPLE_RETURNS, TA_MULTI_CTOR,
 │   │                               TA_NO_CTOR, BUILTIN_VARS, BAR_FIELDS,
@@ -106,7 +138,7 @@ pineforge_codegen/
 │   ├── types.py                    Type-inference utilities.
 │   └── diagnostics.py              Analyzer warning/error emission.
 └── codegen/
-    ├── base.py        (~6.0k loc)  CodeGen class — class-member layout,
+    ├── base.py        (~8.1k loc)  CodeGen class — class-member layout,
     │                               include set, _matrix_vars / _array_vars
     │                               / _map_vars detection.
     ├── emit_top.py                 #include block, extern "C" wrappers,
@@ -120,12 +152,23 @@ pineforge_codegen/
     │                               assign, if/for/while/switch).
     ├── visit_expr.py               Expression-level visitors (literals,
     │                               operators, ternary, member access).
-    ├── visit_call.py   (~3.6k loc) Function-call dispatch — by far the
-    │                               most heavily-special-cased file.
+    ├── visit_call.py               Function-call dispatch: writes the C++
+    │                               for each of Pine's functions.
+    ├── marked_calls.py             Calls and expressions with a history mark,
+    │                               written before their statement, and the
+    │                               variables whose history a bar can skip.
     ├── ta.py                       TA call-site allocation + compute()
     │                               vs recompute() emission.
-    ├── security.py    (~7.8k loc)  request.security / _lower_tf plumbing.
-    ├── tables.py      (~1.2k loc)  Static dispatch tables: BAR_BUILTINS,
+    ├── security.py    (~16.9k loc) request.security / _lower_tf plumbing.
+    ├── requested_run.py            Runs the chart's own text of a request's
+    │                               lines on the requested bars, with the
+    │                               request's copies of what they name.
+    ├── request_sources.py          What the value of a request comes from:
+    │                               the values of the strategy among it are
+    │                               the chart's, and a warning names them.
+    │                               The support checker refuses those that
+    │                               TradingView refuses.
+    ├── tables.py      (~2.3k loc)  Static dispatch tables: BAR_BUILTINS,
     │                               TA_*, ARRAY_METHODS, MAP_METHODS,
     │                               MATRIX_METHODS, MATRIX_RETURNING_METHODS,
     │                               MATH_FUNC_MAP, STR_FUNC_MAP, …
@@ -135,29 +178,49 @@ pineforge_codegen/
     │                               "PineMatrix"). Used to gate emission
     │                               choices that the analyzer's PineType
     │                               enum is too coarse for.
+    ├── read_conditions.py          The comparisons that hold where the script
+    │                               reads a name, for the bounds of a whole
+    │                               number.
+    ├── value_types.py              The types that one value can have, and how
+    │                               the C++ holds each and a missing one.
     ├── tv_number_format.py         TU-local numeric formatter emitted for
-    │                               str.tostring / str.format / log.*.
+    │                               str.tostring / str.format / log.* /
+    │                               array.join of floats.
     ├── tv_string_units.py          TU-local UTF-16 unit counting and cutting
     │                               emitted for str.length / str.pos /
     │                               str.substring.
-    ├── session_market.py           session.ismarket of a chart bar in a run
-    │                               without a timeframe: the engine's session
-    │                               calendar asked at the bar's open time,
-    │                               cached per strategy (a run with one reads
-    │                               the kernel's session_ismarket_).
     ├── input.py                    input.* / `input()` lowering.
     ├── constant_fold.py            Bounded numeric folding of constructor
     │                               expressions, without Python execution.
+    ├── date_text.py                timestamp(text): the reader of a text that
+    │                               is known before the first bar, and the C++
+    │                               reader of one that can change.
+    ├── settled_texts.py            Which of these two a text goes to: the
+    │                               texts the script alone decides, followed
+    │                               through names, functions and tuples.
+    ├── lent_texts.py               The names and comments of trades, which the
+    │                               C++ reads where the engine keeps them, and
+    │                               the places that make a string of one.
     ├── drawing.py                  Drawing objects as data (line / box /
     │                               label / linefill arenas) and their
-    │                               lifetime rule (DRAWING_LIFETIME_CPP).
-    ├── helpers_syminfo.py          C++ helpers deriving syminfo fields
-    │                               from the SymInfo struct.
+    │                               lifetime rules (DRAWING_LIFETIME_CPP,
+    │                               LINEFILL_CPP).
+    ├── helpers_syminfo.py          The C++ helpers that ask the engine for the
+    │                               prefix and the ticker of a ticker ID.
+    ├── heikinashi.py               C++ helpers that tell which candles a
+    │                               ticker id names and form the candles of
+    │                               a lower timeframe.
     ├── memory_sites.py             The strategy_memory_sites receipt: the
     │                               lists a program can hold at one time,
     │                               noted where the emitter writes them.
     ├── object_memory.py            Frees the objects of a script's own
     │                               types: one form for each kind of holder.
+    ├── object_places.py            Finds the loops that free objects while a
+    │                               calculation runs, and the names that hold
+    │                               objects there.
+    ├── array_names.py              Finds the scripts that change an array which
+    │                               the C++ would hold as two; their copies of
+    │                               an array are names of it (array_slice.py).
     ├── host_members.py             GENERATED by scripts/gen_host_members.py:
     │                               the host members the generated class
     │                               reads (reserved script names).

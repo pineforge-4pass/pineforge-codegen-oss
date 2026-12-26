@@ -3,7 +3,8 @@ reads, listed before it runs (``pineforge_codegen.request_discovery``).
 
 A run supplies another symbol's bars as one feed per (symbol string,
 timeframe), looked up byte for byte, so each entry states the symbol and the
-timeframe as registration computes them before the first bar. A site lowered
+timeframe as registration computes them before the first bar, or, where only
+the run knows them, one symbol and timeframe the script names. A site lowered
 to ``na`` (its value reaches display sinks only) or in a helper nothing
 reaches reads no feed and is not listed; a deferred refusal is listed with an
 ``unresolvable`` symbol. ``tests/test_e2e_request_discovery.py`` runs the
@@ -117,6 +118,13 @@ def test_symbol_computed_from_literals_has_its_value():
                                "value": "BINANCE:ETHUSDT"}
 
 
+# docs/reference/conventions.md: an empty prefix writes no colon.
+@pytest.mark.parametrize("prefix, value", [("XEX", "XEX:ABC"), ("", "ABC")])
+def test_ticker_new_is_keyed_by_its_symbol(prefix, value):
+    entry = _only(f'c = request.security(ticker.new("{prefix}", "ABC"), "60", close)\n' + TRADE)
+    assert entry["symbol"]["value"] == value
+
+
 def test_symbol_computed_from_an_input_default_names_the_input():
     entry = _only('base = input.string("ETH", "Base")\nsym = "BINANCE:" + base + "USDT"\n'
                   'c = request.security(sym, "1W", close)\n' + TRADE)
@@ -137,62 +145,133 @@ def test_symbol_that_can_select_the_chart_is_computed_at_the_defaults():
                      "inputs": ["Use other"]}
 
 
-def test_unresolvable_symbol_is_the_deferred_refusal():
-    """A reassigned symbol registration cannot compute: the run stops where
-    the value is read, whatever feed it is given."""
+def test_symbol_that_changes_by_bar_is_listed_once_per_symbol_the_script_names():
+    """The run asks for the symbol its line finds. A host fetches the bars of
+    each one the script can name; the chart's own symbol needs none."""
     source = ('var string s = "BINANCE:ETHUSDT"\n'
-              's := close > open ? "BINANCE:ETHUSDT" : "BINANCE:BTCUSDT"\n'
+              's := close > open ? syminfo.tickerid : "BINANCE:BTCUSDT"\n'
               'c = request.security(s, "60", close)\n' + TRADE)
     full = transpile_full(HEAD + source)
     assert full["requests"] == [{
         "line": 5, "fn": "request.security",
-        "symbol": {"kind": "unresolvable", "expr": "s"},
+        "symbol": {"kind": "literal", "value": symbol},
         "timeframe": {"kind": "literal", "value": "60"},
         "lookahead": False, "gaps": False, "ignore_invalid_symbol": False,
-    }]
+    } for symbol in ("BINANCE:ETHUSDT", "BINANCE:BTCUSDT")]
+    # A symbol whose bars nobody handed in stops the run where the value is read.
     assert "no data is pinned for this request, and its value was read" in full["cpp"]
 
 
-def test_requests_registration_cannot_key_are_unresolvable():
-    """A timeframe with no value before the first bar, a request inside
-    another's expression: deferred refusals, listed as such."""
-    tf_var = _only('var string tf = "60"\nif bar_index == 0\n    tf := "240"\n'
-                   'c = request.security("BINANCE:ETHUSDT", tf, close)\n' + TRADE)
-    assert tf_var["symbol"] == {"kind": "unresolvable", "expr": '"BINANCE:ETHUSDT"'}
-    assert tf_var["timeframe"] == {"kind": "computed", "expr": "tf"}
-    nested = _requests('c = request.security("BINANCE:ETHUSDT", "60", '
-                       'request.security("BINANCE:BTCUSDT", "60", close))\n' + TRADE)
-    assert [e["symbol"] for e in nested] == [
-        {"kind": "unresolvable", "expr": '"BINANCE:ETHUSDT"'},
-        {"kind": "unresolvable", "expr": '"BINANCE:BTCUSDT"'}]
+def test_timeframe_that_changes_by_bar_is_listed_once_per_timeframe_the_script_names():
+    entries = _requests('var string tf = "60"\nif bar_index == 0\n    tf := "240"\n'
+                        'c = request.security("BINANCE:ETHUSDT", tf, close)\n' + TRADE)
+    assert [(e["symbol"], e["timeframe"]) for e in entries] == [
+        ({"kind": "literal", "value": "BINANCE:ETHUSDT"}, {"kind": "literal", "value": tf})
+        for tf in ("60", "240")]
+
+
+def test_a_block_lists_the_timeframe_that_it_gives_its_own_name():
+    """The script has a variable of the same name, which asks for four hours."""
+    entry = _only('tf = "240"\nfloat c = na\nif close > open\n    string tf = "60"\n'
+                  '    c := request.security("PF:OTHER", tf + "", close)\n' + TRADE)
+    assert entry["timeframe"] == {"kind": "computed", "expr": 'tf + ""', "value": "60"}
+
+
+def test_currency_that_changes_by_bar_is_listed_once_per_currency_the_script_names():
+    """The chart's own symbol needs no bars, but the run needs a rate for each
+    currency. The key is the one of the request in that currency."""
+    entries = _requests('unit = close > open ? "EUR" : currency.JPY\n'
+                        'c = request.security(syminfo.tickerid, "60", close, currency = unit)\n'
+                        + TRADE)
+    wanted = [{"kind": "literal", "value": code} for code in ("EUR", "JPY")]
+    assert [entry["currency"] for entry in entries] == wanted
+    assert [json.loads(entry["key"])["currency"] for entry in entries] == wanted
+
+
+def test_an_id_of_another_type_of_chart_names_no_feed():
+    """The run stops where the request reads the id. The bars of the symbol in
+    it would not help: they are not its bricks."""
+    entry = _only('c = request.security(ticker.renko("BINANCE:ETHUSDT", "ATR", 10), "60", close)\n'
+                  + TRADE)
+    assert entry["symbol"]["kind"] == "computed" and "value" not in entry["symbol"]
+
+
+def test_requests_no_feed_can_serve_are_unresolvable():
+    """A request whose expression asks for earnings: a deferred refusal, listed as
+    such."""
+    entry = _only('c = request.security("BINANCE:ETHUSDT", "60", '
+                  'close + request.earnings("NASDAQ:AAPL"))\n' + TRADE)
+    assert entry["symbol"] == {"kind": "unresolvable", "expr": '"BINANCE:ETHUSDT"'}
+
+
+@pytest.mark.parametrize("body, feeds", [
+    pytest.param('c = request.security("A:X", "60", request.security("A:Y", "30", close))\n',
+                 {("A:X", "60"), ("A:Y", "30")}, id="with a symbol and a timeframe"),
+    pytest.param('c = request.security("A:X", "60", request.security(syminfo.tickerid, "30", close))\n',
+                 {("A:X", "60"), ("A:X", "30")}, id="with the outer symbol"),
+    pytest.param('c = request.security(syminfo.tickerid, "60", request.security("A:Y", "", close))\n',
+                 {("A:Y", "60")}, id="with the outer timeframe"),
+    # The chart asks for its own bar before, and each of the two for one of theirs.
+    pytest.param('before() => request.security(syminfo.tickerid, timeframe.period, close[1])\n'
+                 'c = request.security("A:X", "60", before()) + request.security("A:Y", "", before())'
+                 " + before()\n", {("A:X", "60"), ("A:Y", "240")}, id="with nothing of its own, in two"),
+    # The chart reads the one in the variable, and so do both of the others.
+    pytest.param('b = request.security("A:Y", timeframe.period, close)\n'
+                 'c = request.security("A:X", "60", b) + request.security(syminfo.tickerid, "30", b) + b\n',
+                 {("A:Y", "240"), ("A:X", "60"), ("A:Y", "60"), ("A:Y", "30")}, id="in a variable"),
+    pytest.param('last() => request.security(syminfo.tickerid, "", close)\n'
+                 'part() => request.security(syminfo.tickerid, "60", last())\n'
+                 'c = request.security("A:X", "120", part())\n',
+                 {("A:X", "120"), ("A:X", "60")}, id="three deep"),
+    pytest.param('c = request.security(input.symbol("A:X", "Other"), "60",'
+                 ' request.security(syminfo.tickerid, input.timeframe("30", "Part"), close))\n',
+                 {("A:X", "60"), ("A:X", "30")}, id="with inputs"),
+    pytest.param('s = close > open ? "A:X" : "A:Y"\n'
+                 'c = request.security(s, "60", request.security(syminfo.tickerid, "30", close))\n',
+                 {("A:X", "60"), ("A:Y", "60"), ("A:X", "30"), ("A:Y", "30")},
+                 id="with a symbol that changes by bar"),
+])
+def test_a_request_inside_others_is_listed_with_what_it_has_from_them(body, feeds):
+    assert resolve(_requests(body + TRADE), "240") == feeds
+
+
+def test_without_dynamic_requests_a_request_inside_another_is_listed_as_the_charts():
+    """Each one is evaluated on its own then. The chart's own symbol needs no feed."""
+    full = transpile_full(HEAD.replace("overlay", "dynamic_requests = false, overlay")
+                          + 'c = request.security("A:X", "60", request.security("A:Y", "", close)'
+                          ' + request.security(syminfo.tickerid, "30", close))\n' + TRADE)
+    assert resolve(full["requests"], "240") == {("A:X", "60"), ("A:Y", "240")}
 
 
 def test_site_lowered_to_na_and_unreached_helper_are_not_listed():
     """A value that reaches plots only is lowered to na (no feed read), and a
-    helper nothing calls never runs."""
+    function or a method that nothing calls never runs."""
     plots_only = ('c = request.security("BINANCE:ETHUSDT", "60", close)\nplot(c)\n'
                   'if close > open\n    strategy.entry("L", strategy.long)\n')
     full = transpile_full(HEAD + plots_only)
     assert full["requests"] == []
     assert any("lowered to na" in d.message for d in full["diagnostics"])
     assert _requests('f(s) => request.security(s, "60", close)\nc = close\n' + TRADE) == []
-    # Registered all the same (its value reaches an order in the helper), but
-    # never read; a deferred refusal there never stops the run either.
-    for symbol in ('"BINANCE:ETHUSDT"', 's'):
-        assert _requests(
-            'f() =>\n    var string s = "A:B"\n    s := close > open ? "A:B" : "C:D"\n'
-            f'    v = request.security({symbol}, "60", close)\n'
-            '    if v > 0\n        strategy.entry("L", strategy.long)\n    v\n'
-            'c = close\n' + TRADE) == []
+    # Its value reaches an order in the helper, but nothing reads it there,
+    # whether registration or only the run could know the symbol.
+    for head, value in (('f()', 'v'), ('method f(float this)', 'this + v')):
+        for symbol in ('"BINANCE:ETHUSDT"', 's'):
+            assert _requests(
+                f'{head} =>\n    var string s = "A:B"\n    s := close > open ? "A:B" : "C:D"\n'
+                f'    v = request.security({symbol}, "60", close)\n'
+                f'    if v > 0\n        strategy.entry("L", strategy.long)\n    {value}\n'
+                'c = close\n' + TRADE) == []
 
 
 @pytest.mark.parametrize("body", [
     'c = request.security(syminfo.tickerid, "60", close)\n',
     'c = request.security(ticker.standard(syminfo.tickerid), "D", close)\n',
     'c = request.earnings("NASDAQ:AAPL")\n',
+    'c = close > open ? request.security("BINANCE:ETHUSDT", "4H", close) : close\n',
 ])
 def test_requests_reading_no_feed_are_not_listed(body):
-    """The chart's own symbol and a recorded series need no other symbol's bars."""
+    """The chart's own symbol, a recorded series and a text that is no
+    timeframe need no other symbol's bars."""
     assert _requests(body + TRADE) == []
 
 
@@ -258,6 +337,16 @@ def test_switch_timeframe_takes_the_arm_registration_takes(default, value):
     assert entry["timeframe"]["value"] == "1W"
 
 
+@pytest.mark.parametrize("default, arm", [("0.3", "0.30000000001"), ("2.0", "2"), ("2", "2.0")])
+def test_switch_timeframe_compares_numbers_as_registration_does(default, arm):
+    """Registration takes an arm as ``==`` does (tests/test_switch_on_decimals.py)."""
+    entry = _only(f'mode = input.float({default}, "Mode")\ntf = switch mode\n'
+                  f'    {arm} => "60"\n    => "D"\n'
+                  'c = request.security("BINANCE:ETHUSDT", tf, close)\n' + TRADE)
+    assert entry["timeframe"] == {"kind": "computed", "expr": "tf", "value": "60",
+                                  "inputs": ["Mode"]}
+
+
 def test_canonical_timeframe():
     assert [canonical_timeframe(t) for t in ("D", "W", "M", "S", "240", "1D", "12M", "1H")] == [
         "1D", "1W", "1M", "1S", "240", "1D", "12M", "1H"]
@@ -307,6 +396,17 @@ def test_gaps_lookahead_and_ignore_invalid_symbol():
     entry = _only('ig = input.bool(false, "Ignore")\nc = request.security("BINANCE:ETHUSDT", '
                   '"60", close, ignore_invalid_symbol = ig)\n' + TRADE)
     assert entry["ignore_invalid_symbol"] is False
+
+
+def test_opened_merge_values_are_computed_on_the_requested_feed():
+    entry = _only(
+        'pick = input.bool(true, "Choose on")\n'
+        'var holes = pick ? barmerge.gaps_on : barmerge.gaps_off\n'
+        'option(simple bool x) => x ? barmerge.lookahead_on : barmerge.lookahead_off\n'
+        'c = request.security("SYNTH:OTHER", "60", close, holes, option(pick))\n' + TRADE)
+    assert entry["symbol"]["value"] == "SYNTH:OTHER"
+    # The caller supplies both settings. Neither is the default for an omitted flag.
+    assert entry["gaps"] is None and entry["lookahead"] is None
 
 
 def test_footprint_names_the_feed_column_it_reads():

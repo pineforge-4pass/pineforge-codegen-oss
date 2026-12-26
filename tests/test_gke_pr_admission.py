@@ -49,6 +49,16 @@ MAIN_EVENT = ("github.ref == 'refs/heads/main' && "
 BOTS = {"dependabot[bot]", "pineforge-app[bot]"}
 CHECKER = "python3 -I tests/test_gke_pr_admission.py"
 PYTEST_COMMAND = "python -m pytest -q -n auto -rs --junitxml=pytest-results.xml"
+# With the engine, a part compiles for an hour and fills the runner's disk with its builds.
+# Main may cut Python 3.12 finer than the other versions. The finer cut also drops what a
+# passed test built, and prints the disk behind the tests.
+ENGINE_SHARDS = 40
+ENGINE_PYTEST_COMMAND = PYTEST_COMMAND.replace(
+    " --junitxml", " -o tmp_path_retention_policy=failed -o tmp_path_retention_count=1 --junitxml")
+DISK_STEP = """      - name: Print the disk that is left
+        if: always()
+        run: df -h /
+"""
 TRIGGER = """on:
   pull_request_target:
     branches: [main]
@@ -634,7 +644,45 @@ def check_engine_caches(path, text, records):
                 f"{name}: engine cache checkout, key or main-only save differs")
 
 
-def collection_job(*, pr, docs, versions='["3.11", "3.12", "3.13", "3.14"]'):
+MATRIX_ENGINE_NEEDS = "[authz, changes, native-checks]"
+MATRIX_ENGINE_STEPS = """      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: matrix.python-version == '3.12'
+        with:
+          repository: pineforge-4pass/pineforge-engine
+          ref: ${{ needs.native-checks.outputs.engine_sha }}
+          path: .native/engine
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: matrix.python-version == '3.12'
+        with:
+          repository: pineforge-4pass/pineforge-engine
+          ref: ${{ needs.native-checks.outputs.reference_sha }}
+          fetch-depth: 0
+          path: .native/reference-engine
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: matrix.python-version == '3.12'
+        with:
+          pattern: native-build-{main,reference}-${{ github.run_attempt }}
+          merge-multiple: true
+          path: .native
+      - name: Set up the engine test inputs
+        if: matrix.python-version == '3.12'
+        run: python -I scripts/ci_pytest.py engine-env
+"""
+
+
+def common_pytest_steps(body):
+    """Validate the optional 3.12 setup separately from the steps run by every version."""
+    steps = step_blocks(body)
+    if value_at(body, 4, "needs") == MATRIX_ENGINE_NEEDS:
+        require("".join(steps[2:6]) == MATRIX_ENGINE_STEPS,
+                "test.yml pytest: expected the shared builds before installation")
+        return steps[:2] + steps[6:]
+    return steps
+
+
+def collection_job(*, pr, docs, versions='["3.11", "3.12", "3.13", "3.14"]', engine=False):
     """One unsharded collection on each interpreter, with the pytest job's inputs."""
     if pr:
         header = (
@@ -646,7 +694,8 @@ def collection_job(*, pr, docs, versions='["3.11", "3.12", "3.13", "3.14"]'):
         source = ("          repository: ${{ github.repository }}\n"
                   "          ref: ${{ needs.admit.outputs.head_sha }}\n")
     else:
-        header = ("    needs: [authz, changes]\n"
+        needs = MATRIX_ENGINE_NEEDS if engine else "[authz, changes]"
+        header = (f"    needs: {needs}\n"
                   "    if: needs.changes.outputs.code == 'true'\n"
                   "    runs-on: ubuntu-24.04\n")
         source = '          ref: "${{ github.event.pull_request.head.sha || github.sha }}"\n'
@@ -666,7 +715,7 @@ def collection_job(*, pr, docs, versions='["3.11", "3.12", "3.13", "3.14"]'):
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: ${{ matrix.python-version }}
-      - run: python -m pip install -e ".[dev]"
+""" + (MATRIX_ENGINE_STEPS if engine else "") + """      - run: python -m pip install -e ".[dev]"
       - run: python -m pytest --collect-only -q > collection.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -703,6 +752,13 @@ REFRESH_INPUTS = """      - uses: actions/download-artifact@d3f86a106a0bac45b974
           path: reports
       - run: python3 -I scripts/ci_pytest.py refresh
 """
+
+
+def engine_shard_values(parts):
+    """The extra Python 3.12 parts beside the common ones, and the divisor of each version."""
+    extra = ", ".join(f'{{python-version: "3.12", shard: {part}}}' for part in range(parts + 1, ENGINE_SHARDS + 1))
+    divisor = "${{ matrix.python-version == '3.12' && " + f"{ENGINE_SHARDS} || {parts}" + " }}"
+    return f"[{extra}]", '"${{ matrix.shard }}/' + divisor + '"'
 
 
 def pytest_shard_values(parts):
@@ -1082,7 +1138,9 @@ def check_workflows(sources):
     require(sorted(key for depth, key, _ in push_records if depth == 4)
             == sorted(["needs", "if", "runs-on", "strategy", "env", "steps"]),
             "test.yml pytest: the job keys must be exactly needs, if, runs-on, strategy, env and steps")
-    require(value_at(push_body, 4, "needs") == "[authz, changes]"
+    dependencies = value_at(push_body, 4, "needs")
+    matrix_engine = balanced and shared and dependencies == MATRIX_ENGINE_NEEDS
+    require((dependencies == "[authz, changes]" or matrix_engine)
             and value_at(push_body, 4, "if") == "needs.changes.outputs.code == 'true'",
             "test.yml pytest: needs must be [authz, changes] and if must be needs.changes.outputs.code == 'true'")
     require(mapping_at(push_body, "strategy", 4) == {"fail-fast": "false", "matrix": ""},
@@ -1100,13 +1158,26 @@ def check_workflows(sources):
         versions = json.loads(pr_matrix["python-version"])
         versions.remove("3.12")
         expected_matrix["python-version"] = json.dumps(versions)
+    expected_env, push_commands = pr_env, expected_commands["pytest"]
+    # The finer engine turn comes whole or not at all: parts, command and disk step together.
+    finer = matrix_engine and "include" in mapping_at(push_body, "matrix", 6)
+    if finer:
+        extra, variable = engine_shard_values(len(json.loads(pr_matrix["shard"])))
+        expected_matrix["include"] = extra
+        expected_env = {**pr_env, "PF_TEST_SHARD": variable}
+        push_commands = [ENGINE_PYTEST_COMMAND if command == PYTEST_COMMAND else command
+                         for command in push_commands]
     require(bool(pr_matrix) and mapping_at(push_body, "matrix", 6) == expected_matrix,
             "test.yml pytest: the matrix differs from that of the pytest job of gke-pr.yml")
-    require(bool(pr_env) and mapping_at(push_body, "env", 4) == pr_env,
+    require(bool(pr_env) and mapping_at(push_body, "env", 4) == expected_env,
             "test.yml pytest: the env differs from that of the pytest job of gke-pr.yml")
     # The shape comes first: checkout, setup, install, pytest, then the one exact upload.
     # The actions and the commands themselves are judged after it.
-    push_steps = step_blocks(push_body)
+    push_steps = common_pytest_steps(push_body)
+    if finer:
+        require(len(push_steps) == 6 and push_steps[4] == DISK_STEP,
+                "test.yml pytest: the finer engine turn must print the disk behind the tests")
+        push_steps = push_steps[:4] + push_steps[5:]
     step_actions = [[value for _, key, value in yaml_records(step) if key == "uses"]
                     for step in push_steps]
     step_commands = [runs(step) for step in push_steps]
@@ -1129,7 +1200,7 @@ def check_workflows(sources):
             "test.yml pytest: the checkout must take exactly ref, fetch-depth: 0 and persist-credentials: false")
     require(step_mapping(push_steps[1], "with") == {"python-version": "${{ matrix.python-version }}"},
             "test.yml pytest: the Python setup must take exactly python-version: ${{ matrix.python-version }}")
-    require(runs(push_body) == expected_commands["pytest"],
+    require([cmd for commands in step_commands for cmd in commands] == push_commands,
             "test.yml pytest: the run lines differ from the pinned commands of the pytest job")
     # The first key of a step sits next to its dash, one level above the others, so the
     # keys of a step are read from depth 6 on.
@@ -1141,14 +1212,15 @@ def check_workflows(sources):
             "test.yml pytest: executable steps must not have an if")
     require(("pytest-collect" in push_jobs) == balanced, "collection jobs must match")
     if balanced:
-        check_balanced_jobs(push_jobs, expected_matrix, has_engine, sources.get(SHARED_CHECKS))
+        check_balanced_jobs(push_jobs, expected_matrix, has_engine, sources.get(SHARED_CHECKS),
+                            matrix_engine)
     else:
         require(not any(k == "uses" and v.startswith("actions/cache")
                         for _, k, v in yaml_records(sources[".github/workflows/test.yml"])),
                 "engine cache requires the balanced jobs")
 
 
-def check_balanced_jobs(push_jobs, matrix, has_engine, shared):
+def check_balanced_jobs(push_jobs, matrix, has_engine, shared, matrix_engine):
     expected_jobs = {
         "authz", "changes", "workflow-lint", "package-files", "pytest", "pytest-collect",
         "refresh-durations", "test-check",
@@ -1163,10 +1235,15 @@ def check_balanced_jobs(push_jobs, matrix, has_engine, shared):
         engine_jobs = jobs(shared)
         require(set(engine_jobs) == checks and not has_engine,
                 "shared native job inventory differs")
+        outputs = [
+            (4, "outputs", ""),
+            (6, "engine_sha", ""), (8, "value", "${{ jobs.build-engine-main.outputs.commit }}"),
+            (6, "reference_sha", ""), (8, "value", "${{ jobs.build-reference-engine.outputs.commit }}"),
+        ] if matrix_engine else []
         require(yaml_records(shared.split("\njobs:\n", 1)[0]) == [
             (0, "name", "Native checks"), (0, "on", ""), (2, "workflow_call", ""),
             (4, "inputs", ""), (6, "head_sha", ""), (8, "required", "true"),
-            (8, "type", "string"), (0, "permissions", ""), (2, "contents", "read"),
+            (8, "type", "string"), *outputs, (0, "permissions", ""), (2, "contents", "read"),
         ], "shared native checks must be callable only with a head SHA")
         for name, body in engine_jobs.items():
             require(value_at(body, 4, "runs-on") == "ubuntu-24.04", f"{name}: runner differs")
@@ -1180,6 +1257,9 @@ def check_balanced_jobs(push_jobs, matrix, has_engine, shared):
     heavy = ["pytest", "pytest-collect"]
     report_steps = count_steps(pr=False)
     refresh_needs = "[pytest, pytest-collect]"
+    if matrix_engine:
+        # Both matrix jobs already depend on the shared report producer.
+        report_steps += ENGINE_SKIP_STEPS
     if has_engine:
         expected_jobs.add("pytest-engine")
         parts = len(json.loads(matrix["shard"]))
@@ -1190,7 +1270,8 @@ def check_balanced_jobs(push_jobs, matrix, has_engine, shared):
         # Both the 3.12 collection and its JUnit parts move to this matrix.
         refresh_needs = "[pytest-engine]"
     require(set(push_jobs) == expected_jobs, "test.yml balanced job inventory differs")
-    collection = collection_job(pr=False, docs=False, versions=matrix["python-version"])
+    collection = collection_job(pr=False, docs=False, versions=matrix["python-version"],
+                                engine=matrix_engine)
     require(push_jobs["pytest-collect"].strip() == collection.strip(), "test.yml pytest-collect differs")
     check = push_jobs["test-check"]
     needs = ["authz", "changes", "workflow-lint", "package-files", *heavy]
@@ -1647,7 +1728,7 @@ def test_pytest_evidence_admission_requires_the_exact_upload():
     for path in (".github/workflows/gke-pr.yml", ".github/workflows/test.yml"):
         real = sources[path]
         body = jobs(real)["pytest"]
-        steps = step_blocks(body)
+        steps = common_pytest_steps(body)
         assert len(steps) == 5
         suite, upload = steps[3:]
         command = runs(suite)[0]
@@ -1751,7 +1832,7 @@ def test_matching_pytest_upload_mutations_do_not_expand_trusted_policy():
         for path in paths:
             real = sources[path]
             body = jobs(real)["pytest"]
-            upload = step_blocks(body)[4]
+            upload = common_pytest_steps(body)[4]
             changed = replace_once(upload, before, after)
             mutant[path] = replace_once(real, body, replace_once(body, upload, changed))
         # Equal action lists and inputs are insufficient: the trusted pin and fields
@@ -2007,8 +2088,7 @@ def pytest_engine_job(parts):
           eigen="$work/engine/build/_deps/eigen-src"
           if [[ ! -f "$eigen/Eigen/Dense" ]]; then eigen=/usr/include/eigen3; fi
           feed="$work/engine/corpus/data/ohlcv_ETH-USDT-USDT_1m.csv"
-          hourly="$work/candidate/tests/fixtures/binance_btcusdt_1h_2024_jan_feb.csv"
-          for path in "$CXX" "$eigen/Eigen/Dense" "$feed" "$hourly" \
+          for path in "$CXX" "$eigen/Eigen/Dense" "$feed" \
                       "$work/engine/include/pineforge/engine.hpp" \
                       "$work/engine/build/include/pineforge/version.h" \
                       "$work/engine/build/lib/libpineforge.a" \
@@ -2033,8 +2113,6 @@ def pytest_engine_job(parts):
             echo "PINEFORGE_EIGEN_INCLUDE=$eigen"
             echo "PINEFORGE_ENGINE_CORPUS=$work/engine/corpus"
             echo "PINEFORGE_REFERENCE_ENGINE=$work/reference-engine"
-            echo "PINEFORGE_416_BTCUSDT_1H_FEED=$hourly"
-            echo "PINEFORGE_BTCUSDT_1H_FEED=$hourly"
           } >> "$GITHUB_ENV"
           sudo apt-get update
           sudo apt-get install -y clang
@@ -2070,7 +2148,7 @@ def pytest_engine_job(parts):
 ENGINE_SKIP_STEPS = """      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         if: needs.authz.result == 'success' && needs.changes.outputs.code == 'true'
         with:
-          pattern: native-part-*-${{ github.run_attempt }}
+          pattern: native-part-[1-3]-${{ github.run_attempt }}
           path: reports
       - name: Check for engine inputs missing in every collecting job
         if: needs.authz.result == 'success' && needs.changes.outputs.code == 'true'
@@ -2101,8 +2179,97 @@ def engine_layout_fixture():
     return sources
 
 
+def shared_engine_fixture(finer=False):
+    """The installed files with both builds in the Python 3.12 rows of main's matrix.
+
+    Main judges a request by the rules it already has, so they admit this form before
+    a request brings it.
+    """
+    sources = balanced_fixture()
+    push = ".github/workflows/test.yml"
+    text = sources[push]
+    if value_at(jobs(text)["pytest"], 4, "needs") != MATRIX_ENGINE_NEEDS:
+        for name in ("pytest", "pytest-collect"):
+            body = jobs(text)[name]
+            changed = replace_once(body, "    needs: [authz, changes]\n", f"    needs: {MATRIX_ENGINE_NEEDS}\n")
+            setup = step_blocks(changed)[1]
+            text = replace_once(text, body, replace_once(changed, setup, setup + MATRIX_ENGINE_STEPS))
+        counts = count_steps(pr=False)
+        text = replace_once(text, counts, counts + ENGINE_SKIP_STEPS)
+        sources[SHARED_CHECKS] = replace_once(
+            sources[SHARED_CHECKS], "        type: string\n", "        type: string\n" + SHARED_OUTPUTS)
+    if finer and "        include: " not in text:
+        parts = len(json.loads(mapping_at(jobs(text)["pytest"], "matrix", 6)["shard"]))
+        axis, variable = balanced_shard_lines(parts)
+        extra, divisor = engine_shard_values(parts)
+        text = replace_once(text, axis, axis + f"        include: {extra}\n")
+        text = replace_once(text, variable, f"      PF_TEST_SHARD: {divisor}\n")
+        command = f"        run: {PYTEST_COMMAND}\n"
+        text = replace_once(text, command, f"        run: {ENGINE_PYTEST_COMMAND}\n" + DISK_STEP)
+    return {**sources, push: text}
+
+
+SHARED_OUTPUTS = """    outputs:
+      engine_sha:
+        value: ${{ jobs.build-engine-main.outputs.commit }}
+      reference_sha:
+        value: ${{ jobs.build-reference-engine.outputs.commit }}
+"""
+
+
+def test_finer_engine_turn_is_admitted_whole_or_not_at_all():
+    import pytest
+
+    push, pr = ".github/workflows/test.yml", ".github/workflows/gke-pr.yml"
+    check_workflows(shared_engine_fixture())
+    sources = shared_engine_fixture(finer=True)
+    check_workflows(sources)
+    text = sources[push]
+    last = f', {{python-version: "3.12", shard: {ENGINE_SHARDS}}}]'
+    for before, after, reason in (
+        (last, "]", "matrix differs"),
+        (f"&& {ENGINE_SHARDS} ||", f"&& {ENGINE_SHARDS - 1} ||", "env differs"),
+        (ENGINE_PYTEST_COMMAND, PYTEST_COMMAND, "run lines differ"),
+        (DISK_STEP, "", "must print the disk"),
+    ):
+        with pytest.raises(ValueError, match=reason):
+            check_workflows({**sources, push: replace_once(text, before, after)})
+    # Neither lever alone, and none of them on the pull request side.
+    common = shared_engine_fixture()
+    if "        include: " not in common[push]:
+        for before, after in ((PYTEST_COMMAND, ENGINE_PYTEST_COMMAND),
+                              (f"        run: {PYTEST_COMMAND}\n", f"        run: {PYTEST_COMMAND}\n" + DISK_STEP)):
+            with pytest.raises(ValueError, match="test.yml pytest: the (run lines|steps)"):
+                check_workflows({**common, push: replace_once(common[push], before, after)})
+    with pytest.raises(ValueError, match="pytest: proof commands differ"):
+        check_workflows({**sources, pr: replace_once(sources[pr], PYTEST_COMMAND, ENGINE_PYTEST_COMMAND)})
+
+
 def test_admit_engine_pytest_layout():
     check_workflows(engine_layout_fixture())
+
+
+def test_shared_builds_require_matching_collection_and_execution():
+    import pytest
+
+    sources = shared_engine_fixture()
+    push = ".github/workflows/test.yml"
+    text = sources[push]
+    collection = jobs(text)["pytest-collect"]
+    # An older branch can still use the shared workflow for native checks
+    # alone, but its collection cannot be paired with engine-enabled shards.
+    plain = replace_once(collection, MATRIX_ENGINE_STEPS, "")
+    plain = replace_once(plain, MATRIX_ENGINE_NEEDS, "[authz, changes]")
+    mixed = replace_once(text, collection, plain)
+    with pytest.raises(ValueError, match="test.yml pytest-collect differs"):
+        check_workflows({**sources, push: mixed})
+
+    previous = replace_once(mixed, MATRIX_ENGINE_STEPS, "")
+    previous = replace_once(previous, MATRIX_ENGINE_NEEDS, "[authz, changes]")
+    previous = replace_once(previous, ENGINE_SKIP_STEPS, "")
+    shared = sources[SHARED_CHECKS]
+    outputs = shared[shared.index("    outputs:\n"):shared.index("\npermissions:\n")]
+    check_workflows({**sources, push: previous, SHARED_CHECKS: replace_once(shared, outputs, "")})
 
 
 def test_guard_python_312_cannot_disappear_from_both_jobs():
@@ -2691,15 +2858,18 @@ def test_test_workflow_pytest_job_is_held_to_the_admitted_shape():
     check_workflows(sources)
     body = jobs(real)["pytest"]
     assert real.count(body) == 1
-    steps = step_blocks(body)
+    steps = common_pytest_steps(body)
     assert len(steps) == 5
     checkout_action, setup_action, upload_action = [
-        value for _, key, value in yaml_records(body) if key == "uses"
+        value for step in steps for _, key, value in yaml_records(step) if key == "uses"
     ]
     assert upload_action == "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9"
 
     def in_job(before, after):
-        """The real text with one change inside its pytest job, which must hold `before` once."""
+        """Target the codegen checkout when the engine checkouts share its fields."""
+        if before in steps[0]:
+            after = replace_once(steps[0], before, after)
+            before = steps[0]
         return replace_once(real, body, replace_once(body, before, after))
 
     # What each refusal says, complete. A row below is held to the message of the one rule
@@ -2722,7 +2892,7 @@ def test_test_workflow_pytest_job_is_held_to_the_admitted_shape():
         "step if": "test.yml pytest: executable steps must not have an if",
     }
     runs_on = "    runs-on: ubuntu-24.04\n"
-    needs_line = "    needs: [authz, changes]\n"
+    needs_line = f"    needs: {value_at(body, 4, 'needs')}\n"
     if_line = "    if: needs.changes.outputs.code == 'true'\n"
     fail_fast_line = "      fail-fast: false\n"
     versions_line = '        python-version: ["3.11", "3.12", "3.13", "3.14"]\n'

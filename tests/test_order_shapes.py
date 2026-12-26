@@ -84,11 +84,14 @@ def test_numeric_nullability(setup, value, expected):
 
 
 @pytest.mark.parametrize(("terms", "expected"), [
+    # The receipt keeps its field qty_type. TradingView's entry has no such
+    # argument, so it is always absent.
     ("", {"qty_type": "absent", "oca_type": "absent", "oca_name": "absent"}),
-    (', qty_type=-1, oca_type=0, oca_name=""', {"qty_type": "absent", "oca_type": "absent", "oca_name": "absent"}),
-    (', qty_type=strategy.fixed, oca_type=strategy.oca.none', {"qty_type": "literal:0", "oca_type": "absent", "oca_name": "absent"}),
-    (', qty_type=strategy.cash, oca_type=strategy.oca.cancel, oca_name="group"', {"qty_type": "literal:2", "oca_type": "literal:1", "oca_name": "literal"}),
-    (', qty_type=input.int(0), oca_type=input.int(1), oca_name=input.string("group")', {"qty_type": "dynamic", "oca_type": "dynamic", "oca_name": "dynamic"}),
+    # TradingView takes an input string for oca_type. The word "none" is the default.
+    (', oca_type=strategy.oca.none, oca_name=""', {"qty_type": "absent", "oca_type": "absent", "oca_name": "absent"}),
+    (', oca_type=strategy.oca.none', {"qty_type": "absent", "oca_type": "absent", "oca_name": "absent"}),
+    (', oca_type=strategy.oca.cancel, oca_name="group"', {"qty_type": "absent", "oca_type": "literal:1", "oca_name": "literal"}),
+    (', oca_type=input.string("cancel"), oca_name=input.string("group")', {"qty_type": "absent", "oca_type": "dynamic", "oca_name": "dynamic"}),
 ])
 def test_entry_enum_and_text_defaults(terms, expected):
     call = receipt(f'strategy.entry("L", strategy.long{terms})')["calls"][0]
@@ -96,8 +99,11 @@ def test_entry_enum_and_text_defaults(terms, expected):
     assert set(call) == {"site", "call", "context", "id", "direction", "limit", "stop", "qty", "comment", "oca_name", "oca_type", "qty_type"}
 
 
+# docs/PUBLIC_CONTRACT.md: the order receipt marks the default (na) as
+# absent and a finite constant as literal, even when it names the whole exit.
 @pytest.mark.parametrize(("terms", "expected"), [
-    ("", "absent"), (", qty_percent=100.0", "absent"),
+    ("", "absent"), (", qty_percent=na", "absent"),
+    (", qty_percent=100.0", "literal"),
     (", qty_percent=100", "literal"), (", qty_percent=50", "literal"),
     (", qty_percent=close", "never_na"), (", qty_percent=input.float(50)", "maybe_na"),
 ])
@@ -127,10 +133,11 @@ def test_unpriced_exit_cannot_create_a_cancellation_receipt():
 def test_exit_keeps_price_and_tick_legs_together():
     body = 'strategy.exit("X", "L", limit=close, stop=low, profit=100, loss=50)'
     cpp = transpile(SOURCE + body)
+    # Engine docs/pages/quantity-intent.md: neither quantity is given, so both are na.
     assert (
         'strategy_exit(std::string("X"), std::string("L"), '
         'current_bar_.close, current_bar_.low, '
-        'na<double>(), na<double>(), na<double>(), 100.0, "", '
+        'na<double>(), na<double>(), na<double>(), na<double>(), "", '
         'na<double>(), "", 100, 50)'
     ) in cpp
 
@@ -354,30 +361,35 @@ def test_host_reads_names_policy_setter_for_non_readers_only():
     pytest.param(
         'daily = request.security(syminfo.tickerid, "D", close, '
         'lookahead = barmerge.lookahead_on)\nplot(daily)\n',
-        "register_security_chart_eval(",
+        "register_security_eval(",
         ["clear_security", "configure_security_evaluators", "evaluate_security",
-         "input_tf_", "register_security_chart_eval", "security_eval_states_"],
-        id="daily-chart-publication",
+         "input_tf_", "register_security_eval", "security_eval_states_"],
+        id="daily-close",
     ),
     pytest.param(
         'x = timeframe.change("D")\n',
         "tf_change(",
-        ["current_bar_", "prev_bar_timestamp_", "script_tf_", "syminfo_", "tf_change"],
+        ["current_bar_", "script_tf_", "syminfo_", "tf_change"],
         id="timeframe-change",
     ),
 ])
-def test_host_reads_for_daily_chart_publication_and_timeframe_change(body, call, extra_reads):
+def test_host_reads_for_a_daily_close_and_a_timeframe_change(body, call, extra_reads):
     cpp = transpile('//@version=6\nstrategy("host reads")\n' + body)
     assert call in cpp, f"NOT COMPARED: expected {call} in the emitted C++, got no such call"
     # Include the standard strategy scaffold in the exact receipt comparison.
     # The settings check calls the host's settings_in_use() (pine_strategy_host.hpp),
     # so the program itself reads no stream phase.
+    # expectation corrected: no host class -> "BacktestEngine", because the list of the
+    # host's members is written from the headers and names the class itself.
+    # expectation corrected: load_script_state and save_script_state without a request alone ->
+    # in both, because a live run saves what a script with requests keeps, too
+    # (codegen/saved_state.py), and the class answers the engine's two calls for that.
     assert _receipt_from_cpp(cpp)["host_reads"] == sorted([
-        "commit_script_state", "config_", "configure_pine_strategy",
-        "fill_report", "inputs_", "last_error", "last_error_", "on_source_bar", "override_",
-        "prepare_script_run", "restore_script_state", "run",
-        "set_input", "set_magnifier_volume_weighted", "set_strategy_override",
-        "set_trade_history_streamable", "snapshot_script_state",
+        "BacktestEngine", "commit_script_state", "config_", "configure_pine_strategy",
+        "fill_report", "inputs_", "last_error", "last_error_", "load_script_state",
+        "on_source_bar", "override_", "prepare_script_run", "restore_script_state", "run",
+        "save_script_state", "set_input", "set_magnifier_volume_weighted",
+        "set_strategy_override", "set_trade_history_streamable", "snapshot_script_state",
         *extra_reads,
     ])
 
@@ -466,7 +478,7 @@ def test_host_recording_does_not_use_the_tu_crosscheck(monkeypatch):
 
     monkeypatch.setattr("pineforge_codegen.codegen.order_shapes.scan_host_reads", forbidden_scan)
     result = receipt('value = session.ismarket\nstrategy.entry("L", strategy.long)')
-    assert "current_bar_" in result["host_reads"]
+    assert "session_ismarket_" in result["host_reads"]
 
 
 @pytest.mark.parametrize("mutator", [
@@ -587,7 +599,12 @@ def test_legacy_receipts_are_byte_identical():
     fixture = Path(__file__).parent / "fixtures" / "order_shapes_legacy.json"
     frozen = json.loads(fixture.read_text())
     documents = re.findall(RECEIPT_PATTERN, transpile(frozen["source"]))
-    assert [json.loads(document) for document in documents[:2]] == frozen["documents"]
+    capabilities, confirmed = frozen["documents"]
+    # The stored confirmed-bar receipt also lists order forms; all else is unchanged.
+    listed = '"orders":["close:market","entry:market"],'
+    assert listed in confirmed
+    assert [json.loads(document) for document in documents[:2]] == [
+        capabilities, confirmed.replace(listed, "")]
 
 
 def test_order_shapes_exports_compile():

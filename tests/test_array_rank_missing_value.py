@@ -41,7 +41,6 @@ float floatLowTail = floats.min(nth = 6)
 float floatHighTail = floats.max(nth = 6)
 '''
     output = run_emitted_tu(transpile(source), r"""
-#include <cmath>
 #include <iostream>
 int main() {
     GeneratedStrategy strategy;
@@ -52,14 +51,13 @@ int main() {
         return 1;
     }
     std::cout << strategy.intLow << ' ' << strategy.intHigh << ' '
-              << std::isnan(strategy.intLowTail) << ' '
-              << std::isnan(strategy.intHighTail) << '\n';
+              << strategy.intLowTail << ' ' << strategy.intHighTail << '\n';
     std::cout << strategy.floatLow << ' ' << strategy.floatHigh << ' '
-              << std::isnan(strategy.floatLowTail) << ' '
-              << std::isnan(strategy.floatHighTail) << '\n';
+              << strategy.floatLowTail << ' ' << strategy.floatHighTail << '\n';
 }
 """, opt="-O0", label="ranked minimum and maximum")
-    assert output.splitlines() == ["1 6 1 1", "1 7 1 1"]
+    # Recorded on TradingView: the last rank repeats the last present number.
+    assert output.splitlines() == ["1 6 6 1", "1 7 7 1"]
 
 
 def test_ranked_min_and_max_honor_nth_in_function_and_method_calls():

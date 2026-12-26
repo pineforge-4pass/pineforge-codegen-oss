@@ -6,14 +6,16 @@ TradingView accepts a length the constructor cannot take. Its Pine qualifier
 decides when the call reads it:
 
 * a series length for ta.highest / ta.lowest / ta.highestbars /
-  ta.lowestbars re-windows every call; in a chart if body all four window
-  the last ``length`` executions and offsets count chart bars (#458);
+  ta.lowestbars re-windows every call; all four window the last ``length``
+  executions and offsets count chart bars (#458);
 * a series length for ta.percentile_nearest_rank appends every call to its
-  call site's ``pineforge::source::SeriesPercentileNearestRank`` buffer;
+  call site's ``pineforge::source::SeriesPercentileNearest`` buffer;
 * ta.supertrend reads its factor once, on its first execution
   (``pineforge::source::PineSupertrend``);
-* a simple length -- a syminfo preset -- answers exactly as the constant
-  (``pineforge::source::FirstCallBound``); an input-string ternary is input-derived and keeps
+* a simple length -- a syminfo preset -- answers exactly as the constant: on
+  the chart it is worked out when the run is set up, for the class of a
+  constant length; in a request the copy's first call takes it, where the
+  symbol is the request's; an input-string ternary is input-derived and keeps
   its constructor (the request.security helpers row), with the same answer;
 * a name a block shadows, or a value declared ``series``, is series; each
   request.security copy is lowered from the length its own call passes, and
@@ -33,6 +35,7 @@ from __future__ import annotations
 
 import csv
 import math
+import re
 import warnings
 from decimal import Decimal
 from pathlib import Path
@@ -249,17 +252,21 @@ def test_supertrend_reads_its_first_factor(runs):
 
 def test_simple_length_is_the_constant(runs):
     cpp, compared = replay(runs, "simple_length")
+    # The text moved with the rule, no value did: on the chart no length waits
+    # for the call's first execution any more.
     for cls in ("pineforge::source::PineFixedRsi", "pineforge::source::PineFixedRma",
                 "pineforge::source::PineFixedAtr"):
-        assert f"pineforge::source::FirstCallBound<{cls}> " in cpp, cls
+        assert re.search(rf"(_ta_\w+) = {cls}\(_pf_ta_arg0\1\);", cpp), cls
     # ``lenP`` is an input.string choice: input-derived, its EMA keeps the
     # constructor and is reset from the input (the request.security helpers
     # row), with the same trades.
-    assert "pineforge::source::FirstCallBound<pineforge::source::PineEma> " not in cpp
     assert "= pineforge::source::PineEma(" in cpp
-    # The request.security payload builds its own from the context-free
-    # spelling of the length (inputs through their override-aware getters).
-    assert "_sec0__ta_rsi_" in cpp and "simple_ta_length(" in cpp
+    # The request.security copy's length reads the symbol, which is the
+    # requested context's (docs/reference/support-contracts.md, "Requests of
+    # other symbols"): the copy's own first call builds it. Inputs are read
+    # through their override-aware getters.
+    assert re.findall(r"FirstCallBound<pineforge::source::(\w+)> (\w+?)_\d+;", cpp) == [
+        ("PineFixedRsi", "_sec0__ta_rsi")]
     assert 'get_input_string("Preset"' in cpp
     print(f"simple lengths: {compared}/{compared} bars equal TradingView")
 
@@ -270,8 +277,11 @@ def test_simple_window_length_reads_the_execution_window(runs):
         ((2, 3), (), "low", lambda b, _: 5 if b % 9 < 2 else 0, False),
         ((), (4, 5), "high", lambda b, _: 5 if b % 9 < 2 else 0, False),
     ))
-    assert "_PFExecutedExtreme<false> " in cpp
-    assert "_PFExecutedExtreme<true, true> " in cpp
+    # The text moved with the rule, no value did: the simple length used to wait
+    # for the call's first execution.
+    for cls in ("Lowest", "HighestBars"):
+        assert f"pineforge::source::PineFixed{cls} " in cpp, cls
+        assert f"pineforge::source::Series{cls} " in cpp, cls
     print(f"simple vs series window: compared {compared} entry IDs")
 
 
@@ -286,8 +296,7 @@ def test_scopes_and_request_security_copies(runs):
         ((2,), (), "low", lambda b, _: 4 if b % 9 < 2 else 0, False),
     ))
     assert "pineforge::source::SeriesHighest " in cpp
-    assert "_PFExecutedExtreme<true> " in cpp
-    assert "_PFExecutedExtreme<false> " in cpp
+    assert "pineforge::source::SeriesLowest " in cpp
     assert 'tf_multiplier("60")' in cpp
     print(f"scopes and request.security copies: compared {compared} entry IDs")
 
@@ -399,7 +408,7 @@ def test_series_percentile_loop_matches_independent_model(tmp_path_factory):
 
     loop = ok(runs, "loop")
     control = ok(runs, "control")
-    assert "pineforge::source::SeriesPercentileNearestRank" in loop.transpiled["cpp"]
+    assert "pineforge::source::SeriesPercentileNearest " in loop.transpiled["cpp"]
     _assert_trace_matches(_trace_column(loop, "acc"), _loop_model(closes))
     _assert_trace_matches(_trace_column(control, "acc"), _control_model(closes))
 

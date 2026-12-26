@@ -15,16 +15,18 @@ import math
 import re
 from contextlib import contextmanager
 
+from .diagnostic_codes import render_diagnostic
 from .dialects import source_version
-from .lexer import Token, Tokens, TokenType
+from .lexer import KEYWORDS, NAME_KEYWORDS, Token, Tokens, TokenType
 from .errors import (
     CompileError, Diagnostic, Level, Phase, SourceLocation, _reduce_exception,
 )
-from .limits import MAX_NESTING_DEPTH, TimeBudget, limit_error, syntax_children
+from .limits import MAX_NESTING_DEPTH, MAX_TREE_DEPTH, TimeBudget, limit_error, syntax_children
 from .method_binding import method_receiver_is_used
-from .operator_chains import chain_tree
+from .operator_chains import chain_tree, nesting_cost
 from .ast_nodes import (
-    HISTORY_MEMBER_ANNOTATION,
+    ELSE_IF_ANNOTATION, HISTORY_MEMBER_ANNOTATION, LOOP_VALUE_ANNOTATION,
+    SECOND_BRACKET_ANNOTATION,
     ASTNode, ArgOrder,
     Program, StrategyDecl, ImportStmt,
     VarDecl, Assignment, TupleAssign,
@@ -36,6 +38,7 @@ from .ast_nodes import (
     TupleLiteral,
     TypeField, TypeDecl, EnumDecl, MethodDef,
 )
+from .symbols import TYPE_WORDS, UNDECLARED_TYPES
 
 
 class ParseError(Exception):
@@ -51,6 +54,12 @@ TYPE_KEYWORDS = {
     TokenType.TYPE_INT, TokenType.TYPE_FLOAT,
     TokenType.TYPE_BOOL, TokenType.TYPE_STRING,
 }
+
+# The tokens that can be a name; a type or an enum takes only the first
+NAME_TOKENS = {TokenType.IDENT} | {KEYWORDS[word] for word in NAME_KEYWORDS}
+
+# Each name in a written type: ``string`` and ``chart.point`` in ``map<string,chart.point>``.
+_NAME_IN_TYPE = re.compile(r"[\w.]+")
 
 # Compound assignment token types and their corresponding operator strings
 COMPOUND_ASSIGN_OPS = {
@@ -86,10 +95,19 @@ class Parser:
         # operator/postfix chain subtree measured so far (held by id; the
         # parser never discards a node it built, so ids stay unique).
         self._depth = 0
-        self._subtree_depths: dict[int, tuple[ASTNode, int]] = {}
+        self._subtree_depths: dict[int, tuple[ASTNode, int, int]] = {}
         # These parent productions admit expressions, not local blocks.
         # Keep the role active through a simple statement's initializer too.
         self._expression_slots: list[str] = []
+        # A bare na is the missing value until a visible declaration binds it.
+        self._na_is_declared = False
+        # The functions defined so far: ``strategy(...)`` calls the script's
+        # own function of that name, if it has one.
+        self._functions: set[str] = set()
+        self._declared_types: set[str] = set()
+        # The types written so far, each with the token it starts at and the
+        # first one between its angle brackets.
+        self._written_types: list[tuple[str, Token, Token | None]] = []
 
     # ------------------------------------------------------------------
     # Helpers
@@ -133,17 +151,12 @@ class Parser:
             cur,
         )
 
+    def _consume_name(self, msg: str = "") -> Token:
+        if self._current().type in NAME_TOKENS:
+            return self._advance()
+        return self._consume(TokenType.IDENT, msg)
+
     def _skip_newlines(self) -> None:
-        while self._check(TokenType.NEWLINE):
-            self._advance()
-
-    def _skip_expr_continuation(self) -> None:
-        """Skip NEWLINE tokens for expression continuation.
-
-        After a binary operator, skip NEWLINE tokens so the expression
-        parser sees the next operand. INDENT/DEDENT are NOT skipped here
-        — they are handled by the lexer's line continuation logic.
-        """
         while self._check(TokenType.NEWLINE):
             self._advance()
 
@@ -162,6 +175,20 @@ class Parser:
             **(node.annotations or {}),
             "declaration_names": tuple((tok.value, self._loc(tok)) for tok in tokens),
         }
+        # The initializer has already been parsed in the enclosing scope.
+        if (isinstance(node, (VarDecl, TupleAssign))
+                and any(tok.type == TokenType.NA for tok in tokens)):
+            self._na_is_declared = True
+
+    @contextmanager
+    def _name_scope(self, *names: str):
+        """Keep a block's declarations, including its header, local to it."""
+        outside = self._na_is_declared
+        self._na_is_declared = outside or "na" in names
+        try:
+            yield
+        finally:
+            self._na_is_declared = outside
 
     @contextmanager
     def _expression_slot(self, role: str):
@@ -182,8 +209,9 @@ class Parser:
 
     def _enter(self, tok: Token) -> None:
         """Count one syntax level (a block, an ``else if``, a prefix operator
-        or a nested expression) before recursing into it."""
-        if self._depth >= MAX_NESTING_DEPTH:
+        or a nested expression) before recursing into it. The statement's own
+        expression is counted, too, but is no nesting."""
+        if self._depth > MAX_NESTING_DEPTH:
             raise limit_error(
                 f"Nesting depth exceeds {MAX_NESTING_DEPTH} levels.",
                 self._loc(tok), Phase.PARSER,
@@ -193,7 +221,7 @@ class Parser:
     def _chain(self, operands, tok: Token, annotations: dict | None = None) -> ASTNode:
         """The tree of ``operands``, each with the operator before it.
 
-        However long the chain is, it counts as a few levels (``chain_tree``)."""
+        However long the chain is, it counts as one level (``chain_tree``)."""
         def join(left, op, right):
             return self._set_loc(BinOp(
                 left=left, op=op, right=right,
@@ -213,7 +241,7 @@ class Parser:
         return node
 
     def _subtree_depth(self, root: ASTNode) -> int:
-        """Depth of ``root``'s subtree, reusing the depths measured so far."""
+        """Count written levels while bounding the tree the passes recurse over."""
         known = self._subtree_depths
         stack: list[tuple[ASTNode, bool]] = [(root, False)]
         while stack:
@@ -225,11 +253,15 @@ class Parser:
                 if id(child) not in known
             ]
             if expanded or not children:
-                depth = 1 + max(
-                    (known[id(child)][1] for child in syntax_children(node)),
-                    default=0,
-                )
-                known[id(node)] = (node, depth)
+                depth = height = 0
+                for child in syntax_children(node):
+                    _, levels, nodes = known[id(child)]
+                    depth = max(depth, levels)
+                    height = max(height, nodes)
+                height += 1
+                if height > MAX_TREE_DEPTH:
+                    return height
+                known[id(node)] = (node, depth + nesting_cost(node), height)
             else:
                 stack.append((node, True))
                 stack.extend((child, False) for child in children)
@@ -257,11 +289,28 @@ class Parser:
                 self._raise_syntax_error(error)
             self._skip_newlines()
 
+        self._note_undeclared_types(prog)
         return prog
 
-    def _extract_version(self) -> int | None:
-        """The directive already read at module entry."""
-        return self._version
+    def _note_undeclared_types(self, program: Program) -> None:
+        """Refuse an array of a type that neither Pine nor the script has, as
+        TradingView does, and note such a type written anywhere else. The
+        library linker looks for one of an imported library, ``alias.Type``."""
+        imported = {node.alias or node.name for node in program.body
+                    if isinstance(node, ImportStmt)}
+        undeclared = []
+        for written, token, element in self._written_types:
+            for name in dict.fromkeys(_NAME_IN_TYPE.findall(written)):
+                if (name in TYPE_WORDS or name in self._declared_types
+                        or name.partition(".")[0] in imported):
+                    continue
+                if (element is not None and written == f"array<{element.value}>"
+                        and not self._library):
+                    self._raise_syntax_error(ParseError(
+                        render_diagnostic("PF-E0050", {"name": name})[0], element))
+                undeclared.append((name, self._loc(token)))
+        if undeclared:
+            program.annotations = {**(program.annotations or {}), UNDECLARED_TYPES: undeclared}
 
     def _raise_syntax_error(self, error: ParseError) -> None:
         raise CompileError([Diagnostic(
@@ -389,7 +438,7 @@ class Parser:
             # ``const NAME = ...`` (qualifier on an untyped decl — rare but
             # legal; ``const`` here is just dropped).
             bare_after_qual = (
-                nxt.type == TokenType.IDENT
+                nxt.type in NAME_TOKENS
                 and self._peek(2).type == TokenType.EQUALS
                 and self._peek(3).type != TokenType.EQUALS
             )
@@ -403,7 +452,8 @@ class Parser:
                     # Kept for the ta.* length lowering: an explicit
                     # ``series`` makes TradingView re-window the call.
                     stmt.annotations = {**(stmt.annotations or {}),
-                                        "qualifier": qualifier}
+                                        "qualifier": qualifier,
+                                        "qualifier_loc": self._loc(cur)}
                 if self._library and qualifier == "const" and isinstance(stmt, VarDecl):
                     # A library's ``const`` declaration: the only globals an
                     # exported function may read, and a v5 const operand.
@@ -412,15 +462,15 @@ class Parser:
                 return stmt
 
         # Type-annotated declaration: float x = ..., int x = ...
-        if cur.type in TYPE_KEYWORDS and self._peek().type == TokenType.IDENT:
-            # Check that the IDENT is followed by = (not == ) to confirm declaration
+        if cur.type in TYPE_KEYWORDS and self._peek().type in NAME_TOKENS:
+            # Check that the name is followed by = (not == ) to confirm declaration
             if self._peek(2).type == TokenType.EQUALS:
                 return self._parse_typed_decl()
         # Postfix-array type-annotated declaration: float[] x = ..., int[] x = ...
         if (cur.type in TYPE_KEYWORDS
                 and self._peek().type == TokenType.LBRACKET
                 and self._peek(2).type == TokenType.RBRACKET
-                and self._peek(3).type == TokenType.IDENT
+                and self._peek(3).type in NAME_TOKENS
                 and self._peek(4).type == TokenType.EQUALS):
             return self._parse_typed_decl()
 
@@ -430,8 +480,8 @@ class Parser:
         # the parser splits ``Sample s = ...`` into an orphan
         # ``ExprStmt(Sample)`` plus a bare ``s = ...`` VarDecl that drops the
         # UDT type annotation, so codegen ends up with ``double s = 0.0`` and
-        # ``s.score()`` lowers to namespace dispatch on a primitive. Probe:
-        # data/validation/udt-method-probe-19-array-of-udt-method.
+        # ``s.score()`` (``s`` from ``arr.get(0)``, for one) lowers to
+        # namespace dispatch on a primitive.
         if cur.type == TokenType.IDENT and self._is_ident_typed_var_decl():
             return self._parse_typed_decl()
 
@@ -447,23 +497,24 @@ class Parser:
         if self._is_method_def():
             return self._parse_method_def()
 
-        if cur.type == TokenType.IDENT:
+        if cur.type in NAME_TOKENS:
             # type/enum block declarations
             if cur.value in ("enum", "type") and self._peek().type == TokenType.IDENT:
                 # Check if this is followed by a NEWLINE + INDENT block
                 if self._peek(2).type == TokenType.NEWLINE:
                     return self._parse_type_or_enum_decl()
 
+            # Check for function definition: name(params) =>
+            if self._is_func_def():
+                return self._parse_func_def()
+
             # strategy() / indicator() declaration
-            if cur.value in ("strategy", "indicator") and self._peek().type == TokenType.LPAREN:
+            if (cur.value in ("strategy", "indicator") and cur.value not in self._functions
+                    and self._peek().type == TokenType.LPAREN):
                 return self._parse_strategy_decl()
             if (self._library and cur.value == "library"
                     and self._peek().type == TokenType.LPAREN):
                 return self._parse_strategy_decl()
-
-            # Check for function definition: name(params) =>
-            if self._is_func_def():
-                return self._parse_func_def()
 
             # Variable declaration: IDENT = expr (but not IDENT == expr)
             if self._peek().type == TokenType.EQUALS and self._peek(2).type != TokenType.EQUALS:
@@ -472,10 +523,11 @@ class Parser:
                 )
 
             # Reassignment / compound assignment: IDENT :=  +=  -=  *=  /=  %=
-            if self._peek().type in COMPOUND_ASSIGN_OPS:
+            if cur.type == TokenType.IDENT and self._peek().type in COMPOUND_ASSIGN_OPS:
                 return self._parse_assignment()
 
-            # Check for member.member := or member.member += etc.
+            # Check for member.member := or member.member += etc., or a type
+            # word or na that is written to.
             # We need to parse an expression first, then check if it's followed by an assignment op
             return self._parse_expr_or_assign_stmt()
 
@@ -491,7 +543,7 @@ class Parser:
         if self._current().type in COMPOUND_ASSIGN_OPS:
             op = COMPOUND_ASSIGN_OPS[self._current().type]
             self._advance()
-            value = self._parse_expression()
+            value = self._parse_value()
             node = Assignment(target=expr, op=op, value=value)
             return self._set_loc(node, start_tok)
 
@@ -509,8 +561,6 @@ class Parser:
 
         ``offset`` shifts the starting position (used to look ahead past a
         consumed type-qualifier prefix like ``const``).
-
-        Probe: data/validation/udt-method-probe-19-array-of-udt-method.
         """
         base = self.pos + offset
         if base >= len(self.tokens):
@@ -545,8 +595,8 @@ class Parser:
                and self.tokens[i].type == TokenType.LBRACKET
                and self.tokens[i + 1].type == TokenType.RBRACKET):
             i += 2
-        # Now expect an IDENT (variable name).
-        if i >= len(self.tokens) or self.tokens[i].type != TokenType.IDENT:
+        # Now expect the variable's name.
+        if i >= len(self.tokens) or self.tokens[i].type not in NAME_TOKENS:
             return False
         # Followed by '=' (and not '==').
         if i + 1 >= len(self.tokens) or self.tokens[i + 1].type != TokenType.EQUALS:
@@ -560,12 +610,12 @@ class Parser:
         bracket, at the start of a statement; anywhere else it is a name."""
         cur = self._current()
         return (cur.type == TokenType.IDENT and cur.value == "method"
-                and self._peek().type == TokenType.IDENT
+                and self._peek().type in NAME_TOKENS
                 and self._peek(2).type == TokenType.LPAREN)
 
     def _is_func_def(self) -> bool:
         """Look ahead to check if this is a function definition: name(args) =>"""
-        if self._current().type != TokenType.IDENT or self._peek().type != TokenType.LPAREN:
+        if self._current().type not in NAME_TOKENS or self._peek().type != TokenType.LPAREN:
             return False
         # Scan forward past matching parens to see if => follows
         depth = 0
@@ -667,13 +717,10 @@ class Parser:
     ) -> VarDecl | list:
         """Parse var declaration(s). Returns a single VarDecl or a list for comma-separated."""
         start_tok = self._current()
-        name_tok = self._consume(TokenType.IDENT)
+        name_tok = self._consume_name()
         self._consume(TokenType.EQUALS)
-        value = self._parse_expression()
+        value = self._parse_value()
         first = VarDecl(name=name_tok.value, value=value)
-        # Parentheses disappear from the AST; retain only bare-token provenance.
-        if isinstance(value, NaLiteral) and self.tokens[self.pos - 1].type == TokenType.NA:
-            first.annotations = {"bare_na_initializer": True}
         self._retain_declaration_names(first, name_tok)
         self._set_loc(first, start_tok)
 
@@ -702,10 +749,8 @@ class Parser:
             st = self._current()
             n = self._consume(TokenType.IDENT)
             self._consume(TokenType.EQUALS)
-            v = self._parse_expression()
+            v = self._parse_value()
             d = VarDecl(name=n.value, value=v)
-            if isinstance(v, NaLiteral) and self.tokens[self.pos - 1].type == TokenType.NA:
-                d.annotations = {"bare_na_initializer": True}
             self._retain_declaration_names(d, n)
             decls.append(self._set_loc(d, st))
         return decls
@@ -715,7 +760,7 @@ class Parser:
         name_tok = self._consume(TokenType.IDENT)
         op_tok = self._advance()  # consume :=, +=, -=, etc.
         op = COMPOUND_ASSIGN_OPS[op_tok.type]
-        value = self._parse_expression()
+        value = self._parse_value()
         target = Identifier(name=name_tok.value)
         self._set_loc(target, name_tok)
         node = Assignment(target=target, op=op, value=value)
@@ -728,15 +773,18 @@ class Parser:
         if (self._current().type not in TYPE_KEYWORDS
                 and self._current().type != TokenType.IDENT):
             self._consume(TokenType.IDENT)  # raises a located ParseError
-        base = self._advance().value
+        first = self._advance()
+        base = first.value
         # Library type qualified by its import alias: ``lib.Type``.
         while self._check(TokenType.DOT) and self._peek().type == TokenType.IDENT:
             self._advance()  # .
             base = f"{base}.{self._advance().value}"
+        element = None
         if self._check(TokenType.LT):
             parts: list[str] = []
             depth = 0
             self._advance()  # <
+            element = self._current()
             while not self._at_end():
                 tok = self._current()
                 if tok.type == TokenType.LT:
@@ -770,6 +818,7 @@ class Parser:
             self._advance()  # [
             self._advance()  # ]
             base = f"array<{base}>"
+        self._written_types.append((base, first, element))
         return base
 
     def _parse_template_args(self) -> list[str]:
@@ -855,11 +904,11 @@ class Parser:
             qualifier = self._advance().value
 
         type_hint = None
-        if self._current().type in TYPE_KEYWORDS:
+        if (self._current().type in TYPE_KEYWORDS
+                and self._peek().type != TokenType.EQUALS):
             type_hint = self._parse_type_hint_string()
         elif (self._current().type == TokenType.IDENT
-              and self._peek().type in (TokenType.LT, TokenType.IDENT)
-              and self._current().value not in ("na",)):
+              and self._peek().type in NAME_TOKENS | {TokenType.LT}):
             # Complex type: array<float>, table, etc.
             type_hint = self._parse_type_hint_string()
         elif (self._current().type == TokenType.IDENT
@@ -879,9 +928,9 @@ class Parser:
             # ``var lib.Type name = ...``.
             type_hint = self._parse_type_hint_string()
 
-        name_tok = self._consume(TokenType.IDENT)
+        name_tok = self._consume_name()
         self._consume(TokenType.EQUALS)
-        value = self._parse_expression()
+        value = self._parse_value()
         node = VarDecl(
             name=name_tok.value, value=value,
             is_var=is_var, is_varip=is_varip, type_hint=type_hint,
@@ -897,9 +946,9 @@ class Parser:
         """Parse: float x = expr"""
         start_tok = self._current()
         type_hint = self._parse_type_hint_string()
-        name_tok = self._consume(TokenType.IDENT)
+        name_tok = self._consume_name()
         self._consume(TokenType.EQUALS)
-        value = self._parse_expression()
+        value = self._parse_value()
         node = VarDecl(name=name_tok.value, value=value, type_hint=type_hint)
         self._retain_declaration_names(node, name_tok)
         return self._set_loc(node, start_tok)
@@ -946,7 +995,7 @@ class Parser:
             self._match(TokenType.COMMA)
         self._consume(TokenType.RBRACKET)
         self._consume(TokenType.EQUALS)
-        value = self._parse_expression()
+        value = self._parse_value()
         node = TupleAssign(names=names, value=value)
         self._retain_declaration_names(node, *name_tokens)
         return self._set_loc(node, start_tok)
@@ -974,19 +1023,20 @@ class Parser:
                and self._peek().type not in (
                    TokenType.COMMA, TokenType.RPAREN, TokenType.EQUALS)):
             self._advance()
-        # Is there a type annotation before the parameter name? A builtin type
-        # token always is; an IDENT is a type only if followed by another IDENT
+        # Is there a type annotation before the parameter name? A word, also a
+        # builtin type's, is a type only if followed by a name
         # (``line ln``), by ``[`` (``line[] arr``), or by ``<`` (the generic
         # collection syntax ``array<float> xs`` / ``matrix<float> m`` /
         # ``map<string,float> mp``). Without the ``<`` case the generic type is
         # mis-consumed as the parameter name and the whole function definition
         # silently fails to parse (its body leaks to top-level scope).
         has_type = False
+        after_type = NAME_TOKENS | {TokenType.LBRACKET, TokenType.LT}
         if self._current().type in TYPE_TOKENS:
-            has_type = True
+            has_type = self._peek().type in after_type
         elif self._check(TokenType.IDENT):
             nxt = self._peek().type
-            if nxt in (TokenType.IDENT, TokenType.LBRACKET, TokenType.LT):
+            if nxt in after_type:
                 has_type = True
             elif nxt == TokenType.DOT:
                 # A library type qualified by its import alias:
@@ -998,8 +1048,7 @@ class Parser:
                     i += 2
                 has_type = (
                     i < len(self.tokens)
-                    and self.tokens[i].type in (
-                        TokenType.IDENT, TokenType.LBRACKET, TokenType.LT)
+                    and self.tokens[i].type in after_type
                 )
         if not has_type:
             return None
@@ -1008,10 +1057,11 @@ class Parser:
     def _parse_func_def(self) -> FuncDef:
         """Parse: name(param1, param2) => expr_or_block"""
         start_tok = self._current()
-        name_tok = self._consume(TokenType.IDENT)
+        name_tok = self._consume_name()
         name = name_tok.value
+        self._functions.add(name)
         self._consume(TokenType.LPAREN)
-        params = []
+        param_tokens = []
         param_type_hints: list = []
         param_defaults: list = []
         param_qualifiers: list = []
@@ -1022,12 +1072,12 @@ class Parser:
             # ``line[] ln``, ``color c``, ``SDZone z``, ``string tf``, as well as
             # the untyped bare-name case.
             hint = self._parse_param_type_annotation()
-            param_name = self._consume(TokenType.IDENT).value
+            param = self._consume_name()
             pdefault = None
             if self._check(TokenType.EQUALS):
                 self._advance()  # consume '='
                 pdefault = self._parse_expression()  # default value
-            params.append(param_name)
+            param_tokens.append(param)
             param_type_hints.append(hint)
             param_defaults.append(pdefault)
             self._match(TokenType.COMMA)
@@ -1035,15 +1085,16 @@ class Parser:
         self._skip_newlines()
         self._consume(TokenType.FAT_ARROW)
 
+        params = [param.value for param in param_tokens]
         # Single expression or indented block
         if self._check(TokenType.NEWLINE):
             self._advance()
             self._consume(TokenType.INDENT)
-            body = self._parse_block()
+            body = self._parse_block(*params)
             self._consume(TokenType.DEDENT)
             node = FuncDef(name=name, params=params, body=body, is_single_expr=False)
         else:
-            body, is_single_expr = self._parse_inline_func_body()
+            body, is_single_expr = self._parse_inline_func_body(*params)
             node = FuncDef(
                 name=name,
                 params=params,
@@ -1060,12 +1111,21 @@ class Parser:
         }
         if self._library or any(param_qualifiers):
             # A library may overload a function by its parameters' qualifiers
-            # alone (TradingView/Request/3: ``simple string`` and ``series
-            # string``); ``library_inline`` picks the overload by them. Script
+            # alone (``simple string`` and ``series string``);
+            # ``library_inline`` picks the overload by them. Script
             # definitions also retain qualifiers for signature comparisons.
             node.annotations["param_qualifiers"] = param_qualifiers
-        self._retain_declaration_names(node, name_tok)
+        self._retain_parameter_names(node, name_tok, param_tokens)
         return self._set_loc(node, start_tok)
+
+    def _retain_parameter_names(
+        self, node: FuncDef | MethodDef, name_tok: Token, params: list[Token],
+    ) -> None:
+        self._retain_declaration_names(node, name_tok)
+        for index, param in enumerate(params):
+            if param.type == TokenType.NA:
+                # Keyword binding may give the parameter a private spelling.
+                node.annotations["na_parameter"] = index, self._loc(param)
 
     def _param_qualifier_ahead(self) -> str | None:
         """The ``series`` / ``simple`` / ``const`` word a parameter's
@@ -1082,9 +1142,10 @@ class Parser:
         """Parse type or enum block declarations."""
         start_tok = self._current()
         kind = self._advance().value  # 'type' or 'enum'
-        if kind == "enum":
-            return self._parse_enum_decl(start_tok)
-        return self._parse_type_decl(start_tok)
+        node = (self._parse_enum_decl(start_tok) if kind == "enum"
+                else self._parse_type_decl(start_tok))
+        self._declared_types.add(node.name)
+        return node
 
     def _parse_type_decl(self, start_tok):
         """Parse: type Name\\n    float field = default"""
@@ -1095,15 +1156,17 @@ class Parser:
             self._advance()  # INDENT
             self._skip_newlines()
             while not self._check(TokenType.DEDENT) and not self._at_end():
-                # Parse field: type_name field_name [= default]
+                # Parse field: [varip] type_name field_name [= default]
+                is_varip = self._match(TokenType.VARIP) is not None
                 type_name = self._parse_type_hint_string()
 
-                field_name = self._consume(TokenType.IDENT).value
+                field_name = self._consume_name().value
                 default = None
                 if self._check(TokenType.EQUALS) and self._peek().type != TokenType.EQUALS:
                     self._advance()  # =
                     default = self._parse_expression_in_slot("type field default")
-                fields.append(TypeField(type_name=type_name, name=field_name, default=default))
+                fields.append(TypeField(type_name=type_name, name=field_name,
+                                        default=default, is_varip=is_varip))
                 self._skip_newlines()
             self._consume(TokenType.DEDENT)
         node = TypeDecl(name=name, fields=fields)
@@ -1119,8 +1182,8 @@ class Parser:
             self._advance()  # INDENT
             self._skip_newlines()
             while not self._check(TokenType.DEDENT) and not self._at_end():
-                if self._check(TokenType.IDENT):
-                    mname = self._consume(TokenType.IDENT).value
+                if self._current().type in NAME_TOKENS:
+                    mname = self._advance().value
                     members.append(mname)
                     if (self._check(TokenType.EQUALS)
                             and self._peek().type != TokenType.EQUALS):
@@ -1136,53 +1199,55 @@ class Parser:
     def _parse_method_def(self):
         """Parse: method name(TypeName self, params...) => body"""
         start_tok = self._advance()  # consume 'method'
-        name_tok = self._consume(TokenType.IDENT)
+        name_tok = self._consume_name()
         name = name_tok.value
         self._consume(TokenType.LPAREN)
-        # First param is the required receiver type + self name.  Receiver
-        # types use the same complete Pine hint grammar as ordinary typed
-        # parameters: primitives lex as TYPE_* tokens, while collections may
-        # carry nested ``<...>`` arguments or postfix ``[]``.  Consuming only
-        # IDENT here silently dropped valid declarations such as
-        # ``method id(int self)`` and ``method push(array<int> self, ...)``
-        # through the parser's top-level recovery path.
-        if self._current().type not in TYPE_KEYWORDS | {TokenType.IDENT}:
-            self._consume(TokenType.IDENT)  # raises a located ParseError
         receiver_loc = self._loc(self._current())
+        # The receiver always needs a type. In ``series this`` the word
+        # can only be a declared type; in ``series T this`` it qualifies T.
+        # A suffix such as ``[]`` belongs to the type it follows.
+        qualifier = self._param_qualifier_ahead()
+        if (qualifier is not None and self._peek().type in NAME_TOKENS
+                and (qualifier not in self._declared_types
+                     or self._peek(2).type not in (TokenType.COMMA, TokenType.RPAREN))):
+            self._advance()
+        else:
+            qualifier = None
         type_name = self._parse_type_hint_string()
-        params = [self._consume(TokenType.IDENT).value]  # 'self' or user's name
+        param_tokens = [self._consume_name()]  # 'self' or user's name
         param_type_hints = [type_name]
         # Preserve per-param default expressions so codegen can substitute
         # them at the UDT-method call site when a caller omits trailing
-        # args. See data/validation/udt-method-probe-04-default-param.
+        # args.
         param_defaults: list = [None]
-        param_qualifiers: list = [None]
+        param_qualifiers: list = [qualifier]
         while self._match(TokenType.COMMA):
             # Optional ``series``/``simple``/``const`` qualifiers and type
             # annotation: ``line ln`` / ``float[] arr`` / ``array<float> xs``
             # / ``series float x`` / ``lib.Type t``.
             param_qualifiers.append(self._param_qualifier_ahead())
             param_type = self._parse_param_type_annotation()
-            p = self._consume(TokenType.IDENT).value
+            param = self._consume_name()
             pdefault = None
             if self._check(TokenType.EQUALS):
                 self._advance()
                 pdefault = self._parse_expression()
-            params.append(p)
+            param_tokens.append(param)
             param_type_hints.append(param_type)
             param_defaults.append(pdefault)
         self._consume(TokenType.RPAREN)
         self._skip_newlines()
         self._consume(TokenType.FAT_ARROW)
 
+        params = [param.value for param in param_tokens]
         if self._check(TokenType.NEWLINE):
             self._advance()
             self._consume(TokenType.INDENT)
-            body = self._parse_block()
+            body = self._parse_block(*params)
             self._consume(TokenType.DEDENT)
             node = MethodDef(name=name, type_name=type_name, params=params, body=body)
         else:
-            body, is_single_expr = self._parse_inline_func_body()
+            body, is_single_expr = self._parse_inline_func_body(*params)
             node = MethodDef(
                 name=name,
                 type_name=type_name,
@@ -1202,7 +1267,7 @@ class Parser:
             # Keep method contracts separate from the library linker's
             # established qualifier-only overload-selection metadata.
             node.annotations["method_param_qualifiers"] = param_qualifiers
-        self._retain_declaration_names(node, name_tok)
+        self._retain_parameter_names(node, name_tok, param_tokens)
         return self._set_loc(node, start_tok)
 
     # -- Control flow --
@@ -1225,9 +1290,12 @@ class Parser:
                 # once per branch at one indentation.
                 self._enter(self._current())
                 try:
-                    else_body = [self._parse_if_stmt()]
+                    chained = self._parse_if_stmt()
                 finally:
                     self._depth -= 1
+                chained.annotations = {**(chained.annotations or {}),
+                                       ELSE_IF_ANNOTATION: True}
+                else_body = [chained]
             else:
                 self._consume(TokenType.NEWLINE)
                 self._consume(TokenType.INDENT)
@@ -1244,21 +1312,24 @@ class Parser:
         # Check for for...in: for [a, b] in arr (destructured)
         if self._check(TokenType.LBRACKET):
             self._advance()  # [
-            vars_list = []
+            name_tokens = []
             while not self._check(TokenType.RBRACKET):
-                vars_list.append(self._consume(TokenType.IDENT).value)
+                name_tokens.append(self._consume_name())
                 self._match(TokenType.COMMA)
+            vars_list = [token.value for token in name_tokens]
             self._consume(TokenType.RBRACKET)
             self._consume(TokenType.IN)
             iterable = self._parse_expression()
             self._consume(TokenType.NEWLINE)
             self._consume(TokenType.INDENT)
-            body = self._parse_block()
+            body = self._parse_block(*vars_list)
             self._consume(TokenType.DEDENT)
             node = ForInStmt(vars=vars_list, iterable=iterable, body=body)
+            self._retain_declaration_names(node, *name_tokens)
             return self._set_loc(node, start_tok)
 
-        var_name = self._consume(TokenType.IDENT).value
+        var_token = self._consume_name()
+        var_name = var_token.value
 
         # for x in arr
         if self._check(TokenType.IN):
@@ -1266,27 +1337,29 @@ class Parser:
             iterable = self._parse_expression()
             self._consume(TokenType.NEWLINE)
             self._consume(TokenType.INDENT)
-            body = self._parse_block()
+            body = self._parse_block(var_name)
             self._consume(TokenType.DEDENT)
             node = ForInStmt(var=var_name, iterable=iterable, body=body)
+            self._retain_declaration_names(node, var_token)
             return self._set_loc(node, start_tok)
 
         # Traditional: for var = start to end [by step]
         self._consume(TokenType.EQUALS)
         start = self._parse_expression_in_slot("for start")
         self._consume(TokenType.TO)
-        end = self._parse_expression_in_slot("for end")
         step = None
         step_location = None
-        if self._match(TokenType.BY):
-            step_location = self._loc(self._current())
-            step = self._parse_expression()
-            last_token = self.tokens[self.pos - 1]
-            if last_token.line == step_location.line:
-                step_location.end_col = last_token.end_col
-        self._consume(TokenType.NEWLINE)
-        self._consume(TokenType.INDENT)
-        body = self._parse_block()
+        with self._name_scope(var_name):
+            end = self._parse_expression_in_slot("for end")
+            if self._match(TokenType.BY):
+                step_location = self._loc(self._current())
+                step = self._parse_expression()
+                last_token = self.tokens[self.pos - 1]
+                if last_token.line == step_location.line:
+                    step_location.end_col = last_token.end_col
+            self._consume(TokenType.NEWLINE)
+            self._consume(TokenType.INDENT)
+            body = self._parse_block()
         self._consume(TokenType.DEDENT)
         node = ForStmt(var=var_name, start=start, end=end, step=step, body=body,
                        rules=self._dialect.loops)
@@ -1361,14 +1434,14 @@ class Parser:
         """The block of a ``switch`` arm written on its ``=>`` line.
 
         Pine joins one-line statements with commas, and an arm's line is such
-        a block: TradingView's ``TradingView/Request/3`` library ends an arm
-        in ``=> runtime.error(...), ""``. TradingView runs the statements left
+        a block: an arm may be ``=> runtime.error(...), ""``, the stop and then
+        a value of the arm's type. TradingView runs the statements left
         to right and the arm's value is the last one's, as for a block written
         below the arrow; a declaration or an assignment may be one of them
         (``tests/fixtures/tail_f_tv``). A lone expression is the node an arm
         always held.
         """
-        with self._expression_slot("inline switch arm"):
+        with self._expression_slot("inline switch arm"), self._name_scope():
             return self._parse_arm_simple_statements()
 
     def _parse_arm_simple_statements(self) -> list:
@@ -1398,7 +1471,7 @@ class Parser:
             return self._set_loc(node, start_tok)
         return ExprStmt(expr=expr)
 
-    def _parse_inline_func_body(self) -> tuple[list, bool]:
+    def _parse_inline_func_body(self, *params: str) -> tuple[list, bool]:
         """Parse a function or method body written after ``=>``.
 
         Use the block's statement parser and flattening so commas never move
@@ -1409,9 +1482,10 @@ class Parser:
         """
         first_token = self._current()
         body: list = []
-        self._extend_statement_list(
-            body, self._parse_statement(allow_comma_continuation=True),
-        )
+        with self._name_scope(*params):
+            self._extend_statement_list(
+                body, self._parse_statement(allow_comma_continuation=True),
+            )
         if first_token.starts_indent_continuation and not self._check(TokenType.COMMA):
             # A wrapped arrow body ends at a real statement boundary; physical
             # line numbers cannot split adjacent expressions on its logical line.
@@ -1427,14 +1501,15 @@ class Parser:
         if cur.type in (TokenType.VAR, TokenType.VARIP,
                         TokenType.BREAK, TokenType.CONTINUE):
             return True
-        if cur.type in TYPE_KEYWORDS:
-            return ((nxt.type == TokenType.IDENT
-                     and self._peek(2).type == TokenType.EQUALS)
-                    or (nxt.type == TokenType.LBRACKET
-                        and self._peek(2).type == TokenType.RBRACKET))
+        if cur.type in TYPE_KEYWORDS and (
+                (nxt.type in NAME_TOKENS
+                 and self._peek(2).type == TokenType.EQUALS)
+                or (nxt.type == TokenType.LBRACKET
+                    and self._peek(2).type == TokenType.RBRACKET)):
+            return True
         if cur.type == TokenType.LBRACKET:
             return self._is_tuple_assign()
-        if cur.type != TokenType.IDENT:
+        if cur.type not in NAME_TOKENS:
             return False
         if cur.value in ("const", "series", "simple") and (
                 nxt.type in TYPE_KEYWORDS
@@ -1448,10 +1523,11 @@ class Parser:
 
     # -- Block parsing --
 
-    def _parse_block(self) -> list:
+    def _parse_block(self, *names: str) -> list:
         self._enter(self._current())
         try:
-            return self._parse_block_statements()
+            with self._name_scope(*names):
+                return self._parse_block_statements()
         finally:
             self._depth -= 1
 
@@ -1483,13 +1559,6 @@ class Parser:
     #   9. Postfix: [n] .member (args)
     #  10. Primary: literals, identifiers, (expr)
 
-    # Tokens that can appear as member names (after dot)
-    _MEMBER_NAME_TOKENS = {
-        TokenType.IDENT,
-        TokenType.TYPE_INT, TokenType.TYPE_FLOAT,
-        TokenType.TYPE_BOOL, TokenType.TYPE_STRING,
-    }
-
     def _parse_expression(self):
         self._enter(self._current())
         try:
@@ -1507,6 +1576,25 @@ class Parser:
             return self._parse_ternary()
         finally:
             self._depth -= 1
+
+    def _parse_value(self):
+        """The right side of a declaration or an assignment, where a loop can
+        stand, too: ``x = for i = 0 to 3``.
+
+        It gives what the last line of its body left on its last pass, as a
+        loop at the end of an ``if`` does. So it is read as the value of an
+        ``if`` that always runs, and has no rules of its own.
+        """
+        start_tok = self._current()
+        parse_loop = {
+            TokenType.FOR: self._parse_for_stmt, TokenType.WHILE: self._parse_while_stmt,
+        }.get(start_tok.type)
+        if parse_loop is None or self._expression_slots:
+            return self._parse_expression()
+        always = self._set_loc(BoolLiteral(value=True), start_tok)
+        loop = parse_loop()
+        loop.annotations = {**(loop.annotations or {}), LOOP_VALUE_ANNOTATION: None}
+        return self._set_loc(IfStmt(condition=always, body=[loop]), start_tok)
 
     def _parse_if_expr(self):
         """Parse if/else as an expression (returns IfStmt, codegen handles it)."""
@@ -1530,20 +1618,6 @@ class Parser:
             return self._set_loc(node, start_tok)
         return expr
 
-    def _try_line_continuation(self, *op_types: TokenType) -> bool:
-        """Check if NEWLINE+INDENT+op is a line continuation, and consume if so.
-        Returns True if continuation was found and NEWLINE+INDENT consumed."""
-        saved = self.pos
-        if self._check(TokenType.NEWLINE):
-            self._advance()
-            if self._check(TokenType.INDENT):
-                self._advance()
-                if self._current().type in op_types:
-                    return True
-            # Not a continuation — restore position
-            self.pos = saved
-        return False
-
     def _parse_or(self):
         return self._parse_logical(TokenType.OR, self._parse_and)
 
@@ -1551,84 +1625,37 @@ class Parser:
         return self._parse_logical(TokenType.AND, self._parse_comparison)
 
     def _parse_logical(self, operator: TokenType, parse_operand):
-        start_tok = self._current()
-        operands = [(None, parse_operand())]
-        in_continuation = False
-        while True:
-            self._skip_newlines_in_continuation(in_continuation)
-            op = self._match(operator)
-            if op is None:
-                if in_continuation or not self._try_line_continuation(operator):
-                    break
-                in_continuation = True
-                op = self._advance()
-            operands.append((op.value, parse_operand()))
-        if in_continuation:
-            self._match(TokenType.DEDENT)
         # A library expression can be emitted in its caller (e.g. a default
         # argument). Its control flow belongs to the source that wrote it.
         evaluation = self._dialect.grammar.operations.logical
-        return self._chain(operands, start_tok, {"logical_evaluation": evaluation})
-
-    def _skip_newlines_in_continuation(self, in_continuation: bool) -> None:
-        """Inside a continuation block, skip NEWLINE tokens."""
-        if in_continuation:
-            while self._check(TokenType.NEWLINE):
-                self._advance()
+        return self._parse_chain(
+            parse_operand, operator, annotations={"logical_evaluation": evaluation})
 
     def _parse_not(self):
         return self._parse_unary()
 
     def _parse_comparison(self):
-        start_tok = self._current()
-        left = self._parse_relational()
-        equality_ops = {
-            TokenType.EQEQ: "==", TokenType.NOTEQ: "!=",
-        }
-        while self._current().type in equality_ops:
-            op = equality_ops[self._advance().type]
-            right = self._parse_relational()
-            left = BinOp(left=left, op=op, right=right)
-            self._set_loc(left, start_tok)
-            self._check_chain(left, start_tok)
-        return left
+        return self._parse_chain(self._parse_relational, TokenType.EQEQ, TokenType.NOTEQ)
 
     def _parse_relational(self):
+        return self._parse_chain(
+            self._parse_addition, TokenType.GT, TokenType.LT, TokenType.GE, TokenType.LE)
+
+    def _parse_chain(self, parse_operand, *operators: TokenType, annotations=None):
+        """Collect the operands at one precedence level before building the tree."""
         start_tok = self._current()
-        left = self._parse_addition()
-        relational_ops = {
-            TokenType.GT: ">", TokenType.LT: "<",
-            TokenType.GE: ">=", TokenType.LE: "<=",
-        }
-        while self._current().type in relational_ops:
-            op = relational_ops[self._advance().type]
-            right = self._parse_addition()
-            left = BinOp(left=left, op=op, right=right)
-            self._set_loc(left, start_tok)
-            self._check_chain(left, start_tok)
-        return left
+        operands = [(None, parse_operand())]
+        while (op := self._match(*operators)) is not None:
+            operands.append((op.value, parse_operand()))
+        return self._chain(operands, start_tok, annotations)
 
     def _parse_addition(self):
-        start_tok = self._current()
-        operands = [(None, self._parse_multiplication())]
-        while self._current().type in (TokenType.PLUS, TokenType.MINUS):
-            op = "+" if self._advance().type == TokenType.PLUS else "-"
-            operands.append((op, self._parse_multiplication()))
-        return self._chain(operands, start_tok)
+        return self._parse_chain(
+            self._parse_multiplication, TokenType.PLUS, TokenType.MINUS)
 
     def _parse_multiplication(self):
-        start_tok = self._current()
-        operands = [(None, self._parse_not())]
-        mul_ops = {TokenType.STAR: "*", TokenType.SLASH: "/", TokenType.PERCENT: "%"}
-        while self._current().type in mul_ops:
-            op = mul_ops[self._advance().type]
-            operands.append((op, self._parse_not()))
-            if op != "*":
-                # Only factors can be grouped another way. A quotient or a
-                # remainder is one operand of what follows it.
-                left = self._chain(operands[:-1], start_tok)
-                operands = [(None, self._chain([(None, left), operands[-1]], start_tok))]
-        return self._chain(operands, start_tok)
+        return self._parse_chain(
+            self._parse_not, TokenType.STAR, TokenType.SLASH, TokenType.PERCENT)
 
     def _parse_unary(self):
         if self._check(TokenType.NOT):
@@ -1673,7 +1700,8 @@ class Parser:
         # Whether ``expr`` is a history reference this chain wrote, not one in
         # parentheses: TradingView refuses a member straight after it
         # (``c[1].v``, CE10011; ``b[1].get_top()``, CE10010), which the
-        # support checker reports (HISTORY_MEMBER_ANNOTATION).
+        # support checker reports (HISTORY_MEMBER_ANNOTATION), and a second
+        # bracket (``a[1][0]``, CE10156; SECOND_BRACKET_ANNOTATION).
         after_subscript = False
         while True:
             # Subscript: expr[index]
@@ -1684,6 +1712,8 @@ class Parser:
                 self._consume(TokenType.RBRACKET)
                 expr = Subscript(object=expr, index=index)
                 self._set_loc(expr, start_tok)
+                if after_subscript:
+                    expr.annotations = {SECOND_BRACKET_ANNOTATION: True}
                 after_subscript = True
                 self._check_chain(expr, chain_tok)
                 continue
@@ -1729,10 +1759,8 @@ class Parser:
         return isinstance(expr, (Identifier, MemberAccess))
 
     def _consume_member_name(self) -> Token:
-        """Consume an identifier or type keyword as a member name."""
-        if self._current().type in self._MEMBER_NAME_TOKENS:
-            return self._advance()
-        return self._consume(TokenType.IDENT, "Expected member name")
+        """Consume the name written after a dot."""
+        return self._consume_name("Expected member name")
 
     def _parse_call_with_callee(self, callee) -> FuncCall:
         """Parse (args, kwargs) after callee expression."""
@@ -1751,13 +1779,16 @@ class Parser:
         call_arg_order: list = []
 
         while not self._check(TokenType.RPAREN) and not self._at_end():
-            # A call label may be an identifier or a type keyword, before =.
-            if ((self._current().type == TokenType.IDENT
-                    or self._current().type in TYPE_KEYWORDS)
+            # A call label is a name before =. A keyword there can be nothing
+            # else (``request.currency_rate(to = ...)``).
+            current = self._current()
+            if ((current.type in NAME_TOKENS or current.type == KEYWORDS.get(current.value))
                     and self._peek().type == TokenType.EQUALS
                     and self._peek(2).type != TokenType.EQUALS):
                 key_tok = self._advance()
-                if key_tok.value in kwargs:
+                repeated = key_tok.value in kwargs
+                if (repeated and
+                        self._dialect.grammar.operations.repeated_argument == "refused"):
                     raise CompileError(
                         [
                             Diagnostic(
@@ -1780,8 +1811,9 @@ class Parser:
                 val.annotations = {
                     **(val.annotations or {}), "keyword_location": self._loc(key_tok),
                 }
-                kwargs[key_tok.value] = val
-                call_arg_order.append(val)
+                if not repeated:  # The first one counts.
+                    kwargs[key_tok.value] = val
+                    call_arg_order.append(val)
             else:
                 val = self._parse_expression()
                 args.append(val)
@@ -1863,7 +1895,7 @@ class Parser:
             node = ColorLiteral(value=cur.value)
             return self._set_loc(node, cur)
 
-        # na literal (can also be used as function: na(x))
+        # A call still names a function when a variable is named na.
         if cur.type == TokenType.NA:
             self._advance()
             if self._check(TokenType.LPAREN):
@@ -1871,7 +1903,7 @@ class Parser:
                 callee = Identifier(name="na")
                 self._set_loc(callee, cur)
                 return self._parse_call_with_callee(callee)
-            node = NaLiteral()
+            node = Identifier(name=cur.value) if self._na_is_declared else NaLiteral()
             return self._set_loc(node, cur)
 
         # Type keywords used as values (e.g., type=float in input kwargs)

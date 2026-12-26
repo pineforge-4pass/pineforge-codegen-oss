@@ -1,36 +1,43 @@
 """Measure the script from #520, with a tuple name and with a plain name.
 
 Two measurement rows. The request reads held[2] directly. held is a var
-string whose only store sits after the request and reads a, a name that an
-unconditional store overwrites on every bar. In the tuple form a is a name
-of a tuple declaration (the first row); in the plain form it is a plain
-declared string (the second row).
+string whose only store reads a, a name that an unconditional store
+overwrites on every bar. In the tuple form, the script from #520, a is a name
+of a tuple declaration and held's store sits after the request (the first
+row); in the plain form a is a plain declared string and held's store sits
+before the request (the second row).
+
+A request works out the lines above it. Recorded on TradingView: a var that
+only a line below the request writes keeps its first value inside it, 57 of
+57 values. So the first row reads the declared "" and the second row the
+requested clock.
 
 The feed is the helper's: five four-hour groups of four hourly children.
 The first three children of a group close at start, start + 1, start + 2,
 with start 100, 1000, 10000, 100000, 1000000; the fourth closes at 7, 42,
 316, 2024, 5. The helper returns the request's value at the four-hour
-closes of groups 2, 3 and 4. The three outcomes to tell apart:
+closes of groups 2, 3 and 4. The four outcomes to tell apart:
 
+- [0, 0, 0], the declared value: held is "" in every slot.
 - [1, 2, 3], the requested clock: held is the four-hour close, "7", "42",
-  "316" in slots 0, 1, 2. This is the only pass.
-- [3, 4, 5], the wrong value: the request replays held's store but not a, so
+  "316" in slots 0, 1, 2.
+- [3, 4, 5], a mixture: the request replays held's store but not a, so
   the store reads the a the previous chart bar left, the third child's
   "102", "1002", "10002".
 - [5, 6, 7], chart history: held[2] on the chart clock is the second
   child's close, "10001", "100001", "1000001". No route of this base keeps
-  a requested string on chart history, so this reading fails its row too.
+  a requested string on chart history.
 
 The rows measure values only: a compile refusal fails its row too. Each
 row prints what it read (pytest -rP).
 
-A limit on the wrong value: [3, 4, 5] assumes the evaluator runs before
+A limit on the mixture: [3, 4, 5] assumes the evaluator runs before
 the chart bar's own script. Were it to run after, a store that reads the
 chart's a would also read [1, 2, 3] on this feed.
 
 Two more rows, on the same feed, measure a tuple name whose declared value
 is read: its overwrite is conditional, or reads the name itself. A last row
-is a control on the later-store route. Each is described where it is
+is a control with a store that reads no name. Each is described where it is
 defined, after the two measurement rows.
 """
 
@@ -255,11 +262,7 @@ def _four_hour_values_after_warmup(source, *, sec_id=0):
 
 
 # The script from #520, the tuple form: the nine lines between the quotes
-# are kept verbatim. The statement replay passes over a tuple declaration,
-# so the request's copy of a never receives "seed". Here nothing reads that
-# value: the store on the next line overwrites a on every bar without
-# reading it. So a joins the request and held's store reads the requested
-# bar's a.
+# are kept verbatim. Above the request stands only held's declaration.
 _SCRIPT_TUPLE_FORM = """\
 //@version=6
 strategy("direct read of a var string whose later store reads an overwritten tuple name")
@@ -272,54 +275,54 @@ held := a
 plot(v + n)
 """
 
-# The plain form: the tuple form with `string a = "seed"` in place of
-# `pair() => ["seed", 1]` and `[a, n] = pair()`, and `plot(v)` in place of
-# `plot(v + n)`. Every other line is the tuple form's, the title included.
+# The plain form: `string a = "seed"` in place of `pair() => ["seed", 1]` and
+# `[a, n] = pair()`, `plot(v)` in place of `plot(v + n)`, and `held := a` on
+# the line above the request. Every other line is the tuple form's.
 _SCRIPT_PLAIN_FORM = """\
 //@version=6
-strategy("direct read of a var string whose later store reads an overwritten tuple name")
+strategy("direct read of a var string whose store reads an overwritten name")
 string a = "seed"
 a := str.tostring(close)
 var string held = ""
-v = request.security(syminfo.tickerid, "240", str.length(held[2]))
 held := a
+v = request.security(syminfo.tickerid, "240", str.length(held[2]))
 plot(v)
 """
 
 
-def test_tuple_form_later_store_reads_an_overwritten_tuple_name():
+def test_tuple_form_store_below_the_request_leaves_the_declared_value():
     values = _four_hour_values_after_warmup(_SCRIPT_TUPLE_FORM)
     print(f"The tuple form read {values}")
-    assert values == [1, 2, 3], (
-        f"read {values}; the only pass is the requested clock [1, 2, 3]; "
-        "[3, 4, 5] is the wrong value (held's store replayed with the a the "
-        "previous chart bar left), and no route of this base keeps a "
-        "requested string on chart history, [5, 6, 7]"
+    # Recorded on TradingView: a var that only a line below the request writes
+    # keeps its first value inside it.
+    assert values == [0, 0, 0], (
+        f"read {values}; the only pass is held's declared value [0, 0, 0]; "
+        "[1, 2, 3] counts the store below the request"
     )
 
 
-def test_plain_form_later_store_reads_a_reassigned_plain_name():
+def test_plain_form_store_above_the_request_reads_a_reassigned_name():
     values = _four_hour_values_after_warmup(_SCRIPT_PLAIN_FORM)
     print(f"The plain form read {values}")
     assert values == [1, 2, 3], (
         f"read {values}; the only pass is the requested clock [1, 2, 3]; "
-        "[3, 4, 5] is the wrong value (held's store replayed with the a the "
+        "[3, 4, 5] is a mixture (held's store replayed with the a the "
         "previous chart bar left), and no route of this base keeps a "
         "requested string on chart history, [5, 6, 7]"
     )
 
 
-# A tuple name whose declared value is read. A name that a later store reads
-# joins the request only if the statement replay emits every statement that
-# writes it (_replay_later_store_reads in pineforge_codegen/analyzer/base.py).
-# The replay passes over a tuple declaration, so a copy of a would never
-# receive "seed". In the two scripts below that value is read, so a stays
-# outside the request: held's store reads the chart's a, as it did before
-# the names a later store reads joined.
+# A tuple name whose declared value is read. A request in a function counts
+# every line of the script, those below the function too. A name that such a
+# line reads joins the request only if the statement replay emits every
+# statement that writes it (_complete_security_replays in
+# pineforge_codegen/analyzer/base.py). The replay passes over a tuple
+# declaration, so a copy of a would never receive "seed". In the two scripts
+# below that value is read, so a stays outside the request: held's store
+# reads the chart's a.
 #
-# The conditional form: the tuple form under its own title, with the store
-# under `if close < 0`, which no bar of the feed satisfies; its ten lines
-# are kept verbatim. a is "seed" on every bar of either clock, so held is
+# The conditional form: a's store stands under `if close < 0`, which no bar
+# of the feed satisfies. a is "seed" on every bar of either clock, so held is
 # "seed" and str.length(held[2]) is 4 in slots 2, 3, 4. A copy of a that
 # only the `if` writes stays "" and reads [0, 0, 0].
 _SCRIPT_TUPLE_CONDITIONAL_OVERWRITE = """\
@@ -330,8 +333,9 @@ pair() => ["seed", 1]
 if close < 0
     a := str.tostring(close)
 var string held = ""
-v = request.security(syminfo.tickerid, "240", str.length(held[2]))
+past() => request.security(syminfo.tickerid, "240", str.length(held[2]))
 held := a
+v = past()
 plot(v + n)
 """
 
@@ -348,8 +352,9 @@ pair() => ["seed", 1]
 [a, n] = pair()
 a := a + "!"
 var string held = ""
-v = request.security(syminfo.tickerid, "240", str.length(held[2]))
+past() => request.security(syminfo.tickerid, "240", str.length(held[2]))
 held := a
+v = past()
 plot(v + n)
 """
 
@@ -373,49 +378,44 @@ def test_tuple_name_with_a_self_reading_overwrite_keeps_its_declared_value():
     )
 
 
-# CONTROL, the later-store route. The plain form with one line changed: the
-# later store is `held := str.tostring(close)`, the expression a holds, in
+# CONTROL, a store that reads no name. The plain form with one line changed:
+# the store is `held := str.tostring(close)`, the expression a holds, in
 # place of `held := a`. Every other line is the plain form's, the title included.
 #
-# The request holds held, a var, from its own call. The evaluator replays
-# held's declaration and its later store on the requested bar, so held is
-# "7", "42", "316" in slots 0, 1, 2 and str.length(held[2]) is 1, 2, 3 in
-# slots 2, 3, 4. Kept on chart history the row would read [5, 6, 7]; a store
-# that read the chart's previous bar would read [3, 4, 5].
+# The evaluator replays held's declaration and its store on the requested
+# bar, so held is "7", "42", "316" in slots 0, 1, 2 and str.length(held[2])
+# is 1, 2, 3 in slots 2, 3, 4. Kept on chart history the row would read
+# [5, 6, 7]; a store that read the chart's previous bar would read [3, 4, 5].
 #
-# The store reads no name: close is the requested bar's. So the rule that
-# adds the names a later store reads (_replay_later_store_reads in
-# pineforge_codegen/analyzer/base.py) adds nothing here, a is not replayed
-# although it is reassigned, since no statement the request replays reads
-# it, and the request's replay set is ("held",) with and without that rule.
-# This row reads the same values on both. The values cannot show the set,
+# The store reads no name: close is the requested bar's. So a is not replayed
+# although it is reassigned, since no statement the request replays reads it,
+# and the request's replay set is ("held",). The values cannot show the set,
 # so the row first asserts it through the analyzer, which needs no engine.
-_SCRIPT_CONTROL_LATER_STORE = """\
+_SCRIPT_CONTROL = """\
 //@version=6
-strategy("direct read of a var string whose later store reads an overwritten tuple name")
+strategy("direct read of a var string whose store reads an overwritten name")
 string a = "seed"
 a := str.tostring(close)
 var string held = ""
-v = request.security(syminfo.tickerid, "240", str.length(held[2]))
 held := str.tostring(close)
+v = request.security(syminfo.tickerid, "240", str.length(held[2]))
 plot(v)
 """
 
 
-def test_control_later_store_route_reads_the_requested_clock():
+def test_control_store_that_reads_no_name_reads_the_requested_clock():
     program = Parser(
-        Lexer(_SCRIPT_CONTROL_LATER_STORE).tokenize(),
-        source=_SCRIPT_CONTROL_LATER_STORE,
+        Lexer(_SCRIPT_CONTROL).tokenize(),
+        source=_SCRIPT_CONTROL,
     ).parse()
     replayed = [call.mutable_globals for call in Analyzer(program).analyze().security_calls]
     assert replayed == [("held",)], (
         f"the control's one request replays {replayed}; it replays held and "
-        "no other name, since its later store reads no name"
+        "no other name, since its store reads no name"
     )
-    values = _four_hour_values_after_warmup(_SCRIPT_CONTROL_LATER_STORE)
-    print(f"Control (later-store route) read {values}")
+    values = _four_hour_values_after_warmup(_SCRIPT_CONTROL)
+    print(f"Control (a store that reads no name) read {values}")
     assert values == [1, 2, 3], (
         f"read {values}; the control reads the requested clock [1, 2, 3] "
-        "with and without the rule that adds the names a later store reads "
         "(chart history for held reads [5, 6, 7])"
     )

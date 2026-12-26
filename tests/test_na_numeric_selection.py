@@ -6,7 +6,11 @@ import pytest
 
 from pineforge_codegen import transpile
 from tests._compile import compile_cpp, run_emitted_tu
-from tests._numeric_expected import integer_arithmetic, integer_store, integer_to_double
+
+
+# docs/reference/known-codegen-quirks.md, "Preserve `na` at numeric boundaries":
+# a place whose whole number can be missing "is a `double`", and "every read
+# takes it as it is". A number that is never missing stays a whole number.
 
 
 def _source(body: str) -> str:
@@ -96,7 +100,7 @@ _ROWS = [
         '    runtime.error("selection must evaluate only its chosen arm")\n',
         ("double y = 0.0;", ": (na<double>())"),
         "1 0 0 1 1 1\n",  # Bear leaves the array alone; bull shifts its only element once.
-        1,
+        0,
         id="selected-effect",
     ),
     pytest.param(
@@ -106,7 +110,7 @@ _ROWS = [
         "y = choose_value(not c) + 1\n",
         ("double choose_value(bool choose)", "? (na<double>()) : ("),
         "1 0 0 8 1 1\n",  # Bear gives NaN + 1 = NaN; bull gives 7 + 1 = 8.
-        1,
+        0,
         id="array-element-return-na-first",
     ),
     pytest.param(
@@ -162,7 +166,7 @@ _ROWS = [
         "plot(selected)\nplot(y)\n",
         ("double choose_value(bool choose)", "? (na<double>()) : ("),
         "1 0 0 8 1 1\n",  # Bear returns NaN; bull shifts 7 from its fresh field array, then adds 1.
-        1,
+        0,
         id="field-array-return-na-first",
     ),
     pytest.param(
@@ -172,7 +176,7 @@ _ROWS = [
         "plot(selected)\nplot(y)\n",
         ("double choose_value(bool choose)", "? (na<double>()) : ("),
         "1 0 0 8 1 1\n",  # The missing branch is NaN; the temporary's sole element is 7.
-        1,
+        0,
         id="temporary-array-return-na-first",
     ),
     pytest.param(
@@ -185,7 +189,7 @@ _ROWS = [
         "plot(selected)\nplot(y)\n",
         ("double choose_value(bool choose)", "double selected_value = ", "? (na<double>()) : ("),
         "1 0 0 8 1 1\n",  # The alias preserves NaN on bear and 7 on bull before addition.
-        1,
+        0,
         id="aliased-array-return-na-first",
     ),
     pytest.param(
@@ -199,7 +203,7 @@ _ROWS = [
         "plot(selected)\nplot(y)\n",
         ("double _udt_Holder_take(", "? (na<double>()) : ("),
         "1 0 0 8 1 1\n",  # Each bar creates one field array; the method selects NaN or 7.
-        1,
+        0,
         id="method-array-return-na-first",
     ),
     pytest.param(
@@ -212,7 +216,7 @@ _ROWS = [
         "plot(selected)\nplot(y)\n",
         ("double choose_value(bool choose)", "? (na<double>()) : ("),
         "1 0 0 8 1 1\n",  # Bear returns NaN; the populated map returns 7 on bull, then adds 1.
-        1,
+        1,  # A map gives na for a key that it doesn't have.
         id="map-value-return-na-first",
     ),
     pytest.param(
@@ -271,7 +275,8 @@ def test_numeric_selection_emits_nan_with_a_declared_integer(
     for fragment in fragments:
         assert fragment in cpp
     _assert_nullable_target(cpp)
-    # Only an integer-valued arm needs conversion before the double join.
+    # Only an arm that C++ holds as a whole number and that can be missing is
+    # converted before the double join. No element here is ever missing.
     assert cpp.count("auto _pf_w = (") == adapters
     assert cpp.count(
         "else return is_na(_pf_w) ? na<double>() : (double)_pf_w; }()"
@@ -393,14 +398,14 @@ y = math.max(c ? 1 : na, 0)
 
 def test_nullable_integer_targets_keep_their_scope_storage() -> None:
     cpp = transpile(_source(_INTEGER_TARGET_BODY))
-    # A declared parameter, local and integer return keep guarded integer storage.
-    assert "int accept_int(int value)" in cpp
-    assert "int local = [&](){ auto _pf_v = (" in cpp
-    assert "int local_int(bool choose)" in cpp
-    assert "int returned_int(" in cpp
-    assert "int argument_value = 0;" in cpp
-    assert "int local_value = 0;" in cpp
-    assert "int return_value = 0;" in cpp
+    # A declared parameter, local and integer result that can be missing are doubles.
+    assert "double accept_int(double value)" in cpp
+    assert "double local = ((choose) ? (1) : (na<double>()));" in cpp
+    assert "double local_int(bool choose)" in cpp
+    assert "double returned_int(" in cpp
+    assert "double argument_value = 0.0;" in cpp
+    assert "double local_value = 0.0;" in cpp
+    assert "double return_value = 0.0;" in cpp
     # The timestamp is exactly representable as a double beside a NaN arm.
     assert "double wide = " in cpp
     assert "? (current_bar_.timestamp) : (na<double>())" in cpp
@@ -412,13 +417,13 @@ def test_nullable_integer_targets_keep_their_scope_storage() -> None:
 
 _INTEGER_TARGET_DRIVER = _DRIVER.replace(
     "    const bool bear_na",
-    r"""    static_assert(std::is_same_v<decltype(bear_strategy.argument_value), int>);
-    static_assert(std::is_same_v<decltype(bear_strategy.local_value), int>);
-    static_assert(std::is_same_v<decltype(bear_strategy.return_value), int>);
+    r"""    static_assert(std::is_same_v<decltype(bear_strategy.argument_value), double>);
+    static_assert(std::is_same_v<decltype(bear_strategy.local_value), double>);
+    static_assert(std::is_same_v<decltype(bear_strategy.return_value), double>);
     static_assert(std::is_same_v<decltype(bear_strategy.wide), double>);
-    if (bear_strategy.argument_value != -2147483648LL
-            || bear_strategy.local_value != -2147483648LL
-            || bear_strategy.return_value != -2147483648LL
+    if (!std::isnan(bear_strategy.argument_value)
+            || !std::isnan(bear_strategy.local_value)
+            || !std::isnan(bear_strategy.return_value)
             || !std::isnan(bear_strategy.wide))
         return 2;
     if (bull_strategy.argument_value != 1.0 || bull_strategy.local_value != 1.0
@@ -430,7 +435,7 @@ _INTEGER_TARGET_DRIVER = _DRIVER.replace(
 
 @pytest.mark.parametrize("opt", ["-O0", "-O2"])
 def test_integer_targets_preserve_na_beside_float_consumers(opt: str) -> None:
-    # Bear has three INT_MIN values and a NaN timestamp; bull has 1 and the timestamp.
+    # Bear has three missing values and a missing timestamp; bull has 1 and the timestamp.
     assert run_emitted_tu(
         transpile(_source(_INTEGER_TARGET_BODY)), _INTEGER_TARGET_DRIVER,
         opt=opt, label="integer-selection-targets",
@@ -456,8 +461,10 @@ _CONSUMER_ROWS = [
 ]
 
 
-_INT64_CONSUMER_VALUES = (
-    "-9223372036854775808 nan 0 NaN nan nan -9223372036854775808 1\n"
+# Bear is missing: the stored number, its sum, "> 0", the text, the maximum, the
+# average, the plotted number and na(). Bull holds 1, and 1 + 1 is 2.
+_MISSING_OR_ONE = (
+    "NaN nan 0 NaN nan nan NaN 1\n"
     "1 2 1 1 1 1 1 0\n"
 )
 
@@ -469,21 +476,23 @@ _TAKE_METHOD = (
     "method take(Holder self, int value) => self, value\n"
     "holder = Holder.new(0)\n"
 )
+_TAKES_DOUBLE = "double _udt_Holder_take(::pfudt::pf_safe_Holder self, double value)"
+_CHOSEN = "((choose) ? (1) : (na<double>()))"
 
 
 _FUNCTION_CONSUMER_ROWS = [
     pytest.param(
         "var int held = c ? 1 : na\n"
         "selected = held\n",
-        ("int64_t held = na<int64_t>();",),
-        "int64_t", _INT64_CONSUMER_VALUES,
+        ("double held = na<double>();",),
+        _MISSING_OR_ONE,
         id="persistent-global",
     ),
     pytest.param(
         "varip int held = c ? 1 : na\n"
         "selected = held\n",
-        ("int64_t held = na<int64_t>();",),
-        "int64_t", _INT64_CONSUMER_VALUES,
+        ("double held = na<double>();",),
+        _MISSING_OR_ONE,
         id="persistent-intrabar-global",
     ),
     pytest.param(
@@ -494,8 +503,8 @@ _FUNCTION_CONSUMER_ROWS = [
         '    runtime.error("missing history must remain na")\n'
         "if bar_index == 1 and c and previous != 1\n"
         '    runtime.error("previous bull value must be one")\n',
-        ("Series<int64_t> current",),
-        "int64_t", _INT64_CONSUMER_VALUES,
+        ("Series<double> current",),
+        _MISSING_OR_ONE,
         id="global-history",
     ),
     pytest.param(
@@ -503,10 +512,8 @@ _FUNCTION_CONSUMER_ROWS = [
         "    int local = choose ? 1 : na\n"
         "    local\n"
         "selected = choose_local(c)\n",
-        ("int local = [&](){ auto _pf_v = (", "int choose_local("),
-        "int",
-        "-2147483648 nan 0 NaN nan nan -2147483648 1\n"
-        "1 2 1 1 1 1 1 0\n",  # Integer slots retain na; double consumers receive NaN.
+        (f"double local = {_CHOSEN};", "double choose_local("),
+        _MISSING_OR_ONE,
         id="function-local",
     ),
     pytest.param(
@@ -517,38 +524,31 @@ _FUNCTION_CONSUMER_ROWS = [
         "    int local = choose_leaf(choose)\n"
         "    local\n"
         "selected = choose_caller(c)\n",
-        ("int leaf = [&](){ auto _pf_v = (", "int choose_leaf(",
-         "int local = choose_leaf(choose);", "int choose_caller("),
-        "int",
-        "-2147483648 nan 0 NaN nan nan -2147483648 1\n"
-        "1 2 1 1 1 1 1 0\n",  # Both calls keep integer na before the double boundary.
+        (f"double leaf = {_CHOSEN};", "double choose_leaf(",
+         "double local = choose_leaf(choose);", "double choose_caller("),
+        _MISSING_OR_ONE,  # The number stays missing through both calls.
         id="local-through-call",
     ),
     pytest.param(
         "accept_value(int value) => value\n"
         "selected = accept_value(c ? 1 : na)\n",
-        ("int accept_value(int value)", "accept_value([&](){ auto _pf_v = ("),
-        "int",
-        "-2147483648 nan 0 NaN nan nan -2147483648 1\n"
-        "1 2 1 1 1 1 1 0\n",  # The integer argument remains missing through addition.
+        ("double accept_value(double value)", "accept_value(((c) ? (1) : (na<double>())))"),
+        _MISSING_OR_ONE,  # The integer argument remains missing through addition.
         id="parameter",
     ),
     pytest.param(
         "default_value(int value = true ? na : 1) => value\n"
         "selected = c ? default_value(1) : default_value()\n",
-        ("int default_value(int value)", "default_value([&](){ auto _pf_v = ("),
-        "int",
-        "-2147483648 nan 0 NaN nan nan -2147483648 1\n"
-        "1 2 1 1 1 1 1 0\n",  # Bear narrows the missing default to INT_MIN; bull passes 1.
+        ("double default_value(double value)",
+         "default_value(((true) ? (na<double>()) : (1)))"),
+        _MISSING_OR_ONE,  # Bear takes the missing default; bull passes 1.
         id="parameter-default",
     ),
     pytest.param(
         "choose_return(bool choose) => choose ? 1 : na\n"
         "selected = choose_return(c)\n",
-        ("int choose_return(", "return [&](){ auto _pf_v = ("),
-        "int",
-        "-2147483648 nan 0 NaN nan nan -2147483648 1\n"
-        "1 2 1 1 1 1 1 0\n",  # The integer return stays na through its double consumers.
+        ("double choose_return(", f"return {_CHOSEN};"),
+        _MISSING_OR_ONE,
         id="return",
     ),
     pytest.param(
@@ -556,10 +556,8 @@ _FUNCTION_CONSUMER_ROWS = [
         "    int local = high > open ? (choose ? 1 : na) : 2\n"
         "    local\n"
         "selected = choose_nested(c)\n",
-        ("int local = [&](){ auto _pf_v = (", "int choose_nested("),
-        "int",
-        "-2147483648 nan 0 NaN nan nan -2147483648 1\n"
-        "1 2 1 1 1 1 1 0\n",  # Both feeds take the inner selection, then narrow to INT_MIN or 1.
+        ("double local = ", f"? ({_CHOSEN}) : (2)", "double choose_nested("),
+        _MISSING_OR_ONE,  # Both feeds take the inner selection.
         id="nested-local",
     ),
     pytest.param(
@@ -567,10 +565,10 @@ _FUNCTION_CONSUMER_ROWS = [
         "    previous = value[1]\n"
         "    na(previous) ? value : previous\n"
         "selected = history_value(c ? 1 : na)\n",
-        ("int64_t history_value_cs0(const Series<int64_t>& value)",
-         f"double previous = {integer_to_double('value[1]')};"),
-        "int64_t", _INT64_CONSUMER_VALUES,
-        # Missing parameter history becomes NaN before the fallback reads it.
+        ("double history_value_cs0(const Series<double>& value)",
+         "double previous = value[1];"),
+        _MISSING_OR_ONE,
+        # The missing past of the parameter is NaN before the fallback reads it.
         id="parameter-history",
     ),
     pytest.param(
@@ -579,11 +577,8 @@ _FUNCTION_CONSUMER_ROWS = [
         "        int local = choose ? 1 : na\n"
         "        local\n"
         "selected = choose_loop(c)\n",
-        ("int local = [&](){ auto _pf_v = (", "double choose_loop("),
-        "double",
-        # The int local retains its sentinel; the double loop result receives NaN.
-        "NaN nan 0 NaN nan nan NaN 1\n"
-        "1 2 1 1 1 1 1 0\n",
+        (f"double local = {_CHOSEN};", "double choose_loop("),
+        _MISSING_OR_ONE,
         id="loop-return",
     ),
     pytest.param(
@@ -591,11 +586,9 @@ _FUNCTION_CONSUMER_ROWS = [
         "    int local = choose ? 1 : na\n"
         "    local := choose ? 1 : na\n"
         "selected = choose_assignment(c)\n",
-        ("int local = [&](){ auto _pf_v = (", "int choose_assignment(",
-         "local = [&](){ auto _pf_v = ("),
-        "int",
-        "-2147483648 nan 0 NaN nan nan -2147483648 1\n"
-        "1 2 1 1 1 1 1 0\n",  # The assignment narrows to INT_MIN or 1 and returns that integer.
+        (f"double local = {_CHOSEN};", "double choose_assignment(",
+         f"local = {_CHOSEN}"),
+        _MISSING_OR_ONE,
         id="assignment-return",
     ),
     pytest.param(
@@ -604,61 +597,48 @@ _FUNCTION_CONSUMER_ROWS = [
         "    int k = choose ? 1 : na\n"
         "    captured\n"
         "selected = choose_shadow(c)\n",
-        ("int captured = [&](){ auto _pf_v = (", "int choose_shadow(",
-         "int k = [&](){ auto _pf_v = ("),
-        "int",
-        "-2147483648 nan 0 NaN nan nan -2147483648 1\n"
-        "1 2 1 1 1 1 1 0\n",  # The earlier global read narrows to INT_MIN or 1 before shadowing.
+        ("double captured = ", "double choose_shadow(", f"double k = {_CHOSEN};"),
+        _MISSING_OR_ONE,  # The global is read before the local shadows it.
         id="global-before-local-shadow",
     ),
     pytest.param(
         _TAKE_METHOD + "selected = holder.take(math.abs(k))\n",
-        ("_udt_Holder_take(holder, [&](){ auto _pf_v = (",),
-        "int",
-        "-2147483648 nan 0 NaN nan nan -2147483648 1\n"
-        "1 2 1 1 1 1 1 0\n",  # abs(na) stays missing in the parameter; abs(1) is 1.
+        (_TAKES_DOUBLE,),
+        _MISSING_OR_ONE,  # abs(na) stays missing in the parameter; abs(1) is 1.
         id="method-parameter-math-call",
     ),
     pytest.param(
         _TAKE_METHOD + "selected = holder.take(math.max(k, 3) + 1)\n",
-        ("_udt_Holder_take(holder, [&](){ auto _pf_v = (",),
-        "int",
-        "-2147483648 nan 0 NaN nan nan -2147483648 1\n"
+        (_TAKES_DOUBLE,),
+        "NaN nan 0 NaN nan nan NaN 1\n"
         "4 5 1 4 4 4 4 0\n",  # max(na, 3) + 1 is na; max(1, 3) + 1 is 4.
         id="method-parameter-arithmetic",
     ),
     pytest.param(
         _TAKE_METHOD + "selected = holder.take(c ? math.abs(k) : na)\n",
-        ("_udt_Holder_take(holder, [&](){ auto _pf_v = (",),
-        "int",
-        "-2147483648 nan 0 NaN nan nan -2147483648 1\n"
-        "1 2 1 1 1 1 1 0\n",  # Bear takes the na arm; bull takes abs(1), which is 1.
+        (_TAKES_DOUBLE,),
+        _MISSING_OR_ONE,  # Bear takes the na arm; bull takes abs(1), which is 1.
         id="method-parameter-conditional-around-math",
     ),
     pytest.param(
         _TAKE_METHOD + "selected = holder.take(c ? math.max(k, 3) : 7)\n",
-        ("_udt_Holder_take(holder, ",),
-        "int",
-        # Never missing: bear takes 7, bull takes max(1, 3), which is 3.
+        (_TAKES_DOUBLE,),
+        # k can be missing, so the parameter is a double, and on neither feed it
+        # is: bear takes 7, bull takes max(1, 3), which is 3.
         "7 8 1 7 7 7 7 0\n"
         "3 4 1 3 3 3 3 0\n",
         id="method-parameter-present",
     ),
-    # An argument held in 64 bits: a missing one stays missing in the 32-bit
-    # parameter. docs/reference/known-codegen-quirks.md, "Preserve `na` at
-    # numeric boundaries": "an integer crossing between those widths, must go
-    # through `helpers.na_preserving_int_cast`". Beside each stands the same
-    # argument with a number in it.
+    # A number that starts missing and gets a value later. Beside each stands
+    # the same argument with a number in it.
     pytest.param(
         _TAKE_METHOD
         + "var int n = na\n"
         "if c\n"
         "    n := 1\n"
         "selected = holder.take(n + 1)\n",
-        ("int n;",
-         "_udt_Holder_take(holder, [&](){ auto _pf_v = (([&]() { auto _pna_l = (n); "),
-        "int",
-        "-2147483648 nan 0 NaN nan nan -2147483648 1\n"
+        ("double n;", _TAKES_DOUBLE, "_udt_Holder_take(holder, (n + 1))"),
+        "NaN nan 0 NaN nan nan NaN 1\n"
         "2 3 1 2 2 2 2 0\n",  # na + 1 is na; 1 + 1 is 2.
         id="method-parameter-whole-sum",
     ),
@@ -670,8 +650,7 @@ _FUNCTION_CONSUMER_ROWS = [
         "else\n"
         "    n := 7\n"
         "selected = holder.take(n + 1)\n",
-        ("int n;", "_udt_Holder_take(holder, "),
-        "int",
+        ("double n;", _TAKES_DOUBLE),
         "8 9 1 8 8 8 8 0\n"
         "2 3 1 2 2 2 2 0\n",  # 7 + 1 is 8; 1 + 1 is 2.
         id="method-parameter-whole-sum-present",
@@ -680,11 +659,8 @@ _FUNCTION_CONSUMER_ROWS = [
         _TAKE_METHOD
         + "var int held = c ? 1 : na\n"
         "selected = holder.take(held)\n",
-        ("int64_t held = na<int64_t>();",
-         "_udt_Holder_take(holder, [&](){ auto _pf_v = (held); "),
-        "int",
-        "-2147483648 nan 0 NaN nan nan -2147483648 1\n"
-        "1 2 1 1 1 1 1 0\n",  # Bear holds na from its first bar on; bull holds 1.
+        ("double held = na<double>();", _TAKES_DOUBLE, "_udt_Holder_take(holder, held)"),
+        _MISSING_OR_ONE,  # Bear holds na from its first bar on; bull holds 1.
         id="method-parameter-held",
     ),
     pytest.param(
@@ -693,8 +669,7 @@ _FUNCTION_CONSUMER_ROWS = [
         "if not c\n"
         "    held := 7\n"
         "selected = holder.take(held)\n",
-        ("int64_t held = na<int64_t>();", "_udt_Holder_take(holder, "),
-        "int",
+        ("double held = na<double>();", _TAKES_DOUBLE),
         "7 8 1 7 7 7 7 0\n"
         "1 2 1 1 1 1 1 0\n",  # Bear writes 7 over the na on each bar; bull holds 1.
         id="method-parameter-held-present",
@@ -703,13 +678,11 @@ _FUNCTION_CONSUMER_ROWS = [
         _TAKE_METHOD
         + "var int held = c ? 1 : na\n"
         "selected = holder.take(held[1])\n",
-        ("Series<int64_t> held",
-         "_udt_Holder_take(holder, [&](){ auto _pf_v = (held[1]); "),
-        "int",
+        ("Series<double> held", _TAKES_DOUBLE, "_udt_Holder_take(holder, held[1])"),
         # The first bar has none before it, so held[1] is na there on both
         # feeds. On the second bear reads na and bull reads 1, and one number
         # makes no average of two.
-        "-2147483648 nan 0 NaN nan nan -2147483648 1\n"
+        "NaN nan 0 NaN nan nan NaN 1\n"
         "1 2 1 1 1 nan 1 0\n",
         id="method-parameter-held-before",
     ),
@@ -719,8 +692,7 @@ _FUNCTION_CONSUMER_ROWS = [
         "if not c\n"
         "    held := 7\n"
         "selected = bar_index > 0 ? holder.take(held[1]) : holder.take(7)\n",
-        ("Series<int64_t> held", "_udt_Holder_take(holder, 7)"),
-        "int",
+        ("Series<double> held", _TAKES_DOUBLE, "_udt_Holder_take(holder, 7)"),
         # Both feeds take 7 on the first bar. On the second bear reads 7 and
         # bull reads 1: the averages are (7 + 7) / 2 = 7 and (7 + 1) / 2 = 4.
         "7 8 1 7 7 7 7 0\n"
@@ -737,11 +709,7 @@ _METHOD_CONSUMER_ROWS = [
         "method take(Holder self, int value) => self, value\n"
         "holder = Holder.new(0)\n"
         "selected = holder.take(c ? 1 : na)\n",
-        "selected = _udt_Holder_take(holder, "
-        + integer_store("((c) ? (1) : (na<double>()))") + ");",
-        # docs/reference/known-codegen-quirks.md, "Preserve `na` at numeric
-        # boundaries": "A `double` expression reaching an `int` / `int64_t`
-        # slot [...] must go through `helpers.na_preserving_int_cast`".
+        "selected = _udt_Holder_take(holder, ((c) ? (1) : (na<double>())));",
         id="method-parameter",
     ),
     pytest.param(
@@ -751,11 +719,9 @@ _METHOD_CONSUMER_ROWS = [
         "holder = Holder.new(0)\n"
         "selected = c ? holder.take(1) : holder.take()\n",
         "selected = ((c) ? (_udt_Holder_take(holder, 1)) : "
-        "(_udt_Holder_take(holder, "
-        + integer_store("((true) ? (na<double>()) : (1))") + ")));",
+        "(_udt_Holder_take(holder, ((true) ? (na<double>()) : (1)))));",
         # The omitted int parameter receives its authored numeric selection at
-        # the call, converted by the same sentence of that page. The written 1
-        # is never missing and keeps its text.
+        # the call.
         id="method-parameter-default",
     ),
 ]
@@ -842,36 +808,30 @@ def test_declared_nullable_integer_consumers_on_bear_and_bull_bars(
     ) == expected
 
 
-@pytest.mark.parametrize("body,fragments,storage,expected", _FUNCTION_CONSUMER_ROWS)
+@pytest.mark.parametrize("body,fragments,expected", _FUNCTION_CONSUMER_ROWS)
 def test_function_integer_consumers_keep_guarded_storage(
-    body: str, fragments: tuple[str, ...], storage: str, expected: str,
+    body: str, fragments: tuple[str, ...], expected: str,
 ) -> None:
     cpp = transpile(_source(body + _CONSUMERS))
     _assert_nullable_target(cpp)
     for fragment in fragments:
         assert fragment in cpp
-    # Calls keep their result type; arithmetic is assigned to a double.
-    initializer = "0.0" if storage == "double" else "0"
-    assert f"{storage} selected = {initializer};" in cpp
+    # Every place that a number passes which can be missing is a double.
+    assert "double selected = 0.0;" in cpp
     assert "double y = 0.0;" in cpp
-    expected_sum = (
-        "(selected + 1)" if storage == "double"
-        else integer_to_double(integer_arithmetic("selected", "+", "1"))
-    )
-    assert f"y = {expected_sum};" in cpp
+    assert "y = (selected + 1);" in cpp
     assert "plot_value = selected;" in cpp
     assert "direct_plot_value = k;" in cpp
     assert "pine_str_tostring_tv(selected, std::string(), syminfo_mintick_)" in cpp
     compile_cpp(cpp, label="function-integer-consumers")
 
 
-# Integer storage preserves its sentinel; double consumers preserve missingness.
 _FUNCTION_CONSUMER_DRIVER = _DRIVER.split("    const bool bear_na", 1)[0] + r"""
-    static_assert(std::is_same_v<decltype(bear_strategy.selected), _EXPECTED_INT_TYPE>);
+    static_assert(std::is_same_v<decltype(bear_strategy.selected), double>);
     static_assert(std::is_same_v<decltype(bear_strategy.positive), bool>);
     static_assert(std::is_same_v<decltype(bear_strategy.maximum), double>);
     static_assert(std::is_same_v<decltype(bear_strategy.average), double>);
-    static_assert(std::is_same_v<decltype(bear_strategy.plot_value), _EXPECTED_INT_TYPE>);
+    static_assert(std::is_same_v<decltype(bear_strategy.plot_value), double>);
     static_assert(std::is_same_v<decltype(bear_strategy.direct_y), double>);
     static_assert(std::is_same_v<decltype(bear_strategy.direct_positive), bool>);
     static_assert(std::is_same_v<decltype(bear_strategy.direct_plot_value), double>);
@@ -887,11 +847,9 @@ _FUNCTION_CONSUMER_DRIVER = _DRIVER.split("    const bool bear_na", 1)[0] + r"""
             || bull_strategy.direct_maximum != 1.0 || bull_strategy.direct_average != 1.0
             || bull_strategy.direct_plot_value != 1.0)
         return 3;
-    const auto integer_text = [](auto value) {
-        if constexpr (std::is_floating_point_v<decltype(value)>) {
-            if (std::isnan(value)) return std::string("NaN");
-        }
-        return std::to_string(static_cast<long long>(value));
+    const auto integer_text = [](double value) {
+        return std::isnan(value) ? std::string("NaN")
+                                 : std::to_string(static_cast<long long>(value));
     };
     std::printf("%s %.17g %d %s %.17g %.17g %s %d\n",
                 integer_text(bear_strategy.selected).c_str(), bear_strategy.y,
@@ -908,14 +866,13 @@ _FUNCTION_CONSUMER_DRIVER = _DRIVER.split("    const bool bear_na", 1)[0] + r"""
 
 
 @pytest.mark.parametrize("opt", ["-O0", "-O2"])
-@pytest.mark.parametrize("body,fragments,storage,expected", _FUNCTION_CONSUMER_ROWS)
+@pytest.mark.parametrize("body,fragments,expected", _FUNCTION_CONSUMER_ROWS)
 def test_function_integer_consumers_on_bear_and_bull_bars(
-    body: str, fragments: tuple[str, ...], storage: str, expected: str, opt: str,
+    body: str, fragments: tuple[str, ...], expected: str, opt: str,
 ) -> None:
     # Each row spells the values of both feeds, including their two-sample averages.
     assert run_emitted_tu(
-        transpile(_source(body + _CONSUMERS)),
-        _FUNCTION_CONSUMER_DRIVER.replace("_EXPECTED_INT_TYPE", storage),
+        transpile(_source(body + _CONSUMERS)), _FUNCTION_CONSUMER_DRIVER,
         opt=opt, label="function-integer-consumers",
     ) == expected
 
@@ -926,10 +883,11 @@ def test_method_integer_consumers_keep_their_signature_and_argument_expression(
 ) -> None:
     cpp = transpile(_source(body + _CONSUMERS))
     _assert_nullable_target(cpp)
-    # An int identity method keeps its parameter and return, including a defaulted call.
+    # An identity method for an int that can be missing takes a double and gives one,
+    # a defaulted call too.
     # Its receiver is read first (the method refuses an unused first parameter).
     assert (
-        "    int _udt_Holder_take(::pfudt::pf_safe_Holder self, int value) {\n"
+        "    double _udt_Holder_take(::pfudt::pf_safe_Holder self, double value) {\n"
         "        self;\n"
         "        return value;\n"
         "    }"
@@ -939,11 +897,10 @@ def test_method_integer_consumers_keep_their_signature_and_argument_expression(
         if line.strip().startswith("selected = ")
     )
     assert assignment == expected_assignment
-    assert "int selected = 0;" in cpp
-    assert "int plot_value = 0;" in cpp
+    assert "double selected = 0.0;" in cpp
+    assert "double plot_value = 0.0;" in cpp
     assert "double y = 0.0;" in cpp
-    expected_sum = integer_to_double(integer_arithmetic("selected", "+", "1"))
-    assert f"y = {expected_sum};" in cpp
+    assert "y = (selected + 1);" in cpp
     assert "plot_value = selected;" in cpp
     assert "direct_plot_value = k;" in cpp
     assert "pine_str_tostring_tv(selected, std::string(), syminfo_mintick_)" in cpp

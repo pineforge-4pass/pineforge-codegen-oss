@@ -29,24 +29,56 @@ if bar_index % 20 == 15
 """
 
 
-@pytest.mark.parametrize(
-    "source,line,col,end_col",
-    [
-        pytest.param(
-            """//@version=6
-strategy("Boolean reassignment", overlay = true, initial_capital = 1000000000, process_orders_on_close = true)
+# A choice between two missing values is an int on TradingView, and none of
+# these places takes one for a bool (recorded on 23 December 2026; for the
+# assignment the v6 migration guide: no number becomes a bool by itself). What
+# stands before the place, the place, the code of its refusal.
+_BOOL_PLACES = {
+    "declaration": ("", "bool b = {}", "PF-E2042"),
+    "assignment": ("bool b = true\n", "b := {}", "PF-E2044"),
+    "constructor": ("type Box\n    bool flag\n", "box1 = Box.new({})", "PF-E2069"),
+    # The number in front of it may be missing.
+    "behind-other-fields": (
+        "enum Side\n    up\n    down\ntype Box\n    Side side\n    float width\n    bool flag\n",
+        "box1 = Box.new(Side.up, na, {})", "PF-E2069"),
+    "parameter": ("pick(bool s) => s ? 1 : 2\n", "x = pick({})", "PF-E2044"),
+    # expectation corrected: PF-E2043 -> PF-E2066, because a number beside a bool is refused
+    # by its type now, and a choice of two na is a number (docs/PUBLIC_CONTRACT.md).
+    "choice": ("", "x = c ? true : {}", "PF-E2066"),
+}
 
-bool b = true
-b := na
-units = b ? 33 : 1
-if bar_index % 20 == 5
-    strategy.entry("L", strategy.long, qty = units)
-if bar_index % 20 == 15
-    strategy.close("L")
-""",
-            5, 1, 8,  # b := na spans columns 1 through 7; end_col is exclusive.
-            id="reassignment",
-        ),
+
+@pytest.mark.parametrize("before, place, code", _BOOL_PLACES.values(), ids=_BOOL_PLACES)
+def test_a_choice_between_two_missing_values_is_no_bool(before, place, code):
+    written = place.format("c ? na : na")
+    source = HEADER + "c = close > open\n" + before + written + "\nplot(close)\n"
+    with pytest.raises(CompileError) as caught:
+        transpile(source)
+    diagnostic, = caught.value.diagnostics
+    assert diagnostic.code == code
+    # A declaration and an assignment are named where they start, every other
+    # place at the first word of the value.
+    col = 1 if place.startswith(("bool b =", "b :=")) else place.index("{}") + 1
+    assert (diagnostic.location.line, diagnostic.location.col) == (source.count("\n") - 1, col)
+
+
+@pytest.mark.parametrize("value", [
+    "if c\n    na\nelse\n    na",
+    "switch\n    c => na\n    => na",
+])
+def test_a_bool_declaration_needs_a_value_from_its_branches(value):
+    # Every branch gives na, and TradingView names the declaration (recorded
+    # on 23 December 2026).
+    with pytest.raises(CompileError) as caught:
+        transpile(HEADER + "c = close > open\nbool b = " + value + "\nplot(close)\n")
+    diagnostic, = caught.value.diagnostics
+    assert diagnostic.code == "PF-E2042"
+    assert (diagnostic.location.line, diagnostic.location.col) == (4, 1)
+
+
+@pytest.mark.parametrize(
+    "source,name,line,col,end_col",
+    [
         pytest.param(
             """//@version=6
 strategy("Untyped missing return", overlay = true, initial_capital = 1000000000, process_orders_on_close = true)
@@ -61,8 +93,64 @@ if bar_index % 20 == 5
 if bar_index % 20 == 15
     strategy.close("L")
 """,
-            6, 5, 7,  # The bool local is not returned; the untyped tail na is at 6:5.
-            id="untyped-function-condition",
+            "flagFor", 6, 5, 7,  # The bool local is not returned; the last na is at 6:5.
+            id="function-condition",
+        ),
+        pytest.param(
+            HEADER + "empty() => na\nx = empty() ? 1 : 0\nplot(x)\n",
+            "empty", 3, 12, 14,  # empty() => occupies 11 columns before the na.
+            id="single-expression",
+        ),
+        pytest.param(
+            HEADER + "empty() => na\nx = empty()\nplot(nz(x))\n",
+            "empty", 3, 12, 14,  # The place is the same when nobody asks for a bool.
+            id="outside-a-condition",
+        ),
+    ],
+)
+def test_a_function_that_ends_in_na_needs_a_type_for_it(
+    source: str, name: str, line: int, col: int, end_col: int,
+) -> None:
+    # expectation corrected: PF-E2044 under a condition, and taken elsewhere -> PF-E2111,
+    # because a function can't end in na without a type, whoever reads its value.
+    # The words and the place are TradingView's (recorded on 23 December 2026).
+    with pytest.raises(CompileError) as caught:
+        transpile(source, filename="boolean-values.pine")
+    (diagnostic,) = caught.value.diagnostics
+    assert diagnostic.phase == Phase.ANALYZER
+    assert diagnostic.code == "PF-E2111"
+    assert diagnostic.args == {"name": name}
+    assert diagnostic.message == (
+        f'The "{name}()" function cannot return "na" values without specified types.'
+    )
+    assert (diagnostic.location.line, diagnostic.location.col) == (line, col)
+    assert diagnostic.location.end_col == end_col
+
+
+@pytest.mark.parametrize(
+    "source,line,col,end_col",
+    [
+        pytest.param(
+            # expectation corrected: taken -> refused, because a bool field takes no na as
+            # its default, as on TradingView (recorded on 23 December 2026).
+            HEADER + "type Box\n    bool flag = na\nb = Box.new()\nplot(b.flag ? 1 : 0)\n",
+            4, 17, 19,  # "    bool flag = " occupies 16 columns before the na.
+            id="bool-field-default",
+        ),
+        pytest.param(
+            """//@version=6
+strategy("Boolean reassignment", overlay = true, initial_capital = 1000000000, process_orders_on_close = true)
+
+bool b = true
+b := na
+units = b ? 33 : 1
+if bar_index % 20 == 5
+    strategy.entry("L", strategy.long, qty = units)
+if bar_index % 20 == 15
+    strategy.close("L")
+""",
+            5, 1, 8,  # b := na spans columns 1 through 7; end_col is exclusive.
+            id="reassignment",
         ),
         pytest.param(
             """//@version=6
@@ -151,11 +239,6 @@ if bar_index % 20 == 15
             "    enabled := na\nplot(enabled ? 1 : 0)\n",
             5, 5, 18,  # varip changes storage, leaving the same assignment span.
             id="intrabar-persistent-reassignment",
-        ),
-        pytest.param(
-            HEADER + "empty() => na\nx = empty() ? 1 : 0\nplot(x)\n",
-            3, 12, 14,  # empty() => occupies 11 columns before the untyped return na.
-            id="single-expression-return",
         ),
         pytest.param(
             HEADER + "method empty(float self) =>\n    self, bool present = true\n    na\n"
@@ -317,11 +400,6 @@ if bar_index % 20 == 15
             "v = close\nx = v.choose() ? 1 : 0\nplot(x)\n",
             id="typed-method-declaration-return",
         ),
-        # An untyped missing return outside a bool condition keeps its lowering.
-        pytest.param(
-            HEADER + "empty() => na\nx = empty()\nplot(nz(x))\n",
-            id="untyped-return-outside-condition",
-        ),
         # An explicit bool cast remains outside the bare-na rule.
         pytest.param(
             HEADER + "choose() => bool(na)\nx = choose() ? 1 : 0\nplot(x)\n",
@@ -332,6 +410,12 @@ if bar_index % 20 == 15
             HEADER + "choose(bool v = false) => v\nx = choose()\ny = choose(true)\n"
             "plot(x or y ? 1 : 0)\n",
             id="bool-default-and-argument",
+        ),
+        # A number between an own enum and a bool may be missing.
+        pytest.param(
+            HEADER + "enum Side\n    up\n    down\ntype Box\n    Side side\n    float width\n"
+            "    bool flag\nb = Box.new(Side.up, na, true)\nplot(b.flag ? 1 : 0)\n",
+            id="number-in-front-of-a-bool-field",
         ),
         # A nullable float array keeps its explicit missing initial value.
         pytest.param(
@@ -373,11 +457,6 @@ if bar_index % 20 == 15
         pytest.param(
             HEADER + 'b = input.bool(false, "Flag")\nplot(b ? 1 : 0)\n',
             id="bool-input-false",
-        ),
-        # A user type's bool field default is outside parameter declarations.
-        pytest.param(
-            HEADER + "type Box\n    bool flag = na\nb = Box.new()\nplot(b.flag ? 1 : 0)\n",
-            id="bool-field-default",
         ),
         # Explicit bool conversion supplies a valid Pine v6 condition.
         pytest.param(

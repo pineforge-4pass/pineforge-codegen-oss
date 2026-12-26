@@ -6,7 +6,9 @@ import pytest
 
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError, Level, Phase
+from tests import _series_sma_oracle as oracle
 from tests._compile import compile_cpp
+from tests.test_variables_named_like_namespaces import rows
 
 
 HEADER = '//@version=6\nstrategy("syntax checks")\n'
@@ -133,6 +135,83 @@ REFUSALS = [
         id="mixed-switch-return-types",
     ),
     pytest.param(
+        # TradingView refuses an if with true in one block and a price in the
+        # other as a variable's first value (CE10235), recorded on
+        # 23 December 2026.
+        (
+            HEADER
+            + "value = if close > open\n"
+            + "    true\n"
+            + "else\n"
+            + "    close - open\n"
+        ),
+        "PF-E2063",
+        'Return type of one of the "if" or "switch" blocks is not compatible '
+        "with return type of other block(s) (bool, float).",
+        {"first_type": "bool", "certain_type": "float"},
+        Phase.ANALYZER,
+        6,
+        5,  # close starts the value of the second block after four spaces.
+        id="mixed-if-return-types",
+    ),
+    pytest.param(
+        # The blocks behind an else if count as well.
+        (
+            HEADER
+            + "float price = close - open\n"
+            + "value = if price > 1\n"
+            + "    price\n"
+            + "else if price > 0\n"
+            + "    price * 2\n"
+            + "else\n"
+            + "    false\n"
+        ),
+        "PF-E2063",
+        'Return type of one of the "if" or "switch" blocks is not compatible '
+        "with return type of other block(s) (float, bool).",
+        {"first_type": "float", "certain_type": "bool"},
+        Phase.ANALYZER,
+        9,
+        5,  # false is the value of the last block after four spaces.
+        id="mixed-else-if-return-types",
+    ),
+    pytest.param(
+        (
+            HEADER
+            + "prices = array.from(1.0)\n"
+            + "value = if close > open\n"
+            + "    prices\n"
+            + "else\n"
+            + "    0\n"
+        ),
+        "PF-E2063",
+        'Return type of one of the "if" or "switch" blocks is not compatible '
+        "with return type of other block(s) (array<float>, int).",
+        # The first arm is the list, the second one a whole number.
+        {"first_type": "array<float>", "certain_type": "int"},
+        Phase.CODEGEN,
+        7,
+        5,  # 0 is the second arm's value after four spaces.
+        id="list-beside-a-number",
+    ),
+    pytest.param(
+        (
+            HEADER
+            + "value = switch bar_index\n"
+            + "    0 => close * 2\n"
+            + "    => array.from(1.0)\n"
+        ),
+        "PF-E2063",
+        'Return type of one of the "if" or "switch" blocks is not compatible '
+        "with return type of other block(s) (float, array<float>).",
+        # The first arm is a decimal, the second one a list.
+        {"first_type": "float", "certain_type": "array<float>"},
+        Phase.CODEGEN,
+        5,
+        8,  # array begins after "    => ".
+        id="number-beside-a-list",
+    ),
+    pytest.param(
         (
             HEADER
             + "type TextBox\n"
@@ -151,24 +230,80 @@ REFUSALS = [
         1,  # Two header lines and two type-declaration lines precede the method.
         id="reserved-method-name",
     ),
-    pytest.param(
-        (
-            HEADER
-            + "type Item\n"
-            + "    float value\n"
-            + "box = Item.new(close - open)\n"
-            + "previous = box[1]\n"
-            + "value = na(previous) ? 0.0 : previous.value\n"
-        ),
-        "PF-E2065",
-        "Invalid object name: box. Namespaces of built-ins cannot be used.",
-        {"name": "box"},
-        Phase.ANALYZER,
-        5,
-        1,  # box is the object declaration whose history is read below.
-        id="reserved-object-name",
-    ),
 ]
+
+
+def test_box_object_keeps_its_history():
+    # Recorded on TradingView: box.value and the previous object's value
+    # give 1/1 once a previous object exists.
+    source = HEADER + """type Item
+    float value
+box = Item.new(1.0)
+previous = box[1]
+float current = box.value
+float prior = na(previous) ? 0.0 : previous.value
+if bar_index == 1
+    strategy.entry("L", strategy.long, qty = current, comment = str.tostring(prior))
+"""
+    assert rows(source, "current", "prior") == [(1, 0)] + [(1, 1)] * (oracle.BARS - 1)
+
+
+@pytest.mark.parametrize(
+    "name, field, body, line, column",
+    [
+        # Recorded on TradingView: an object can't have the name of a namespace
+        # that the script uses. The refusal points to the object, even if the
+        # call is outside its scope.
+        pytest.param("math", "value", "math = Cell.new(1)\nx = math.abs(-2)\n",
+                     5, 1, id="same-scope"),
+        pytest.param("math", "value", "if close > open\n    math = Cell.new(1)\n"
+                     "x = math.abs(-2)\n", 6, 5, id="after-block"),
+        pytest.param("str", "value", "read() =>\n    str = Cell.new(1)\n    str.value\n"
+                     "s = str.tostring(read())\n", 6, 5, id="outside-function"),
+        # A call in a parameter default is part of the same script.
+        pytest.param("math", "value", "math = Cell.new(1)\n"
+                     "read(int n = math.abs(-2)) => n\n", 5, 1, id="default"),
+        pytest.param("math", "value", "cells = array.from(Cell.new(1))\n"
+                     "for math in cells\n    x = math.abs(-2)\n", 6, 5, id="loop-call"),
+        # The namespace box has a function new as well, so this counts as its call.
+        pytest.param("box", "value", "type box\n    int top\nbox = box.new(1)\n",
+                     7, 1, id="type-named-alike"),
+        # A constant or a variable of the namespace counts like a call, whether
+        # the object has a field of that name or not.
+        pytest.param("math", "pi", "math = Cell.new(1)\nx = math.pi\n",
+                     5, 1, id="math-constant"),
+        pytest.param("format", "price", "format = Cell.new(1)\nx = format.price\n",
+                     5, 1, id="format-constant"),
+        pytest.param("syminfo", "mintick", "syminfo = Cell.new(1)\nx = syminfo.mintick\n",
+                     5, 1, id="builtin-variable"),
+        pytest.param("size", "value", "size = Cell.new(1)\nx = size.small\n",
+                     5, 1, id="no-such-field"),
+        pytest.param("syminfo", "value", "x = syminfo.mintick\nsyminfo = Cell.new(1)\n",
+                     6, 1, id="read-above"),
+        # ta.vwap is a property as well as a function, and earnings.actual
+        # names a request field even outside a call.
+        pytest.param("ta", "vwap", "ta = Cell.new(1)\nx = ta.vwap\n",
+                     5, 1, id="indicator-property"),
+        pytest.param("earnings", "actual", "earnings = Cell.new(1)\nx = earnings.actual\n",
+                     5, 1, id="request-field"),
+        pytest.param("size", "small", "cells = array.from(Cell.new(1))\n"
+                     "for [i, size] in cells\n    x = size.small\n", 6, 9, id="loop-field"),
+        # The four display variables of chart have an inventory of their own.
+        pytest.param("chart", "bg_color", "chart = Cell.new(1)\nx = chart.bg_color\n",
+                     5, 1, id="display-variable"),
+        pytest.param("chart", "value", "chart = Cell.new(1)\n"
+                     "corner = chart.point.now(1.0)\n", 5, 1, id="chart-point"),
+        # Not recorded, and refused as before.
+        pytest.param("strategy", "value", "strategy = Cell.new(1)\n", 5, 1, id="strategy"),
+    ],
+)
+def test_namespace_object_conflict(name, field, body, line, column):
+    _assert_refusal(
+        HEADER + f"type Cell\n    int {field}\n" + body,
+        "PF-E2065",
+        f"Invalid object name: {name}. Namespaces of built-ins cannot be used.",
+        {"name": name}, Phase.ANALYZER, line, column,
+    )
 
 
 @pytest.mark.parametrize(
@@ -328,7 +463,7 @@ CONTROLS = [
             + "previous = item[1]\n"
             + "value = na(previous) ? 0.0 : previous.value\n"
         ),
-        # Renaming the object removes only the namespace collision.
+        # An ordinary name also supports object history.
         id="renamed-object",
     ),
     pytest.param(

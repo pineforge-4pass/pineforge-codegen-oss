@@ -1,0 +1,133 @@
+//@version=6
+strategy("A change of period", overlay = true, initial_capital = 100000000, pyramiding = 100, margin_long = 0, margin_short = 0, commission_type = strategy.commission.percent, commission_value = 0, slippage = 0, process_orders_on_close = true, calc_on_order_fills = false, calc_on_every_tick = false)
+var int first = time
+int day = int(time / 86400000)
+int hr = int(time / 3600000)
+int wk = int((time - 345600000) / 604800000)
+var int d = 0
+var int di = -1
+var int h = 0
+var int hi = -1
+var int w = 0
+var int wi = -1
+bool nd = bar_index > 0 and day != nz(day[1], day)
+bool nh = bar_index > 0 and hr != nz(hr[1], hr)
+bool nw = bar_index > 0 and wk != nz(wk[1], wk)
+d += nd ? 1 : 0
+di := nd ? 0 : di + 1
+h += nh ? 1 : 0
+hi := nh ? 0 : hi + 1
+w += nw ? 1 : 0
+wi := nw ? 0 : wi + 1
+var string sD0 = ""
+string cD0 = "."
+if true
+    cD0 := timeframe.change("D") ? "1" : "0"
+if bar_index < 1400
+    sD0 += cD0
+var string sDa1 = ""
+string cDa1 = "."
+if bar_index >= 1
+    cDa1 := timeframe.change("D") ? "1" : "0"
+if bar_index < 1400
+    sDa1 += cDa1
+var string sDa5 = ""
+string cDa5 = "."
+if bar_index >= 5
+    cDa5 := timeframe.change("D") ? "1" : "0"
+if bar_index < 1400
+    sDa5 += cDa5
+var string sDb1 = ""
+string cDb1 = "."
+if d >= 1
+    cDb1 := timeframe.change("D") ? "1" : "0"
+if bar_index < 1400
+    sDb1 += cDb1
+var string sDb3 = ""
+string cDb3 = "."
+if d >= 3
+    cDb3 := timeframe.change("D") ? "1" : "0"
+if bar_index < 1400
+    sDb3 += cDb3
+var string sDbo = ""
+string cDbo = "."
+if d >= 1 and di == 0
+    cDbo := timeframe.change("D") ? "1" : "0"
+if bar_index < 1400
+    sDbo += cDbo
+var string sDc1 = ""
+string cDc1 = "."
+if d > 1 or d == 1 and di >= 10
+    cDc1 := timeframe.change("D") ? "1" : "0"
+if bar_index < 1400
+    sDc1 += cDc1
+var string sDc3 = ""
+string cDc3 = "."
+if d > 3 or d == 3 and di >= 20
+    cDc3 := timeframe.change("D") ? "1" : "0"
+if bar_index < 1400
+    sDc3 += cDc3
+var string sDcm = ""
+string cDcm = "."
+if d >= 2 and di == 30
+    cDcm := timeframe.change("D") ? "1" : "0"
+if bar_index < 1400
+    sDcm += cDcm
+var string sDcp = ""
+string cDcp = "."
+if d == 4 and di >= 40 or d > 5 or d == 5 and di >= 7
+    cDcp := timeframe.change("D") ? "1" : "0"
+if bar_index < 1400
+    sDcp += cDcp
+var string sH0 = ""
+string cH0 = "."
+if true
+    cH0 := timeframe.change("60") ? "1" : "0"
+if bar_index < 1400
+    sH0 += cH0
+var string sHa = ""
+string cHa = "."
+if bar_index >= 1
+    cHa := timeframe.change("60") ? "1" : "0"
+if bar_index < 1400
+    sHa += cHa
+var string sHb = ""
+string cHb = "."
+if h >= 3
+    cHb := timeframe.change("60") ? "1" : "0"
+if bar_index < 1400
+    sHb += cHb
+var string sHc = ""
+string cHc = "."
+if h > 5 or h == 5 and hi >= 2
+    cHc := timeframe.change("60") ? "1" : "0"
+if bar_index < 1400
+    sHc += cHc
+var string sW0 = ""
+string cW0 = "."
+if true
+    cW0 := timeframe.change("W") ? "1" : "0"
+if bar_index < 1400
+    sW0 += cW0
+var string sWa = ""
+string cWa = "."
+if bar_index >= 5
+    cWa := timeframe.change("W") ? "1" : "0"
+if bar_index < 1400
+    sWa += cWa
+var string sWb = ""
+string cWb = "."
+if w >= 1
+    cWb := timeframe.change("W") ? "1" : "0"
+if bar_index < 1400
+    sWb += cWb
+var string sWc = ""
+string cWc = "."
+if w > 1 or w == 1 and wi >= 50
+    cWc := timeframe.change("W") ? "1" : "0"
+if bar_index < 1400
+    sWc += cWc
+array<string> all = array.from("p=D0 s=" + sD0, "p=Da1 s=" + sDa1, "p=Da5 s=" + sDa5, "p=Db1 s=" + sDb1, "p=Db3 s=" + sDb3, "p=Dbo s=" + sDbo, "p=Dc1 s=" + sDc1, "p=Dc3 s=" + sDc3, "p=Dcm s=" + sDcm, "p=Dcp s=" + sDcp, "p=H0 s=" + sH0, "p=Ha s=" + sHa, "p=Hb s=" + sHb, "p=Hc s=" + sHc, "p=W0 s=" + sW0, "p=Wa s=" + sWa, "p=Wb s=" + sWb, "p=Wc s=" + sWc)
+int c = bar_index - 1400
+if c >= 0 and c < array.size(all)
+    strategy.order("o", c % 2 == 0 ? strategy.long : strategy.short, qty = 1, comment = "t=" + str.format_time(first, "yyyy-MM-dd_HH:mm", "UTC") + " " + array.get(all, c))

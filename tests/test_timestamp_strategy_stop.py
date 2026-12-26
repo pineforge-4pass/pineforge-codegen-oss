@@ -51,11 +51,6 @@ effect += dayInput + bar_index + 1
 _STRATEGY_DRIVER = r'''
 #include <iostream>
 int main() {
-#ifndef PINEFORGE_HAS_TIMEZONE_STOP_V1
-    std::cout << "ARM fallback\n";
-    return 80;
-#else
-    std::cout << "ARM typed\n";
     std::cout << "HEADER_ENGINE " << PINEFORGE_GIT_SHA << "\n";
     GeneratedStrategy strategy;
     strategy.set_input("Zone", "America/Newyork");
@@ -79,7 +74,6 @@ int main() {
               << "EFFECT " << strategy.effect << "\n"
               << "STAMP " << strategy.stampValue << "\n";
     return 0;
-#endif
 }
 '''
 
@@ -92,16 +86,15 @@ def test_generated_strategy_stops_before_post_call_effect():
     )
     print(output, end="")
     lines = output.splitlines()
-    assert lines[:2] == ["ARM typed", f"HEADER_ENGINE {_paired_engine_sha()}"], output
-    assert "ARM fallback" not in output, output
+    assert lines[0] == f"HEADER_ENGINE {_paired_engine_sha()}", output
 
     keys = (
         "STATUS", "CODE", "NAME", "ARGS", "TEXT",
         "ENTERED", "COMPLETED", "LAST", "EFFECT", "STAMP",
     )
-    assert len(lines) == len(keys) + 2, output
+    assert len(lines) == len(keys) + 1, output
     row = {}
-    for expected, line in zip(keys, lines[2:]):
+    for expected, line in zip(keys, lines[1:]):
         key, separator, value = line.partition(" ")
         assert separator and key == expected, output
         row[key] = value

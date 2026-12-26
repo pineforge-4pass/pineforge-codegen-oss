@@ -6,7 +6,7 @@ TradingView changed three Pine v6 ``strategy()`` defaults around
 ``default_qty_value`` is 100 whatever the quantity type. The source host's own
 ``PineStrategyConfig`` defaults are the old values (1000000, ``strategy.fixed``,
 1), so the constructor declares the three for a script that omits them
-(``PINE_V6_STRATEGY_DEFAULTS``). ``fixtures/strategy_defaults`` holds
+(``STRATEGY_HOST_OVERRIDES``). ``fixtures/strategy_defaults`` holds
 TradingView's own tapes of seven synthetic probes on BINANCE:ETHUSDT.P 15 (see
 its README): one per omitted parameter, all three omitted at once, and two
 that declare every one of them.
@@ -14,7 +14,7 @@ that declare every one of them.
 Each tape is replayed end to end -- ``transpile_json``, the built runtime,
 ``run_strategy.py`` over the corpus 15m feed in the tape's own window (the
 tape and its ``metrics.json`` sit in the run directory, as in the corpus), with
-TradingView's BINANCE:ETHUSDT.P lot of 0.0001 as the ``qty_step`` -- and every
+TradingView's lot of BINANCE:ETHUSDT.P as the ``qty_step`` -- and every
 trade must be the tape's: entry and exit time, side, price and quantity. The
 pre-lane build (``LEGACY``) is replayed beside it: it misses every tape that
 omits one of the three, and a script that declares all three transpiles to the
@@ -34,6 +34,7 @@ import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -42,13 +43,13 @@ from tests._e2e import (
     REPO_ROOT, build_strategy_library, derive_chart_feed, reference_codegen, reference_engine,
     skip_unless_e2e_env, transpile_json,
 )
+from tests._private_fixtures import fixture_path
+from tests._tape_trades import symbol_facts
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "strategy_defaults"
 # codegen main before this lane: the three parameters were the host's defaults.
 LEGACY = "a4259656d025f36411a7ad1e4ab6c6dd020b780a"
-# TradingView's BINANCE:ETHUSDT.P quantity step (every tape quantity is on it).
-QTY_STEP = 0.0001
 TAPE_UTC_OFFSET_HOURS = 8
 
 
@@ -56,16 +57,18 @@ TAPE_UTC_OFFSET_HOURS = 8
 class Case:
     tape: str
     omits: tuple[str, ...]  # which of the three parameters the probe leaves out
-    legacy_first_qty: float | None = None  # omitted-default controls only
+    # The money that the legacy host spends on the first entry, None where it
+    # buys one unit (omitted-default controls only).
+    legacy_money: int | None = None
 
 
 CASES = (
     Case("tvd-all-omit-v6-eth15",
-         ("initial_capital", "default_qty_type", "default_qty_value"), 1.0),
-    Case("tvd-cap-omit-v6-eth15", ("initial_capital",), 523.5602),
-    Case("tvd-qty-value1-v6-eth15", ("default_qty_type",), 1.0),
-    Case("tvd-qty-typefixed-v6-eth15", ("default_qty_value",), 1.0),
-    Case("tvd-qty-typecash-v6-eth15", ("default_qty_value",), 0.0005),
+         ("initial_capital", "default_qty_type", "default_qty_value")),
+    Case("tvd-cap-omit-v6-eth15", ("initial_capital",), 1_000_000),
+    Case("tvd-qty-value1-v6-eth15", ("default_qty_type",)),
+    Case("tvd-qty-typefixed-v6-eth15", ("default_qty_value",)),
+    Case("tvd-qty-typecash-v6-eth15", ("default_qty_value",), 1),
     Case("tvd-qty-fixed1-v6-eth15", ()),
     Case("tvd-cap-x1m-v6-eth15", ()),
 )
@@ -124,14 +127,14 @@ class Outcome:
 
 
 def _replay(engine_root: Path, feed: Path, workdir: Path, case: Case,
-            codegen: Path) -> Outcome:
+            codegen: Path, qty_step: float) -> Outcome:
     outcome = Outcome()
     try:
         workdir.mkdir(parents=True, exist_ok=True)
         for name in ("strategy.pine", "tv_trades.csv", "metrics.json"):
-            shutil.copyfile(FIXTURES / case.tape / name, workdir / name)
+            shutil.copyfile(fixture_path(FIXTURES / case.tape / name), workdir / name)
         (workdir / "inputs.json").write_text(
-            json.dumps({"runtime_overrides": {"qty_step": QTY_STEP}}))
+            json.dumps({"runtime_overrides": {"qty_step": qty_step}}))
         transpiled = transpile_json(workdir / "strategy.pine", codegen)
         if not transpiled.get("ok"):
             raise RuntimeError(json.dumps(transpiled.get("diagnostics"), indent=1))
@@ -148,12 +151,16 @@ def _replay(engine_root: Path, feed: Path, workdir: Path, case: Case,
 def outcomes(tmp_path_factory) -> dict[tuple[str, str], Outcome]:
     """Replay each tape with the current pair and with the frozen generator and host."""
     engine_root = skip_unless_e2e_env()
+    for case in CASES:
+        _tape(case)  # each run is compared with one
+    qty_step = symbol_facts()["qty_step"]
     base = tmp_path_factory.mktemp("strategy_defaults")
     feed = derive_chart_feed(engine_root, base / "ohlcv_ETH-USDT-USDT_15m.csv")
     trees = {"lane": REPO_ROOT, "legacy": reference_codegen(LEGACY)}
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         jobs = {(case.tape, build): pool.submit(_replay, engine_root, feed,
-                                                base / build / case.tape, case, trees[build])
+                                                base / build / case.tape, case, trees[build],
+                                                qty_step)
                 for case in CASES for build in BUILDS if trees[build] is not None}
         return {key: job.result() for key, job in jobs.items()}
 
@@ -168,11 +175,19 @@ def _outcome(outcomes: dict, tape: str, build: str) -> Outcome:
 
 
 def _tape(case: Case) -> list[tuple]:
-    tape = trades(FIXTURES / case.tape / "tv_trades.csv", TAPE_UTC_OFFSET_HOURS)
+    tape = trades(fixture_path(FIXTURES / case.tape / "tv_trades.csv"), TAPE_UTC_OFFSET_HOURS)
     # Every closed trade of the export, as its metrics.json counts them.
-    metrics = json.loads((FIXTURES / case.tape / "metrics.json").read_text())
+    metrics = json.loads(fixture_path(FIXTURES / case.tape / "metrics.json").read_text())
     assert len(tape) == metrics["trades"] > 0, case.tape
     return tape
+
+
+def _legacy_first_size(case: Case, price: float) -> float:
+    """One unit, or what the case's money buys at this price in whole lots."""
+    if case.legacy_money is None:
+        return 1.0
+    lot = Decimal(str(symbol_facts()["qty_step"]))
+    return float(case.legacy_money / Decimal(str(price)) // lot * lot)
 
 
 @pytest.mark.needs_reference_engine
@@ -191,12 +206,11 @@ def test_the_pre_lane_build_missed_every_omitted_default(outcomes, case):
     engine = _outcome(outcomes, case.tape, "legacy").engine
     tape = _tape(case)
     assert engine, f"{case.tape}: no historical trades to compare"
-    # Every probe first buys at 1910. The legacy host used 1M capital,
-    # fixed sizing and value 1 wherever the script omitted those settings.
-    # At lot step 0.0001 that gives 523.5602 ETH for 100% of 1M, 0.0005
-    # for 1 cash unit and exactly 1 ETH for each fixed-size control.
+    # The legacy host used 1M capital, fixed sizing and value 1 wherever the
+    # script omitted those settings. That is 100% of 1M, 1 unit of cash and
+    # exactly 1 ETH for each fixed-size control.
     assert engine[0][:3] == tape[0][:3], case.tape  # time, side and price
-    assert engine[0][3] == case.legacy_first_qty != tape[0][3], case.tape
+    assert engine[0][3] == _legacy_first_size(case, tape[0][2]) != tape[0][3], case.tape
     # The legacy build left the omitted parameters to the host's own defaults.
     cpp = _outcome(outcomes, case.tape, "legacy").cpp
     lane = _outcome(outcomes, case.tape, "lane").cpp
@@ -241,9 +255,10 @@ def test_a_script_that_declares_every_default_transpiles_to_the_legacy_cpp(case)
 
 def test_the_tapes_are_the_recorded_exports():
     for case in CASES:
-        metrics = json.loads((FIXTURES / case.tape / "metrics.json").read_text())
-        meta = json.loads((FIXTURES / case.tape / "meta.json").read_text())
-        digest = hashlib.sha256((FIXTURES / case.tape / "tv_trades.csv").read_bytes()).hexdigest()
+        metrics = json.loads(fixture_path(FIXTURES / case.tape / "metrics.json").read_text())
+        meta = json.loads(fixture_path(FIXTURES / case.tape / "meta.json").read_text())
+        digest = hashlib.sha256(
+            fixture_path(FIXTURES / case.tape / "tv_trades.csv").read_bytes()).hexdigest()
         assert digest == metrics["tvTradesCsvHash"] == meta["tv_trades_sha256"], case.tape
         assert metrics["wsProvenance"]["rangeProof"] == "covered", case.tape
         assert (metrics["symbol"], metrics["interval"]) == ("BINANCE:ETHUSDT.P", "15"), case.tape

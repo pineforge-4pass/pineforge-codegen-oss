@@ -18,25 +18,13 @@ from tests._compile import compile_cpp
 HEAD = '//@version=6\nstrategy("session kind")\n'
 ENTRY = 'if isRegular\n    strategy.entry("L", strategy.long)\n'
 KIND = "_pf_syminfo_session_()"
-IS_REGULAR = KIND + ' == std::string("regular")'
+# A text that is only compared is a view (codegen/helpers.py, compared_text).
+IS_REGULAR = KIND + ' == std::string_view("regular")'
 HELPER = "\n".join((
     "    const std::string& _pf_syminfo_session_() const {",
-    "#ifdef PINEFORGE_HAS_SESSION_KIND_V1",
     "        return syminfo_.session_kind;",
-    "#else",
-    "        return syminfo_.session;",
-    "#endif",
     "    }",
 ))
-# An engine whose symbol record holds the kind must show its macro to a
-# generated unit. Without it the helper would keep reading the hours unnoticed.
-KIND_SHOWS_ITS_MACRO = """
-#ifndef PINEFORGE_HAS_SESSION_KIND_V1
-template <class T> constexpr auto holds_kind(T* s) -> decltype((void)s->session_kind, true) { return true; }
-constexpr bool holds_kind(...) { return false; }
-static_assert(!holds_kind(static_cast<SymInfo*>(nullptr)), "the session kind's macro is hidden");
-#endif
-"""
 
 
 def _assigned(cpp: str, name: str) -> str:
@@ -44,7 +32,7 @@ def _assigned(cpp: str, name: str) -> str:
     return expression
 
 
-def test_the_member_reads_the_kind_through_one_guarded_helper():
+def test_the_member_reads_the_kind_through_one_helper():
     cpp = transpile(HEAD + "kindValue = syminfo.session\nplot(str.length(kindValue))\n")
     assert _assigned(cpp, "kindValue") == KIND
     assert cpp.count(HELPER) == 1
@@ -58,7 +46,7 @@ def test_the_comparison_with_a_session_constant_reads_the_kind():
     cpp = transpile(HEAD + "isRegular = syminfo.session == session.regular\n" + ENTRY)
     assert IS_REGULAR in _assigned(cpp, "isRegular")
     assert "syminfo_.session ==" not in cpp
-    compile_cpp(cpp + KIND_SHOWS_ITS_MACRO, label="session kind comparison")
+    compile_cpp(cpp, label="session kind comparison")
 
 
 @pytest.mark.parametrize("symbol", ["syminfo.tickerid", '"PF:A"'],
@@ -80,16 +68,21 @@ def test_a_ticker_id_built_with_the_member_takes_the_kind():
     assert f"const std::string _pf_session = {KIND};" in cpp
 
 
-def test_time_keeps_the_trading_hours_where_the_member_is_its_session():
+@pytest.mark.parametrize("written, handed_over", [
+    ("syminfo.session", KIND),
+    ("kindValue", "kindValue"),
+    ("session.extended", 'std::string("extended")'),
+])
+def test_time_takes_the_word_however_the_script_writes_it(written, handed_over):
+    # The engine's docs/pages/mtf.md: 'In `time` and `time_close`, the words
+    # "regular" and "extended" stand for hours of the symbol.'
     cpp = transpile(HEAD + "kindValue = syminfo.session\n"
-                    'thisHour = time("60", syminfo.session)\n'
-                    'thisClose = time_close("60", syminfo.session)\n'
-                    'nextHour = time("60", syminfo.session, -1)\n'
+                    f'thisHour = time("60", {written})\n'
+                    f'thisClose = time_close("60", {written})\n'
+                    f'nextHour = time("60", {written}, -1)\n'
                     "plot(str.length(kindValue) + thisHour + thisClose + nextHour)\n")
     assert _assigned(cpp, "kindValue") == KIND
-    # The engine's time functions take hours, so this one use is unchanged.
-    plain = 'std::string("60"), syminfo_.session, std::string(""), script_tf_'
+    plain = f'std::string("60"), {handed_over}, std::string(""), script_tf_'
     assert "pine_time(current_bar_.timestamp, " + plain in cpp
     assert "pine_time_close(current_bar_.timestamp, " + plain in cpp
-    assert 'std::string("60"), syminfo_.session, std::string(""), 0, false)' in cpp
-    assert cpp.count(KIND + ";") == 1
+    assert f'std::string("60"), {handed_over}, std::string(""), 0, false)' in cpp

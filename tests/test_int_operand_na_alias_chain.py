@@ -1,24 +1,21 @@
 """Missingness queries visit shared aliases once, without changing emission."""
 
 import re
-from types import SimpleNamespace
+
+import pytest
 
 from pineforge_codegen import transpile
-from pineforge_codegen.ast_nodes import BinOp, FuncDef, Identifier, NumberLiteral, VarDecl
-from pineforge_codegen.codegen.helpers import NamingHelper
 from pineforge_codegen.codegen.types import TypeInferer
-from pineforge_codegen.lexer import Lexer
-from pineforge_codegen.parser import Parser
 
-
-class _AliasQuery(TypeInferer, NamingHelper):
-    """Use the emitter's real AST walker without constructing a whole emitter."""
+HEAD = '//@version=6\nstrategy("Alias missingness", currency=currency.NONE)\n'
 
 
 def _chain(depth):
+    # From 0 or 1, forty doublings stay below 2 to the 53rd, so each alias is
+    # stored as a whole number.
     return (
-        '//@version=6\nstrategy("Alias missingness", currency=currency.NONE)\n'
-        'a0 = input.int(0)\n'
+        HEAD
+        + 'a0 = input.int(0, minval=0, maxval=1)\n'
         + ''.join(f'a{i} = a{i - 1} + a{i - 1}\n'
                   for i in range(1, depth + 1))
         + f'float acc = 0.0\nfor walkIndex = a{depth} to 0\n'
@@ -51,7 +48,7 @@ def _translate_with_linear_query_guard(monkeypatch, depth):
         return wrapper
 
     with monkeypatch.context() as patch:
-        for name in ("_int_operand_may_be_na", "_emitted_value_is_double"):
+        for name in ("_can_be", "_whole_number_parts", "_emitted_value_is_double"):
             patch.setattr(TypeInferer, name, counted(getattr(TypeInferer, name)))
         cpp = transpile(_chain(depth))
     assert maximum > 0
@@ -82,55 +79,35 @@ def test_forty_level_alias_chain_is_linear_and_keeps_statement_cpp(monkeypatch):
         r'\ba3\b', 'final_alias', _assignment(shallow, "observed"))
 
 
-def test_local_alias_cycle_keeps_seen_fallback_and_query_context(monkeypatch):
-    # The parser can represent this forward local read even though normal
-    # value-binding validation refuses it. Exercise the helper on that AST.
-    source = 'f() =>\n    int left = right\n    int right = left\n    left\n'
-    program = Parser(Lexer(source).tokenize(), source=source).parse()
-    function = next(node for node in program.body if isinstance(node, FuncDef))
-    query = _AliasQuery()
-    query._active_func_name = "f"
-    query._func_info_map = {"f": SimpleNamespace(node=function)}
-    query._current_func_local_types = {"left": "int", "right": "int"}
-    query._current_func_param_types = {}
-    query._current_loop_vars = set()
-    query._global_mutable_infos = {}
-    query._known_vars = {}
-    monkeypatch.setattr(query, "_known_var_is_lexically_shadowed", lambda name: False,
-                        raising=False)
-    # Both initializers are identifiers, hence neither is a pure literal.
-    monkeypatch.setattr(query, "_pure_int_literal_value", lambda value: None)
-    root = Identifier(name="left")
-    info = query._narrow_int_name_info(root.name)
-    expected = info is None or info[1]
-    assert expected is True
-    assert query._int_operand_may_be_na(root, _seen=frozenset({"left"})) is expected
-    assert query._int_operand_may_be_na(root) is expected
-
-    # A later query in another active function must not reuse f's answer for
-    # the same local spelling; returning to f must still recover its fallback.
-    query._func_info_map["g"] = SimpleNamespace(node=FuncDef(
-        name="g", body=[VarDecl(name="left", value=NumberLiteral(value=0))]))
-    query._active_func_name = "g"
-    assert query._int_operand_may_be_na(root) is False
-    query._active_func_name = "f"
-    assert query._int_operand_may_be_na(root) is expected
+# A number that can be missing is stored as a double, any other one of these as
+# a whole number (docs/reference/known-codegen-quirks.md, 9).
+WHOLE = r"int(64_t)?"
 
 
-def test_builtin_and_tuple_read_of_same_name_keep_distinct_answers(monkeypatch):
-    query = _AliasQuery()
-    query.ctx = SimpleNamespace(global_expr_map={})
-    query._current_func_local_types = {}
-    query._current_func_param_types = {}
-    query._current_loop_vars = set()
-    query._global_mutable_infos = {}
-    query._known_vars = {}
-    monkeypatch.setattr(query, "_known_var_is_lexically_shadowed", lambda name: False,
-                        raising=False)
-    clock = Identifier(name="time")
-    tuple_read = Identifier(name="time", annotations={"tuple_builtin_binding": True})
-    assert query._int_operand_may_be_na(clock) is False
-    assert query._int_operand_may_be_na(tuple_read) is True
-    # Both reads share one query here. A cached clock proof must not suppress
-    # the tuple binding's conservative answer for the same spelling.
-    assert query._int_operand_may_be_na(BinOp(left=clock, op="+", right=tuple_read)) is True
+@pytest.mark.parametrize("written, stored", [("1", WHOLE), ("close > open ? 1 : int(na)", "double")])
+def test_two_names_that_take_each_others_value_share_one_answer(written, stored):
+    # The walk from left to right and back to left ends.
+    cpp = transpile(HEAD + (
+        "f() =>\n    int left = 0\n    int right = left\n"
+        f"    right := {written}\n    left := right\n    left\nobserved = f()\nplot(observed)\n"))
+    for name in ("left", "right"):
+        assert re.search(rf"\b{stored} {name} = ", cpp), name
+
+
+def test_a_name_has_the_answer_of_its_own_function():
+    cpp = transpile(HEAD + (
+        "f() =>\n    int left = close > open ? 1 : int(na)\n    left\n"
+        "g() =>\n    int left = 0\n    left\nobserved = nz(f()) + g()\nplot(observed)\n"))
+    assert re.search(r"\bdouble left = ", cpp)
+    assert re.search(rf"\b{WHOLE} left = 0;", cpp)
+
+
+def test_a_builtin_and_a_tuple_part_of_its_name_keep_distinct_answers():
+    # The calendar's second always has a value, that of the tuple does not. ``clock`` begins with
+    # 0: a variable that begins with a built-in number has a double for its slot whatever it holds
+    # (docs/reference/known-codegen-quirks.md, 9).
+    cpp = transpile(HEAD + (
+        "pair() => [1, close > open ? 5 : int(na)]\nkept = 0\nclock = 0\nif close > 0\n"
+        "    [one, second] = pair()\n    kept := second\nclock := second\nplot(kept + clock)\n"))
+    assert "double kept = 0.0;" in cpp
+    assert re.search(rf"\b{WHOLE} clock = 0;", cpp)

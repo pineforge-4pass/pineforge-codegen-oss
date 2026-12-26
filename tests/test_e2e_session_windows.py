@@ -1,10 +1,8 @@
 """Session flags on a session with more than one window.
 
 TradingView's every-flag tapes on charts
-whose session has two windows: the public TSE:7203 and HKEX:700 tapes
-(``fixtures/session_ismarket``) and US futures tapes kept in a private
-repository and overlaid onto the paired engine's
-``tests/codegen-fixtures/session_ismarket/``. They cover 15 minutes
+whose session has two windows: TSE:7203, HKEX:700 and US futures. A test finds
+them through ``tests/_private_fixtures.py``. They cover 15 minutes
 (``cgs2-flags-*``) and 60 and 240 (``ksw-flags-*``, engine lane
 K-SESSION-WINDOWS). TradingView flags all their bars in market and
 none pre- or post-market: these symbols have no extended session, and a bar
@@ -28,7 +26,9 @@ neither, and a session with an overnight window has neither. Codegen gates
 them with the chart's in-market answer. No TradingView chart above holds an
 off-market bar, so the synthetic day below pins the rule as the tapes show it
 where a chart holds such a bar: a US-listed stock's extended hours
-for one window.
+for one window. That test names these hours (``extended_hours``), because an
+engine newer than 2.0.2 takes none by itself. Another one holds the first and
+the last bar of a day on a made session of two windows.
 """
 
 from __future__ import annotations
@@ -43,6 +43,8 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from tests._e2e import build_strategy_library, run_strategy, skip_unless_e2e_env, transpile_json
+from tests._made_chart import START_MS, engine_or_skip
+from tests._private_fixtures import private_fixture
 from tests.test_e2e_session_ismarket import FLAGS, TRACE, next_chart_bar, read_tape, tape_file
 
 
@@ -60,7 +62,7 @@ PRIVATE_TAPES = (
     "ksw-flags-zc1-60",
     "ksw-flags-zc1-240",
 )
-PUBLIC_TAPES = tuple(slug for slug in TAPES if slug not in PRIVATE_TAPES)
+STOCK_TAPES = tuple(slug for slug in TAPES if slug not in PRIVATE_TAPES)
 MINUTE = 60_000
 QUARTER = 15 * MINUTE
 # U joins two windows into one session; a comma would start a new one. A0900
@@ -98,9 +100,8 @@ CASES = (
     *(Case(f"ksw-flags-tse7203-{tf}", session, feed=feed) for tf in ("60", "240")
       for session in TSE for feed in (None, "cgs2-flags-tse7203-15")),
     # HKEX's opening cell is clipped: the next cell is also first. When that
-    # next cell closes the day, the opening cell is also last. Old misses on
-    # 60m: F/f at 10:00 ten times each -> {}; on 240m: F/f at 13:00 and
-    # L/l at 09:30 ten times each -> {} (plain and regular flags alike).
+    # next cell closes the day, the opening cell is also last. Old misses of
+    # both flags, ten times each -> {} (plain and regular flags alike).
     Case("ksw-flags-hkex700-60", HKEX_GRID),
     Case("ksw-flags-hkex700-240", HKEX_GRID),
     *(Case(f"ksw-flags-zc1-{tf}", ZC, feed=feed) for tf in ("60", "240")
@@ -119,10 +120,11 @@ def _write_feed(stamps: list[int], path: Path) -> Path:
 
 
 def _run(engine: Path, work: Path, stamps: list[int], session: str, timezone: str,
-         input_tf: str = "15", script_tf: str = "15") -> dict[str, list[tuple[int, bool]]]:
+         input_tf: str = "15", script_tf: str = "15",
+         extended: str = "") -> dict[str, list[tuple[int, bool]]]:
     """Flag name -> (script bar open, value) per script bar of the every-flag
     probe fed the bars ``stamps`` at ``input_tf``, under ``session`` and
-    ``timezone``."""
+    ``timezone``, and under the ``extended`` hours where they are given."""
     work.mkdir(parents=True, exist_ok=True)
     feed = _write_feed(stamps, work / "chart.csv")
     pine = work / "strategy.pine"
@@ -134,7 +136,9 @@ def _run(engine: Path, work: Path, stamps: list[int], session: str, timezone: st
         build_strategy_library(transpiled["cpp"], work)
     overrides = {"input_tf": input_tf, "script_tf": script_tf,
                  "runtime_overrides": {"session": session, "timezone": timezone}}
-    tag = hashlib.sha256(f"{session}@{timezone}@{input_tf}>{script_tf}".encode()).hexdigest()[:10]
+    if extended:
+        overrides["runtime_overrides"]["extended_hours"] = extended
+    tag = hashlib.sha256(f"{session}@{timezone}@{input_tf}>{script_tf}@{extended}".encode()).hexdigest()[:10]
     _, records, _ = run_strategy(engine, work, feed, overrides, tag, trace=True)
     return {name: [(rec["timestamp"], rec["value"] == 1.0) for rec in records
                    if rec["name"] == name] for name in FLAGS.values()}
@@ -145,17 +149,11 @@ def engine() -> Path:
     return skip_unless_e2e_env()
 
 
-FIRST_LAST = {
-    "cgs2-flags-tse7203-15": ({"09:00"}, {"15:30"}),
-    "cgs2-flags-hkex700-15": ({"09:30"}, {"15:45"}),
-    "cgs2-flags-zc1-15": ({"19:00"}, {"13:15"}),
-    "ksw-flags-tse7203-60": ({"09:00"}, {"15:00"}),
-    "ksw-flags-tse7203-240": ({"09:00"}, {"13:00"}),
-    "ksw-flags-hkex700-60": ({"09:30", "10:00"}, {"15:00"}),
-    "ksw-flags-hkex700-240": ({"09:30", "13:00"}, {"09:30", "13:00"}),
-    "ksw-flags-zc1-60": ({"19:00"}, {"13:00"}),
-    "ksw-flags-zc1-240": ({"19:00"}, {"11:00"}),
-}
+def _first_last() -> dict[str, tuple[set[str], set[str]]]:
+    """Tape -> the opens, in local time, of the bars that TradingView flags as
+    the first and as the last one of a day."""
+    noted = json.loads(private_fixture("session_ismarket/window_first_last.json").read_text())
+    return {slug: (set(opens["first"]), set(opens["last"])) for slug, opens in noted.items()}
 
 
 def _recorded_window_tape(slug: str) -> tuple[set[str], set[str]]:
@@ -184,32 +182,23 @@ def _assert_break_reopen(slug: str, timezone: str, hhmm: str) -> None:
 
 
 def test_tapes_are_the_recorded_exports() -> None:
-    """Each public export keeps its recorded flags and first/last bar opens."""
-    for slug in PUBLIC_TAPES:
-        assert _recorded_window_tape(slug) == FIRST_LAST[slug], slug
+    """Each export of a stock keeps its recorded flags and first/last bar opens."""
+    for slug in STOCK_TAPES:
+        assert _recorded_window_tape(slug) == _first_last()[slug], slug
     _assert_break_reopen("ksw-flags-tse7203-60", "Asia/Tokyo", "12:00")
 
 
 @pytest.mark.parametrize("slug", PRIVATE_TAPES)
 def test_private_tapes_are_the_recorded_exports(slug: str) -> None:
-    """Each private export is checked independently of the public tapes."""
-    assert _recorded_window_tape(slug) == FIRST_LAST[slug], slug
+    """Each private export is checked independently of the others."""
+    assert _recorded_window_tape(slug) == _first_last()[slug], slug
     if slug == "ksw-flags-zc1-60":
         _assert_break_reopen(slug, "America/Chicago", "08:00")
 
 
 def test_private_all_tapes_have_the_recorded_first_last_opens() -> None:
     """The original complete first/last map requires every recorded export."""
-    first_last = {slug: _recorded_window_tape(slug) for slug in TAPES}
-    assert first_last == {"cgs2-flags-tse7203-15": ({"09:00"}, {"15:30"}),
-                          "cgs2-flags-hkex700-15": ({"09:30"}, {"15:45"}),
-                          "cgs2-flags-zc1-15": ({"19:00"}, {"13:15"}),
-                          "ksw-flags-tse7203-60": ({"09:00"}, {"15:00"}),
-                          "ksw-flags-tse7203-240": ({"09:00"}, {"13:00"}),
-                          "ksw-flags-hkex700-60": ({"09:30", "10:00"}, {"15:00"}),
-                          "ksw-flags-hkex700-240": ({"09:30", "13:00"}, {"09:30", "13:00"}),
-                          "ksw-flags-zc1-60": ({"19:00"}, {"13:00"}),
-                          "ksw-flags-zc1-240": ({"19:00"}, {"11:00"})}
+    assert {slug: _recorded_window_tape(slug) for slug in TAPES} == _first_last()
     # A bar that opens in a break holds the reopen and is in market.
     for slug, timezone, hhmm in (("ksw-flags-tse7203-60", "Asia/Tokyo", "12:00"),
                                  ("ksw-flags-zc1-60", "America/Chicago", "08:00")):
@@ -245,6 +234,26 @@ def test_multi_window_charts_are_tradingviews(case: Case, tmp_path: Path) -> Non
           + (f" but {case.pinned}" if case.pinned else ""))
 
 
+def test_a_day_of_two_windows_has_one_first_and_one_last_bar(tmp_path: Path) -> None:
+    """Three made days of a made session, from 10:00 to 11:30 and from 12:30 to 15:00, no tape. The
+    two windows are one day: it begins with the first bar of the first window and ends with the last
+    bar of the last one. Every bar is in market. So is the hour that opens in the break, because it
+    holds the reopen."""
+    engine = engine_or_skip()
+    opens = {"15": [minute for minute in range(0, 24 * 60, 15)
+                    if 600 <= minute < 690 or 750 <= minute < 900],
+             "60": [600, 660, 720, 780, 840]}
+    for tf, minutes in opens.items():
+        stamps = [START_MS + (day * 24 * 60 + minute) * MINUTE for day in range(3) for minute in minutes]
+        first, last = [[minute == end for _ in range(3) for minute in minutes]
+                       for end in (minutes[0], minutes[-1])]
+        always, never = [True for _ in stamps], [False for _ in stamps]
+        traces = _run(engine, tmp_path / "run", stamps, "1000-1130U1230-1500", "UTC", tf, tf)
+        assert {letter: [value for _, value in traces[name]] for letter, name in FLAGS.items()} == {
+            "M": always, "P": never, "Q": never,
+            "F": first, "L": last, "f": first, "l": last}, tf
+
+
 def _day(timezone: str) -> list[int]:
     """Every 15-minute open of Tuesday 2025-03-04 .. Thursday 03-06 in
     ``timezone``: off-market bars between and after the windows included."""
@@ -273,8 +282,9 @@ def _span(opens: list[str]) -> tuple[int, str, str]:
 
 
 def test_pre_and_post_market_read_every_window(engine: Path, tmp_path: Path) -> None:
-    """Pre-market is 04:00 to the session day's first open and post-market its
-    last close to 20:00, whichever window the session names first; a bar in
+    """With extended hours from 04:00 to 20:00 the pre-market goes from 04:00 to the
+    session day's first open and the post-market from its last close to 20:00,
+    whichever window the session names first; a bar in
     the break between two windows is neither, and so is every bar of a
     session with an overnight window (the session-window handling, which
     the tapes above hold no off-market bar to test: every one of their bars is
@@ -282,9 +292,9 @@ def test_pre_and_post_market_read_every_window(engine: Path, tmp_path: Path) -> 
     work = tmp_path / "run"
     hk = _day("Asia/Hong_Kong")
     in_order = _wednesday("Asia/Hong_Kong", hk, _run(engine, work, hk, "0930-1200,1300-1600",
-                                                     "Asia/Hong_Kong"))
+                                                     "Asia/Hong_Kong", extended="0400-2000"))
     reversed_ = _wednesday("Asia/Hong_Kong", hk, _run(engine, work, hk, "1300-1600,0930-1200",
-                                                      "Asia/Hong_Kong"))
+                                                      "Asia/Hong_Kong", extended="0400-2000"))
     assert in_order == reversed_
     assert _span(in_order["M"]) == (22, "09:30", "15:45")
     assert _span(in_order["P"]) == (22, "04:00", "09:15")
@@ -293,9 +303,9 @@ def test_pre_and_post_market_read_every_window(engine: Path, tmp_path: Path) -> 
     assert set(lunch) <= set(in_order["-"]) and "PQ" not in in_order
     corn = _day("America/Chicago")
     overnight = _wednesday("America/Chicago", corn, _run(engine, work, corn, "1900-0745,0830-1320",
-                                                         "America/Chicago"))
+                                                         "America/Chicago", extended="0400-2000"))
     day_first = _wednesday("America/Chicago", corn, _run(engine, work, corn, "0830-1320,1900-0745",
-                                                         "America/Chicago"))
+                                                         "America/Chicago", extended="0400-2000"))
     assert overnight == day_first
     assert len(overnight["M"]) == 71 and set(overnight) == {"M", "-"}
     assert _span(overnight["-"]) == (25, "07:45", "18:45")

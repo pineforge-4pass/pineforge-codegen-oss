@@ -18,6 +18,8 @@ checkout. Clone codegen and engine as siblings, then install the development
 dependencies from this repository:
 
 ```bash
+python3 -m venv .venv      # Debian and Ubuntu: needs the package python3-venv
+. .venv/bin/activate
 python -m pip install -e '.[dev]'
 npm ci
 ```
@@ -34,19 +36,14 @@ cmake --build /tmp/pineforge-engine-build -j4
 ```
 
 If CMake fetches Eigen, its headers are under the build tree's
-`_deps/eigen-src`; a system Eigen install is also fine. The engine corpus is
-the engine's `corpus` submodule
-([`pineforge-corpus`](https://github.com/pineforge-4pass/pineforge-corpus)),
-and the 1m feed the E2E tests replay is stored in Git LFS:
+`_deps/eigen-src`; a system Eigen install is also fine.
 
-```bash
-git -C ../pineforge-engine submodule update --init corpus
-git -C ../pineforge-engine/corpus lfs pull
-```
-
-The corpus test skips when it cannot find that tree, and the E2E tests skip
-when the feed is missing or still an LFS pointer, so inspect skip reasons
-before treating a run as complete.
+The engine's test corpus is private. Tests that need it are skipped without
+it: the corpus test when it cannot find that tree, and the E2E tests when the
+1m feed in it is missing or still a Git LFS pointer, so inspect skip reasons
+before treating a run as complete. One test doesn't skip: beside an engine
+checkout without the corpus, `test_parse_basic_strategy` in
+`tests/test_parser.py` fails and names the missing folder.
 
 ## Engine pairing
 
@@ -77,7 +74,8 @@ cross-version release pair. See the [public contract](docs/PUBLIC_CONTRACT.md).
 ## Required checks
 
 Point the test harness at the engine source, its generated header, runtime
-archive, Eigen headers, and public corpus. Adjust these paths for your build:
+archive, Eigen headers, and the test corpus if you have it. Adjust these paths
+for your build:
 
 ```bash
 export PINEFORGE_ENGINE_INCLUDE=../pineforge-engine/include
@@ -189,8 +187,8 @@ declare the environment fails at npm.
 
 - Add or update tests for behavior changes. Keep the engine corpus compiling;
   an intentional support drop needs the rationale required by [AGENTS.md](AGENTS.md).
-- If existing scripts emit different C++, list the affected public-corpus
-  translation units and whether their trades move when run with the matching
+- If existing scripts emit different C++, list the affected translation units
+  of the corpus and whether their trades move when run with the matching
   engine.
 - Keep [CHANGELOG.md](CHANGELOG.md) current for user-visible changes. Its
   release-note policy applies to both stable and prerelease tags.

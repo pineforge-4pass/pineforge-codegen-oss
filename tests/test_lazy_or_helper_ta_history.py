@@ -1,12 +1,5 @@
-import re
-
 from pineforge_codegen import transpile
 from tests._compile import run_emitted_tu
-
-# Not measured on TradingView:
-# - a direct `left or high >= ta.highest(high, 5)` call with no helper: not measured on TradingView,
-#   and this change does not alter direct call sites;
-# - the warm-up boundary at the first call, before ta.highest(high, 5) has a full window.
 
 _SCRIPT = """//@version=6
 strategy("Highest history")
@@ -69,8 +62,10 @@ def test_v6_or_helper_highest_uses_its_own_runs():
         + _LEFT + "cond = left or helper()\n" + _REPORT
     )
     answers = _answers(source)
-    # The helper's first call (bar 4) is the warm-up boundary named above as not measured.
-    assert [answers[i] for i in _REACHED[1:]] == [
+    assert [answers[i] for i in _REACHED] == [
+        # The first answer comes when the chart has five bars, however many
+        # values the call was given (ta.highest in fixtures/call_memory/clocks-2).
+        21,  # max(21)
         21,  # max(21, 16)
         21,  # max(21, 16, 18)
         21,  # max(21, 16, 18, 15)
@@ -109,19 +104,12 @@ def test_v6_short_circuit_reaches_highest_through_an_eager_library_operand():
         + "helper(array<float> observed) =>\n" + _HELPER_BODY
         + "export evaluate(bool left, array<float> observed) => left or helper(observed)\n"
     )
-
-    def emitted(condition):
-        source = (
-            _SCRIPT + "import pftest/Peaks/1 as P\n" + _OBSERVED + _LEFT
-            + f"cond = {condition}\n" + _REPORT
-        )
-        return transpile(source, libraries={"pftest/Peaks/1": library})
-
+    source = (
+        _SCRIPT + "import pftest/Peaks/1 as P\n" + _OBSERVED + _LEFT
+        + "cond = left or P.evaluate(left, observed)\n" + _REPORT
+    )
+    answers = _answers(source, libraries={"pftest/Peaks/1": library})
     # Only the outer operator can skip a bar. The inner eager operand must
-    # neither introduce a skip nor erase one inherited from the caller.
-    every_bar = emitted("P.evaluate(left, observed)")
-    gated = emitted("left or P.evaluate(left, observed)")
-    # An execution window takes the bar and length alongside the sample.
-    window = r"\.compute\([^,;\n]+, [^,;\n]+, pineforge::source::ta_number\(5\)\)"
-    assert ".compute(" in every_bar and not re.search(window, every_bar)
-    assert re.search(window, gated)
+    # neither introduce a skip nor erase one inherited from the caller: the
+    # call sees the bars of the first test, and answers as it does there.
+    assert [answers[i] for i in _REACHED] == [21, 21, 21, 21, 21, 19, 20]

@@ -18,7 +18,7 @@ declarations, mixed tuples, string state).
 from __future__ import annotations
 
 from tests._e2e import Build, skip_unless_e2e_env
-from tests._security_tapes import mismatches, replay, source, tape_exits
+from tests._security_tapes import START_MS, mismatches, replay, source, tape_exits
 
 
 def test_helper_var_state_is_per_call_and_per_requested_bar(tmp_path_factory):
@@ -27,10 +27,9 @@ def test_helper_var_state_is_per_call_and_per_requested_bar(tmp_path_factory):
     exits = replay(engine, base, {"probe": Build(source("sec2_var_ctx"))})
     tape = tape_exits("sec2_var_ctx")
     assert len(tape) == 265
-    # The close sent on the 01:15 UTC bar (exit at 01:30): the 00:00 hour
-    # has completed (1), no 4-hour bar yet (na), lookahead_on reads the 01:00
-    # hour (2), and the chart's count, 1 on every 00:xx bar, is 3.
-    assert tape[1743471000000].startswith("1|na|2|3|")
+    # The count of 4-hour bars is na until the first of them has closed.
+    for closed, text in tape.items():
+        assert (text.split("|")[1] == "na") is (closed < START_MS + 4 * 3_600_000), closed
     missed = mismatches(tape, exits["probe"])
     assert not missed, "\n".join(missed[:10])
     print(f"helper var state: {len(tape)} of {len(tape)} exit Signals equal TradingView's")

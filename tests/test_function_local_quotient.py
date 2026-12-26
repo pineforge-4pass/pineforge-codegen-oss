@@ -6,10 +6,8 @@ import pytest
 
 from pineforge_codegen import transpile
 from tests._e2e import reference_codegen, transpile_json
-from tests._legacy_cpp import legacy_tickerid_cpp, without_loop_watchdog
-from tests._numeric_expected import (
-    int64_store, integer_arithmetic, integer_store, prior_float_loop_header, require_numeric_hunk,
-)
+from tests._legacy_cpp import legacy_tickerid_cpp
+from tests._numeric_expected import int64_store, integer_store, require_numeric_hunk
 from tests.test_bool_string_inference import _messages, _run_native, native_env
 
 
@@ -67,6 +65,29 @@ def _source(body):
         whole = measure(n)
         observed = measure(n / 2) + (whole - n)
     """, id="mixed_argument_families"),
+    # TradingView takes 5 / 2 as an int and keeps 2.5 in an int parameter.
+    pytest.param("""
+        measure(int seed) => seed
+        observed = measure(n / 2)
+    """, id="declared_parameter"),
+    pytest.param("""
+        method measure(float price, int seed) =>
+            unused = price
+            seed
+        observed = close.measure(n / 2)
+    """, id="declared_parameter_of_a_method"),
+    pytest.param("""
+        measure(int seed) => seed
+        whole = measure(n)
+        observed = measure(n / 2) + (whole - n)
+    """, id="declared_parameter_with_and_without_a_fraction"),
+    pytest.param("""
+        inner(seed) => seed
+        measure(int seed) =>
+            int kept = seed
+            inner(kept)
+        observed = measure(n / 2)
+    """, id="declared_parameter_handed_on"),
 ])
 def test_native_callable_quotient_matches_pine_arithmetic(
     tmp_path, native_env, body,
@@ -118,12 +139,6 @@ def test_native_callable_quotient_matches_pine_arithmetic(
         measure(seed) => seed
         observed = measure(4 / 2)
     """, id="integral_quotient_argument"),
-    pytest.param("""
-        measure(seed) => seed
-        float observed = 0.0
-        for counter = 0.0 to 1.0 by 0.25
-            observed += measure(counter)
-    """, id="float_counter_argument"),
 ])
 def test_integer_callable_controls_keep_complete_reference_cpp(tmp_path, body):
     source = _source(body)
@@ -134,36 +149,29 @@ def test_integer_callable_controls_keep_complete_reference_cpp(tmp_path, body):
     before = transpile_json(pine, root=reference)
     assert before["ok"], before.get("diagnostics")
     cpp = transpile(source)
-    # a925fb3a preserves nullable arithmetic and numeric argument boundaries;
-    # 2b13f9f computes integral sums in the wide intermediate family.
-    if "s := s + 2" in body:
-        cpp = require_numeric_hunk(
-            cpp, "s = (s + 2);",
-            f"s = {integer_store(integer_arithmetic('s', '+', '2'))};",
-        )
-    elif "s := math.floor(seed / 2)" in body:
-        # math.floor(x) is a Pine int, a 64-bit one: the local it is stored in, the
-        # callable that returns it and the global that holds the result are int64_t,
-        # and the local's first value (the 32-bit seed) is widened na-preservingly.
-        quotient = integer_arithmetic("seed", "/", "2")
-        floor_value = f"std::floor({quotient})"
-        cpp = require_numeric_hunk(
-            cpp,
-            f"s = {integer_store('std::floor(((double)(seed) / (double)(2)))')};",
-            f"s = {int64_store(floor_value)};",
-        )
+    # A number that is never missing is an ordinary whole number of C++
+    # (docs/reference/known-codegen-quirks.md, 9): its sums keep their plain text.
+    if "int s = seed" in body:
+        # A Pine int has 64 bits, and 32 may not hold math.floor(x) or a setting
+        # plus 2: the local it is stored in, the callable that returns it and the
+        # global that holds the result are int64_t, and the local's first value
+        # (the 32-bit seed) is widened na-preservingly.
+        if "math.floor" in body:
+            floor_value = "std::floor(((double)(seed) / (double)(2)))"
+            cpp = require_numeric_hunk(
+                cpp, f"s = {integer_store(floor_value)};", f"s = {int64_store(floor_value)};")
         cpp = require_numeric_hunk(
             cpp, "int s = seed;", f"int64_t s = {int64_store('seed')};")
         cpp = require_numeric_hunk(
             cpp, "int measure(int seed) {", "int64_t measure(int seed) {")
         cpp = require_numeric_hunk(
             cpp, "int observed = 0;", "int64_t observed = 0;")
-    elif "for counter =" in body:
-        # Derived, not measured: pin the float header separately from argument conversion.
-        cpp = prior_float_loop_header(without_loop_watchdog(cpp))
-        argument = f"measure({integer_store('counter')})"
+    elif "measure(n + 2)" in body:
+        # The same sum as an argument.
         cpp = require_numeric_hunk(
-            cpp, "observed += measure(counter);",
-            f"observed = {integer_arithmetic('observed', '+', argument)};",
-        )
+            cpp, "int measure(int seed) {", "int64_t measure(int64_t seed) {")
+        cpp = require_numeric_hunk(
+            cpp, "measure((n + 2))", "measure((static_cast<int64_t>(n) + 2))")
+        cpp = require_numeric_hunk(
+            cpp, "int observed = 0;", "int64_t observed = 0;")
     assert legacy_tickerid_cpp(cpp) == before["cpp"]

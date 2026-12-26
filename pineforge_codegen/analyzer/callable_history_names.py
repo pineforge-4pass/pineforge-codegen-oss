@@ -7,6 +7,7 @@ from ..ast_nodes import (
     ForInStmt, ForStmt, FuncCall, FuncDef, Identifier, MemberAccess, MethodDef,
     StrategyDecl, Subscript, TupleAssign, VarDecl,
 )
+from ..lexer import NAME_KEYWORDS
 from ..limits import iter_ast_nodes
 from ..errors import Phase
 from ..pine_spelling import AUTHORED_SCRIPT_NAMES
@@ -26,6 +27,9 @@ _SCRIPT_NAMES_SEPARATED = "pf_script_builtin_names_separated"
 _AUTHORED_KEYWORDS = "authored_callable_keywords"
 _PARAMETER_ALIASES = "callable_parameter_aliases"
 _CLONE_SUFFIX = re.compile(r"_cs|__ni")
+# What ``security_contexts`` puts behind the name of a function that it copies
+# for a request, or makes for one.
+_REQUEST_COPY = re.compile(r"__pf(?:ctx|req)\d+")
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
 
 
@@ -33,12 +37,11 @@ def _builtin_callable_local_names() -> set[str]:
     """Bare builtin variable spellings that can declare callable bindings."""
     from .. import signatures as sigs
     from ..codegen.tables import BAR_BUILTINS, BAR_FIELDS, TIME_FIELD_EXPRS
-    from ..codegen.visit_expr import _REALTIME_ONLY_VARS
     from ..lexer import KEYWORDS
 
     return (
         set(BUILTIN_VARS) | set(BAR_BUILTINS) | set(BAR_FIELDS)
-        | set(TIME_FIELD_EXPRS) | set(_REALTIME_ONLY_VARS)
+        | set(TIME_FIELD_EXPRS)
         | {name for name in sigs.BUILTIN_VARIABLES if "." not in name}
     ) - KEYWORDS.keys()
 
@@ -62,11 +65,15 @@ def separate_builtin_callable_locals(program, bindings) -> bool:
 
     Lexical bindings distinguish parameters, body declarations, globals and
     uses preceding a declaration. Reuse that inventory at every block depth,
-    before any type or storage inventory consumes the raw spelling.
+    before any type or storage inventory consumes the raw spelling. A value
+    whose method reads as a namespace's (``math.twice()``) takes one too, and
+    so does a parameter that hides what a default reads (``hiding_a_default``;
+    ``separate_namesakes`` names the other variables that do).
     """
     from .value_bindings import _declared_names
 
-    builtin_names = _builtin_callable_local_names()
+    builtin_names = (_builtin_callable_local_names() | NAME_KEYWORDS
+                     | set(bindings.namespace_like_receivers.values()))
     colliding = set()
     parameter_owners = set()
     for scope in bindings.scopes:
@@ -86,11 +93,18 @@ def separate_builtin_callable_locals(program, bindings) -> bool:
                     colliding.add((declaration.declaration, name))
                     if declaration.kind == "parameter":
                         parameter_owners.add(declaration.declaration)
+    hiding = bindings.hiding_a_default()
+    for node in program.body:
+        if isinstance(node, (FuncDef, MethodDef)):
+            own = hiding.intersection((id(node), name) for name in node.params)
+            if own:
+                colliding |= own
+                parameter_owners.add(id(node))
     if not colliding:
         return False
 
     private_clone = re.compile(
-        r"((?:" + "|".join(re.escape(name) for name in sorted(builtin_names))
+        r"((?:" + "|".join(re.escape(name) for name in sorted({name for _, name in colliding}))
         + r")__pfhist[0-9]+)(?:_cs|__ni)"
     )
     taken = set()
@@ -265,12 +279,16 @@ def separate_builtin_script_declarations(program, bindings, trace_pragmas=()) ->
     its loops may take a built-in variable's name. Pine then binds every later
     read in its scope to the declaration and every other read to the built-in
     (``ValueBindings``). Generated storage and several lowerings are keyed by
-    spelling instead, so the built-in answered for the declaration in two
-    cases:
+    spelling instead, so the built-in answered for the declaration, or the
+    declaration for the built-in, in three cases:
 
     * the script body reads the history of that spelling, the declaration's
       or the built-in's: one Series member of that spelling held both, and
       the built-in is pushed into it on every bar;
+    * the script reads the built-in's value as well, in a function above the
+      declaration or outside its block (beside it, a line above, TradingView
+      refuses that): a request finds what a name holds by its spelling,
+      so ``hour`` in it gave the ``hour = 9`` that stands further down;
     * its name is a built-in variable the type visit resolves by spelling
       before it consults a declaration (``Analyzer._visit_Identifier``): a
       price series (``tables.BAR_FIELDS``), whose bare read is lowered to
@@ -287,7 +305,8 @@ def separate_builtin_script_declarations(program, bindings, trace_pragmas=()) ->
     declaration its C++. A declaration under a namespace root that is not a
     built-in variable (``math``, ``size``, ``text``) is not one of these: no
     built-in value answers for its reads, which the emitter and the lexical
-    binder already resolve to the declaration.
+    binder already resolve to the declaration. It is named apart only where
+    a method of its value reads as a namespace's, ``math.twice()``.
 
     This runs once per program, on the authored tree, before a lowering copies
     a read into another scope. Two readers are outside the lexical inventory:
@@ -306,7 +325,8 @@ def separate_builtin_script_declarations(program, bindings, trace_pragmas=()) ->
     if notes.get(_SCRIPT_NAMES_SEPARATED):
         return False
     budget = bindings.budget
-    builtin_names = _builtin_callable_local_names()
+    namespace_like = set(bindings.namespace_like_receivers.values())
+    builtin_names = _builtin_callable_local_names() | NAME_KEYWORDS | namespace_like
     candidates = {}
     for scope in bindings.scopes:
         if budget is not None:
@@ -326,9 +346,10 @@ def separate_builtin_script_declarations(program, bindings, trace_pragmas=()) ->
     declared = {}
     taken = set()
     history = set()
+    built_in = set()
     method_names = {stmt.name for stmt in program.body if isinstance(stmt, MethodDef)}
     method_names.update(ARRAY_METHODS, MAP_METHODS, MATRIX_METHODS)
-    value_receivers = set()
+    value_receivers = set(bindings.namespace_like_receivers)
     for node in _syntax_with_defaults(program):
         if budget is not None:
             budget.check(node.loc, Phase.ANALYZER)
@@ -346,6 +367,10 @@ def separate_builtin_script_declarations(program, bindings, trace_pragmas=()) ->
                 value_receivers.add(id(receiver))
         if _declared_names(node):
             declared[id(node)] = node
+        if (isinstance(node, Identifier)
+                and bindings.declaration_bindings.get(id(node), node) is None):
+            # A read that no declaration is visible to.
+            built_in.add(node.name)
         if (isinstance(node, Subscript) and isinstance(node.object, Identifier)
                 and id(node.object) in bindings.declaration_bindings):
             # The Series member of a spelling exists once the script reads
@@ -356,7 +381,8 @@ def separate_builtin_script_declarations(program, bindings, trace_pragmas=()) ->
             key = bindings.declaration_bindings[id(node.object)]
             if key is None or key in candidates:
                 history.add(node.object.name)
-    spelled = (set(BAR_FIELDS) | _NAMESPACE_PREFIX_IDENTIFIERS) & builtin_names
+    spelled = ((set(BAR_FIELDS) | _NAMESPACE_PREFIX_IDENTIFIERS | NAME_KEYWORDS)
+               & builtin_names | namespace_like)
     # A trace expression is no node of the program tree. It is evaluated at
     # the top level after the script body, so its ``name[k]`` reads the last
     # top-level declaration of ``name``, or the built-in when the top level
@@ -382,7 +408,7 @@ def separate_builtin_script_declarations(program, bindings, trace_pragmas=()) ->
     selected = sorted(
         (key for key in candidates
          if key[0] in declared
-         and (key[1] in spelled or key[1] in history
+         and (key[1] in spelled or key[1] in history or key[1] in built_in
               or (key[1] in traced_history
                   and last_top_level.get(key[1]) != key))),
         # Source order determines allocation, never id().
@@ -500,8 +526,11 @@ def remap_callable_keywords(call, definition=None, *, param_names=None):
 
 def authored_callable_text(program, text):
     """Restore source names only in diagnostics and input binding keys."""
+    if text is None:
+        return text
+    text = _REQUEST_COPY.sub("", text)
     names = (program.annotations or {}).get(AUTHORED_LOCAL_NAMES, {})
-    if not names or text is None:
+    if not names:
         return text
 
     def authored(match):
@@ -531,8 +560,137 @@ def restore_callable_diagnostics(program, diagnostics) -> bool:
     return changed
 
 
+def _script_declarations(program, bindings):
+    """Each declared name in source order, as ``(id(node), name)``, with its
+    node and the body the node stands in; the spellings in use; and the
+    qualifiers that read a value. A callable declares its own parameters.
+    """
+    from ..codegen.tables import ARRAY_METHODS, MAP_METHODS, MATRIX_METHODS
+    from .base import _BUILTIN_NAMESPACE_NAMES
+    from .value_bindings import _declared_names
+
+    method_names = {stmt.name for stmt in program.body if isinstance(stmt, MethodDef)}
+    method_names.update(ARRAY_METHODS, MAP_METHODS, MATRIX_METHODS)
+    declared = {}
+    taken = set()
+    value_receivers = set()
+    for statement in program.body:
+        body = statement if isinstance(statement, (FuncDef, MethodDef)) else program
+        for node, _ in iter_ast_nodes(statement):
+            if bindings.budget is not None:
+                bindings.budget.check(node.loc, Phase.ANALYZER)
+            for attr in ("name", "var", "member"):
+                value = getattr(node, attr, None)
+                if isinstance(value, str):
+                    taken.add(value)
+            for attr in ("params", "names", "vars", "members"):
+                taken.update(v for v in (getattr(node, attr, None) or [])
+                             if isinstance(v, str))
+            if isinstance(node, FuncCall):
+                receiver = _method_receiver(node, method_names)
+                if receiver is not None:
+                    value_receivers.add(id(receiver))
+            elif (isinstance(node, MemberAccess) and isinstance(node.object, Identifier)
+                    and node.object.name not in _BUILTIN_NAMESPACE_NAMES):
+                value_receivers.add(id(node.object))
+            for name in _declared_names(node):
+                declared.setdefault((id(node), name), (node, body))
+    return declared, taken, value_receivers
+
+
+def _name_apart(program, bindings, declared, taken, value_receivers, keys) -> None:
+    """Give each declaration in ``keys``, and exactly the uses bound to it, a
+    private name. ``keys`` come in source order: it determines the names."""
+    names = {}
+    sequence = 0
+    for key in keys:
+        # If `value` is taken, every suffix on `value_cs1` still looks
+        # like a copy of `value`. Start at the first such base instead.
+        stem = key[1]
+        for suffix in _CLONE_SUFFIX.finditer(stem):
+            base = stem[:suffix.start()]
+            if base in taken:
+                stem = base
+                break
+        while True:
+            if bindings.budget is not None:
+                bindings.budget.check(declared[key][0].loc, Phase.ANALYZER)
+            sequence += 1
+            storage = f"{stem}__pfhist{sequence}"
+            # Neither this name nor a copy of it may already be in use.
+            if not any(
+                storage == used
+                or used.startswith((storage + "_cs", storage + "__ni"))
+                for used in taken
+            ):
+                break
+        taken.add(storage)
+        names[key] = storage
+
+    # A namespace constant (``size.small``) below a variable ``size`` keeps
+    # its spelling.
+    bindings.rename_declarations(names, value_receivers=value_receivers)
+    authored = dict((program.annotations or {}).get(AUTHORED_LOCAL_NAMES, {}))
+    for key, storage in names.items():
+        name = key[1]
+        _rename_declared(declared[key][0], name, storage)
+        authored[storage] = authored.get(name, name)
+    program.annotations = {
+        **(program.annotations or {}),
+        # Diagnostics restore the authored spelling from here, also when a
+        # request copied an already renamed body.
+        AUTHORED_LOCAL_NAMES: authored,
+    }
+
+
+def separate_shared_members(program, bindings, keys) -> None:
+    """Give each declaration in ``keys`` a name, and so storage, of its own.
+
+    ``keys`` holds ``(id(declaration), name)`` of the declarations that one
+    class member cannot hold beside another declaration of their name.
+    """
+    declared, taken, value_receivers = _script_declarations(program, bindings)
+    place = {key: index for index, key in enumerate(declared)}
+    _name_apart(program, bindings, declared, taken, value_receivers,
+                sorted(keys, key=place.__getitem__))
+
+
+def separate_namesakes(program, bindings, widened) -> None:
+    """Keep a variable apart from its namesakes where they can't share a name.
+
+    A declaration takes a private name in four cases:
+
+    * it stands below a parameter, a local or a loop's variable of its name.
+      Some of these are C++ locals and some are class members, and a member
+      is written and read past a local, not behind it;
+    * its own value reads the variable of its name further out, which in C++
+      would read the new variable;
+    * a write gives a whole number of its name a fraction (``widened``, by
+      identity). That one has another type than its declaration says; or
+    * it hides what the default of an argument reads (``hiding_a_default``).
+
+    The script's own variables keep the written name, which a trace and a
+    setting read. A parameter, a loop's variable and an element of a tuple
+    keep it too in the first three cases: each is a C++ local of its own.
+    """
+    apart = bindings.below_a_namesake() | bindings.reads_a_namesake()
+    hiding = bindings.hiding_a_default()
+    if not widened and not apart and not hiding:
+        return
+    declared, taken, value_receivers = _script_declarations(program, bindings)
+    count = Counter(name for _, name in declared)
+    names = {name for node_id, name in declared
+             if node_id in widened and count[name] > 1}
+    own = {id(stmt) for stmt in program.body}
+    keys = [key for key, (node, _) in declared.items()
+            if key in hiding or isinstance(node, VarDecl) and key[0] not in own
+            and (key in apart or key[1] in names)]
+    if keys:
+        _name_apart(program, bindings, declared, taken, value_receivers, keys)
+
+
 def separate_shared_histories(
-    program, bindings, histories, over_maps, requested,
+    program, bindings, histories, over_maps, maps, requested,
 ) -> bool:
     """Give each history that shares its name a name, and a buffer, of its own.
 
@@ -551,52 +709,28 @@ def separate_shared_histories(
     instead: the emitter knows a callable's names, not their declarations.
     ``over_maps`` lists the histories whose name the script gives a map too.
 
+    A ``var`` gives the written name up in two cases: its history is read and
+    is in ``over_maps``; or it holds a map (``maps``, the callables' own) and
+    a parameter keeps a history of its name. Beside any other declaration of
+    its name ``separate_shared_members`` names it.
+
     Two kinds of histories are no reason for a private name outside their
     own kind. Beside a method's, a function's or a block's keeps the written
     name, and the method's gives way. One in a function that only requests
     reach (``requested``) is no member: the request's evaluator keeps it,
     under the function and the declaration.
     """
-    from ..codegen.tables import ARRAY_METHODS, MAP_METHODS, MATRIX_METHODS
-    from .base import _BUILTIN_NAMESPACE_NAMES
     from .value_bindings import _declared_names
 
-    budget = bindings.budget
-    method_names = {stmt.name for stmt in program.body if isinstance(stmt, MethodDef)}
-    method_names.update(ARRAY_METHODS, MAP_METHODS, MATRIX_METHODS)
-    # Each declared name, in source order, with the body it stands in. A
-    # callable declares its own parameters.
-    declared = {}
-    taken = set()
-    value_receivers = set()
-    var_names = set()
+    declared, taken, value_receivers = _script_declarations(program, bindings)
     own_member = {
         id(stmt) for stmt in program.body if isinstance(stmt, (VarDecl, TupleAssign))
     }
-    for statement in program.body:
-        body = statement if isinstance(statement, (FuncDef, MethodDef)) else program
-        for node, _ in iter_ast_nodes(statement):
-            if budget is not None:
-                budget.check(node.loc, Phase.ANALYZER)
-            for attr in ("name", "var", "member"):
-                value = getattr(node, attr, None)
-                if isinstance(value, str):
-                    taken.add(value)
-            for attr in ("params", "names", "vars", "members"):
-                taken.update(v for v in (getattr(node, attr, None) or [])
-                             if isinstance(v, str))
-            if isinstance(node, VarDecl) and (node.is_var or node.is_varip):
-                own_member.add(id(node))
-                var_names.add(node.name)
-            elif isinstance(node, FuncCall):
-                receiver = _method_receiver(node, method_names)
-                if receiver is not None:
-                    value_receivers.add(id(receiver))
-            elif (isinstance(node, MemberAccess) and isinstance(node.object, Identifier)
-                    and node.object.name not in _BUILTIN_NAMESPACE_NAMES):
-                value_receivers.add(id(node.object))
-            for name in _declared_names(node):
-                declared.setdefault((id(node), name), (node, body))
+    var_names = set()
+    for (node_id, name), (node, _) in declared.items():
+        if isinstance(node, VarDecl) and (node.is_var or node.is_varip):
+            own_member.add(node_id)
+            var_names.add(name)
 
     # A loop's own variable keeps no history. In the script's body it is a C++
     # local and gives way only to a map or a ``var`` of its name; in a callable
@@ -621,60 +755,35 @@ def separate_shared_histories(
             member_histories[name] += 1
         if node is body or (body is not program and key[0] in own_member):
             kept_in.add((name, id(body)))
+    of_parameters = {key[1] for key in histories if declared[key][0] is declared[key][1]}
 
-    names = {}
-    sequence = 0
-    # Source order determines allocation, never id().
+    apart = []
     for key, (node, body) in declared.items():
         node_id, name = key
-        if node is body or node_id in own_member:
+        if node is body:
             continue
-        if key in histories:
+        if node_id in own_member:
+            shared = (key in maps and name in of_parameters
+                      or key in histories and key in over_maps)
+        elif key in histories:
             rivals = every_history if isinstance(body, MethodDef) else member_histories
             shared = (name in member_names or in_body[name, id(body)] > 1
                       or rivals[name] > 1 or key in over_maps)
         else:
             shared = (name, id(body)) in kept_in
-        if not shared:
-            continue
-        while True:
-            if budget is not None:
-                budget.check(node.loc, Phase.ANALYZER)
-            sequence += 1
-            storage = f"{name}__pfhist{sequence}"
-            # Cloning appends _csN / __niN. Protect the derived namespace too.
-            if not any(
-                storage == used
-                or used.startswith((storage + "_cs", storage + "__ni"))
-                or storage.startswith((used + "_cs", used + "__ni"))
-                for used in taken
-            ):
-                break
-        taken.add(storage)
-        names[key] = storage
+        if shared:
+            apart.append(key)
 
-    if not names:
+    if not apart:
         return False
-    # A namespace constant (``size.small``) below a variable ``size`` keeps
-    # its spelling.
-    bindings.rename_declarations(names, value_receivers=value_receivers)
-    authored = dict((program.annotations or {}).get(AUTHORED_LOCAL_NAMES, {}))
-    for key, storage in names.items():
-        node, _ = declared[key]
-        name = key[1]
+    for key in apart:
         if key in histories:
+            node, _ = declared[key]
             notes = node.annotations or {}
             node.annotations = {
                 **notes, OWN_HISTORY_NAMES: (
-                    *notes.get(OWN_HISTORY_NAMES, ()), _declared_names(node).index(name),
+                    *notes.get(OWN_HISTORY_NAMES, ()), _declared_names(node).index(key[1]),
                 ),
             }
-        _rename_declared(node, name, storage)
-        authored[storage] = authored.get(name, name)
-    program.annotations = {
-        **(program.annotations or {}),
-        # Diagnostics restore the authored spelling from here, also when a
-        # request copied an already renamed body.
-        AUTHORED_LOCAL_NAMES: authored,
-    }
+    _name_apart(program, bindings, declared, taken, value_receivers, apart)
     return True

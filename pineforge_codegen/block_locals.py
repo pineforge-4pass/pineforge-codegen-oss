@@ -4,11 +4,14 @@ The codegen initially holds declarations of the script's top level -- direct
 ones and ones inside top-level ``if`` / loop / ``switch`` blocks -- in one
 class member per name. Pine scopes a block's declaration to its block, so two
 blocks may declare one name with types one member cannot hold: a counter
-``k = 0`` in one block and a string in another. Even equal types need
-distinct members when an inner block can overwrite a live outer binding.
+``k = 0`` in one block and a string in another. A declaration below another
+one of its name has a name of its own already (``separate_namesakes``).
 A block's ``var`` / ``varip`` also needs separate storage from a plain
 declaration in a sibling block,
-which would overwrite its persistent value. The codegen selects declarations
+which would overwrite its persistent value. The type of a list, a map or a
+matrix is asked for by its name, also where the C++ has a local for each, so
+one in a block shares its name with no declaration of another type; of a tuple
+all names change. The codegen selects declarations
 that need their own member
 (``CodeGen.block_locals_needing_names``, by ``decl_key``); ``transpile()``
 gives each of them, and every read of it in its block, a name of its own
@@ -22,11 +25,13 @@ from .ast_nodes import (
     ASTNode, ArgOrder, Assignment, ExprStmt, ForInStmt, ForStmt, FuncCall,
     Identifier, IfStmt, Program, SwitchStmt, TupleAssign, VarDecl, WhileStmt,
 )
+from .limits import iter_ast_nodes
+from .namespace_calls import NamespaceCalls
 
 _BLOCKS = (IfStmt, ForStmt, ForInStmt, WhileStmt, SwitchStmt)
 
 
-def decl_key(node: VarDecl) -> tuple | None:
+def decl_key(node: VarDecl | TupleAssign) -> tuple | None:
     """A declaration's identity across the passes of one transpile: where
     it is written."""
     loc = node.loc
@@ -48,7 +53,7 @@ def _block_declarations(body: list):
         yield from _declarations(stmt, None)
 
 
-def _declarations(node, block: int | None):
+def _declarations(node, block: tuple[int, ...] | None):
     if isinstance(node, VarDecl):
         yield node, block
         return
@@ -61,29 +66,16 @@ def _declarations(node, block: int | None):
     else:
         return
     for body in bodies:
-        owner = id(body) if block is None else block
+        owner = (*block, id(body)) if block else (id(body),)
         for stmt in body:
             yield from _declarations(stmt, owner)
-
-
-def overlapping_member_keys(body: list, writers: set[int]) -> set[tuple]:
-    """Separate a nested store while another binding of its member is live.
-
-    A declaration becomes live after its initializer. Each arm owns its
-    declarations, including when the selection itself occurs in a value.
-    Lexical C++ locals and loop binders do not touch the member or end
-    the enclosing member's lifetime.
-    """
-    walk = _MemberLifetimes(writers)
-    walk.block(body, {})
-    return walk.needing
 
 
 def persistent_plain_block_keys(body: list) -> frozenset:
     """Persistent declarations sharing a name with a plain sibling block.
 
-    Nested statements keep their outermost body's identity: a declaration
-    shadowing an ancestor in that body alone does not select either one.
+    The last block on a path owns the declaration. A plain declaration
+    shadowing an enclosing persistent one alone does not select either one.
     Direct script declarations, including tuple bindings, keep their route.
     """
     decls = list(_block_declarations(body))
@@ -91,17 +83,27 @@ def persistent_plain_block_keys(body: list) -> frozenset:
     for stmt in body:
         if isinstance(stmt, TupleAssign):
             direct.update(stmt.names)
-    plain_blocks: dict[str, set[int]] = {}
+    # Keep the blocks containing *every* plain declaration of each name.
+    # A persistent sibling has at least one plain writer outside its block,
+    # even when both paths start in the same arm of an outer if.
+    enclosing: dict[str, set[int]] = {}
     for decl, block in decls:
         if block is not None and not (decl.is_var or decl.is_varip):
-            plain_blocks.setdefault(decl.name, set()).add(block)
+            if decl.name in enclosing:
+                enclosing[decl.name].intersection_update(block)
+            else:
+                enclosing[decl.name] = set(block)
     needing: set = set()
+    earlier_plain: set[str] = set()
     for decl, block in decls:
-        if (block is None or decl.name in direct
-                or not (decl.is_var or decl.is_varip)):
+        if block is None or decl.name in direct:
             continue
-        siblings = plain_blocks.get(decl.name, set())
-        if len(siblings) > 1 or (siblings and block not in siblings):
+        if not (decl.is_var or decl.is_varip):
+            earlier_plain.add(decl.name)
+            continue
+        # A block above this line cannot shadow a declaration made here.
+        if decl.name in earlier_plain or (
+                decl.name in enclosing and block[-1] not in enclosing[decl.name]):
             key = decl_key(decl)
             if key is not None:
                 needing.add(key)
@@ -114,8 +116,14 @@ def rename_block_locals(program: Program, keys: frozenset) -> None:
     same name, or a loop variable of it, shadows it there)."""
     if not keys:
         return
+    from .analyzer.callable_history_names import AUTHORED_LOCAL_NAMES
+
     renamer = _Renamer(program, keys)
     renamer.block(program.body, {})
+    # A message shows the name that the script has.
+    notes = program.annotations or {}
+    program.annotations = {**notes, AUTHORED_LOCAL_NAMES: {
+        **notes.get(AUTHORED_LOCAL_NAMES, {}), **renamer.written}}
 
 
 class _BlockWalk:
@@ -129,13 +137,9 @@ class _BlockWalk:
             self.stmt(stmt, names)
 
     def stmt(self, stmt, names: dict) -> None:
-        if isinstance(stmt, VarDecl):
+        if isinstance(stmt, (VarDecl, TupleAssign)):
             self.expr(stmt.value, names)
             self.declare(stmt, names)
-        elif isinstance(stmt, TupleAssign):
-            self.expr(stmt.value, names)
-            for bound in stmt.names:
-                self.hide(bound, names)
         elif isinstance(stmt, Assignment):
             self.expr(stmt.target, names)
             self.expr(stmt.value, names)
@@ -194,31 +198,18 @@ class _BlockWalk:
                 self.expr(value, names)
 
 
-class _MemberLifetimes(_BlockWalk):
-    def __init__(self, writers: set[int]) -> None:
-        self.writers = writers
-        self.needing: set[tuple] = set()
-
-    def declare(self, stmt, live):
-        if id(stmt) not in self.writers:
-            return
-        if stmt.name in live and (key := decl_key(stmt)) is not None:
-            self.needing.add(key)
-        live[stmt.name] = stmt
-
-    def hide(self, name, live):
-        # A lexical binder hides the name but cannot free the member.
-        pass
-
-    def read(self, node, live):
-        pass
-
-
 class _Renamer(_BlockWalk):
     def __init__(self, program: Program, keys: frozenset) -> None:
         self._keys = keys
         self._taken = _names(program)
         self._next = 0
+        self.written: dict[str, str] = {}  # a new name -> the script's
+        # ``math`` in ``math.abs(x)`` is the namespace beside a variable math.
+        calls = NamespaceCalls(program)
+        self._namespaces = {
+            id(node.callee.object) for node, _depth in iter_ast_nodes(program)
+            if isinstance(node, FuncCall) and calls.names_function(node)
+        }
 
     def _alloc(self, name: str) -> str:
         while True:
@@ -226,21 +217,28 @@ class _Renamer(_BlockWalk):
             new = f"{name}__pfblk{self._next}"
             if new not in self._taken:
                 self._taken.add(new)
+                self.written[new] = name
                 return new
 
     def declare(self, stmt, names):
-        if decl_key(stmt) in self._keys:
-            new = self._alloc(stmt.name)
-            names[stmt.name] = new
-            stmt.name = new
+        written = [stmt.name] if isinstance(stmt, VarDecl) else stmt.names
+        if decl_key(stmt) not in self._keys:
+            for name in written:
+                self.hide(name, names)
+            return
+        own = [name if name == "_" else self._alloc(name) for name in written]
+        names.update(zip(written, own))
+        if isinstance(stmt, VarDecl):
+            stmt.name = own[0]
         else:
-            self.hide(stmt.name, names)
+            stmt.names = own
 
     def hide(self, name, names):
         names.pop(name, None)
 
     def read(self, node, names):
-        node.name = names.get(node.name, node.name)
+        if id(node) not in self._namespaces:
+            node.name = names.get(node.name, node.name)
 
 
 def _names(root) -> set[str]:

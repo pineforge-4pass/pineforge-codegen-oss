@@ -23,7 +23,6 @@ if strategy.closedtrades > 0
         if entryId == "Short"
             shortRows += 1
         total += profit
-        // fold-body-end
 
 // @pf-trace longRows=longRows
 // @pf-trace shortRows=shortRows

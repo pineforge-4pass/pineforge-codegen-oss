@@ -201,8 +201,10 @@ second = holder.sample(open)
         "double _udt_Holder_sample_cs1(::pfudt::pf_safe_Holder self, "
         "const Series<double>& src)" in cpp
     )
-    assert "first = _udt_Holder_sample_cs0(holder, _s_close);" in cpp
-    assert "second = _udt_Holder_sample_cs1(holder, _s_open);" in cpp
+    # Each written call keeps the history of its argument, like a function's
+    # (fixtures/udt_history_tv, udth_clock_method).
+    assert "first = _udt_Holder_sample_cs0(holder, ([&]() -> const Series<double>&" in cpp
+    assert "second = _udt_Holder_sample_cs1(holder, ([&]() -> const Series<double>&" in cpp
     assert _compile_and_run(
         cpp + _driver(["first", "second"], split_ohlc=True)
     ) == "105.0 8.5\n"
@@ -265,7 +267,7 @@ first = wrapped(close, true)
     cpp = transpile(source)
 
     assert "double wrapped_cs0(const Series<double>& src, bool active)" in cpp
-    assert "return _udt_Holder_sample_cs0(holder, src, active);" in cpp
+    assert "return _udt_Holder_sample_cs0(holder, ([&]() -> const Series<double>&" in cpp
     assert "Series<double> _udf_series_arg_" in cpp
     assert "first = wrapped_cs0(([&]() -> const Series<double>&" in cpp
     assert "auto _pf_series_raw = (current_bar_.close)" in cpp
@@ -295,7 +297,7 @@ first = wrapped(close)
     # A compound actual needs its own history bridge inside the wrapper; the
     # scalar wrapper parameter itself must not be over-promoted to Series.
     assert "double wrapped_cs0(double src)" in cpp
-    assert "Series<double> _series_arg_1;" in cpp
+    assert "Series<double> _udf_series_arg_1;" in cpp
     assert "_udt_Holder_sample_cs0(holder, ([&]() -> const Series<double>&" in cpp
     assert _compile_and_run(
         cpp + _driver(["first"], split_ohlc=True)
@@ -373,7 +375,7 @@ second = holder.outer(open)
             f"double _udt_Holder_outer_cs{index}(::pfudt::pf_safe_Holder self, "
             "const Series<double>& src)" in cpp
         )
-        assert f"_udt_Holder_inner_cs{index}(self, src)" in cpp
+        assert f"_udt_Holder_inner_cs{index}(self, ([&]() -> const Series<double>&" in cpp
     assert _compile_and_run(
         cpp + _driver(["first", "second"], split_ohlc=True)
     ) == "25.0 2.0\n"
@@ -391,7 +393,7 @@ first = holder.outer(close)
 second = holder.outer(open)
 '''
     cpp = transpile(source)
-    assert "Series<double> _series_arg_" in cpp
+    assert "Series<double> _udf_series_arg_" in cpp
     assert _compile_and_run(
         cpp + _driver(["first", "second"], split_ohlc=True)
     ) == "26.0 3.0\n"
@@ -409,7 +411,7 @@ first = wrapped(holder, close)
 second = wrapped(holder, open)
 '''
     cpp = transpile(source)
-    assert "Series<double> _series_arg_" in cpp
+    assert "Series<double> _udf_series_arg_" in cpp
     assert _compile_and_run(
         cpp + _driver(["first", "second"], split_ohlc=True)
     ) == "26.0 3.0\n"
@@ -428,7 +430,7 @@ first = holder.outer(close)
 second = holder.outer(open)
 '''
     cpp = transpile(source)
-    assert "Series<double> _series_arg_" in cpp
+    assert "Series<double> _udf_series_arg_" in cpp
     assert "_udt_Holder_inner_cs0(self," in cpp
     assert "return inner_cs0(" not in cpp
     assert _compile_and_run(
@@ -452,6 +454,34 @@ second = holder.sample(open)
     assert _compile_and_run(
         cpp + _driver(["first", "second"], split_ohlc=True)
     ) == "30.0 2.5\n"
+
+
+@pytest.mark.parametrize("calls, expected", [
+    # The first call is typed where it stands, the wrapper's by its caller.
+    pytest.param("through(x) => x.sample()\n"
+                 "first = time >= 60000 ? close.sample() : 0.0\n"
+                 "second = time >= 120000 ? through(open) : 0.0\n",
+                 "25.0 35.0\n", id="wrapper-beside-a-typed-call"),
+    pytest.param("through(x) => x.sample()\n"
+                 "first = time >= 60000 ? through(close) : 0.0\n"
+                 "second = time >= 120000 ? through(open) : 0.0\n",
+                 "25.0 35.0\n", id="two-wrapped-calls"),
+    pytest.param("first = time >= 60000 ? close.sample() : 0.0\n"
+                 "second = time >= 120000 ? bar_index.sample() : 0.0\n",
+                 "25.0 2.0\n", id="whole-number-beside-a-float"),
+])
+def test_a_call_of_a_number_method_keeps_its_own_state(
+    calls: str, expected: str
+) -> None:
+    source = """//@version=6
+strategy("number method written callsite lifecycle")
+method sample(float this) =>
+    var float state = this
+    state
+""" + calls
+    assert _compile_and_run(
+        transpile(source) + _driver(["first", "second"])
+    ) == expected
 
 
 def test_stateless_method_does_not_gain_clone_state() -> None:

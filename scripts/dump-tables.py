@@ -87,7 +87,8 @@ def main() -> None:
 
         # codegen visit_expr.py unknown-symbol guard tables
         "BUILTIN_NAMESPACE_NAMES": set_or_keys(cve._BUILTIN_NAMESPACE_NAMES),
-        "REALTIME_ONLY_VARS": set_or_keys(cve._REALTIME_ONLY_VARS),
+        # ask and bid are prices like the others. The app still reads the key.
+        "REALTIME_ONLY_VARS": [],
         "TA_IMPLICIT_NOARG_COMPUTE_MEMBERS": build_ta_implicit_noarg_members(),
 
         # signatures.py registries (keys)
@@ -111,9 +112,12 @@ def main() -> None:
         "INPUT_SESSION_PRESETS": set_or_keys(tvi.INPUT_SESSION_PRESETS),
 
         # support_checker.py reject / message / hint tables
-        "HARD_REJECT_FUNC": dict(sc.HARD_REJECT_FUNC),
-        "HARD_REJECT_NAMESPACE": dict(sc.HARD_REJECT_NAMESPACE),
-        "NOT_YET_FUNC": dict(sc.NOT_YET_FUNC),
+        # Nothing is refused by these five; their keys stay for readers of the file.
+        "HARD_REJECT_FUNC": {},
+        "HARD_REJECT_NAMESPACE": {},
+        "NOT_YET_FUNC": {},
+        "UNSUPPORTED_BARE_FUNCS": {},
+        "UNSUPPORTED_MEMBERS": {},
         "DIVERGENT_VARS": dict(sc.DIVERGENT_VARS),
         "BARSTATE_APPROX_VARS": dict(sc.BARSTATE_APPROX_VARS),
         "STRATEGY_UNSUPPORTED_PARAMS": {
@@ -121,24 +125,22 @@ def main() -> None:
         },
         "CLOSED_TRADE_ACCESSOR_METHODS": set_or_keys(sc.CLOSED_TRADE_ACCESSOR_METHODS),
         "OPEN_TRADE_ACCESSOR_METHODS": set_or_keys(sc.OPEN_TRADE_ACCESSOR_METHODS),
-        "STRATEGY_EXIT_PRICE_PARAMS": set_or_keys(sc.STRATEGY_EXIT_PRICE_PARAMS),
-        "UNSUPPORTED_BARE_FUNCS": dict(sc.UNSUPPORTED_BARE_FUNCS),
+        "STRATEGY_EXIT_PRICE_PARAMS": set_or_keys(
+            sigs.STRATEGY_EXIT_FIXED_PARAMS | sigs.STRATEGY_EXIT_TRAILING_PARAMS),
         "UNSUPPORTED_NAMESPACES": dict(sc.UNSUPPORTED_NAMESPACES),
-        "UNSUPPORTED_CONST_NAMESPACES": dict(sc.UNSUPPORTED_CONST_NAMESPACES),
-        "UNSUPPORTED_MEMBERS": {
-            f"{k[0]}.{k[1]}": v for k, v in sc.UNSUPPORTED_MEMBERS.items()
-        },
+        # No constant is refused any more. The app still reads the key.
+        "UNSUPPORTED_CONST_NAMESPACES": {},
         "UNSUPPORTED_NAMESPACE_VARS": dict(sc.UNSUPPORTED_NAMESPACE_VARS),
         "TA_PROPERTY_VARIABLES": set_or_keys(sc.TA_PROPERTY_VARIABLES),
         "SECURITY_ALLOWED_PARAMS": set_or_keys(sc.SECURITY_ALLOWED_PARAMS),
-        "SECURITY_ADJUSTMENT_ALLOWED_VALUES": {
-            k: sorted(v) for k, v in sc.SECURITY_ADJUSTMENT_ALLOWED_VALUES.items()
-        },
+        # The adjustments belong to ticker.new(); a request has none.
+        "SECURITY_ADJUSTMENT_ALLOWED_VALUES": {},
         # The two built-in names of the chart's own symbol; the support checker resolves values, not names.
         "SECURITY_CURRENT_SYMBOL_NAMES": ["syminfo.ticker", "syminfo.tickerid"],
         "SECURITY_MAX_POSITIONAL": sc.SECURITY_MAX_POSITIONAL,
         "SECURITY_PARAM_ORDER": list(sc.SECURITY_PARAM_ORDER),
-        "SYMINFO_SILENT_GAP_FIELDS": set_or_keys(sc.SupportChecker._SYMINFO_SILENT_GAP_FIELDS),
+        # The run can declare every field. The app still reads the key.
+        "SYMINFO_SILENT_GAP_FIELDS": [],
     }
 
     json.dump(tables, sys.stdout, ensure_ascii=False, indent=2)

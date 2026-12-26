@@ -227,6 +227,21 @@ def test_namespace_builtin_and_value_method_dispatch(
     assert output.strip() == expected
 
 
+@pytest.mark.parametrize("name", ["math", "str"])
+def test_a_list_called_like_a_namespace_keeps_its_calls(name: str) -> None:
+    cpp = transpile(_NAMESPACE_HEADER + (
+        "kept(float value) =>\n"
+        f"    {name} = array.new<float>()\n"
+        f"    {name}.push(value)\n"
+        f"    {name}.push(2.0)\n"
+        f"    {name}.size() * 10.0 + {name}.get(0)\n"
+        "float leaf = builtin + kept(x)\n"
+    ))
+    output = run_emitted_tu(cpp, _DRIVER, opt="-O0", label=f"list-called-{name}")
+    # abs(-3) + two elements times 10 + the first element = 3 + 20 - 3.
+    assert output.strip() == "20.0"
+
+
 def test_ta_builtin_with_user_method_and_global_namespace_binding() -> None:
     source = '''//@version=6
 strategy("ta builtin and global value receiver")

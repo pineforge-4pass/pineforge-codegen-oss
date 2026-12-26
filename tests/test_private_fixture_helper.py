@@ -138,3 +138,17 @@ def test_a_directory_at_the_path_is_not_a_fixture(tmp_path, monkeypatch):
     monkeypatch.setenv("PINEFORGE_PRIVATE_FIXTURES", "0" * 40)
     with pytest.raises(AssertionError):
         _must_not_skip("group/tape")
+
+
+def test_no_recorded_list_stands_in_this_tree():
+    """TradingView's lists of trades, and the summaries beside them, live in the private repository
+    alone. A list is known by its name and, under any other name, by its first line: a table begins
+    as TradingView's do, or says that it was read there."""
+    tests = Path(__file__).parent
+    names = ("*tv_trades*.csv", "*metrics.json", "*meta.json", "tv_*.tsv", "*-ids.txt")
+    found = {path for name in names for path in tests.rglob(name)}
+    heads = {path: path.read_text(encoding="utf-8-sig").partition("\n")[0]
+             for path in tests.rglob("*.[ct]sv")}
+    found |= {path for path, head in heads.items()
+              if head.startswith("Trade ") or "TradingView" in head}
+    assert not found, sorted(path.relative_to(tests).as_posix() for path in found)

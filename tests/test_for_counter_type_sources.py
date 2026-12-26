@@ -19,16 +19,19 @@ from pineforge_codegen.symbols import PineType, TypeSpec
 from tests import _compile as compile_env
 from tests._checked_ta_cpp import without_ordered_na_predicate
 from tests._e2e import reference_codegen, transpile_json
-from tests._legacy_cpp import legacy_tickerid_cpp, with_country_derivation, without_loop_watchdog
-from tests._numeric_expected import prior_array_index_checks
+from tests._legacy_cpp import (
+    legacy_tickerid_cpp, with_country_derivation, with_order_forms, without_loop_watchdog,
+    without_order_forms,
+)
+from tests._numeric_expected import prior_array_index_checks, require_numeric_hunk
 from tests._number_format_cpp import with_number_formatter
 from tests._for_counter_header_cases import INT_START_SOURCES
 from tests._for_float_step import (
     DIVISION_STARTS, DIVISION_VALUE_STARTS, assert_float_step_refused, loop_step_source,
 )
 from tests._for_counter_type_source_cases import (
-    ARRAY_TYPES, BASELINE, BASELINE_SOURCES, FLOAT_COUNTER_SOURCES,
-    INT_COUNTER_SOURCES, MAIN_COMMIT,
+    ARRAY_TYPES, BASELINE, BASELINE_SOURCES, DOUBLE_NUMBER_SOURCES,
+    FLOAT_COUNTER_SOURCES, INT_COUNTER_SOURCES, MAIN_COMMIT,
 )
 
 
@@ -54,7 +57,11 @@ def test_counter_storage_uses_only_positive_source_evidence(name):
     # Both 40-level declaration chains must finish transpiling. No wall-time
     # assertion is needed: each shared child is memoised by its declaration.
     cpp = transpile(BASELINE_SOURCES[name])
-    family = "double" if name in FLOAT_COUNTER_SOURCES else "int"
+    # The sums of int_chain can grow past 2 to the 53rd, where TradingView has a
+    # double. A median can lie between two whole numbers, and a counter keeps the
+    # fraction of its start (recorded: fractional_input).
+    family = ("double" if name in FLOAT_COUNTER_SOURCES | {"int_chain", "ta_int_median"}
+              else "int")
     assert re.search(rf"\bfor \({family} walkIndex = ", cpp), cpp
     other = "int" if family == "double" else "double"
     assert not re.search(rf"\bfor \({other} walkIndex = ", cpp), cpp
@@ -71,7 +78,8 @@ def test_analyzer_records_the_counter_family_selected_for_emission(name):
         node for node, _depth in iter_ast_nodes(ast)
         if isinstance(node, ForStmt) and node.var == "walkIndex"
     )
-    expected = PineType.FLOAT if name in FLOAT_COUNTER_SOURCES else PineType.INT
+    expected = (PineType.FLOAT if name in FLOAT_COUNTER_SOURCES | {"ta_int_median"}
+                else PineType.INT)
     assert ctx.for_counter_types[id(loop.start)] == expected
 
 
@@ -104,6 +112,14 @@ def test_source_inventory_and_unchanged_cpp(name, uses_number_formatter, main_cp
     baseline = main_cpp_hashes[name]
     assert hashlib.sha256(pine.encode("utf-8")).hexdigest() == baseline["source_sha256"]
     cpp = transpile(pine)
+    if name in ("int_tuple_call", "int_tuple_literal"):
+        # expectation corrected: the loop asks whether its numbers are missing -> it doesn't,
+        # because the tuple holds two written ones (docs/reference/known-codegen-quirks.md, 9).
+        asked = " && ".join(f"!is_na(_for_{part}_0)" for part in ("start", "end", "step"))
+        cpp = require_numeric_hunk(
+            cpp, f"walkIndex = _for_start_0; {asked} && (", "walkIndex = _for_start_0; (")
+        cpp = require_numeric_hunk(
+            cpp, "if (!is_na(_for_step_0) && _for_step_0 < 0)", "if (_for_step_0 < 0)")
     # Compare the original typing after removing the two added runtime guards.
     cpp = without_loop_watchdog(cpp)
     cpp = re.sub(
@@ -119,19 +135,21 @@ def test_source_inventory_and_unchanged_cpp(name, uses_number_formatter, main_cp
         assert reference is not None, f"NOT COMPARED: missing C++ reference {revision}"
         path = tmp_path / "strategy.pine"
         path.write_text(pine, encoding="utf-8")
-        before = transpile_json(path, reference)
+        # The stored checksum is of the whole earlier text, order forms included.
+        before = transpile_json(path, reference, order_forms=True)
         assert before["ok"], before.get("diagnostics")
         old = before["cpp"]
         old_digest = hashlib.sha256(old.encode("utf-8")).hexdigest()
         assert old_digest == baseline["cpp_sha256"], (
             f"NOT COMPARED: {name} C++ at {revision}: {old_digest}, fixture: {baseline['cpp_sha256']}"
         )
-        assert legacy_tickerid_cpp(cpp) == with_number_formatter(old, reference)
+        assert legacy_tickerid_cpp(cpp) == with_number_formatter(without_order_forms(old), reference)
         return
     # Derived, not measured: isolate the checked index in the boolean array control.
-    cpp = with_country_derivation(prior_array_index_checks(cpp))
+    # The stored checksums are of text whose receipt listed order forms: none here.
+    cpp = with_order_forms(with_country_derivation(prior_array_index_checks(cpp)))
     digest = hashlib.sha256(cpp.encode("utf-8")).hexdigest()
-    if name in FLOAT_COUNTER_SOURCES:
+    if name in FLOAT_COUNTER_SOURCES | DOUBLE_NUMBER_SOURCES:
         assert digest != baseline["cpp_sha256"], name
     else:
         assert digest == baseline["cpp_sha256"], name
@@ -365,8 +383,9 @@ def test_division_integrality_requires_constant_integer_operands(prefix, start, 
     ("", "", "first", "0.25", "double"),
     ("", "", "first", "0.125 + 0.125", "double"),
     ("", "float stride = 0\n", "first", "stride", "double"),
-    ("", "", "first", "1", "int"),
-    ("", "stride = ta.median(1, 2)\n", "first", "stride", "int"),
+    # measure(0.0) gives first a float start, even with a whole step.
+    ("", "", "first", "1", "double"),
+    ("", "stride = ta.median(1, 2)\n", "first", "stride", "double"),
     ("", "", "0", "1", "int"),
     ("", "", "0", "0.25", "refused"),
     ("", "int begin = 0\n", "begin", "0.25", "refused"),
@@ -397,8 +416,11 @@ def test_division_integrality_requires_constant_integer_operands(prefix, start, 
                  id="series-division-int-step"),
     # Step checking retains the operand join independently of the constant
     # proof used to choose storage for a division in the start.
-    pytest.param("", "", "0", "4 / 2", "int", id="int-division-step"),
-    pytest.param("", "", "first", "4 / 2", "int", id="unknown-start-int-division-step"),
+    # expectation corrected: int -> int64_t, because the end is a float, which can lie anywhere,
+    # and 32 bits may not hold the number a step of 2 past it.
+    pytest.param("", "", "0", "4 / 2", "int64_t", id="int-division-step"),
+    # The step is an int; measure(0.0) still starts at a float.
+    pytest.param("", "", "first", "4 / 2", "double", id="float-start-int-division-step"),
     pytest.param("", "", "0", "4 / 2.0", "refused", id="float-division-step"),
     # An int step makes these rows depend on division's result family:
     # an unknown operand must not leave the start on the int fallback.

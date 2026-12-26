@@ -13,6 +13,7 @@ import pytest
 
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
+from tests._compile import LIVE_RUN
 from tests.test_security_helper_arg_history import (
     _HOUR_MS,
     _HOURLY_OPENS,
@@ -130,8 +131,7 @@ def _assert_varied_rows(evaluations, operation: str) -> None:
 
 
 def _assert_varied_provisional_rows(evaluations, operation: str) -> None:
-    # Under explicit historical_security_lookahead_projection=0, each child bar
-    # evaluates its hourly bucket in progress against the previous completed
+    # In a live run, each chart bar compares the open hour with the previous
     # hourly close (9, 3, 12, 12, 6): e.g. H3's children (10, 13, 14, 12)
     # against H2's completed close 12 yield raw differences (+2, -1, -2, 0).
     feeds = _feeds()
@@ -193,15 +193,12 @@ def test_compositions_preserve_sign_zero_and_completed_slots(payload, operation,
 
 @pytest.mark.parametrize("payload,operation,condition", _COMPOSED_CASES)
 def test_compositions_preserve_sign_zero_and_provisional_slots(payload, operation, condition):
-    # Derivation under explicit historical_security_lookahead_projection=0 on
-    # _VARIED_CHILDREN: each in-progress child evaluates _compose(prev_close -
+    # With _VARIED_CHILDREN, each live update evaluates _compose(prev_close -
     # child_close, operation) across chart15 (20 rows), chart30 (10 rows), and
     # chart60 (5 rows), including H3's intrahour sign changes (+2, -1, -2, 0).
     cpp = transpile(_varied_source(payload, condition))
     _assert_varied_provisional_rows(
-        _run_requested(
-            cpp, _feeds(), historical_security_lookahead_projection=False
-        ),
+        _run_requested(cpp, _feeds(), run=LIVE_RUN),
         operation,
     )
 
@@ -297,8 +294,7 @@ plot(rawValue + twiceValue + signValue)
 def test_tuple_compositions_preserve_provisional_and_completed_elements(
     payload, value_template, element, operation
 ):
-    # Derivation under explicit historical_security_lookahead_projection=0 on
-    # _VARIED_CHILDREN: each tuple element evaluates _compose(prev_close -
+    # With _VARIED_CHILDREN, each tuple element evaluates _compose(prev_close -
     # child_close, operation) on all 20 chart15, 10 chart30, and 5 chart60 rows
     # without duplicating history slots on provisional updates.
     source = f"""//@version=6
@@ -319,8 +315,8 @@ plot(rawValue + twiceValue + signValue)
         _run_requested(
             cpp,
             _feeds(),
+            run=LIVE_RUN,
             value_expression=value_template.format(element=element),
-            historical_security_lookahead_projection=False,
         ),
         operation,
     )

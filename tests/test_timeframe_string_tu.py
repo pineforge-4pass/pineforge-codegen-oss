@@ -75,3 +75,50 @@ int main() {
     for _, value in rows:
         float(value)
     print(f"string timeframe controls {optimization}:\n{output}", end="")
+
+
+# Four hours, a day, three months of 2,628,003 seconds each (measured on TradingView), a second.
+SECONDS = {"240": 14400, "D": 86400, "3M": 7884009, "S": 1}
+# The last one has a space behind it.
+NO_TIMEFRAMES = ("4H", "60m", "1.5D", "0", "240 ")
+# Recorded on TradingView for "4H" out of an input. time() has other words for it.
+STOP = ("Error on bar 0: Invalid value of the 'period' argument ('{}') in the "
+        "'timeframe.in_seconds()' function.")
+CODE = ('|pine_invalid_argument|{"argument":"period","function":"timeframe.in_seconds",'
+        '"rule":"unparseable"}')
+
+
+@pytest.mark.parametrize("lines, own", [
+    pytest.param("value = timeframe.in_seconds(frame)\n", 3600, id="on the chart"),
+    pytest.param("seconds(string text) => timeframe.in_seconds(text)\nvalue = seconds(frame)\n",
+                 3600, id="in a function"),
+    # An empty text is the timeframe of the request there, two hours.
+    pytest.param('value = request.security(syminfo.tickerid, "120", timeframe.in_seconds(frame))\n',
+                 7200, id="in a request"),
+])
+def test_in_seconds_of_a_text_from_an_input(lines, own):
+    texts = ", ".join(f'"{text}"' for text in ("", *SECONDS, *NO_TIMEFRAMES))
+    driver = r'''
+#include <iostream>
+int main() {
+    for (const char* text : {TEXTS}) {
+        GeneratedStrategy strategy;
+        strategy_set_input(&strategy, "Frame", text);
+        pineforge::Bar bars[4];
+        for (int i = 0; i < 4; ++i)
+            bars[i] = pineforge::Bar{9.0, 9.0, 9.0, 9.0, 1.0, 1704067200000LL + i * 3600000LL};
+        strategy.run(bars, 4, "60", "60");
+        if (strategy.last_error().empty())
+            std::cout << static_cast<long long>(strategy.value) << "\n";
+        else
+            std::cout << strategy.last_error() << "|" << pineforge::run_failure_code_of(strategy)
+                      << "|" << pineforge::run_failure_args_of(strategy) << "\n";
+    }
+}
+'''.replace("TEXTS", texts)
+    cpp = transpile(
+        '//@version=6\nstrategy("Seconds of a text")\nframe = input.string("", "Frame")\n' + lines)
+    output = run_emitted_tu(cpp, driver, opt="-O0", label="seconds of a text from an input")
+    assert output.splitlines() == [
+        *map(str, (own, *SECONDS.values())),
+        *(STOP.format(text) + CODE for text in NO_TIMEFRAMES)]

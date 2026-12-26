@@ -29,22 +29,18 @@ What is listed, so that none is dropped silently:
 * every registered request context that is not flagged dead
   (``CodeGen._security_eval_info``): the chart's own symbol, another symbol's
   feed and ``request.security_lower_tf`` alike, one per context a helper's call
-  paths give it (``security_contexts``) and per call-site clone. A helper no
-  top-level statement reaches whose request registers all the same (it is not
-  flagged dead) is listed too, where ``request_discovery`` leaves it out: a
-  superset only makes the inventory refuse more;
+  paths give it (``security_contexts``) and per call-site clone;
 * every deferred refusal ``request_discovery.request_sites`` kept (another
-  symbol's request registration cannot key before the first bar), by the
-  timeframe as written;
-* every other reachable ``request.security`` / ``request.security_lower_tf``
-  call in the analyzed program that neither of those accounts for, as
-  ``unknown`` (a request the pipeline did not classify is incomplete, never
-  omitted).
+  symbol's request that no feed serves), by the timeframe as written;
+* every other ``request.security`` / ``request.security_lower_tf`` call in the
+  analyzed program that is not flagged dead and that neither of those accounts
+  for, as ``unknown`` (a request the pipeline did not classify is incomplete,
+  never omitted).
 
 Not listed: a request lowered to ``na`` (its value reaches display sinks only:
-the C++ makes no request), a request of a helper nothing reaches that
-registration flags dead (it registers the chart's own timeframe and is never
-read) and the recorded fundamentals requests (``request.financial`` /
+the C++ makes no request), a request in a function or method that no line of
+the script reaches (it is flagged dead, registers the chart's own timeframe and
+is never read) and the recorded fundamentals requests (``request.financial`` /
 ``earnings`` / ``dividends`` / ``splits``: series recorded per chart bar, no
 timeframe feed).
 
@@ -71,7 +67,7 @@ from .external_requests import LOWERING_ANNOTATION
 from .request_discovery import (
     _UNPINNED_LOWERING, _guarded, _registered_timeframe, _request_args, _timeframe, _within,
 )
-from .security_contexts import ScriptIndex, _reached, _request_payload
+from .security_contexts import DEAD_ANNOTATION, _request_name, _request_payload, _walk
 from .wire_codecs import (
     FEED_SCHEMA as SCHEMA, FeedEntry, FeedInventory, InputFeed, RequestFeedInventoryError,
     TokenFeed, UnknownFeed, canonical_wire_timeframe, decode_feed_inventory, encode_feed_inventory,
@@ -158,7 +154,10 @@ def _inventory_entries(gen, ctx, sites: list, chart) -> list[FeedEntry]:
         found.append(((line, col, len(found)), entry))
 
     calls = {call.sec_id: call for call in ctx.security_calls}
-    dead = {item["sec_id"] for item in gen._security_calls if item.get("dead")}
+    # A request on both candles is one request site, and so is one that others make too.
+    dead = {item["sec_id"] for item in gen._security_calls
+            if item.get("dead") or item.get("beside_plain")
+            or item.get("inner_request") and item.get("series_tf_extra")}
     live = [info for info in gen._security_eval_info if info["sec_id"] not in dead]
     deferred = [site for site in sites
                 if (site.annotations or {}).get(LOWERING_ANNOTATION) == _UNPINNED_LOWERING]
@@ -189,29 +188,26 @@ def _inventory_entries(gen, ctx, sites: list, chart) -> list[FeedEntry]:
 
 
 def _unaccounted_requests(ctx, calls: dict, live: list, deferred: list) -> list:
-    """The reachable ``request.security`` / ``request.security_lower_tf`` calls
-    of the analyzed program that no live context and no deferred site accounts
-    for, by the payload node the analyzer recorded for them, else by their
-    source position and kind. A call in a helper nothing reaches (a method's
-    is reached) is no site the strategy can make."""
-    index = ScriptIndex(ctx.ast)
-    reached = _reached(index)
+    """The ``request.security`` / ``request.security_lower_tf`` calls of the
+    analyzed program that no live context and no deferred site accounts for, by
+    the payload node the analyzer recorded for them, else by their source
+    position and kind. One flagged dead is no site the strategy can make."""
     live_calls = [calls[info["sec_id"]] for info in live if info["sec_id"] in calls]
     payloads = {id(call.expression) for call in live_calls}
     places = {(_located(call.loc), bool(call.is_lower_tf_array)) for call in live_calls}
     deferred_ids = {id(site) for site in deferred}
     deferred_places = {_located(site.loc) for site in deferred}
     found = []
-    for owner, requests in index.requests.items():
-        if owner in index.funcs and owner not in reached:
+    for node in _walk(ctx.ast.body):
+        name = _request_name(node)
+        if name is None or DEAD_ANNOTATION in (node.annotations or {}):
             continue
-        for node in requests:
-            payload = _request_payload(node)
-            place = _located(node.loc)
-            lower = node.callee.member == "security_lower_tf"
-            if id(node) in deferred_ids or (payload is not None and id(payload) in payloads):
-                continue
-            if place is not None and ((place, lower) in places or place in deferred_places):
-                continue
-            found.append(node)
+        payload = _request_payload(node)
+        place = _located(node.loc)
+        if id(node) in deferred_ids or (payload is not None and id(payload) in payloads):
+            continue
+        if place is not None and ((place, name == "security_lower_tf") in places
+                                  or place in deferred_places):
+            continue
+        found.append(node)
     return found

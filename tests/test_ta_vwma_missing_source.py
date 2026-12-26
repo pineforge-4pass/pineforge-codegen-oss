@@ -57,7 +57,7 @@ _GAP_SCRIPT = (
     '//@version=6\nstrategy("volume-weighted average around a missing source bar")\n'
     "gappedSource = bar_index == 2 ? float(na) : close\n"
     "vwmaValue = ta.vwma(gappedSource, 2)\n"
-    "inlineValue = ta.vwma(close == 30 ? na : close, 2)\n"
+    "inlineValue = ta.vwma(close == 30 ? na : close, 2) + 0\n"
     "definitionValue = ta.sma(gappedSource * volume, 2) / ta.sma(volume, 2)\n"
     "plot(vwmaValue + inlineValue + definitionValue)\n"
 )
@@ -154,7 +154,7 @@ def test_vwma_across_a_missing_source_bar_follows_the_pine_definition():
 
 # One call of each kind the object is built for: a literal length, keyword
 # arguments, an input length (rebuilt per run, precalculated), a simple
-# length (built on the first call) and a request.security copy.
+# length (worked out when the run is set up) and a request.security copy.
 _CONSUMERS = (
     '//@version=6\nstrategy("volume-weighted average consumers")\n'
     'lengthInput = input.int(5, "Length")\n'
@@ -162,7 +162,7 @@ _CONSUMERS = (
     "gappedSource = bar_index % 11 == 4 ? float(na) : close\n"
     "fixedValue = ta.vwma(gappedSource, 2)\n"
     "namedValue = ta.vwma(source = gappedSource, length = 3)\n"
-    "inputValue = ta.vwma(close, lengthInput)\n"
+    "inputValue = ta.vwma(close, lengthInput) + 0\n"
     "simpleValue = ta.vwma(close, simpleLength)\n"
     'requestedValue = request.security(syminfo.tickerid, "60", ta.vwma(close, 2))\n'
     "plot(fixedValue + namedValue + inputValue + simpleValue + requestedValue)\n"
@@ -177,13 +177,13 @@ def test_every_object_of_the_call_is_the_pine_layer_type():
     requested = [name for _kind, name in members if name.startswith("_sec")]
     assert len(chart) >= 4, members
     assert requested, members
-    assert {kind for kind, _name in members} == {
-        _TYPE, f"pineforge::source::FirstCallBound<{_TYPE}>",
-    }, members
-    # The input length's per-run reset and the simple length's first-call
-    # factory build the declared type.
+    assert {kind for kind, _name in members} == {_TYPE}, members
+    # The per-run reset builds the declared type from the input's length and
+    # from the simple one. The simple one's text moved with the rule, no value
+    # did: its number is worked out when the run is set up, no longer by a
+    # factory on the first call.
     assert re.search(rf"= {re.escape(_TYPE)}\(.*get_input_int", cpp)
-    assert f"return {_TYPE}(" in cpp
+    assert re.search(rf"= {re.escape(_TYPE)}\(_pf_ta_arg0_ta_vwma_", cpp)
     # No declaration, reset or factory names the engine class any more.
     assert _KERNEL not in cpp_code_only(cpp)
 
@@ -197,7 +197,7 @@ def test_consumers_compile_against_the_paired_engine():
 def test_precalculation_builds_the_checked_type_and_keeps_the_length_handler():
     cpp = transpile(
         '//@version=6\nstrategy("precalculated volume-weighted average")\n'
-        "value = ta.vwma(close, 3)\nplot(value)\n"
+        "value = ta.vwma(close, 3) + 0\nplot(value)\n"
     )
     precalc = cpp.split(_PRECALCULATE, 1)[1].split("\n    }", 1)[0]
     # Built for the replay and rebuilt for the run.

@@ -1,17 +1,17 @@
-"""Shared argument binding for missing drawing-reference casts."""
+"""Shared argument binding for missing drawing and table references."""
 
 from .ast_nodes import FuncCall, Identifier, NaLiteral
 from .signatures import FuncSig, Param, merge_kwargs_to_positional
 from .symbols import PineType
 
 
-_REFERENCE_CAST_KINDS = frozenset({"line", "box", "label", "linefill", "polyline"})
+_REFERENCE_CAST_KINDS = frozenset({"line", "box", "label", "linefill", "polyline", "table"})
 _REFERENCE_CAST_SIGNATURE = FuncSig(
     params=[Param("x", PineType.NA)], return_type=PineType.UNKNOWN,
 )
 
 
-def na_reference_cast_kind(node) -> str | None:
+def na_reference_cast_kind(node, kinds=_REFERENCE_CAST_KINDS) -> str | None:
     """Return the reference kind for a valid ``kind(na)`` / ``kind(x=na)``.
 
     Bind the same one-slot signature in analysis, default initialization and
@@ -19,7 +19,7 @@ def na_reference_cast_kind(node) -> str | None:
     """
     if (not isinstance(node, FuncCall)
             or not isinstance(node.callee, Identifier)
-            or node.callee.name not in _REFERENCE_CAST_KINDS):
+            or node.callee.name not in kinds):
         return None
     names = [param.name for param in _REFERENCE_CAST_SIGNATURE.params]
     if (len(node.args) > len(names)

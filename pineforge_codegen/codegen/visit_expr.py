@@ -80,25 +80,27 @@ from __future__ import annotations
 import re
 
 from . import constant_fold
-from .closed_trade_fold import closed_trade_accessor, closed_trade_count
 from .constant_fold import NON_CONSTANT, fold_constant_expression
-from .constant_values import ConstantResolver, constant_number
-from .run_stops import checked_history_offset, history_offset_guard, request_stop
+from .constant_values import constant_number
+from .run_stops import (
+    checked_history_offset, history_index_literal, history_offset_guard,
+    missing_offset_as_zero, request_stop,
+)
 from .capacities import literal_history_offset
 
+from .. import signatures as sigs
 from ..diagnostic_codes import render_diagnostic
 from ..analyzer.value_bindings import ValueBindings
 from ..collection_history import history_annotation
 from ..dialects import PeriodFormat
-from ..drawing_all import drawing_all_kind
-from ..errors import CodegenInvariantError, Phase
-from ..limits import iter_ast_nodes
-from ..operator_chains import chain_operands, is_long_chain
+from ..drawing_all import TABLE_CHANGES, drawing_all_kind, drawing_all_result_spec
+from ..errors import CodegenInvariantError, CompileError, Phase
+from ..operator_chains import COMPARISONS, chain_operands, is_chain_part, is_long_chain
 from ..parser import short_circuits
 from ..pine_spelling import expr_start, member_path, name_span
-from ..symbols import TypeSpec
-from ..builtin_constants import ENUM_CONSTANT_VALUES, constant_value
-from ..external_requests import UNPINNED_ANNOTATION
+from ..session_reads import builtin_variable
+from ..external_requests import UNPINNED_ANNOTATION, unread_id
+from ..security_contexts import PAYLOAD_PARAMETER, chart_turn_of
 from ..ast_nodes import (
     ASTNode,
     Assignment,
@@ -109,11 +111,9 @@ from ..ast_nodes import (
     ForInStmt,
     ForStmt,
     FuncCall,
-    FuncDef,
     Identifier,
     IfStmt,
     MemberAccess,
-    MethodDef,
     NaLiteral,
     NumberLiteral,
     StrategyDecl,
@@ -128,41 +128,36 @@ from ..ast_nodes import (
 )
 from .strategy_declaration import DECLARATION_CONSTANTS, NamedConstant
 from .color_constants import color_literal_to_int64 as _color_literal_to_int64
+from .drawing import ALL_DRAWING_METHODS
 from .helpers import (
-    na_preserving_int_cast, pine_index_int_cast, requested_string_global, unary_sign_cpp,
+    compared_text, cpp_is_number, na_preserving_int_cast, number_cpp,
+    pine_index_int_cast, requested_string_global, unary_sign_cpp,
 )
+from .id_sites import BUILTIN_NAMESPACES
+from .lent_texts import kept_text, lends_text
 from .memory_sites import note_list, note_list_call
+from .period_text import PERIOD_TEXT_NAME
 from .types import (
     COLLECTION_MUTATING_METHODS, NA_SCALAR_CPP, comparison_has_double_operand, ternary_target_cpp_type,
     uses_float_comparator,
 )
 from .tables import (
-    ALERT_FREQ_VALUES,
     BAR_BUILTINS,
     BAR_FIELDS,
     BAR_SERIES_PUSH,
+    CHART_CURRENCY_CPP,
     COLOR_CONST_MAP,
-    DRAWING_STYLE_NS,
     DRAWING_TYPE_TO_CPP,
-    NAMESPACE_CONSTANTS,
-    SKIP_NAMESPACES,
-    STRATEGY_DIRECTION_VALUES,
+    STREAM_MEMBERS,
     SYMINFO_MEMBER_MAP,
     TA_COMPUTE_ARGS,
     TA_IMPLICIT_COMPUTE_FULL,
 )
 
 
-# Valid Pine v6 bare builtins that have no value in a batch backtest (no live
-# feed). Reading them used to emit an undeclared C++ symbol; they now get a
-# tailored hint via the unknown-identifier guard in ``_visit_ident``.
-_REALTIME_ONLY_VARS: frozenset[str] = frozenset({"ask", "bid"})
-
-# Builtin namespace prefixes (``format.mintick``, ``barmerge.gaps_on``, …).
-# When a member-access handler has no dedicated branch it falls through to the
-# generic tail, which visits the root identifier bare — so these must not be
-# flagged as unknown variables. Mirrors the namespace list in
-# ``analyzer/base.py::_visit_Identifier``.
+# Builtin namespace prefixes (``format.mintick``, ``barmerge.gaps_on``, …). Such
+# a name read alone is not flagged as an unknown variable. Mirrors the namespace
+# list in ``analyzer/base.py::_visit_Identifier``.
 _BUILTIN_NAMESPACE_NAMES: frozenset[str] = frozenset({
     "strategy", "ta", "input", "math", "str", "color", "display", "syminfo",
     "timeframe", "plot", "alert", "barstate", "position", "shape", "location",
@@ -179,7 +174,7 @@ _BUILTIN_NAMESPACE_NAMES: frozenset[str] = frozenset({
 # finite float operands at most 1e-10 apart as equal, independent of their
 # magnitude. Naive C++ relationals honour neither rule completely, so numeric
 # comparisons route through the shared lowering below.
-_RELATIONAL_OPS: frozenset[str] = frozenset({"==", "!=", "<", ">", "<=", ">="})
+_RELATIONAL_OPS = COMPARISONS
 
 # C++ scalar types carrying a detectable ``na`` sentinel via ``is_na``:
 # ``double`` -> NaN (IEEE), ``int``/``int64_t`` -> ``numeric_limits<T>::min()``.
@@ -205,20 +200,12 @@ _ORDERED_EFFECT_CALLS: frozenset[tuple[str, str]] = frozenset({
     ("log", "info"), ("log", "warning"), ("log", "error"),
     ("runtime", "error"),
 })
-# Every call of these namespaces but a ``get_*`` getter creates, copies,
-# changes or deletes a drawing; the method forms are ``set_*``,
-# ``cell_set_*`` and these.
+# Apart from getters, drawing functions and their method forms create,
+# copy, change or delete a drawing.
 _DRAWING_EFFECT_NAMESPACES = frozenset({
     "label", "line", "box", "table", "polyline", "linefill",
 })
 _DRAWING_EFFECT_METHODS = frozenset({"delete", "cell", "merge_cells"})
-
-_CLOSED_TRADE_TEXT_EQUALS = {
-    "entry_id": "closed_trade_entry_id_equals",
-    "exit_id": "closed_trade_exit_id_equals",
-    "entry_comment": "closed_trade_entry_comment_equals",
-    "exit_comment": "closed_trade_exit_comment_equals",
-}
 
 
 def _ast_children(node):
@@ -238,10 +225,6 @@ def _ast_nodes_in(value):
     elif isinstance(value, dict):
         for item in value.values():
             yield from _ast_nodes_in(item)
-
-
-class _MemberFallback(str):
-    """The legacy C++ string for a member without a scalar lowering."""
 
 
 class _HeldParts:
@@ -278,15 +261,8 @@ class ExprVisitor:
             raise CodegenInvariantError(node)
         if self._holds_part(node):
             return self._held_part(node, self._visit_expr)
-        held = self._held_arguments
-        if held and id(node) in held:
-            if held[id(node)][1] is None:
-                self._held_arguments = None
-                try:
-                    held[id(node)][1] = self._visit_expr(node)
-                finally:
-                    self._held_arguments = held
-            return held[id(node)][0]
+        if self._held_arguments and id(node) in self._held_arguments:
+            return self._held_argument(node, self._visit_expr)
         if self._budget is not None:
             self._budget_visit_count += 1
             if self._budget_visit_count % 128 == 0:
@@ -297,13 +273,25 @@ class ExprVisitor:
             delegated = self._security_fallback_delegate(node)
             if delegated is not None:
                 return delegated
-        if id(node) in getattr(self, "_index_int_stores", ()):
-            return self._index_int_expr(node, self._visit_expr, self._ordinary_expr)
-        return self._ordinary_expr(node)
+        if not self._index_int_target(node):
+            return self._read_expr(node)
+        # A request can bring a whole number that is missing only there.
+        read = self._read_expr if self._security_fallback_frame is None else (
+            lambda value: self._double_cpp(self._read_expr(value)))
+        return self._index_int_expr(node, self._visit_expr, read)
+
+    def _read_expr(self, node):
+        """The C++ of ``node`` as whoever reads it takes it."""
+        cpp = self._ordinary_expr(node)
+        # A field that is written to stays the field itself, and nobody reads
+        # what a call gives that is a statement of its own.
+        return (cpp if node is getattr(self, "_udt_assignment_target", None)
+                or node is getattr(self, "_discarded_expr", None)
+                else self._missing_number_cpp(node, cpp))
 
     def _ordinary_expr(self, node):
         if isinstance(node, NumberLiteral):
-            return str(node.value)
+            return number_cpp(node.value)
         if isinstance(node, StringLiteral):
             return self._cpp_std_string(node.value)
         if isinstance(node, BoolLiteral):
@@ -313,7 +301,7 @@ class ExprVisitor:
         if isinstance(node, ColorLiteral):
             return _color_literal_to_int64(node.value)
         if isinstance(node, Identifier):
-            return self._index_int_read(node, self._visit_ident(node))
+            return self._visit_ident(node)
         if isinstance(node, MemberAccess):
             return self._visit_member_access(node)
         if isinstance(node, BinOp):
@@ -323,10 +311,9 @@ class ExprVisitor:
         if isinstance(node, Ternary):
             return self._visit_ternary(node)
         if isinstance(node, FuncCall):
-            return self._index_int_read(
-                node, note_list_call(self, node, self._visit_func_call(node)))
+            return note_list_call(self, node, self._visit_func_call(node))
         if isinstance(node, Subscript):
-            return self._index_int_read(node, self._visit_subscript(node))
+            return self._visit_subscript(node)
         if isinstance(node, TupleLiteral):
             staged = self._staged_parts_expr(
                 node, node.elements, lambda: self._ordinary_expr(node))
@@ -348,6 +335,7 @@ class ExprVisitor:
         once. Its target supplies the same typed missing value as a declaration.
         """
         cpp_type, initial = self._selection_expression_slot(node)
+        target_cpp_type = target_cpp_type or self._array_history_value_expr_cpp_type(node)
         if target_cpp_type is not None:
             cpp_type = target_cpp_type
             initial = self._na_value_for_type(cpp_type)
@@ -395,18 +383,14 @@ class ExprVisitor:
             if isinstance(value, (ForStmt, ForInStmt, WhileStmt)):
                 pending.append(self._selection_terminal_expr(value.body))
                 continue
-            if isinstance(value, TupleLiteral):
-                elements = self._infer_selection_tuple_types(node, len(value.elements))
+            size = self._tuple_value_size(value)
+            if size:
+                elements = self._tuple_value_types(node, size)
                 return (f"std::tuple<{', '.join(elements)}>",
                         self._tuple_default_expr(elements))
-            if isinstance(value, FuncCall) and isinstance(value.callee, Identifier):
-                info = self._func_info_map.get(value.callee.name)
-                if info is not None and info.returns_tuple:
-                    elements = self._infer_selection_tuple_types(
-                        node, info.tuple_element_count,
-                    )
-                    return (f"std::tuple<{', '.join(elements)}>",
-                            self._tuple_default_expr(elements))
+            if self._index_int_target(value):
+                types.append("double")
+                continue
             spec = self._type_spec_from_expr(value)
             types.append(self._type_spec_to_cpp(spec)
                          if spec is not None and spec.kind != "primitive"
@@ -437,16 +421,20 @@ class ExprVisitor:
     _FLAT_TERNARY_CHAIN = 32
 
     def _visit_ternary(self, node: Ternary, integer_target: str | None = None) -> str:
+        with self._ternary_scope(node):
+            return self._render_ternary(node, integer_target)
+
+    def _render_ternary(self, node: Ternary, integer_target: str | None) -> str:
         links = [node]
         while isinstance(links[-1].false_val, Ternary):
             links.append(links[-1].false_val)
         string_na = self._ternary_string_na(links)
         ternary_cpp_type = integer_target or ternary_target_cpp_type(
             links, self._infer_type, self._emitted_value_is_double,
+            index_int_target=self._index_int_target,
         )
         array_history_type = self._array_history_value_expr_cpp_type(node)
         note_list(self, node, array_history_type, 0)
-        widen = set() if integer_target else self._ternary_wide_arm_ids(links)
         if len(links) < self._FLAT_TERNARY_CHAIN:
             c = self._coerce_bool_expr(
                 self._visit_expr(node.condition), node.condition
@@ -457,10 +445,6 @@ class ExprVisitor:
             f = self._ternary_arm(
                 node.false_val, string_na, ternary_cpp_type
             )
-            if id(node.true_val) in widen:
-                t = self._coerce_int_slot(t, node.true_val, "int64_t")
-            if id(node.false_val) in widen:
-                f = self._coerce_int_slot(f, node.false_val, "int64_t")
             if array_history_type is not None:
                 t = (f"{array_history_type}{{}}" if self._is_na_expr(node.true_val)
                      else f"{array_history_type}({t})")
@@ -475,8 +459,6 @@ class ExprVisitor:
             t = self._ternary_arm(
                 link.true_val, string_na, ternary_cpp_type
             )
-            if id(link.true_val) in widen:
-                t = self._coerce_int_slot(t, link.true_val, "int64_t")
             if array_history_type is not None:
                 t = (f"{array_history_type}{{}}" if self._is_na_expr(link.true_val)
                      else f"{array_history_type}({t})")
@@ -484,31 +466,10 @@ class ExprVisitor:
         tail = self._ternary_arm(
             links[-1].false_val, string_na, ternary_cpp_type
         )
-        if id(links[-1].false_val) in widen:
-            tail = self._coerce_int_slot(tail, links[-1].false_val, "int64_t")
         if array_history_type is not None:
             tail = (f"{array_history_type}{{}}" if self._is_na_expr(links[-1].false_val)
                     else f"{array_history_type}({tail})")
         return f"({''.join(arms)}({tail}))"
-
-    def _ternary_wide_arm_ids(self, links: list[Ternary]) -> set[int]:
-        """The ``int``-typed value arms of a ``?:`` whose other arms are
-        ``int64_t``. C++ gives the conditional the wider type and converts the
-        narrow arm implicitly, so its 32-bit na pattern (INT32_MIN) becomes the
-        finite number -2147483648 in 64 bits; ``(c ? int(na) : int(close))``
-        is the case, now that ``int(<floating value>)`` is an ``int64_t``.
-        Those arms take the na-preserving widening of an integer store."""
-        if len(links) < self._FLAT_TERNARY_CHAIN:
-            arms = [links[0].true_val, links[0].false_val]
-        else:
-            arms = [link.true_val for link in links] + [links[-1].false_val]
-        types = {self._infer_type(arm) for arm in arms}
-        if types != {"int", "int64_t"}:
-            # Exactly these two: a floating or other arm already makes the
-            # chain's own common type (``ternary_cpp_type``), and a cast of a
-            # double that may be NaN to int64_t would be undefined.
-            return set()
-        return {id(arm) for arm in arms if self._infer_type(arm) == "int"}
 
     def _ternary_string_na(self, links: list[Ternary]) -> bool:
         """A ``?:`` chain whose every value arm but a bare ``na`` is a
@@ -537,10 +498,12 @@ class ExprVisitor:
                 and self._selection_contains_na(arm)):
             return self._visit_rhs_value(arm, target_cpp_type=target_cpp_type)
         if string_na and self._is_na_expr(arm):
-            return "na<std::string>()"
+            return self._visit_rhs_value(arm, target_cpp_type="std::string")
         rendered = self._visit_expr(arm)
         if target_cpp_type in ("double", "int64_t"):
             return self._coerce_int_slot(rendered, arm, target_cpp_type)
+        if getattr(self, "_uses_array_slice_views", False):
+            return self._script_array(arm, rendered)
         return rendered
 
     # ------------------------------------------------------------------
@@ -641,18 +604,28 @@ class ExprVisitor:
                 and element_spec.kind == "udt"
                 and element_spec.name in DRAWING_TYPE_TO_CPP):
             element_target = self._type_spec_to_cpp(element_spec)
-        return self._visit_rhs_value(element, target_cpp_type=element_target)
+        value = self._index_int_in_slot(
+            element, self._visit_rhs_value(element, target_cpp_type=element_target))
+        if self._is_bool_in_a_number(element):
+            return self._coerce_bool_expr(value, element)
+        # A function of the script can have the name of one that gives a text on.
+        if lends_text(self, element) and self._infer_type(element) == "std::string":
+            return kept_text(self, element, value)
+        return value
 
-    def _tuple_position_widens_narrow_na(self, element, cpp_type: str) -> bool:
-        """Whether ``element`` of a tuple literal is a 32-bit integer that can be
-        na, written into a position the arms of a tuple-valued selection joined
-        to ``int64_t`` (``_infer_selection_tuple_types``). ``std::make_tuple``
-        keeps the element ``int`` and C++ converts the tuple to the joined type
-        element by element, which turns INT32_MIN, the 32-bit na, into the
-        finite number -2147483648: the element widens na-preservingly."""
-        return (cpp_type == "int64_t"
-                and self._infer_type(element) == "int"
-                and self._integer_na_operand(element))
+    def _is_bool_in_a_number(self, element) -> bool:
+        """Whether a part of a tuple is a bool of the script that C++ keeps in
+        a number, as the past of what a function takes out of a list. Before
+        the first bar that number is missing, and the bool is false."""
+        return (self._infer_type(element) in NA_SCALAR_CPP
+                and self._text_type(element) == "bool")
+
+    def _tuple_number(self, element, cpp_type: str) -> str:
+        """One number of a tuple literal, for a position of this C++ type."""
+        value = self._visit_expr(element)
+        if cpp_type != "double":
+            value = self._index_int_in_slot(element, value)
+        return self._coerce_int_slot(value, element, cpp_type)
 
     def _visit_rhs_value(self, value_node, target_name: str | None = None,
                          target_cpp_type: str | None = None) -> str:
@@ -672,6 +645,13 @@ class ExprVisitor:
 
         if self._holds_part(value_node):
             return self._held_part(value_node, lower)
+        if self._held_arguments and id(value_node) in self._held_arguments:
+            return self._held_argument(value_node, lower)
+        if self._is_na_expr(value_node) and UNPINNED_ANNOTATION in (value_node.annotations or {}):
+            return self._unpinned_read(value_node, lower)
+        if (isinstance(value_node, (IfStmt, SwitchStmt)) and target_cpp_type
+                and target_cpp_type.startswith("_PFArrayHistoryValue<")):
+            return self._selection_value_expr(value_node, target_cpp_type)
         if isinstance(value_node, TupleLiteral):
             staged = self._staged_parts_expr(
                 value_node, value_node.elements, lambda: lower(value_node))
@@ -679,63 +659,57 @@ class ExprVisitor:
                 return staged
         tuple_types = self._tuple_slot_types(target_cpp_type)
         if (tuple_types and isinstance(value_node, TupleLiteral)
-                and any(self._tuple_position_widens_narrow_na(element, cpp_type)
-                        for element, cpp_type in zip(value_node.elements, tuple_types))):
-            # A position joined to int64_t from a 32-bit integer element that can
-            # be na: that element widens na-preservingly, and the elements of the
-            # other positions keep the conversions they get below.
-            elements = []
-            for element, cpp_type in zip(value_node.elements, tuple_types):
-                if self._tuple_position_widens_narrow_na(element, cpp_type):
-                    elements.append(self._coerce_int_slot(
-                        self._visit_expr(element), element, "int64_t"))
-                elif cpp_type in ("double", "int"):
-                    elements.append(self._coerce_int_slot(
-                        self._visit_expr(element), element, cpp_type))
-                else:
-                    elements.append(self._tuple_literal_element(element))
-            return f"std::make_tuple({', '.join(elements)})"
+                and getattr(self, "_security_selection_context", None) is not None):
+            # A requested helper can hold a wider integer than the chart's
+            # type for the same read. Check each number in its actual width
+            # before C++ converts the tuple to the selection's common type.
+            parts = ", ".join(self._tuple_literal_element(part) for part in value_node.elements)
+            return self._tuple_held_as(f"std::make_tuple({parts})", [
+                kind if kind in ("int", "int64_t", "double") else None
+                for kind in tuple_types])
         if (tuple_types and isinstance(value_node, TupleLiteral)
-                and any((cpp_type == "double" and self._integer_na_operand(element))
+                and any((cpp_type == "double"
+                         # A color that is na is a whole number in C++.
+                         and (self._index_int_makes_double(element)
+                              or self._integer_na_operand(element)))
                         # An int the emission holds as a double (an int that can
                         # be na) must not narrow implicitly into an int slot.
                         or (cpp_type == "int"
                             and self._emitted_value_is_double(element))
                         for element, cpp_type in zip(value_node.elements, tuple_types))):
             elements = [
-                self._coerce_int_slot(
-                    self._visit_expr(element),
-                    element, cpp_type,
-                ) if cpp_type in ("double", "int") else self._visit_expr(element)
+                self._tuple_literal_element(element) if self._is_bool_in_a_number(element)
+                else self._tuple_number(element, cpp_type) if cpp_type in ("double", "int")
+                else kept_text(self, element, self._visit_expr(element)) if cpp_type == "std::string"
+                else self._index_int_in_slot(element, self._visit_expr(element))
                 for element, cpp_type in zip(value_node.elements, tuple_types)
             ]
             return f"std::make_tuple({', '.join(elements)})"
         if tuple_types and isinstance(value_node, FuncCall):
-            func_name, namespace = self._resolve_callee(value_node.callee)
-            info = self._func_info_map.get(func_name) if namespace is None else None
-            if info is not None and info.returns_tuple:
-                source_types = self._infer_tuple_types(info.node, len(tuple_types))
-                # A position joined to int64_t from a callee's int element widens
-                # na-preservingly too: the tuple converts element by element.
-                if any((target == "double" and source in ("int", "int64_t"))
-                       or (target == "int64_t" and source == "int")
-                       for target, source in zip(tuple_types, source_types)):
-                    elements = [
-                        self._coerce_int_slot(
-                            f"std::get<{index}>(_pf_raw)", None, target,
-                        ) if target == "double" and source in ("int", "int64_t")
-                        else na_preserving_int_cast(
-                            f"std::get<{index}>(_pf_raw)", "int64_t",
-                        ) if target == "int64_t" and source == "int"
-                        else f"std::get<{index}>(_pf_raw)"
-                        for index, (target, source) in enumerate(
-                            zip(tuple_types, source_types))
-                    ]
-                    value = self._visit_expr(value_node)
-                    return (f"([&]() {{ auto _pf_raw = ({value}); "
-                            f"return std::make_tuple({', '.join(elements)}); }}())")
+            source_types = self._called_tuple_types(value_node, len(tuple_types))
+            fields = self._tuple_record_fields(value_node)
+            # An indicator's several values are the fields of one object. A
+            # position joined to int64_t from a callee's int element widens
+            # na-preservingly too: the tuple converts element by element.
+            if fields or any((target == "double" and source in ("int", "int64_t"))
+                             or (target == "int64_t" and source == "int")
+                             for target, source in zip(tuple_types, source_types)):
+                parts = ([f"_pf_raw.{field}" for field in fields] if fields else
+                         [f"std::get<{index}>(_pf_raw)" for index in range(len(tuple_types))])
+                elements = [
+                    self._coerce_int_slot(part, None, target)
+                    if target == "double" and source in ("int", "int64_t")
+                    else na_preserving_int_cast(part, "int64_t")
+                    if target == "int64_t" and source == "int"
+                    else part
+                    for part, target, source in zip(parts, tuple_types, source_types)
+                ]
+                value = self._visit_expr(value_node)
+                return (f"([&]() {{ auto _pf_raw = ({value}); "
+                        f"return std::make_tuple({', '.join(elements)}); }}())")
         if (isinstance(value_node, Ternary)
-                and self._selection_contains_na(value_node)):
+                and self._selection_contains_na(value_node)
+                and not self._index_int_target(value_node)):
             scalar_target = target_cpp_type
             if scalar_target is None and target_name is not None:
                 scalar_target = self._slot_scalar_cpp_type(target_name)
@@ -809,28 +783,56 @@ class ExprVisitor:
             return self._legacy_bool_string_value(value_node, value)
         return value
 
-    def _unpinned_read(self, node: ASTNode) -> str:
+    def _unpinned_read(self, node: ASTNode, render=None) -> str:
         """A read of a request no data is pinned for
         (``external_requests``): the run stops with the request named, and
-        the value the expression would have is only there for its type. A
+        the value the expression would have is only there for its type, the
+        one ``render`` gives it where its place asks for another. A
         request lowered onto pinned data stops the run so only when its data
-        is missing (``_request_data_missing``)."""
+        or a rate of its currency is missing (``_stop_without_data``), and a
+        call that leaves its ticker id unread only when that id has no data."""
         notes = node.annotations
         marker = notes[UNPINNED_ANNOTATION]
+        self._ids_worked_out.discard(id(node))
         node.annotations = {k: v for k, v in notes.items() if k != UNPINNED_ANNOTATION}
         try:
-            value = self._visit_expr(node)
+            value = (render or self._visit_expr)(node)
         finally:
             node.annotations = notes
-        stop = request_stop(marker)
         if "ref" in marker:
-            # Evaluated first: a recorded request sets its flag where it is
-            # evaluated, which may be this read.
-            return (f"([&]() {{ auto _pf_read = {value}; "
-                    f"if ({self._request_data_missing(marker['ref'])}) {stop}; "
-                    f"return _pf_read; }}())")
-        return (f'([&]() {{ {stop}; '
-                f"return {value}; }}())")
+            value = self._stop_without_data(node, marker, value)
+        if marker.get("in_id") and id(node) not in self._ids_worked_out:
+            ticker_id = self._visit_expr(unread_id(node))
+            return f"([&]() {{ (void)({ticker_id}); return {value}; }}())"
+        if "ref" in marker or marker.get("in_id"):
+            return value
+        stop = f"{request_stop(marker)}; "
+        return (self._collection_behind(node, stop, value)
+                or f"([&]() {{ {stop}return {value}; }}())")
+
+    def _stop_without_data(self, node: ASTNode, marker: dict, value: str) -> str:
+        """``value``, a read (``node``) of a request lowered onto pinned data:
+        the run stops where that data is missing, or where a requested bar has
+        no price in the currency the request asks for."""
+        stops = "".join(f"if ({failure}) std::rethrow_exception({failure}); "
+                        for failure in self._request_rates_missing(marker["ref"], node))
+        missing = self._request_data_missing(marker["ref"], node)
+        if missing is not None:
+            stops += f"if ({missing}) {request_stop(marker)}; "
+        if not stops:
+            return value
+        # Evaluated first: a request can set its flag where it is evaluated,
+        # which may be this read.
+        return (self._collection_behind(node, stops, value)
+                or f"([&]() {{ auto _pf_read = {value}; {stops}return _pf_read; }}())")
+
+    def _collection_behind(self, node: ASTNode, stop: str, value: str) -> str | None:
+        """The read of a name that holds an array, a map or a matrix, after the
+        ``stop`` it can meet: the collection itself and no copy, since the
+        script can change it here. None for any other read."""
+        if not isinstance(node, Identifier) or self._collection_spec_of(node) is None:
+            return None
+        return f"([&]() -> decltype(auto) {{ {stop}return ({value}); }}())"
 
     def _identifier_reads_series(self, node: Identifier) -> bool:
         """Whether ``_visit_ident`` lowers ``node`` to its Series' current slot
@@ -876,6 +878,10 @@ class ExprVisitor:
         # Function parameters are plain locals, never series members
         if name in self._current_func_param_types:
             return self._safe_name(name)
+        # A name of the function around a request, which the request can't read
+        unread = self._security_unread_here(node)
+        if unread is not None:
+            return unread
         retained = getattr(self, "_retained_alias_plan", None)
         if (retained and name in retained.aliases
                 and not self._known_var_is_lexically_shadowed(name)):
@@ -893,7 +899,7 @@ class ExprVisitor:
             if isinstance(val, bool):
                 return "true" if val else "false"
             if isinstance(val, (int, float)):
-                return str(val)
+                return number_cpp(val)
             if isinstance(val, str):
                 return self._cpp_std_string(val)
         # TA runtime-reset lowering: an input-backed var renders as its
@@ -918,23 +924,23 @@ class ExprVisitor:
                 and name not in self._current_func_locals
             ):
                 return "(int64_t)pine_color::black"
+        # The name of a group of built-ins, a type, an enum or a function.
+        if ValueBindings.is_no_value(node) and (
+                name in _BUILTIN_NAMESPACE_NAMES or name in self._enum_defs
+                or name in self._udt_defs or name in self._func_names):
+            self._codegen_error(node, *render_diagnostic("PF-E2152", {"name": name}))
         # Series var — read current value
         safe = self._call_site_var_name(node, self._safe_name(name))
-        if self._binding_is_series(name, safe):
-            return f"{safe}[0]"
+        series = self._binding_is_series(name, safe)
+        if self._security_fallback_frame is not None:
+            self._security_refuse_local_read(node, series)
+        if series:
+            return self._newest_value_cpp(node, f"{safe}[0]")
         binding = self.ctx.identifier_decl_bindings.get(id(node))
-        ordered = self._nonfinite_int_reads.get(binding)
-        if ordered is not None and binding not in getattr(self, "_index_int_widths", {}):
-            # Only an ordering comparison reads infinity as a number.
-            if id(node) in ordered:
-                return safe
-            finite = self._finite_or_na_cpp(safe)
-            return (f"({na_preserving_int_cast(finite, 'int64_t')})"
-                    if self._reads_whole_int(node) else finite)
         # Safety net: by here the name resolved to none of the builtins,
         # constants, parameters, or declared variables handled above, so
         # ``return safe`` would emit a bare identifier that is an *undeclared
-        # C++ symbol* (e.g. ``x = ask;``, ``x = undefined_var;``). That is a
+        # C++ symbol* (e.g. ``x = undefined_var;``). That is a
         # silent miscompile — g++ fails against generated C++ with no Pine
         # line. Reject loudly. (Like the call-site guard in visit_call.py,
         # this branch only fires on input that already failed to compile, so
@@ -943,17 +949,31 @@ class ExprVisitor:
             self._unknown_variable_error(node, name)
         return safe
 
+    @staticmethod
+    def _payload_parameter_refusal(node: ASTNode, name: str) -> tuple[str, str | None] | None:
+        """What refuses ``node`` where a request reads the parameter ``name`` of
+        the function around it; None for any other read."""
+        place = (node.annotations or {}).get(PAYLOAD_PARAMETER)
+        if place is None:
+            return None
+        helper, request_name = place
+        return render_diagnostic("PF-E3112", {
+            "name": name, "helper": helper, "request_name": request_name})
+
     def _unknown_variable_error(self, node: ASTNode, name: str) -> None:
-        hint = None
-        if name in _REALTIME_ONLY_VARS:
-            hint = (f"'{name}' is a realtime-only Pine v6 builtin with no "
-                    f"value in a batch backtest.")
-        self._codegen_error(
-            node,
+        message, hint = self._payload_parameter_refusal(node, name) or (
             f"Unknown variable '{name}' — not a PineForge builtin or a "
-            f"declared variable.",
-            hint=hint,
-        )
+            f"declared variable.", None)
+        try:
+            self._codegen_error(node, message, hint)
+        except CompileError as error:
+            # The function that holds the request can read the name, the
+            # request's evaluator cannot: ``_generate`` runs once more
+            # with the caller's values as history offsets.
+            scope = self.ctx.identifier_binding_scopes.get(id(node))
+            error.unread_in_payload = (
+                self._security_payload_depth > 0 and scope not in (None, "global"))
+            raise
 
     def _ident_is_resolvable(self, name: str) -> bool:
         """Whether a read without an authored binding has a visible source.
@@ -998,7 +1018,8 @@ class ExprVisitor:
             self._udt_assignment_target = previous_target
 
     def _strategy_account_currency_expr(self) -> str:
-        """Read the resolved currency, or the chart's quote currency."""
+        """Read the resolved currency, or that of the chart's own symbol, also
+        where a request reads another one."""
         currency = None
         for statement in self.ctx.ast.body:
             if isinstance(statement, StrategyDecl):
@@ -1008,7 +1029,7 @@ class ExprVisitor:
             currency = currency.value
         if isinstance(currency, str) and currency != "NONE":
             return self._visit_expr(StringLiteral(value=currency))
-        return "syminfo_.currency"
+        return CHART_CURRENCY_CPP
 
     def _refuse_unknown_member(self, node: MemberAccess, code: str = "PF-E5105") -> None:
         """Name the entire undeclared identifier, including its namespace."""
@@ -1020,9 +1041,16 @@ class ExprVisitor:
         self._codegen_error(name_span(node), *render_diagnostic(
             "PF-E5106", {"name": node.member}))
 
-    @staticmethod
-    def _period_cpp(node: MemberAccess, timeframe: str) -> str:
-        """A single calendar unit may omit its multiplier; minutes and seconds never do."""
+    def _numbered_period_cpp(self, timeframe: str) -> str:
+        """The period's text in version 6, which is also that of a read without a version."""
+        if self._period_text_name is None:
+            self._period_text_name = self._allocate_generated_cpp_name(
+                PERIOD_TEXT_NAME, self._safe_name_occupied.copy())
+        return f"::{self._period_text_name}({timeframe})"
+
+    def _period_cpp(self, node: MemberAccess, timeframe: str) -> str:
+        """A single calendar unit has its multiplier in version 6 and omits it in
+        version 5; minutes and seconds never omit it."""
         if (node.annotations or {}).get("period_format") is PeriodFormat.CALENDAR_UNIT:
             return (
                 "([](const std::string& _pf_timeframe_arg) { return "
@@ -1032,18 +1060,16 @@ class ExprVisitor:
                 "? _pf_timeframe_arg.substr(_pf_timeframe_arg.size() - 1) : _pf_timeframe_arg; }"
                 f"({timeframe}))"
             )
-        return timeframe
+        return self._numbered_period_cpp(timeframe)
 
     def _visit_member_access(self, node: MemberAccess) -> str:
-        from ..drawing_all import drawing_all_refusal
         owner_spec = self._type_spec_from_expr(node.object)
         ns = ValueBindings.namespace_name(node.object, owner_spec=owner_spec)
-        # UDT field whose type was a drawing primitive (label/line/box/
-        # linefill/polyline/table/chart.point) — the field is dropped from
-        # the emitted struct, so a raw ``recv.field`` would fail to compile.
-        # Emit a labelled zero placeholder so any read site stays well-formed.
-        # See: pineforge-codegen issue #10.
+        # An unobserved table field has no storage. Evaluating the object
+        # that supplies it can still have an effect, as in next(b).grid.cell().
         if ns is None and self._is_omitted_udt_field(node):
+            if self._expr_has_ordered_effect(node.object, tables=False):
+                return self._evaluated_and_dropped([node.object])
             return "/* drawing field omitted */ 0"
 
         # User-defined objects are numeric handles into a per-type arena.  The
@@ -1073,31 +1099,28 @@ class ExprVisitor:
                 else "read"
             )
             field = f"{arena}.{access}({owner}).{self._safe_name(node.member)}"
-            if (self._udt_array_field_cpp(field_spec, owner_spec.name) is not None
+            if (owner_spec.name, node.member) in self._array_ids.fields:
+                # Only an array operation needs the contents of a nullable ID.
+                return field
+            if (self._udt_array_field_cpp(field_spec, owner_spec.name, node.member) is not None
                     and node is not getattr(self, "_udt_assignment_target", None)):
                 # A ``_PFArrayField<T>``: every read, element write and method
                 # call reaches the array it holds.
                 return f"(*{field})"
             return field
+        constant = self._builtin_constant(node)
+        if constant is not None:
+            if isinstance(constant.value, int):
+                return str(constant.value)
+            return f'std::string("{self._cpp_string_escape(constant.value)}")'
         if ns is not None:
             kind = drawing_all_kind(node)
             if kind is not None:
-                if kind == "polyline":
-                    self._codegen_error(node, drawing_all_refusal(kind))
-                note_list(self, node, f"std::vector<{DRAWING_TYPE_TO_CPP[kind]}>", None)
+                note_list(self, node, self._type_spec_to_cpp(drawing_all_result_spec(node)), None)
                 return self._emit_drawing_all_snapshot(kind)
             sizing = self._builtin_sizing_constant(node)
             if sizing is not None:
                 return self._visit_expr(StringLiteral(value=sizing.value))
-            constant = constant_value(ns, node.member)
-            if constant is not None:
-                return f'std::string("{self._cpp_string_escape(constant.value)}")'
-            constants = NAMESPACE_CONSTANTS.get(ns)
-            if constants is not None and node.member in constants:
-                return constants[node.member]
-            if ns == "alert" and node.member in ALERT_FREQ_VALUES:
-                # TradingView's const string values (its own tape spells them).
-                return f'std::string("{ALERT_FREQ_VALUES[node.member]}")'
             if ns == "strategy":
                 # Direction constants
                 if node.member == "long":
@@ -1115,7 +1138,8 @@ class ExprVisitor:
                     return ("(signed_position_size() == 0.0 ? na<double>() "
                             ": position_entry_price_)")
                 if node.member == "position_entry_name":
-                    return "position_entry_name()"
+                    return ("position_entry_name()" if self._security_payload_depth
+                            else "position_entry_name_text()")
                 # Trade counts
                 if node.member == "opentrades":
                     return "((int)pyramid_entries_.size())"
@@ -1158,10 +1182,11 @@ class ExprVisitor:
                     return "max_contracts_held_long()"
                 if node.member == "max_contracts_held_short":
                     return "max_contracts_held_short()"
+                # A number here, whatever type the engine keeps the two in.
                 if node.member == "max_drawdown":
-                    return "max_drawdown_"
+                    return "double(max_drawdown_)"
                 if node.member == "max_runup":
-                    return "max_runup_"
+                    return "double(max_runup_)"
                 if node.member == "max_drawdown_percent":
                     return "max_drawdown_percent()"
                 if node.member == "max_runup_percent":
@@ -1191,7 +1216,7 @@ class ExprVisitor:
                 if node.member == "phi":
                     return "1.618033988749895"
                 if node.member == "rphi":
-                    return "0.6180339887498949"
+                    return "0.6180339887498948"
                 if node.member not in self._enum_defs.get(ns, ()):
                     self._refuse_unknown_member(node, "PF-E5036")
             if ns == "ta":
@@ -1211,7 +1236,7 @@ class ExprVisitor:
                     # member declaration is never emitted (see base.py
                     # ``_dead_ta_indices`` / emit_top.py member-decl guard), so
                     # binding a LIVE bare property read to one references an
-                    # undeclared member. Regression: nightowlxtrader-azt — a live
+                    # undeclared member. Before dead sites were skipped, a live
                     # ``ta.vwap`` (top-level + inside request.security) resolved
                     # to dead ``f5``'s first-in-order ``_ta_vwap_10`` and emitted
                     # ``use of undeclared identifier '_ta_vwap_10'``. A live read
@@ -1229,21 +1254,7 @@ class ExprVisitor:
                         if _i is None or _i in self._dead_ta_indices:
                             continue
                         if site.member_name.startswith(f"_ta_{node.member}_"):
-                            if node.member == "vwap":
-                                # Same implicit tail as TA_IMPLICIT_APPEND["vwap"]:
-                                # the symbol clock keys the Daily anchor reset.
-                                # The bare property is the VWAP of hlc3 (Pine
-                                # v6 reference; a recorded daily US-stock probe:
-                                # TradingView's read equals hlc3 on
-                                # a daily bar), never of the close.
-                                _hlc3 = "((current_bar_.high + current_bar_.low + current_bar_.close) / 3.0)"
-                                args = (
-                                    f"{_hlc3}, current_bar_.volume, current_bar_.timestamp"
-                                    " PF_VWAP_SESSION_ANCHOR_ARGS(syminfo_.timezone, syminfo_.session)"
-                                )
-                            else:
-                                args = TA_IMPLICIT_COMPUTE_FULL[node.member]
-                            return self._ta_step_cpp(self._ta_member_name(site), args)
+                            return self._ta_variable_cpp(node.member, site)
                     # No registered call site for this TA property read —
                     # the old fallback emitted std::string("<name>"), a
                     # silent type mismatch. Reject loudly instead.
@@ -1286,7 +1297,7 @@ class ExprVisitor:
                 if node.member == "period":
                     return self._period_cpp(node, "script_tf_")
                 if node.member == "main_period":
-                    return 'main_period()'
+                    return self._period_cpp(node, "main_period()")
                 if node.member == "multiplier":
                     return 'tf_multiplier(script_tf_)'
                 if node.member == "isintraday":
@@ -1309,6 +1320,10 @@ class ExprVisitor:
                     # Batch engine does not support tick-resolution data.
                     return "false"
                 self._refuse_unknown_member(node, "PF-E5036")
+            stream_read = STREAM_MEMBERS.get((ns, node.member))
+            if stream_read is not None:
+                self._order_shape_host_reads.add("stream_is_realtime")
+                return stream_read
             if ns == "barstate":
                 if node.member == "isfirst":
                     return "(bar_index_ == 0)"
@@ -1319,79 +1334,38 @@ class ExprVisitor:
                     return "is_first_tick()"
                 if node.member == "isconfirmed":
                     return "is_last_tick_"
-                if node.member == "ishistory":
-                    return "true"
-                if node.member == "isrealtime":
-                    return "false"
                 if node.member == "islastconfirmedhistory":
-                    self._order_shape_host_reads.add("barstate_islast_")
-                    return "barstate_islast_"
+                    # The last bar of a backtest or of a warmup. barstate_islast_ is false on the
+                    # latter, because another bar follows it, and true on every new bar.
+                    self._order_shape_host_reads.update((
+                        "barstate_islast_", "stream_is_realtime", "stream_warmup_mode_",
+                        "pine_bar_index", "pine_last_bar_index"))
+                    return ("(barstate_islast_ ? !stream_is_realtime() : "
+                            "stream_warmup_mode_ && pine_bar_index() == pine_last_bar_index())")
             if ns == "session":
-                if node.member == "regular":
-                    return 'std::string("regular")'
-                if node.member == "extended":
-                    return 'std::string("extended")'
                 # session.isfirstbar / islastbar mark the chart's session day,
                 # which the engine widens by the pre- and post-market bars an
                 # extended-hours chart holds, and session.isfirstbar_regular /
                 # islastbar_regular the regular session's day: the host's
                 # session_is*bar_ and session_is*bar_regular_ facts
-                # (tests/test_e2e_session_ismarket.py).
+                # (tests/test_e2e_session_ismarket.py). The host answers every
+                # flag for the bar that is read: the chart's bar, or in a
+                # request the requested bar.
                 if node.member in ("ismarket", "ispremarket", "ispostmarket"):
-                    # A chart bar is in market when the kernel's in-session
-                    # fact holds it (session_ismarket_): the bar read at its
-                    # interval's first eligible instant, so a bar that opens
-                    # in a break and holds the reopen is in market, as
-                    # TradingView's TSE:7203 and CBOT:ZC1! 60-minute tapes
-                    # flag it, and a D/W/M bar is
-                    # (tests/test_e2e_session_windows.py). A run without a
-                    # timeframe gets no such fact (script_tf_ is empty); there
-                    # the session calendar answers at the bar's open
-                    # (codegen/session_market.py). The time-of-day predicates
-                    # read the instant alone: ismarket's reads a bar that
-                    # opens in a break out of market. Before the engine change,
-                    # it also missed the Sunday evening open of a ":23456" session
-                    # and every "0000-2400" bar
-                    # (tests/test_e2e_session_ismarket.py).
+                    # session_ismarket_ reads a bar at its interval's first
+                    # eligible instant, so a bar that opens in a break and
+                    # holds the reopen is in market, as TradingView's TSE:7203
+                    # and CBOT:ZC1! 60-minute tapes flag it, and a D/W/M bar is
+                    # (tests/test_e2e_session_windows.py).
+                    self._order_shape_host_reads.add("session_ismarket_")
+                    if node.member == "ismarket":
+                        return "session_ismarket_"
                     # A bar in market is in neither extended session; off it,
-                    # the engine's windows decide. A request.security payload
-                    # runs on its own bars, whose timeframe the chart's facts
-                    # do not describe, so it keeps the predicates at the
-                    # security bar's time, with a warning.
+                    # the engine's windows decide.
                     args = "(syminfo_.session, syminfo_.timezone, current_bar_.timestamp)"
                     # The three literal members above close this callee set.
                     predicate = f"pine_session_{node.member}{args}"
-                    if self._security_payload_depth:
-                        if id(node) not in self._warned_security_session_sites:
-                            self._warned_security_session_sites.add(id(node))
-                            # A bar that opens in a break and holds the reopen
-                            # is in market (the chart's reading); pre- and
-                            # post-market read a break as neither. A D/W/M bar
-                            # holds whole session days, where the predicate
-                            # reads its open's time of day.
-                            daily = {"ismarket": "always in market",
-                                     "ispremarket": "never pre-market",
-                                     "ispostmarket": "never post-market"}[node.member]
-                            opens = ("a bar that opens in a session break and holds "
-                                     "the reopen reads as out of market, and "
-                                     if node.member == "ismarket" else "")
-                            self._codegen_warning(
-                                node,
-                                f"session.{node.member} inside request.security keeps "
-                                "the time-of-day predicate at the security bar's open "
-                                f"time, which can differ from TradingView: {opens}"
-                                f"a D/W/M bar, {daily} on TradingView, reads its "
-                                "open's time of day. The chart's own session flags "
-                                "read the engine's session facts.",
-                            )
-                        return predicate
-                    self._uses_session_market = True
-                    ismarket = ("(script_tf_.empty() ? _pf_session_market_(syminfo_.session, "
-                                "syminfo_.timezone, script_tf_, current_bar_.timestamp) "
-                                ": session_ismarket_)")
-                    if node.member == "ismarket":
-                        return ismarket
-                    return f"(!{ismarket} && {predicate})"
+                    return f"(!session_ismarket_ && {predicate})"
                 if node.member == "isfirstbar":
                     self._order_shape_host_reads.add("session_isfirstbar_")
                     return "session_isfirstbar_"
@@ -1406,44 +1380,27 @@ class ExprVisitor:
                     return "session_islastbar_regular_"
             if ns == "syminfo":
                 if node.member == "main_tickerid" and self._chart_tickerid_member:
-                    return f"_pf_derive_main_tickerid(this->{self._chart_tickerid_member}, syminfo_.tickerid)"
+                    return f"this->{self._chart_tickerid_member}"
                 _syminfo = SYMINFO_MEMBER_MAP.get(node.member)
+                if node.member == "tickerid":
+                    return self._ticker_id_here(_syminfo)
                 if _syminfo is not None:
                     return _syminfo
                 # The support checker refuses a syminfo.* member outside
                 # SUPPORTED_SYMINFO (== frozenset(SYMINFO_MEMBER_MAP)) with
-                # the same code, but only warns in a switch arm, so the
-                # emitter refuses it too.
+                # the same code; without that check the emitter refuses it.
                 self._codegen_error(expr_start(node), *render_diagnostic(
                     "PF-E1081", {"member": node.member}))
             if ns == "color" and node.member in COLOR_CONST_MAP:
                 return COLOR_CONST_MAP[node.member]
-            if ns == "table" and node.member == "all":
-                # Table handles have no snapshot storage yet.
-                return "0"
 
-        # Handle nested member access: strategy.oca.reduce, strategy.closedtrades.profit(), etc.
+        # Handle nested member access: strategy.opentrades.capital_held,
+        # strategy.closedtrades.profit(), etc.
         if isinstance(node.object, MemberAccess):
             if isinstance(node.object.object, Identifier):
                 outer_ns = ValueBindings.namespace_name(node.object.object)
                 if outer_ns == "strategy":
                     sub = node.object.member
-                    # strategy.commission.percent, strategy.oca.*, strategy.direction.*
-                    kind = self._order_group_kind(node)
-                    if kind is not None:
-                        # The order turns the text into the host's number.
-                        return f'std::string("{kind}")'
-                    if sub == "direction":
-                        value = STRATEGY_DIRECTION_VALUES.get(node.member)
-                        if value is not None:
-                            return f'std::string("{self._cpp_string_escape(value)}")'
-                    if sub == "commission":
-                        if node.member == "percent":
-                            return "0"
-                        if node.member == "cash_per_order":
-                            return "1"
-                        if node.member == "cash_per_contract":
-                            return "2"
                     if sub == "opentrades" and node.member == "capital_held":
                         return "open_trades_capital_held()"
                     if sub == "closedtrades" and node.member == "first_index":
@@ -1459,17 +1416,15 @@ class ExprVisitor:
         if ns in self._enum_defs and node.member in self._enum_defs[ns]:
             return f"{self._safe_name(ns)}_{self._safe_name(node.member)}"
 
-        # Try constants, drawing collections and declared enums before
-        # reporting an unknown member. A missing style has no default value.
-        if ns == "dayofweek":
+        # Everything that a namespace or an enum has was read above. What it
+        # lacks has no value, so there is none to write into the program.
+        # ``close`` and ``dayofweek`` are values themselves: they lack a field.
+        if ns in BAR_FIELDS or ns in BAR_BUILTINS:
             self._refuse_unknown_field(node)
-        if (ns in NAMESPACE_CONSTANTS or ns in ENUM_CONSTANT_VALUES
-                or ns in DRAWING_STYLE_NS or ns in SKIP_NAMESPACES
-                or ns in ("adjustment", "barstate", "session", "color")):
+        if ns in BUILTIN_NAMESPACES or ns in self._enum_defs:
             self._refuse_unknown_member(node)
 
-        # No record field or namespace member matched. Only chart.point
-        # exposes raw host fields here.
+        # No record field matched. Only chart.point exposes raw host fields here.
         obj = self._visit_expr(node.object)
         if isinstance(node.object, Identifier):
             name = node.object.name
@@ -1486,39 +1441,20 @@ class ExprVisitor:
                 # field is a real C++ member (chart.point keeps its fields
                 # this way); a builtin-backed receiver has no Pine member, so
                 # writing the name raw would read arbitrary C++ state.
-                recv_spec = self._type_spec_from_expr(node.object)
-                tuple_cpp = getattr(
-                    self, "_tuple_binding_cpp_types_by_name", {}
-                ).get(name)
-                point = (
-                    (recv_spec is not None and recv_spec.name == "chart.point")
-                    or self._infer_type(node.object) == "ChartPoint"
-                    or tuple_cpp == "ChartPoint"
-                )
-                # ChartPoint exposes only these three fixed C++ fields.
-                if point and node.member in ("time", "index", "price"):
-                    safe = self._call_site_var_name(
-                        node.object, self._safe_name(name)
-                    )
-                    return f"{safe}.{node.member}"
+                if self._is_point_field(node):
+                    return self._point_field(node, obj)
+                # The name of an object that a request can't hand over has no type.
+                self.settle_requested_objects(for_good=True)
                 full = f"{name}.{node.member}"
                 self._codegen_error(
                     node,
                     f"{full}(...) is not implemented in PineForge runtime.",
                 )
             if name not in self.ctx.series_vars:
-                # Unknown identifier — likely an enum value
-                return _MemberFallback(
-                    f'std::string("{self._cpp_string_escape(node.member)}")'
-                )
-        recv_spec = self._type_spec_from_expr(node.object)
-        point = (
-            (recv_spec is not None and recv_spec.name == "chart.point")
-            or self._infer_type(node.object) == "ChartPoint"
-        )
-        # The expression receiver uses the same closed ChartPoint field set.
-        if point and node.member in ("time", "index", "price"):
-            return f"{obj}.{node.member}"
+                # The name of a type or a function, which has no members.
+                self._refuse_unknown_member(node)
+        if self._is_point_field(node):
+            return self._point_field(node, obj)
         full = f"{node.member}"
         self._codegen_error(
             node,
@@ -1554,69 +1490,74 @@ class ExprVisitor:
         # A bare ``na`` lowers to ``na<double>()`` — a real NaN, i.e. it IS na.
         if self._is_na_expr(node):
             return "float"
-        # Inlined compile-time constants (non-input known vars) never hold na.
-        if (isinstance(node, Identifier)
-                and node.name in self._known_vars
-                and node.name not in self._input_backed_vars
-                and not self._known_var_is_lexically_shadowed(node.name)):
+        if self._is_fixed_number(node):
             return None
         return "int" if cpp_type in ("int", "int64_t") else "float"
 
     @staticmethod
-    def _ordered_na_predicate() -> str:
-        """Only floating operands need a NaN test that preserves infinities."""
-        return (
-            "const auto is_na = [](const auto& _pf_v) { "
-            "if constexpr (std::is_floating_point_v<std::decay_t<decltype(_pf_v)>>) "
-            "return std::isnan(_pf_v); else return pineforge::is_na(_pf_v); }; "
-        )
-
-    def _emit_na_relational(self, op: str, left: str, right: str, ordered_na: str) -> str:
+    def _emit_na_relational(op: str, left: str, right: str, asked: str) -> str:
         """Compare operands inferred as integers, evaluating each once.
 
-        Both ``==`` and ``!=`` are false if either operand is na according
-        to the engine. For ordering, an operand stored as a float is missing
-        only if it is NaN; all other operands keep the engine's na test.
+        ``asked`` is what ``_missing_questions`` writes: a comparison with a
+        missing number is false, ``!=`` too.
         """
         return (f"([&]{{ auto _pna_l = ({left}); auto _pna_r = ({right}); "
-                f"{ordered_na}"
-                f"return !is_na(_pna_l) && !is_na(_pna_r) && "
-                f"(_pna_l {op} _pna_r); }}())")
+                f"return {asked}(_pna_l {op} _pna_r); }}())")
 
-    def _emit_float_relational(self, op: str, left: str, right: str, ordered_na: str) -> str:
+    @staticmethod
+    def _emit_float_relational(op: str, left: str, right: str, asked: str,
+                               infinities_tie: bool) -> str:
         """Emit Pine's na-aware float comparator with its fixed equality band.
 
-        Evaluate each operand once. An integer na or a floating NaN makes
-        every comparison false. For finite values, compare as doubles: a
-        difference of at most ``1e-10`` counts as equal and suppresses strict
-        ordering. A difference that overflows is outside the band.
+        Evaluate each operand once. A difference of at most ``1e-10`` counts
+        as equal and suppresses strict ordering. The difference alone answers
+        nearly everything. It has the sign of the comparison; beside a NaN it
+        is NaN, and every comparison with it is false; beside an infinity, and
+        where it overflows, it is infinite and so outside the band. Asked apart:
 
-        Both ``==`` and ``!=`` require finite operands. Ordered comparisons
-        test floats for NaN directly, so infinities keep their sign and like
-        infinities tie even when the engine treats infinity as na.
+        - Two infinities of one sign have no difference. They tie, so ``<=``
+          and ``>=`` hold. A number that is written out isn't infinite, and
+          neither is one of an integer type (``infinities_tie``).
+        - ``==`` and ``!=`` require finite operands. A finite difference shows
+          that both are.
+        - A missing whole number is an ordinary number as a double (``asked``).
         """
+        difference = "static_cast<double>(_pna_l) - static_cast<double>(_pna_r)"
+        band = repr(constant_fold.PINE_FLOAT_COMPARISON_BAND)
+        tie = (" || (std::is_same_v<decltype(_pna_l), decltype(_pna_r)> && _pna_l == _pna_r)"
+               if infinities_tie else "")
         compare = {
-            "==": "_pfc_eq",
-            "!=": "!_pfc_eq",
-            "<": "(_pfc_l < _pfc_r) && !_pfc_eq",
-            ">": "(_pfc_l > _pfc_r) && !_pfc_eq",
-            "<=": "(_pfc_l < _pfc_r) || _pfc_eq",
-            ">=": "(_pfc_l > _pfc_r) || _pfc_eq",
+            "==": f"std::fabs({difference}) <= {band}",
+            "!=": f"std::fabs({difference}) > {band} && (std::isfinite({difference}) || "
+                  "(std::isfinite(static_cast<double>(_pna_l)) && "
+                  "std::isfinite(static_cast<double>(_pna_r))))",
+            "<": f"{difference} < -{band}",
+            ">": f"{difference} > {band}",
+            "<=": f"({difference} <= {band}{tie})",
+            ">=": f"({difference} >= -{band}{tie})",
         }[op]
-        finite = "std::isfinite(_pfc_l) && std::isfinite(_pfc_r)"
-        band = f"std::fabs(_pfc_l - _pfc_r) <= {constant_fold.PINE_FLOAT_COMPARISON_BAND!r}"
-        if op in ("==", "!="):
-            equality = f"if (!({finite})) return false; bool _pfc_eq = {band}; "
-        else:
-            equality = f"bool _pfc_eq = (_pfc_l == _pfc_r) || ({finite} && {band}); "
-        return (
-            f"([&]{{ auto _pna_l = ({left}); auto _pna_r = ({right}); "
-            "double _pfc_l = static_cast<double>(_pna_l); "
-            "double _pfc_r = static_cast<double>(_pna_r); "
-            f"{equality}{ordered_na}"
-            f"return !is_na(_pna_l) && !is_na(_pna_r) && "
-            f"({compare}); }}())"
-        )
+        return (f"([&]{{ auto _pna_l = ({left}); auto _pna_r = ({right}); "
+                f"return {asked}{compare}; }}())")
+
+    def _missing_questions(self, op: str, wrapper: str, sides, written,
+                           operand_is_double) -> str:
+        """What a comparison asks before it compares: whether a whole number is missing.
+
+        C++ takes the mark of a missing whole number for a number. A missing
+        float is a NaN, with which every comparison of doubles is false, so
+        the question goes by the C++ type and costs a float nothing. Only
+        ``==`` and ``!=`` of two whole numbers ask a double as well: an
+        infinity counts as missing there. ``written`` says which side is a
+        number written out, which is never missing.
+        """
+        # A requested evaluator may substitute a value of a different C++ type.
+        is_double = operand_is_double or self._emitted_value_is_double
+        by_type = (comparison_has_double_operand(*sides, is_double)
+                   if op in self.NONFINITE_INT_ORDERING_OPS else wrapper == "float")
+        question = ("!(std::is_integral_v<decltype({0})> && is_na({0})) && " if by_type
+                    else "!is_na({0}) && ")
+        return "".join(question.format(name) for name, is_there
+                       in zip(("_pna_l", "_pna_r"), written) if not is_there)
 
     def _relational_wrapper(self, op: str, left_node, right_node) -> str | None:
         """The wrapper ``_lower_relational`` gives a relational: ``"float"``
@@ -1644,24 +1585,42 @@ class ExprVisitor:
         numeric comparison involving an inferred float gets the fixed-band
         wrapper for all six operators. Pure integer comparisons get the smaller
         KI-71 wrapper only when an operand can carry the INT_MIN ``na`` sentinel.
+        A bool that C++ keeps as a number is compared as the bool that it is.
         Non-relational operators and nonnumeric operands fall through unchanged.
         """
+        if op in ("==", "!=") and self._compares_a_bool_kept_as_number(left_node, right_node):
+            return (f"({self._coerce_bool_expr(left_cpp, left_node)} {op} "
+                    f"{self._coerce_bool_expr(right_cpp, right_node)})")
         wrapper = self._relational_wrapper(op, left_node, right_node)
         if wrapper is None:
+            if op in ("==", "!="):
+                left_cpp, right_cpp = compared_text(left_cpp), compared_text(right_cpp)
             return f"({left_cpp} {op} {right_cpp})"
-        ordered_na = ""
-        if op in self.NONFINITE_INT_ORDERING_OPS:
-            # A requested evaluator may substitute a value of a different C++ type.
-            is_double = operand_is_double or self._emitted_value_is_double
-            if comparison_has_double_operand(left_node, right_node, is_double):
-                ordered_na = self._ordered_na_predicate()
+        written = cpp_is_number(left_cpp), cpp_is_number(right_cpp)
+        asked = self._missing_questions(
+            op, wrapper, (left_node, right_node), written, operand_is_double)
         if wrapper == "float":
-            return self._emit_float_relational(op, left_cpp, right_cpp, ordered_na)
-        return self._emit_na_relational(op, left_cpp, right_cpp, ordered_na)
+            return self._emit_float_relational(op, left_cpp, right_cpp, asked, not any(written))
+        return self._emit_na_relational(op, left_cpp, right_cpp, asked)
 
-    # The reference types TradingView compares with == and != (TradingView
-    # probe ``udth_line_eq``: by identity, a na reference included); every other
-    # object or drawing type is CE10123 there.
+    def _takes_arm(self, value, arm, kept: str, written: str, plain: str) -> str:
+        """The C++ that asks whether a ``switch`` takes ``arm`` for ``value``,
+        which are ``written`` and ``kept`` in C++.
+
+        Two numbers of which one can have a fraction are compared as in ``==``:
+        TradingView takes the arm 0.3 for 0.1 + 0.2 (recorded). Any other two
+        values are equal or not, never nearly, and ``plain`` compares them."""
+        if self._relational_wrapper("==", value, arm) != "float":
+            return plain
+        owner = self._func_info_map.get(getattr(self, "_active_func_name", "") or "")
+        if getattr(self, "_numbers_are_planned", False) and not any(
+                self._can_be(self._FRACTION, side, owner) for side in (value, arm)):
+            return plain
+        return self._lower_relational("==", value, arm, kept, written)
+
+    # TradingView compares line and label references by identity with == and
+    # !=, including na references (tests/fixtures/udt_history_tv/udth_line_eq.pine).
+    # Other drawing and user-defined object types give CE10123.
     _IDENTITY_COMPARED_REFERENCES = frozenset({"line", "label"})
 
     def _reference_operand_kind(self, operand) -> str | None:
@@ -1714,159 +1673,75 @@ class ExprVisitor:
             node, left, right,
             lambda left, right: f"(({left}).id {node.op} ({right}).id)")
 
-    def _same_closed_trade_read(self, call: FuncCall, use: Identifier, values) -> bool:
-        """A saved string can only be read back from the same ledger and row."""
-        if (self._security_payload_depth or len(call.args) != 1 or call.kwargs
-                or id(use) not in values.order):
-            return False
-        # An order can change the ledger. A different lexical block can
-        # shadow an index read. Index both boundaries once per program;
-        # a branch condition itself still runs in the enclosing scope.
-        regions = getattr(self, "_trade_read_regions", None)
-        if regions is None:
-            regions = self._trade_read_regions = {}
-            blocks = {}
-            scopes = [None]
-            region = 0
-            for part, depth in iter_ast_nodes(self.ctx.ast):
-                del scopes[depth:]
-                scopes.append(blocks.get(id(part), scopes[-1]))
-                if isinstance(part, IfStmt):
-                    for body in (part.body, part.else_body):
-                        blocks.update((id(stmt), id(body)) for stmt in body)
-                elif isinstance(part, (FuncDef, MethodDef, ForStmt, ForInStmt, WhileStmt, SwitchStmt)):
-                    scopes[-1] = id(part)
-                elif isinstance(part, FuncCall):
-                    if id(part) in values.index.request_scopes:
-                        scopes[-1] = id(part)
-                    if self._call_has_ordered_effect(part):
-                        region += 1
-                if isinstance(part, (Identifier, FuncCall)):
-                    regions[id(part)] = region, scopes[-1]
-        if regions.get(id(call)) != regions.get(id(use)):
-            return False
-        # A repeated getter must not replay an effect, a historical offset
-        # or an index whose binding or value could now be different.
-        for part, _ in iter_ast_nodes(call.args[0]):
-            if isinstance(part, Identifier):
-                if values.index.refs.get(id(part)) in values.index.unstable:
-                    return False
-            elif not isinstance(part, (NumberLiteral, UnaryOp, BinOp)) and not closed_trade_count(part):
-                return False
-        return True
-
-    def _closed_trade_text_equality_operands(
-        self, node: BinOp,
-    ) -> tuple[FuncCall, str] | None:
-        """A closed row's text and a proven, NUL-free string, in either order."""
-        if node.op not in ("==", "!="):
-            return None
-        for read, text in ((node.left, node.right), (node.right, node.left)):
-            if isinstance(read, Identifier):
-                if not isinstance(self.ctx.identifier_binding_nodes.get(id(read)), VarDecl):
-                    continue
-            elif not isinstance(read, FuncCall):
-                continue
-            values = ConstantResolver.for_program(self, self.ctx.ast)
-            call = values.immutable_source(read)
-            if closed_trade_accessor(call) not in _CLOSED_TRADE_TEXT_EQUALS:
-                continue
-            value = values.plain_string_default(values.immutable_source(text))
-            if (value is not None and "\0" not in value
-                    and (call is read or self._same_closed_trade_read(call, read, values))):
-                return call, value
-        return None
-
-    def _closed_trade_text_equals_cpp(self, node: BinOp) -> str | None:
-        operands = self._closed_trade_text_equality_operands(node)
-        if operands is None:
-            return None
-        call, value = operands
-        index = self._trade_index_cpp(call)
-        self._reads_trade_history = True
-        escaped = f'"{self._cpp_string_escape(value)}"'
-        helper = _CLOSED_TRADE_TEXT_EQUALS[call.callee.member]
-        # sizeof counts the emitted bytes, including UTF-8 and escaped bytes.
-        # A literal that holds a NUL is not lowered here (the operand check
-        # takes NUL-free literals only): it takes the general path, which
-        # builds the string with its byte count.
-        comparison = (
-            f"{helper}({index}, std::string_view({escaped}, "
-            f"sizeof({escaped}) - 1))"
-        )
-        return f"!({comparison})" if node.op == "!=" else comparison
-
     def _visit_binop(self, node: BinOp) -> str:
-        text_equals = self._closed_trade_text_equals_cpp(node)
-        if text_equals is not None:
-            return text_equals
-        if node.op in ("==", "!="):
+        if node.op in ("==", "!=") and not is_long_chain(node):
             identity = self._reference_equality_cpp(node)
             if identity is not None:
                 return identity
-        # An int-literal-only ``+ - *`` tree whose exact value leaves int32 is
-        # a 64-bit Pine int (``90 * 24 * 60 * 60 * 1000`` = 7 776 000 000);
-        # C++ ``int`` literal arithmetic would wrap it. Fold it here and spell
-        # the value as a 64-bit literal. In-range trees are emitted as before.
+        # C++ ``int`` literal arithmetic would wrap an int-literal-only
+        # ``+ - *`` tree whose value leaves int32 (``90 * 24 * 60 * 60 * 1000``
+        # = 7 776 000 000). Fold it here and spell the value as a 64-bit
+        # literal or a double. In-range trees are emitted as before.
         folded = self._rewritten_int_literal(node)
         if folded is not None:
-            return f"static_cast<int64_t>({folded}LL)"
-        if (is_long_chain(node) and self._infer_type(node) == "double"
-                and self._emitted_value_is_double(node)):
+            return (str(float(folded)) if self._emitted_value_is_double(node)
+                    else f"static_cast<int64_t>({folded}LL)")
+        if is_long_chain(node) and (
+                node.op in _RELATIONAL_OPS
+                or self._infer_type(node) == "double" and self._emitted_value_is_double(node)):
             return self._long_chain_cpp(
                 node, self._visit_binop_operand, self._coerce_double_slot, self._binop_cpp)
-        if node.op in ("%", "/"):
-            # Both lower through doubles, which hold an int product's exact
-            # value: compute a product operand in 64 bits (``_lower_binop``).
-            for operand in (node.left, node.right):
-                if isinstance(operand, BinOp) and operand.op == "*":
-                    self._wide_int_products.add(id(operand))
         left = self._visit_binop_operand(node.left, node.op, node.right)
         right = self._visit_binop_operand(node.right, node.op, node.left)
         return self._binop_cpp(node, left, right)
 
     @staticmethod
     def _long_chain_cpp(node: BinOp, render, to_double, join) -> str:
-        """A long chain of floats, one operand after the other.
+        """A long chain of arithmetic or comparisons, one step at a time.
 
-        The rounding of every step belongs to the value, so the operands may
-        not be grouped another way, and a bracket for each operator would pass
-        the compiler's limit. ``render(operand, operator, other)`` gives an
+        A bracket for each operator would pass the compiler's limit.
+        ``render(operand, operator, other)`` gives an
         operand's C++, ``to_double(cpp, operand)`` its value as a double and
         ``join(operation, left, right)`` the C++ of one operation. The chart
         and the ``request.security`` expression builder share this."""
-        # Any float literal stands for the value so far: a double, never na.
-        total = NumberLiteral(value=0.5)
         (_, first), *rest = chain_operands(node)
-        steps = [f"double _pf_chain = {to_double(render(first, node.op, total), first)};"]
+        if node.op in _RELATIONAL_OPS:
+            # Render the original first pair with its own comparison rules
+            # (numbers, references, ...). Each step after that sees a bool.
+            pair = node
+            while is_chain_part(pair.left):
+                pair = pair.left
+            kind, total = "bool", BoolLiteral()
+            initial = render(pair, pair.op, total)
+            rest = rest[1:]
+        else:
+            # The literal tells the lowering the type of the running value.
+            kind, total = "double", NumberLiteral(value=0.5)
+            initial = to_double(render(first, rest[0][0], total), first)
+        steps = [f"{kind} _pf_chain = {initial};"]
         for op, operand in rest:
-            step = BinOp(left=total, op=op, right=operand, loc=node.loc)
+            step = BinOp(left=total, op=op, right=operand, loc=node.loc,
+                         annotations=node.annotations)
             steps.append(
                 f"_pf_chain = {join(step, '_pf_chain', render(operand, op, total))};")
-        return f"([&]() -> double {{ {' '.join(steps)} return _pf_chain; }}())"
+        return f"([&]() -> {kind} {{ {' '.join(steps)} return _pf_chain; }}())"
 
     def _binop_cpp(self, node: BinOp, left: str, right: str) -> str:
         """The C++ of one operation over its rendered operands."""
-        if self._arithmetic_has_wide_int_operand(node):
+        if self._security_joins_wide_sum(node):
+            return self._security_binop_cpp(node, left, right, self._security_names)
+        if (self._int_operation_is_double(node)
+                and not any(map(self._double_in_cpp, (node.left, node.right)))):
             return self._left_operand_first(
                 node, left, right,
                 lambda left, right: self._wide_value_arithmetic_cpp(node, left, right),
             )
-        if (self._int_arith_leaves_int32(node)
-                and self._fold_int32_overflow_cpp(node.op, left, right) is None):
-            # Both operands are 32-bit C++ ints and the value can leave
-            # int32: Pine's int is 64-bit (``days * 86400000``). Operands the
-            # C++ spells as int literals keep their fold (``_lower_binop``).
-            return self._left_operand_first(
-                node, left, right,
-                lambda left, right: self._wide_int_arith_cpp(
-                    node, left, right,
-                    lambda left, right: self._lower_binop(node, left, right, widened=True)),
-            )
-        return self._left_operand_first(
-            node, left, right,
-            lambda left, right: self._lower_binop(node, left, right),
-        )
+
+        def lower(left: str, right: str) -> str:
+            left = self._wide_int_operand(node, left, right, self._double_in_cpp)
+            return self._lower_binop(node, left, right)
+
+        return self._left_operand_first(node, left, right, lower)
 
     def _visit_binop_operand(self, operand, op: str, other) -> str:
         """Render an operand, using its peer to type a missing value."""
@@ -2023,26 +1898,30 @@ class ExprVisitor:
         member = callee.member
         owner = callee.object
         if not tables and self._is_table_call(node):
-            return False
-        if isinstance(owner, Identifier):
-            _, namespace = self._effect_builtin_callee(node)
-            if (namespace, member) in _ORDERED_EFFECT_CALLS:
-                return True
-            if (owner.name in _DRAWING_EFFECT_NAMESPACES
-                    and not member.startswith("get_")):
-                return True
+            return self._changes_tables(node)
+        # A script method can shadow a built-in. Its body decides whether
+        # it writes, even when this walk is outside the receiver's scope.
+        methods = self._wide_method_call_bindings().get(id(node))
+        if methods:
+            return any(self._callable_has_ordered_effect(info.name, tables=tables)
+                       for info, _ in methods)
+        _, namespace = self._effect_builtin_callee(node)
+        if (namespace, member) in _ORDERED_EFFECT_CALLS:
+            return True
         if (isinstance(owner, MemberAccess) and owner.member == "risk"
                 and ValueBindings.namespace_name(owner.object) == "strategy"):
             return True
         if (member.startswith(("set_", "cell_set_"))
                 or member in _DRAWING_EFFECT_METHODS):
             return True
-        # An extension may shadow a collection operation. Only the bound
-        # receiver's method body can decide whether it writes.
-        methods = self._wide_method_call_bindings().get(id(node))
-        if methods:
-            return any(self._callable_has_ordered_effect(info.name, tables=tables)
-                       for info, _ in methods)
+        if not member.startswith("get_"):
+            # Both line.copy(mark) and mark.copy() add a line to line.all.
+            # A getter can supply the receiver without a written declaration.
+            kind = ValueBindings.receiver_type(owner) or namespace
+            if kind is None and member in ALL_DRAWING_METHODS:
+                kind = self._drawing_type_called(callee)
+            if kind in _DRAWING_EFFECT_NAMESPACES:
+                return True
         return member in COLLECTION_MUTATING_METHODS
 
     def _callable_has_ordered_effect(self, key: str, *, tables: bool = True) -> bool:
@@ -2060,12 +1939,55 @@ class ExprVisitor:
             )
         return memo[key]
 
+    def _changes_each_time(self, node) -> bool:
+        """Whether working ``node`` out once more on the same bar changes
+        something. That is an ordered effect (``_call_has_ordered_effect``)
+        or a step of what one of its own calls keeps: a ``var`` that a script
+        function writes, the numbers of ``math.random``, an indicator that
+        counts every call. What a request asks for is left out, since the
+        request has a count of its own."""
+        pending = [node]
+        followed = set()
+        while pending:
+            part = pending.pop()
+            if chart_turn_of(part) is not None:
+                continue
+            if isinstance(part, FuncCall):
+                settled = self._wide_callable_args(part)
+                for info, _bound in settled or self._possible_callable_args(part):
+                    if info.name not in followed:
+                        followed.add(info.name)
+                        pending.extend(info.node.body)
+                site = self._get_ta_site(part)
+                if not settled and (
+                        self._call_has_ordered_effect(part, tables=False)
+                        or self._effect_builtin_callee(part) == ("random", "math")
+                        or site is not None
+                        and site.class_name in self._TA_COUNTS_EVERY_CALL_CLASSES):
+                    return True
+            elif (isinstance(part, Assignment) and isinstance(part.target, MemberAccess)
+                    or isinstance(part, VarDecl) and (part.is_var or part.is_varip)
+                    and (id(part), part.name) in self._writes_by_decl):
+                return True
+            pending.extend(self._security_dependency_children(part))
+        return False
+
     @staticmethod
     def _is_table_call(node) -> bool:
         """Whether ``node`` calls a method of a table or a function of the
-        ``table`` namespace. Such a call has no C++ value."""
+        ``table`` namespace, one that Pine has. Such a call has no C++ value."""
         return (isinstance(node, FuncCall) and isinstance(node.callee, MemberAccess)
+                and f"table.{node.callee.member}" in sigs.DISPLAY_FUNCTIONS
                 and ValueBindings.is_table_receiver(node.callee.object))
+
+    def _makes_table(self, node) -> bool:
+        """Whether ``node`` is ``table.new(...)``, the one call of a table that
+        gives a value in Pine."""
+        return self._is_table_call(node) and node.callee.member == "new"
+
+    def _changes_tables(self, node) -> bool:
+        """For a table call, whether the script sees its effect on handles."""
+        return node.callee.member in TABLE_CHANGES and self._observed_table_types is not None
 
     def _parts_need_order(self, parts) -> bool:
         """Whether the ``parts`` of a call or a tuple must be worked out one
@@ -2126,8 +2048,7 @@ class ExprVisitor:
                         and not self._names_a_namespace(current.callee.object)):
                     pending.append(current.callee.object)
             elif isinstance(current, MemberAccess):
-                if (drawing_all_kind(current) is not None
-                        or not self._names_a_namespace(current)):
+                if not self._names_a_namespace(current):
                     break
             elif isinstance(current, ForInStmt) or (
                     isinstance(current, Subscript)
@@ -2150,6 +2071,12 @@ class ExprVisitor:
         if isinstance(callee, Identifier):
             if callee.name in self._func_info_map:
                 return self._callable_sees_effects(callee.name)
+            if callee.name == "na" and self._observed_table_types is not None:
+                # Another argument can displace the table without writing
+                # the variable that holds its numeric handle.
+                arg = node.args[0] if node.args else node.kwargs.get("x")
+                if self._observed_table_types.type_of(arg) == "table":
+                    return True
         elif not isinstance(callee, MemberAccess):
             return True
         else:
@@ -2186,8 +2113,11 @@ class ExprVisitor:
 
     def _names_a_namespace(self, node) -> bool:
         """``strategy``, ``strategy.opentrades``, an enum or a type, and their
-        members: names, not values a script can change."""
+        members: names, not values a script can change. ``line.all`` is an
+        array of the lines that stand when it is read."""
         while isinstance(node, MemberAccess):
+            if drawing_all_kind(node) is not None:
+                return False
             node = node.object
         name = ValueBindings.namespace_name(node)
         return name is not None and (
@@ -2274,10 +2204,21 @@ class ExprVisitor:
             held.texts[id(node)] = (name, text)
         return held.texts[id(node)][0]
 
-    def _lower_binop(self, node: BinOp, left: str, right: str,
-                     widened: bool = False, na_checked: bool = False) -> str:
-        """The C++ of ``node`` over its rendered operands; ``widened`` when
-        ``_visit_binop`` computes it in 64 bits already (``left`` cast)."""
+    def _held_argument(self, node, render) -> str:
+        """The local ``node``, an argument of the call being rendered, is read
+        through (``_held_arguments``). ``render`` gives its C++ the first time."""
+        held = self._held_arguments
+        argument = held[id(node)]
+        if argument[1] is None:
+            self._held_arguments = None
+            try:
+                argument[1] = render(node)
+            finally:
+                self._held_arguments = held
+        return argument[0]
+
+    def _lower_binop(self, node: BinOp, left: str, right: str) -> str:
+        """The C++ of ``node`` over its rendered operands."""
         cpp_ops = {"and": "&&", "or": "||"}
         op = cpp_ops.get(node.op, node.op)
         if node.op in ("and", "or"):
@@ -2298,7 +2239,8 @@ class ExprVisitor:
                         and isinstance(operand, Identifier)
                         and operand.name in self._current_func_locals
                         and self._identifier_reads_series(operand)
-                        and self._series_type_for(operand.name) == "std::string"):
+                        and self._series_type_for(self._storage_name(operand))
+                        == "std::string"):
                     # Series locals bypass the scalar local-type map. Their
                     # current slot has the same type as their history reads.
                     return "std::string"
@@ -2309,28 +2251,15 @@ class ExprVisitor:
             if lt == "std::string" or rt == "std::string":
                 self._joins_texts = True
 
-                def _as_string(rendered, inferred):
+                def _as_string(operand, rendered, inferred):
                     if inferred == "std::string":
-                        return rendered
+                        return kept_text(self, operand, rendered)
                     if inferred == "bool":
                         return f'(({rendered}) ? std::string("true") : std::string("false"))'
                     return f"std::to_string({rendered})"
 
                 return self._rejoin_string_units(
-                    f"({_as_string(left, lt)} + {_as_string(right, rt)})")
-        if (node.op in ("+", "-", "*", "/", "%")
-                and not widened and not na_checked
-                and self._arithmetic_checks_integer_na(node)):
-            return self._na_arithmetic_cpp(
-                node, left, right,
-                lambda a, b: self._lower_checked_binop(node, op, a, b, widened),
-            )
-        return self._lower_checked_binop(node, op, left, right, widened)
-
-    def _lower_checked_binop(self, node: BinOp, op: str, left: str, right: str,
-                             widened: bool) -> str:
-        """The rest of ``_lower_binop``, once text and missing whole numbers
-        are dealt with; ``op`` is the C++ operator."""
+                    f"({_as_string(node.left, left, lt)} + {_as_string(node.right, right, rt)})")
         # PineScript % works on floats — use std::fmod in C++
         if node.op == "%":
             return f"std::fmod((double)({left}), (double)({right}))"
@@ -2349,62 +2278,19 @@ class ExprVisitor:
         folded_cpp = self._fold_int32_overflow_cpp(node.op, left, right)
         if folded_cpp is not None:
             return folded_cpp
-        if (node.op == "*" and not widened and id(node) in self._wide_int_products
-                and self._pure_int_literal_value(node) is None
-                and self._emits_int32(node.left) and self._emits_int32(node.right)):
-            # Pine's int is 64-bit. A product a ``%`` or ``/`` reads reaches a
-            # double whole, where the C++ ``int`` product wrapped: the
-            # Park-Miller step ``(s * 48271) % 2147483647``
-            # (``fixtures/tail_f_tv/int_product``). A product that can leave
-            # int32 by its operands' bounds is ``widened`` already, na-aware
-            # (``_visit_binop``, ``_wide_int_arith_cpp``), and keeps that
-            # spelling; this covers the rest a ``%`` or ``/`` reads (an
-            # ``array.get`` operand, which the bounds do not know).
-            return f"((int64_t)({left}) * ({right}))"
         return self._lower_relational(op, node.left, node.right, left, right)
 
-    def _emits_int32(self, node) -> bool:
-        """Whether ``node`` is emitted as a C++ ``int`` for certain: an int
-        literal, a name stored as ``int``, an element of an ``array<int>``
-        (read or iterated), or a sign, sum or difference of those."""
-        if isinstance(node, NumberLiteral):
-            return isinstance(node.value, int) and not isinstance(node.value, bool)
-        if isinstance(node, UnaryOp) and node.op in ("-", "+"):
-            return self._emits_int32(node.operand)
-        if isinstance(node, BinOp) and node.op in ("+", "-"):
-            return self._emits_int32(node.left) and self._emits_int32(node.right)
-        if isinstance(node, Identifier):
-            if node.name in getattr(self, "_current_loop_vars", set()):
-                # A ``for ... in`` element: an int only over an ``array<int>``.
-                spec = getattr(self, "_current_loop_var_specs", {}).get(node.name)
-                return (spec is not None and spec.kind == "primitive"
-                        and self._type_spec_to_cpp(spec) == "int")
-            return (not self._emitted_value_is_double(node)
-                    and self._slot_scalar_cpp_type(node.name) == "int"
-                    and self._infer_type(node) == "int")
-        if isinstance(node, FuncCall):
-            callee = node.callee
-            if not isinstance(callee, MemberAccess) or callee.member != "get":
-                return False
-            receiver = (callee.object if not (
-                isinstance(callee.object, Identifier) and callee.object.name == "array")
-                else (node.args[0] if node.args else None))
-            if not isinstance(receiver, Identifier):
-                return False
-            spec = self._collection_spec_for_name(receiver.name)
-            return (spec is not None and spec.kind == "array" and spec.element is not None
-                    and self._type_spec_to_cpp(spec.element) == "int")
-        return False
-
     def _check_bool_observer(self, node, what: str, operands) -> None:
-        """A v5 bool can be na (a comparison with na, an na literal, a bool's
-        history before the first bar); PineForge's bool cannot. It reads as
-        false wherever v5 casts it to a bool (TradingView's tape of
-        ``xc_v5_lib``), but ``na()``, ``nz()``, ``fixnan()``,
-        ``str.tostring``/``str.format`` and ``==``/``!=`` of a bool tell the
-        third state apart (a v5 probe's tape outside this repository:
-        ``na(b)`` true, ``b == false`` na)."""
-        if self._body_ops.boolean == "two_state":
+        """A missing v5 bool acts like false in a condition
+        (``tests/fixtures/xsym_lib_tv/xc_v5_lib.pine``). Other operations
+        can tell the two apart. As recorded on TradingView, for a missing
+        bool ``b``, ``na(b)`` is true and ``b == false`` is ``na``.
+
+        ``library_v5.carry_missing_bools`` preserves that third state as a
+        number for variables, parameters, results, tuple elements and object
+        fields. A native bool here is a collection element, which cannot
+        distinguish ``na`` from false."""
+        if self._operations_of(node).boolean == "two_state":
             return
         if any(self._infer_type(o) == "bool" for o in operands if o is not None):
             library = (getattr(node.loc, "file", None) or "a v5 library")
@@ -2419,25 +2305,27 @@ class ExprVisitor:
         operand = self._visit_expr(node.operand)
         if node.op == "not":
             return f"!({self._coerce_bool_expr(operand, node.operand)})"
-        return self._numeric_unary_cpp(node, operand)
+        if id(node) in self._minus_zeros and not self._double_in_cpp(node.operand):
+            operand = f"(double)({operand})"
+        return unary_sign_cpp(node.op, operand)
 
     def _visit_session_history(self, node: Subscript, series_idx: str) -> str:
-        """``session.<flag>[k]``: the value the flag had k bars ago at the top
-        level of the script, k calls ago in a function body.
+        """``session.<flag>[k]``: the value the flag had k bars ago; in a
+        function or a method the one its call site saw last at that bar.
 
         TradingView's tapes (``tests/test_e2e_session_history.py``) read a
         top-level offset by bars, in a block and on a lazy operand too, and a
         function body's by the calls of its call site, whichever operand or
         block holds the read. A top-level read indexes the flag's Series,
         pushed on every chart bar (``_prescan_session_history``); a function
-        body's indexes its emitted call site's Series, pushed at the function's
-        entry (``_prepare_inline_history_members``). The requested evaluator
-        builds its own history, including reads inside supported builtin
-        arguments (security.py). A payload read that reaches this chart
-        visitor lacks a requested buffer and is refused. So is a read
-        emitted in a function the analyzer lists in
-        ``session_history_unsafe`` (an unresolved method, or a function such a
-        method, a request.security expression or a UDT field default reaches),
+        body's indexes its emitted call site's Series, given its value at the
+        function's entry (``_prepare_inline_history_members``). The requested
+        evaluator builds its own history, in the functions and methods it
+        writes out and inside builtin arguments too (security.py). A
+        payload read that it keeps no buffer for never takes the chart's: it
+        is refused. So is a read emitted in a function the analyzer lists in
+        ``session_history_unsafe`` (a method that a call can mean among
+        several, or a function such a method or a UDT field default reaches),
         and one with no registered Series: never shared state. The refusal waits for
         the C++ (``_settle_session_reads``): a read in an argument the codegen
         renders and leaves out refuses nothing. A read in a function this
@@ -2447,30 +2335,18 @@ class ExprVisitor:
         flag = node.object.member
         where = next((n for n in (node, node.index, node.object)
                       if getattr(n, "loc", None) is not None), node)
-        if self._security_payload_depth:
-            return self._refused_session_read(
-                node, where,
-                f"session.{flag}[...] cannot be read here: PineForge keeps a session "
-                "flag's history on the requested clock only for a read the "
-                "request.security expression reaches through its own operators, "
-                "not through a call's argument, a function or a variable.",
-            )
-        owner = self._session_call_owner.get(id(node))
+        payload = self._security_payload_depth
+        owner = None if payload else self._session_call_owner.get(id(node))
         if owner is not None:
             why = (getattr(self.ctx, "session_history_unsafe", None) or {}).get(owner)
             if why:
-                return self._refused_session_read(
-                    node, where,
-                    f"session.{flag}[...] cannot be read in {owner.split('.')[-1]}(), "
-                    f"{why}: PineForge keeps a session flag's history in a function by "
-                    "each of its call sites, and cannot tell this one apart.",
-                )
+                return self._refused_call_history(node, where, owner, why)
             member = self._inline_history_member_by_key.get(
                 ("session_call", owner, flag, self._current_instance_name))
             if member is not None:
                 return f"{member}[{series_idx}]"
-        elif flag in self._session_history_flags:
-            return f"{self._session_history_member(flag)}[{series_idx}]"
+        elif not payload and f"session.{flag}" in self._chart_histories:
+            return f"{self._session_history_member(f'session.{flag}')}[{series_idx}]"
         uncloned = getattr(self.ctx, "session_uncloned", None) or ()
         return self._refused_session_read(
             node, where,
@@ -2478,6 +2354,17 @@ class ExprVisitor:
             "flag's history for the script's top level, a function body and a "
             "request.security expression that reads it.",
             owner if owner in uncloned else None,
+        )
+
+    def _refused_call_history(self, node: Subscript, where, owner: str, why: str) -> str:
+        """The stand-in for a read in the body of ``owner``, whose calls keep no
+        history of the flag of their own."""
+        flag = node.object.member
+        return self._refused_session_read(
+            node, where,
+            f"session.{flag}[...] cannot be read in {owner.split('.')[-1]}(), "
+            f"{why}: PineForge keeps a session flag's history in a function by "
+            "each of its call sites, and cannot tell this one apart.",
         )
 
     def _refused_session_read(self, node: Subscript, where, message: str,
@@ -2555,8 +2442,14 @@ class ExprVisitor:
             return idx
         # Neither signed endpoint can come from an in-range double. A stored
         # overflow used to be missing here; raw offsets still face the range check.
-        if (self._infer_type(index_node) in ("int", "int64_t")
-                and self._history_integer_from_double(index_node)):
+        with self._ordinary_int_reads():
+            stored = (self._infer_type(index_node) in ("int", "int64_t")
+                      and self._history_integer_from_double(index_node))
+        owner = self._func_info_map.get(getattr(self, "_active_func_name", "") or "")
+        if self._can_be(self._MISSING | self._INFINITE, index_node, owner):
+            idx = missing_offset_as_zero(idx)
+        idx = self._index_int_in_slot(index_node, idx)
+        if stored:
             idx = (
                 "([](auto _pf_idx_v) { "
                 "if constexpr (std::is_same_v<decltype(_pf_idx_v), int64_t>) { "
@@ -2647,54 +2540,48 @@ class ExprVisitor:
         return idx_int
 
     # What a history read does for each ``ValueBindings.history_kind``.
-    # TradingView refuses a "refused" one (CE10070). What it does with the
-    # others is not recorded: a "noted" one reads the current value and is
-    # reported, and a "kept" one has a lowering of its own.
+    # TradingView refuses a "refused" one (CE10070), and a "kept" one has a
+    # lowering of its own. A list is refused before it comes here
+    # (``CollectionHistoryChecker._decide``).
     _HISTORY_KINDS = {
         "counter": "refused",  # i[1] in ``for i = 0 to 5``
-        "element": "noted",  # x[1] in ``for x in values``
-        "pair": "noted",  # i[1] and x[1] in ``for [i, x] in values``
-        "operation": "kept",  # (i * 2)[1]
+        "element": "refused",  # x[1] in ``for x in values``
+        "pair": "refused",  # i[1] and x[1] in ``for [i, x] in values``
+        "operation": "refused",  # (i * 2)[1]
         "loop local": "kept",  # v[1], where a loop's body declares v
         "parameter": "kept",  # p[1], where p is a parameter
     }
 
     def _refuse_missing_history(self, node: Subscript) -> None:
-        """A history read where TradingView holds no history values. ``i[0]``
-        is the value itself and stays."""
-        kind, name = ValueBindings.history_kind(node) or (None, None)
+        """A history read of a loop's own variable, or of an operation on one,
+        where TradingView holds no history values. ``i[0]`` is the value itself
+        and stays, and what a call gives for ``i`` has a past."""
+        kind, read = ValueBindings.history_kind(node) or (None, None)
         if (self._HISTORY_KINDS.get(kind) != "refused"
                 or constant_number(self, self.ctx.ast, node.index) == 0):
             return
-        self._codegen_error(
-            expr_start(node), f"Variable {name} doesn't have history values")
+        name = read.name
+        self._codegen_error(read, f"Variable {name} doesn't have history values")
 
     def _warn_untracked_reference_history(self, node: Subscript) -> None:
         """A history read of an object or drawing reference that lowers to
         the current reference, which keeps the lowering it compiled to: the
         analyzer registered no history for it here, while TradingView reads
         the reference the variable held k bars back (fixtures/
-        udt_history_tv). The variable of a ``for ... in`` loop has no history
-        either, so it is noted whatever it holds; TradingView's value for it
-        is not recorded."""
+        udt_history_tv)."""
         if constant_number(self, self.ctx.ast, node.index) == 0:
             return
         spec = self._type_spec_from_expr(node.object)
         if spec is not None and spec.kind in ("array", "matrix"):
-            # A parameter's array or matrix history (collection_history.py:
-            # the earlier lowering, kept where it compiled).
+            # The analyzer decides every other one (collection_history.py), a
+            # parameter's too.
             self._codegen_warning(
                 node,
                 f"{node.object.name}[...] reads the current {spec.kind} in "
                 "PineForge because the parameter has no stored history.",
             )
             return
-        if spec is None:
-            return
-        if node.object.name in self._current_loop_vars:
-            if spec == TypeSpec.primitive("int64"):
-                spec = TypeSpec.primitive("int")  # Pine has one int type.
-        elif (spec.kind != "udt"
+        if (spec is None or spec.kind != "udt"
                 or not (spec.name in DRAWING_TYPE_TO_CPP
                         or spec.name in self._udt_defs)):
             return
@@ -2711,44 +2598,6 @@ class ExprVisitor:
                 or ValueBindings.declaration_of(receiver)
                 or (self.ctx.identifier_binding_scopes.get(id(receiver)) or id(receiver),
                     receiver.name))
-
-    def _field_written_bindings(self) -> set[tuple[int | str, str]]:
-        """The declarations whose fields the script writes across all scopes."""
-        cached = getattr(self, "_chart_point_writes_cache", None)
-        if cached is None:
-            cached = self._chart_point_writes_cache = {
-                self._field_owner_binding(node.target.object)
-                for node in self._walk_ast(self.ctx.ast)
-                if isinstance(node, Assignment)
-                and isinstance(node.target, MemberAccess)
-                and isinstance(node.target.object, Identifier)
-            }
-        return cached
-
-    def _refuse_mutable_chart_point_history(self, node: Subscript) -> None:
-        """History of a chart.point variable the script changes a field of.
-        TradingView's chart.point is an object (its history holds references,
-        read as they are now: fixtures/udt_history_tv); PineForge holds one
-        as a value, so its history would read a changed point's old value,
-        and the field write on its history did not compile. A point no field
-        write changes reads alike either way."""
-        if not (isinstance(node.object, Identifier)
-                and self._field_owner_binding(node.object) in self._field_written_bindings()
-                and self._type_spec_from_expr(node.object)
-                == TypeSpec.udt("chart.point")):
-            return
-        if constant_number(self, self.ctx.ast, node.index) == 0:
-            return
-        self._codegen_error(
-            node,
-            f"History of the chart.point {node.object.name} is not supported "
-            "in PineForge when the script changes its fields: PineForge holds "
-            "a chart.point as a value, where TradingView's history reads the "
-            "point object as it is now.",
-            hint="Keep the field in a variable of its own and read that "
-                 "variable's history, or build a new point instead of "
-                 "changing a field.",
-        )
 
     def _refuse_field_value_history(self, node: Subscript) -> None:
         """History of a user-defined object's field that holds a value:
@@ -2787,12 +2636,14 @@ class ExprVisitor:
         return name
 
     def _visit_subscript(self, node: Subscript) -> str:
+        unread = self._security_unread_here(node)
+        if unread is not None:
+            return unread
         self._refuse_missing_history(node)
         # An array's or a matrix's history (collection_history.py).
         collection_history = self._lower_collection_history(node)
         if collection_history is not None:
             return collection_history
-        self._refuse_mutable_chart_point_history(node)
         self._refuse_field_value_history(node)
         idx = self._visit_expr(node.index)
         checked_idx = self._checked_history_offset_cpp(idx, node.index)
@@ -2800,11 +2651,21 @@ class ExprVisitor:
         # int64_t timestamp slot; implicitly narrowing its na sentinel to int
         # turns it into zero on arm64 and reads the current bar. Preserve the
         # original value type before narrowing every dynamic series offset.
-        series_idx = (
-            idx if (isinstance(node.index, NumberLiteral)
-                    and isinstance(node.index.value, int))
-            else pine_index_int_cast(checked_idx)
-        )
+        if isinstance(node.index, NumberLiteral) and isinstance(node.index.value, int):
+            value = history_index_literal(node.index.value)
+            series_idx = idx if value == node.index.value else str(value)
+        else:
+            series_idx = pine_index_int_cast(checked_idx)
+        constant = self._constant_past_cpp(node, idx)
+        if constant is not None:
+            return constant
+        # A script variable or a built-in one read through history in the body
+        # of a function or a method: the call site's own history of it.
+        own = self.ctx.func_global_history_nodes.get(id(node))
+        if own is not None:
+            member = self._function_global_history_member(own[1])
+            if member is not None:
+                return f"{member}[{series_idx}]"
         if isinstance(node.object, Identifier):
             name = node.object.name
             if requested_string_global(self.ctx, node.object):
@@ -2817,12 +2678,6 @@ class ExprVisitor:
                         ("udf_series_arg", id(info.node), parameter, self._current_instance_name))
                     if member is not None:
                         return f"{member}[{series_idx}]"
-            # A script variable read through history in a plain UDF body: the
-            # call site's own history of it.
-            if id(node) in self.ctx.func_global_history_nodes:
-                member = self._function_global_history_member(name)
-                if member is not None:
-                    return f"{member}[{series_idx}]"
             # Function parameters that are series — src[N] → src[N]
             if name in self._current_func_series_params:
                 return f"{self._safe_name(name)}[{series_idx}]"
@@ -2838,11 +2693,12 @@ class ExprVisitor:
             # whether the current lexical binding is a Series.
             safe = self._call_site_var_name(node.object, self._safe_name(name))
             if self._binding_is_series(name, safe):
+                if self._security_fallback_frame is not None:
+                    self._security_refuse_local_read(node.object, series=True)
                 # Same Pine [k] semantics as Series in runtime/series.hpp
                 return f"{safe}[{series_idx}]"
-            # An array's history the analyzer annotated lowers above
-            # (collection_history.py); this legacy element read is left for
-            # one it never met.
+            # An array's history the analyzer annotated lowers above. What it
+            # leaves is ``a[k] := v``, which sets an element (collection_history.py).
             spec = self._collection_spec_for_name(name)
             if spec is not None and spec.kind in ("array", "map"):
                 self._codegen_warning(
@@ -2888,6 +2744,9 @@ class ExprVisitor:
             return f"{series_name}[{series_idx}]"
         if self._is_session_flag(node.object):
             return self._visit_session_history(node, series_idx)
+        builtin = builtin_variable(node.object)
+        if builtin in self._chart_histories and not self._security_payload_depth:
+            return f"{self._session_history_member(builtin)}[{series_idx}]"
         # History reference applied directly to an inline call result, e.g.
         # ``ta.highest(high, 10)[1]`` or ``f()[2]``. In Pine the call yields a
         # series, so ``[k]`` reads its value k bars ago — but the call lowers to
@@ -2899,75 +2758,21 @@ class ExprVisitor:
         # so its own stateful indicator is not double-stepped.  The deterministic
         # member identity includes the emitted UDF variant; separate Pine call
         # sites never share history, and on_bar clears every synthetic member at
-        # run-start even when this particular expression is conditional.
+        # run-start even when this particular expression is conditional. A call
+        # its statement can skip is written before the statement
+        # (codegen/marked_calls.py).
         if isinstance(node.object, FuncCall):
-            # ``[k]`` on a hoisted top-level lazy-edge TA call: its Series was
-            # pushed unconditionally before the statement, so ``[1]`` is the
-            # previous chart bar in every run mode (``_lazy_edge_ta_hoist_plan``).
-            hoisted_member = self._hoisted_hist_reads.get(id(node))
-            if hoisted_member is not None:
-                idx_int = self._history_offset_cpp(idx, node.index)
-                return f"{hoisted_member}[{idx_int}]"
             inner = self._visit_expr(node.object)
             cpp_t = self._infer_type(node.object)
-            if cpp_t not in ("double", "int", "int64_t", "bool"):
+            if cpp_t not in ("double", "int", "int64_t", "bool", "std::string"):
                 cpp_t = "double"
             # A call's object or drawing result keeps the references it
             # returned (``_history_value_cpp_type``), in the Series the
             # prepass declared.
             cpp_t = self._registered_history_handle(node) or cpp_t
             member = self._inline_history_member("hist_call", node)
-            ta_site = self._get_ta_site(node.object)
-            ta_name = (
-                self._ta_name_from_site(ta_site)
-                if ta_site is not None
-                else ""
-            )
-            if (
-                ta_site is not None
-                and ta_name in {"highest", "lowest"}
-                and self._ta_site_uses_precalc(ta_site)
-            ):
-                # Static chart Highest/Lowest sites already advance in the
-                # full-bar precalculation pass, including when the source call
-                # sits behind a Pine-v6 lazy boolean edge. Their direct history
-                # operator must use that same chart-bar clock. Advancing only
-                # ``_hist_call`` when the lazy RHS is reached changes ``[1]``
-                # into "previous evaluation" and can permanently miss a first
-                # qualifying signal (Filter V2's source-bound v6 oracle).
-                #
-                # Keep evaluation lazy: this branch only reads the immutable
-                # precalculated result when the expression is reached. Dynamic
-                # runs, UDF sites, and non-precalculated calls retain the
-                # established call-local history fallback below.
-                ta_mem = self._ta_member_name(ta_site)
-                precalc = f"_precalc_{ta_mem}"
-                # Both clocks index whole bars. Truncate before asking
-                # whether that bar exists, including at the first valid read.
-                idx_int = self._history_offset_cpp(idx, node.index)
-                return (
-                    f"([&]() -> {cpp_t} {{ "
-                    f"if (_use_precalc) {{ "
-                    f"const int _pf_hist_offset = {idx_int}; "
-                    f"if (is_na(_pf_hist_offset) || _pf_hist_offset < 0 || "
-                    f"_pf_hist_offset > bar_index_) "
-                    f"return na<{cpp_t}>(); "
-                    f"const auto _pf_hist_bar = "
-                    f"static_cast<std::size_t>(bar_index_ - _pf_hist_offset); "
-                    f"if (_pf_hist_bar >= {precalc}.size()) "
-                    f"return na<{cpp_t}>(); "
-                    f"return {precalc}[(std::size_t)_pf_hist_bar]; }} "
-                    f"{cpp_t} _hv = ({inner}); "
-                    f"{self._inline_history_write_cpp(member, '_hv')}"
-                    f"return {member}[{idx_int}]; }}())"
-                )
             idx_int = self._history_offset_cpp(idx, node.index)
-            return (
-                f"([&]() -> {cpp_t} {{ "
-                f"{cpp_t} _hv = ({inner}); "
-                f"{self._inline_history_write_cpp(member, '_hv')}"
-                f"return {member}[{idx_int}]; }}())"
-            )
+            return self._marked_call_cpp(node, member, cpp_t, inner, idx_int)
         # History on an operator expression (``(a > b)[1]``) reads the value
         # the expression had k bars ago: its prepass-registered synthetic
         # Series (``_is_compound_history_object``) opens once per chart bar
@@ -2979,26 +2784,19 @@ class ExprVisitor:
             if isinstance(node.object, (BinOp, UnaryOp, Ternary, MemberAccess))
             else None
         )
-        hoisted_member = self._hoisted_hist_reads.get(id(node))
-        if hoisted_member is not None:
-            # A reference's history below a lazy edge, pushed on every
-            # execution before the statement (``_emit_lazy_call_history_hoists``).
-            return f"{hoisted_member}[{self._history_offset_cpp(idx, node.index)}]"
         if compound_member is not None:
             reference_cpp = self._registered_history_handle(node)
             cpp_t = reference_cpp or self._infer_type(node.object)
-            if reference_cpp is not None or cpp_t in ("double", "int", "int64_t", "bool"):
+            if reference_cpp is not None or cpp_t in (
+                    "double", "int", "int64_t", "bool", "std::string"):
+                if reference_cpp is None:
+                    # The member can hold a whole number among decimals, and a
+                    # missing one is no whole number there.
+                    cpp_t = next(info["cpp_type"] for info in self._inline_history_members
+                                 if info["member_name"] == compound_member)
                 inner = self._visit_expr(node.object)
-                if cpp_t == "double":
-                    # Arithmetic over whole numbers gives an integer na.
-                    inner = self._coerce_int_slot(inner, node.object, cpp_t)
                 idx_int = self._history_offset_cpp(idx, node.index)
-                return (
-                    f"([&]() -> {cpp_t} {{ "
-                    f"{cpp_t} _hv = ({inner}); "
-                    f"{self._inline_history_write_cpp(compound_member, '_hv')}"
-                    f"return {compound_member}[{idx_int}]; }}())"
-                )
+                return self._marked_call_cpp(node, compound_member, cpp_t, inner, idx_int)
         obj = self._visit_expr(node.object)
         idx_int = self._history_offset_cpp(idx, node.index)
         object_spec = self._type_spec_from_expr(node.object)

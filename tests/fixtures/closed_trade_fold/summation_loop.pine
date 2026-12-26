@@ -33,7 +33,6 @@ if strategy.closedtrades > 0
             shortProfit += profit
             if profit > 0
                 shortWins += 1
-        // fold-body-end
 
 // @pf-trace longTrades=longTrades
 // @pf-trace shortTrades=shortTrades

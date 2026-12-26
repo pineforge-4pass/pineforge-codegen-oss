@@ -11,7 +11,7 @@ returned range, `rangeProof: covered`). Every probe trades a fixed quantity
 of 1, enters on the bars at minute 0 and 30 and closes on the bars at minute
 15 and 45; each close's comment spells the values the probe reads on that
 bar, so a tape's exit `Signal`s are TradingView's values, one sample per
-close (336 trades each). The tapes' `Date and time` column is the exporting
+close. The tapes' `Date and time` column is the exporting
 account's chart timezone, Asia/Taipei (UTC+8).
 
 | Probe | sha256 of the `.pine` | Tape sha256 |
@@ -26,6 +26,9 @@ account's chart timezone, Asia/Taipei (UTC+8).
 | `uctor_float` | `c98b31de4b8db20c2cac9426cc58b2a31e98965c989b693e4365195265212916` | `0184c3fb8a603bbd6baa4726a0f7341bd97a5110605ae1c8034c1f96e6604918` |
 | `ahist_sibling` | `04a0fa727545d2a6d364ac5db750ad79fe15d912029c3ab5c7c2419b437be142` | `7b651096759e0563ecbfd7ede637370892fba8bf64692cd53b1eb29fe7e4dbeb` |
 | `uassign_float` | `606fdba53cdc721482318cdb0712935b03d4e4a4102da5eeca3becab318345d8` | `20588f6bbbcd12f1802eb91163322e61ca3cb4afc6632a6e469d5a2322a92599` |
+
+A test finds a tape through `tests/_private_fixtures.py`. What the closes say
+by the rule is checked on made prices, too (`tests/test_e2e_made_chart.py`).
 
 Each exit Signal joins these fields with `|`, in this order:
 
@@ -84,7 +87,8 @@ probes' `-1` placeholders):
   a function's local array and of a call's new array is the previous call's,
   as a copy (`a1`: `bar_index - 1`; `a2`: a `var` array passed every bar reads
   one element fewer through `x[1]`; `l1`, `m1`, `c1`); an if block's local
-  array reads its block's previous run (`blk`).
+  array reads its block's previous run (`blk`). Each of them reads one bar
+  back, and a bar that skipped the scope shows the copy left last.
 - `ahist_method`: a method's array receiver: `this[1]` is the receiver of the
   previous call (`m1`), at a call on every other bar too (`k1`).
 - `ahist_sibling`: two sibling if blocks that each declare an array `x` keep a
@@ -99,6 +103,23 @@ probes' `-1` placeholders):
   by keyword (`d1` is 0), an int variable by position, na on every third bar
   (`n2`: `na` there, else 0), int arithmetic by position (`w2` is 1), an
   epoch (`d3` is 0) and a function's int parameter (`d4` is 0).
+
+## The text of a past array, and the past of a past
+
+On 2026-12-24, two more owned synthetic scripts were recorded on TradingView.
+
+`str.tostring(a[1])` writes the whole array of the bar before. On the bar with
+the index 10, for arrays that every bar makes anew, it gave `[9, 9.5]` for
+decimals, `[9, 7]` for whole numbers, `[false, true]` for bools and `[x9, y]`
+for strings. In an earlier recording a script gives `b = a[1]` both to `na()`
+and to `str.tostring()`: on the first bar `na(b)` is true.
+
+`(a[1])[1]` is what `a[1]` was on the bar before: `na` on the first two bars,
+then the array of two bars before. In a block that runs on every second bar it
+is what `a[1]` was when the block ran last, so the array of three bars before.
+
+**Not covered:** The text where there was no array yet, `str.format()`, the
+text of a past matrix, or the past of the past of a matrix or a map.
 
 ## Spellings TradingView refuses
 

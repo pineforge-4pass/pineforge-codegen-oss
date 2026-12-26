@@ -444,12 +444,14 @@ _MATRIX_CPP = r"""
             journal.save_handle(owner, root);
             owner.add_col(index, values);
         }
-        void remove_row(int index) {
+        // A value-producing removal has already read the line from owner.
+        // Keep a separate copy for undo: the script can edit its array.
+        void remove_row(int index, const std::vector<Value>* removed = nullptr) {
             if constexpr (generic) {
                 if (journal.recording() && !owner.is_na() && index >= 0 && index < owner.rows()
                         && journal.record_handle_delta(owner, root,
                             (size_t)owner.rows() * (size_t)owner.columns())) {
-                    auto old = owner.row(index);
+                    auto old = removed ? *removed : owner.row(index);
                     const size_t entry = journal.append_handle_delta(root, [handle = owner, index, old = std::move(old)]() mutable {
                         handle.add_row(index, old);
                     }, false);
@@ -461,12 +463,12 @@ _MATRIX_CPP = r"""
             journal.save_handle(owner, root);
             owner.remove_row(index);
         }
-        void remove_col(int index) {
+        void remove_col(int index, const std::vector<Value>* removed = nullptr) {
             if constexpr (generic) {
                 if (journal.recording() && !owner.is_na() && index >= 0 && index < owner.columns()
                         && journal.record_handle_delta(owner, root,
                             (size_t)owner.rows() * (size_t)owner.columns())) {
-                    auto old = owner.col(index);
+                    auto old = removed ? *removed : owner.col(index);
                     const size_t entry = journal.append_handle_delta(root, [handle = owner, index, old = std::move(old)]() mutable {
                         handle.add_col(index, old);
                     }, false);

@@ -61,6 +61,26 @@ def _last_values(node: ASTNode) -> Iterator[ASTNode]:
             yield node
 
 
+def _can_lack_value(node: ASTNode) -> bool:
+    """Whether a definition or a block can end without a value, which is na: an
+    ``if`` without ``else``, a ``switch`` without a default, a loop that makes
+    no pass."""
+    pending = [node]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ExprStmt):
+            pending.append(node.expr)
+        elif isinstance(node, (*_DEFINITIONS, *_BLOCKS)):
+            bodies = _bodies(node)
+            written = (2 if isinstance(node, IfStmt)
+                       else len(node.cases) + 1 if isinstance(node, SwitchStmt)
+                       else 1 if isinstance(node, _DEFINITIONS) else None)
+            if len(bodies) != written:
+                return True
+            pending.extend(body[-1] for body in bodies)
+    return False
+
+
 def _kind(written_type: str | None) -> str:
     """``array`` of ``array<int>``; the name of any other type."""
     return (compact_type(written_type) or "").partition("<")[0]

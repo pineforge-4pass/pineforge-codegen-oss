@@ -14,11 +14,15 @@ from tests import _compile as compile_env
 from tests._checked_ta_cpp import without_nonfinite_float_forms, without_ordered_na_predicate
 from tests._e2e import build_strategy_library
 from tests._legacy_cpp import (
-    with_country_derivation, with_update_sums_in_parentheses, without_loop_watchdog,
+    with_asked_loop_ends, with_country_derivation, with_order_forms, with_range_loops,
+    with_update_sums_in_parentheses, with_whole_loop_ends, without_loop_watchdog,
+    without_map_key_checks, without_open_sample_flags,
 )
 from tests._for_counter_header_cases import (
-    BASELINE_SOURCES, INT_START_SOURCES, MAIN_COMMIT,
+    BASELINE_SOURCES, INT_START_SOURCES, MAIN_COMMIT, prior_counter_widths,
 )
+from tests._numeric_expected import integer_to_double, require_numeric_hunk
+from tests._series_sma_oracle import per_bar_driver
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "for_counter_headers"
@@ -136,7 +140,7 @@ def test_counter_type_follows_start_type(
 
 @pytest.mark.parametrize("name,pine", sorted(INT_START_SOURCES.items()))
 def test_int_or_unresolved_start_keeps_int_header_slots(name, pine):
-    cpp = transpile(pine)
+    cpp = prior_counter_widths(transpile(pine), name)
     counter = _counter_pattern(name.split("_", 1)[0], "walkIndex")
     assert re.search(rf"\bfor \(int {counter} = ", cpp), cpp
     assert not re.search(rf"\bdouble {counter} = ", cpp), cpp
@@ -172,7 +176,9 @@ def test_v5_library_float_start_keeps_int_counter(context, end):
     counter = r"\w*walkIndex"
     if context == "security":
         counter = rf"\w+_\d+_{counter}"
-    assert re.search(rf"\bint {counter} = ", cpp), cpp
+    # expectation corrected: int -> int64_t, because the start and the end are floats, which can
+    # lie anywhere, and 32 bits may not hold the number behind the last pass.
+    assert re.search(rf"\bint64_t {counter} = ", cpp), cpp
     assert not re.search(rf"\bdouble {counter} = ", cpp), cpp
 
 
@@ -186,8 +192,9 @@ def test_v5_library_float_start_keeps_int_counter(context, end):
 ])
 def test_first_end_reread_only_for_this_counter(context, end, reads_counter):
     # The step uses the counter in every row, so even the counter-free ends
-    # exercise the shared counter-bound emitter. Only an end read resolved
-    # to this loop's declaration may add an assignment before the first test.
+    # exercise the shared counter-bound emitter. None of them changes anything, so
+    # only an end read resolved to this loop's declaration may add an assignment
+    # before the first test.
     pine = _loop_source(
         "int limit = 3\nfloat acc = 1.1\n"
         f"for walkIndex = 2 to {end} by (walkIndex == 0 ? 1 : 2)\n"
@@ -223,6 +230,93 @@ def test_first_end_reread_includes_user_helper_argument():
         r"walkIndex = _for_start_\d+;\n\s*_for_end_\d+ = [^\n]+;\n\s*for \(;",
         cpp,
     ), cpp
+
+
+# A tape has one digit for each part of a loop as it is worked out: 1 for the start,
+# 2 for the end, 3 for the step and 4 for a pass.
+ENDS_THAT_CHANGE = """//@version=6
+strategy("An end that changes something")
+told(array<int> tape, int digit, int value) =>
+    tape.set(0, tape.first() * 10 + digit)
+    value
+count() =>
+    var int calls = 0
+    calls += 1
+    calls
+three_parts() =>
+    tape = array.from(0)
+    for k = told(tape, 1, 0) to told(tape, 2, 2) by told(tape, 3, 1)
+        told(tape, 4, k)
+    tape.first()
+float_counter() =>
+    tape = array.from(0)
+    for k = 0.5 to told(tape, 2, 2)
+        told(tape, 4, 0)
+    tape.first()
+reads_its_counter() =>
+    tape = array.from(0)
+    for k = 0 to told(tape, 2, k < 2 ? 1 : 0)
+        told(tape, 4, k)
+    tape.first()
+popped() =>
+    list = array.from(7, 1, 5, 5, 9)
+    int passes = 0
+    for k = 0 to list.pop()
+        passes += 1
+    10 * passes + list.size()
+counted() =>
+    int passes = 0
+    for k = 1 to 4 - count()
+        passes += 1
+    passes
+"""
+LEFT_BY_THE_LOOP = {
+    # Recorded on TradingView: start, end, step, then the end ahead of each of the three
+    # passes and once more behind the last. The others follow from it.
+    "three_parts": "1232424242",
+    "float_counter": "224242",  # Passes at 0.5 and 1.5. 2.5 lies past the end.
+    "reads_its_counter": "224242",  # Passes at 0 and 1. At 2 the end is 0.
+    # 9 is the end for the direction. 5 and 5 let 0 and 1 pass, 1 stops 2, and 7 is left.
+    "popped": "21",
+    # 4 - 1 is the end for the direction. 4 - 2 lets 1 pass, 4 - 3 stops 2.
+    "counted": "1",
+}
+
+
+@pytest.mark.parametrize("asked", [
+    pytest.param("{}()", id="chart"),
+    pytest.param("request.security(syminfo.tickerid, timeframe.period, {}())", id="request"),
+])
+def test_an_end_that_changes_something_is_read_ahead_of_every_pass(asked):
+    names = [f"left_by_{name}" for name in LEFT_BY_THE_LOOP]
+    script = ENDS_THAT_CHANGE + "".join(
+        f"left_by_{name} = {asked.format(name)}\n" for name in LEFT_BY_THE_LOOP)
+    output = compile_env.run_emitted_tu(
+        transpile(script), per_bar_driver(names, closes=(1,)), opt="-O0",
+        label="an end that changes something")
+    assert dict(zip(LEFT_BY_THE_LOOP, output.split(), strict=True)) == LEFT_BY_THE_LOOP
+
+
+@pytest.mark.parametrize("end,reads", [
+    pytest.param("list.pop()", 2, id="takes_an_element"),
+    pytest.param("count()", 2, id="function_that_counts"),
+    pytest.param("math.random(1, 5)", 2, id="random_number"),
+    pytest.param("ta.valuewhen(close > open, bar_index, 0)", 2, id="indicator_that_counts_calls"),
+    pytest.param("list.size()", 1, id="size"),
+    pytest.param("kept()", 1, id="function_with_a_fixed_var"),
+    pytest.param("ta.highest(close, 3)", 1, id="indicator"),
+    pytest.param('request.security(syminfo.tickerid, "60", list.pop())', 1, id="request"),
+])
+def test_an_end_is_read_twice_first_only_if_that_changes_something(end, reads):
+    cpp = transpile(
+        '//@version=6\nstrategy("Reads of an end")\n'
+        "count() =>\n    var int calls = 0\n    calls += 1\n    calls\n"
+        "kept() =>\n    var int most = 3\n    most\n"
+        "list = array.from(3, 2, 1)\nint passes = 0\n"
+        f"for k = 0 to {end}\n    passes += 1\nplot(passes)\n"
+    )
+    ahead = cpp[:cpp.index("for (", cpp.index("const bool _for_down_0"))]
+    assert ahead.count("_for_end_0 = ") == reads, cpp
 
 
 @pytest.mark.parametrize("context", ["chart", "security"])
@@ -287,7 +381,8 @@ def test_float_step_is_checked_once_without_narrowing(
                   if "for (" in line and step_read["step"] in line)
     condition = header.split(";")[1]
     assert "is_na(" not in condition
-    assert condition.count("< ::kTvFloatStepEnd") == 2
+    # Recorded on TradingView: a counter exactly 1e-10 past the end still counts.
+    assert condition.count("<= ::kTvFloatStepEnd") == 2
     assert re.search(
         rf"\+= \(\w+ \? -{step_read['step']} : {step_read['step']}\)", header,
     )
@@ -350,7 +445,17 @@ def test_existing_loop_cpp_matches_reference_except_step_stop(
     assert hashlib.sha256(pine.encode("utf-8")).hexdigest() == baseline["source_sha256"], (
         f"{name}: the source inventory differs from its reference"
     )
-    cpp = transpile(pine)
+    # expectation corrected: an end with a fraction isn't cut any more. Recorded on
+    # TradingView: 4 / 2 to 0.5 counts 2 and 1.
+    cpp = prior_counter_widths(with_whole_loop_ends(transpile(pine)), name)
+    if name == "outer_block_local_end":
+        # expectation corrected: each pass asks whether the end is missing -> none does,
+        # because ``bar_index % 3`` is always there and lies between 0 and 2.
+        cpp = with_asked_loop_ends(cpp)
+    # expectation corrected: "is the requested bar new" -> "has the indicator no sample to
+    # replace", because an update of an open bar can leave the call out
+    # (test_requested_function_lines.py).
+    cpp = without_open_sample_flags(cpp)
     # Project away #440's watchdog and RE10021's nonpositive-step stop.
     cpp = without_loop_watchdog(cpp)
     cpp = re.sub(
@@ -363,8 +468,30 @@ def test_existing_loop_cpp_matches_reference_except_step_stop(
     # Project #607's float ==/!= and float na() before hashing the actual C++.
     cpp = without_nonfinite_float_forms(cpp)
     cpp = with_country_derivation(cpp)
+    # The stored checksums are of text whose receipt listed order forms: none here.
+    cpp = with_order_forms(cpp)
     # TradingView adds the parts of ``total += walkIndex + 1`` one by one.
     cpp = with_update_sums_in_parentheses(cpp, pine)
+    # A request makes the script's array ``a`` itself: one line, and a name of its own.
+    cpp, made = re.subn(
+        r"(?m)^ *const auto _pf_shared_0_0 = std::vector<\w+>\{.*\};\n", "", cpp)
+    if made:
+        cpp = cpp.replace("_pf_shared_0_0", "a")
+    # expectation corrected: unchecked -> checked map loop, because a change of
+    # keys must stop the loop before it takes another pair (test_map_changed_in_its_loop.py).
+    cpp = without_map_key_checks(cpp)
+    # A loop over an array asks for its size in each pass (issue #827).
+    cpp = with_range_loops(cpp)
+    if name == "security_bars_since":
+        # expectation corrected: the count as it lies in memory -> made a double where it is
+        # handed on, because ta.barssince is na before its first bar
+        # (docs/reference/known-codegen-quirks.md, 9).
+        count = "_sec0_measure_1_first"
+        cpp = require_numeric_hunk(cpp, count, integer_to_double(count))
+        read, handed_on = map(re.escape, integer_to_double("\0").split("\0"))
+        cpp, taken = re.subn(
+            rf"(?m)^( *double {count} = ){read}(.*){handed_on};$", r"\1\2;", cpp)
+        assert taken == 1, "NOT COMPARED: the count is not made a double"
     assert hashlib.sha256(cpp.encode("utf-8")).hexdigest() == baseline["cpp_sha256"], (
         f"{name}: the complete C++ changed from reference {MAIN_COMMIT}"
     )
@@ -394,6 +521,8 @@ def test_integer_bound_that_may_be_na_keeps_the_loop_guard(pine):
 @pytest.mark.parametrize("pine", [
     "int trips = 0\nfor i = 1 to 3\n    trips += 1\nplot(trips)",
     "int trips = 0\nfor i = 1 to 10 by 2\n    trips += 1\nplot(trips)",
-], ids=["literal-bounds", "literal-step"])
+    "kept = array.from(1, 2)\nint trips = 0\nfor i = 0 to kept.size() - 1\n    trips += 1\nplot(trips)",
+    "after(int n) => n + 1\nint trips = 0\nfor i = after(0) to after(4)\n    trips += 1\nplot(trips)",
+], ids=["literal-bounds", "literal-step", "array-size", "function-of-literals"])
 def test_integer_bounds_proven_present_stay_unguarded(pine):
     assert "is_na(" not in _counted_loop_header(pine)

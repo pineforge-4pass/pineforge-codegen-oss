@@ -3,6 +3,7 @@
 import re
 
 from pineforge_codegen import transpile
+from tests._numeric_expected import integer_to_double
 from tests.test_security_helper_local_var import _eval_body
 
 
@@ -38,25 +39,41 @@ plot(nowV + priorV + raisedV)
 
 def test_p3_2a_skipped_update_holds_the_last_requested_index():
     """Relation recorded on TradingView (requested-context reading): a skipped update preserves the last stored requested bar index."""
-    body = _requested("""\
+    cpp = transpile("""\
+//@version=6
+strategy("Requested relations")
 var int heldIndex = na
 if close > open
     heldIndex := bar_index
 [currentV, heldV] = request.security(syminfo.tickerid, "60", [bar_index, heldIndex], lookahead=barmerge.lookahead_on)
 plot(currentV + heldV)
 """)
+    body = _eval_body(cpp, 0, None)
     assert "if (security_series_slot_is_new(0)) ++_sec0_bar_index_;" in body
     assert "pine_bar_index()" not in body
-    # Only the first evaluation can initialize the cell. A skipped update
-    # leaves the previous requested index there for the second tuple slot.
-    assert re.search(r"if \(!_sec0_heldIndex_initialized\) \{\s*_sec0_heldIndex = na<", body)
+    # A skipped update keeps the last closed index, or na before the first
+    # close. An update made while this bar is open cannot replace that index.
+    restore = "if (_pf_closed_sec0_heldIndex) _sec0_heldIndex = *_pf_closed_sec0_heldIndex;"
+    commit = "if (is_complete) _pf_closed_sec0_heldIndex.emplace(_sec0_heldIndex);"
+    assert "else _sec0_heldIndex = na<double>();" in body
+    # expectation corrected: the index as it is -> made a double, because the variable
+    # can be missing (docs/reference/known-codegen-quirks.md, 9).
+    index = integer_to_double("_sec0_bar_index_")
+    write = f"_sec0_heldIndex = {index};"
+    assert body.index(restore) < body.index(write) < body.index(commit)
     assert re.search(
-        r"if \([^\n]*bar\.close[^\n]*bar\.open[^\n]*\) \{\s*"
-        r"_sec0_heldIndex = _sec0_bar_index_;\s*}", body
+        r"if \([^\n]*bar\.close[^\n]*bar\.open[^\n]*\) \{\s*" + re.escape(write) + r"\s*}", body
     )
-    assert body.count("_sec0_heldIndex = ") == 2
-    assert "_req_sec_0_0 = _sec0_bar_index_;" in body
-    assert "_req_sec_0_1 = _sec0_heldIndex;" in body
+    # The restore, the first value and the one conditional assignment.
+    assert body.count("_sec0_heldIndex = ") == 3
+    # expectation corrected: whole numbers that the chart checks for na -> doubles that the
+    # request checks, because a part is missing before the first requested bar has closed
+    # (docs/reference/known-codegen-quirks.md, 9).
+    assert f"_req_sec_0_0 = {index};" in body
+    assert f"_req_sec_0_1 = {integer_to_double('_sec0_heldIndex')};" in body
+    assert "double _req_sec_0_0 = na<double>();" in cpp
+    assert "double _req_sec_0_1 = na<double>();" in cpp
+    assert "std::get<1>(_pf_raw)" not in cpp
 
 
 def test_p3_2b_selected_and_later_reads_share_each_compound_write():
@@ -165,13 +182,14 @@ for i = 0 to 2
         break
     totalV += smooth(open)
 var float heldV = 0.0
+heldV := totalV
 [priorV, sideV] = request.security(syminfo.tickerid, "60",
      [heldV, close > open ? ta.ema(high, 3) : -1.0])
-heldV := totalV
 plot(priorV + sideV)
 """)
-    # The later store brings the loop into the requested replay. The first
-    # call exits the loop; the other can run again and must reuse one sample.
+    # The store reads what the loop writes, so the request repeats the loop.
+    # The first call exits the loop; the other can run again and must reuse
+    # one sample.
     before, loop = body.split("for (", 1)
     eager = re.findall(r"auto (_secval_\w+) = [^;]*\.compute\(bar\.open\)", before)
     assert len(eager) == 1, body
@@ -194,8 +212,8 @@ for i = 4 to 3 by 2
     if close > open
         pickedV := smooth(low)
 var float heldV = 0.0
-priorV = request.security(syminfo.tickerid, "60", heldV)
 heldV := pickedV
+priorV = request.security(syminfo.tickerid, "60", heldV)
 plot(priorV)
 """)
     assert "auto _secval_" not in body
@@ -273,8 +291,8 @@ for i = 0 to (close > open ? 3 : 0)
     if i > 0
         totalV += smooth(high)
 var float heldV = 0.0
-priorV = request.security(syminfo.tickerid, "60", heldV)
 heldV := totalV
+priorV = request.security(syminfo.tickerid, "60", heldV)
 plot(priorV)
 """)
     # The branch can be skipped on every iteration. Storage lives outside

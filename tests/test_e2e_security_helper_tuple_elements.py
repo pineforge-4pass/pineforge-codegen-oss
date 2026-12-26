@@ -24,11 +24,12 @@ import re
 import pytest
 
 from pineforge_codegen import transpile
-from pineforge_codegen.errors import CompileError
 from tests import _compile as compile_env
 from tests._e2e import Build, skip_unless_e2e_env
 from tests._security_tapes import mismatches, replay, source, tape_exits
 from tests._series_sma_oracle import per_bar_driver
+from tests.test_request_reads_another_request import QUARTERS
+from tests.test_requests_in_functions import _shown
 
 
 @pytest.mark.parametrize("name", ["sec2_mixed_tuple", "sec2_tuple_string"])
@@ -74,22 +75,18 @@ plot(hi)
     compile_env.compile_cpp(cpp, label="security-helper-local-history-index")
 
 
-@pytest.mark.parametrize("element, family", [
-    ("color.red", "color"),
-    ("array.from(src)", "void"),
-])
-def test_non_scalar_helper_tuple_elements_stay_refused(element, family):
-    src = f"""//@version=6
-strategy("non-scalar tuple")
-f(float src) =>
-    x = {element}
+# expectation corrected: refused -> 404, 808, 1212 and 1616, because a request
+# gives lists too, alone and in a tuple.
+def test_a_list_in_a_helper_tuple_is_the_requested_bars_own():
+    # The hours close at 4, 8, 12 and 16. Before the first one there is no list.
+    src = """f(float src) =>
+    x = array.from(src)
     [src, x]
 [a, b] = request.security(syminfo.tickerid, "60", f(close))
-plot(a)
+p = na(a) ? -1.0 : a * 100 + b.get(0)
 """
-    with pytest.raises(CompileError, match=rf"int, float, bool or string elements; "
-                                           rf"inferred 2 element\(s\) \[float, {family}\]"):
-        transpile(src)
+    bars = _shown(src, ["p"], QUARTERS, parts=1, chart="15")
+    assert [p for p, in bars[3::4]] == [404, 808, 1212, 1616]
 
 
 def test_untyped_helper_tuple_element_is_typed_at_the_call():
@@ -106,16 +103,66 @@ plot(c)
     compile_env.compile_cpp(cpp, label="security-call-typed-tuple-element")
 
 
-def test_untyped_element_the_call_cannot_type_stays_refused():
+def test_an_element_that_another_function_hands_on():
+    """Hourly bars, read at noon, when the chart has the day before. The days
+    close at 4, 9 and 2, and both elements are the day's close."""
     src = """//@version=6
 strategy("untyped element")
 g(x) => x
 f(s) => [close, g(s)]
-[c, t] = request.security(syminfo.tickerid, "60", f(close))
-plot(c)
+[c, t] = request.security(syminfo.tickerid, "D", f(close))
 """
-    with pytest.raises(CompileError, match=r"inferred 2 element\(s\) \[float, unknown\]"):
-        transpile(src)
+    closes = (4,) * 47 + (9,) + (2,) * 24 + (1,) * 13
+    driver = per_bar_driver(("c", "t"), closes=closes, minutes=60)
+    bars = compile_env.run_emitted_tu(
+        transpile(src), driver, opt="-O0", label="security-handed-on-element").splitlines()
+    assert [bars[noon] for noon in (12, 36, 60, 84)] == ["na na", "4 4", "9 9", "2 2"]
+
+
+def test_a_missing_whole_number_stays_missing_in_a_requested_tuple():
+    """Hourly bars, read at noon, when the chart has the day before. The days
+    close at 4, 9 and 2: one number is there on the day above 5 alone, the
+    other from that day on."""
+    src = """//@version=6
+strategy("missing whole numbers in a requested tuple")
+marked() =>
+    int once = na
+    var int kept = na
+    if close > 5
+        once := 3
+        kept := 8
+    [close, once, kept]
+[price, single, held] = request.security(syminfo.tickerid, "D", marked())
+"""
+    closes = (4,) * 47 + (9,) + (2,) * 24 + (1,) * 13
+    driver = per_bar_driver(("price", "single", "held"), closes=closes, minutes=60)
+    bars = compile_env.run_emitted_tu(
+        transpile(src), driver, opt="-O0", label="security-missing-integer-tuple").splitlines()
+    assert [bars[noon] for noon in (12, 36, 60, 84)] == [
+        "na na na", "4 na na", "9 3 8", "2 na 8"]
+
+
+def test_a_missing_number_read_out_of_a_functions_array_or_map_stays_missing():
+    """Hourly bars, read at noon, when the chart has the day before. The days
+    close at 4 and 9: only the second finds a number in the array. The map has
+    one of the two keys."""
+    src = """//@version=6
+strategy("numbers read out of an array and a map in a requested tuple")
+picked() =>
+    numbers = array.new<int>()
+    numbers.push(na)
+    numbers.push(5)
+    counts = map.new<string, int>()
+    counts.put("here", 6)
+    [close, numbers.get(close > 5.0 ? 1 : 0), counts.get("here"), counts.get("gone")]
+[price, number, here, gone] = request.security(syminfo.tickerid, "D", picked())
+"""
+    closes = (4,) * 47 + (9,) + (4,) * 13
+    driver = per_bar_driver(("price", "number", "here", "gone"), closes=closes, minutes=60)
+    bars = compile_env.run_emitted_tu(
+        transpile(src), driver, opt="-O0", label="security-array-element-tuple").splitlines()
+    assert [bars[noon] for noon in (12, 36, 60)] == [
+        "na na na na", "4 na 6 na", "9 5 6 na"]
 
 
 def test_what_a_method_of_an_array_gives_back_is_an_element():

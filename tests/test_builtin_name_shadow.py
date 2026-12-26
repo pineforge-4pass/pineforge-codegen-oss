@@ -4,6 +4,13 @@
 builtin ``pine_second(...)`` because the builtin lookup came before the user's
 declaration binding. A read bound to a user declaration is the user's; a read
 of the builtin itself keeps its emitted text.
+
+The other way round, a call such as ``hour(time)`` means the function and has its
+type, whatever a variable named ``hour`` holds, and a request reads the built-in
+``hour`` where the script's own one can't be seen.
+
+Once a line of the script has read the built-in one, TradingView refuses a variable of
+that name below it.
 """
 
 import re
@@ -13,6 +20,8 @@ import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
 from tests._compile import compile_cpp
+from tests.test_requests_in_functions import HOURS, _shown
+from tests.test_security_helper_arg_history import _assert_completed, _run_requested
 
 HEADER = '//@version=6\nstrategy("builtin name shadow", initial_capital = 100000)\n'
 
@@ -51,6 +60,126 @@ def test_read_of_the_builtin_variable_keeps_its_emitted_text():
     cpp = transpile(HEADER + "float s = second + minute\nplot(s)\n")
     assert "pine_second(current_bar_.timestamp, syminfo_.timezone)" in cpp
     assert "pine_minute(current_bar_.timestamp, syminfo_.timezone)" in cpp
+
+
+def _by_the_hour(lines, *names):
+    """What ``names`` hold on five bars of an hour, the first of which opens at 0."""
+    return _shown(lines, names, HOURS, parts=4, chart="60")
+
+
+ASKED = 'request.security(syminfo.tickerid, "60", {})'
+# The hour by a call of the function, below a text of the script that is named ``hour``.
+CALLS = {
+    "on_the_chart": "got = hour(time)\n",
+    "in_a_choice": "got = close > 0 ? hour(time) : 0\n",
+    "in_a_function": "asks(at) => hour(at)\ngot = asks(time)\n",
+    "beside_a_parameter": "asks(string hour) => hour(time)\ngot = asks(hour)\n",
+    "in_a_request": f"got = {ASKED.format('hour(time)')}\n",
+    "in_a_requested_tuple": f"[got, price] = {ASKED.format('[hour(time), close]')}\n",
+    "in_finer_bars": ('finer = request.security_lower_tf(syminfo.tickerid, "15", hour(time))\n'
+                      "got = finer.last()\n"),
+}
+
+
+@pytest.mark.parametrize("place", list(CALLS))
+def test_a_call_has_the_type_of_its_function_beside_a_text_of_that_name(place):
+    # ``again`` holds what ``got`` holds, and has its type from that name.
+    assert _by_the_hour(f'hour = "60"\n{CALLS[place]}again = got\n', "got", "again") == [
+        [hour, hour] for hour in range(5)]
+
+
+@pytest.mark.parametrize("own", [
+    "hour = true\n",
+    "hour = array.from(1, 2)\n",
+    "type Clock\n    int at\nhour = Clock.new(5)\n",
+], ids=["a_bool", "a_list", "an_object"])
+def test_a_call_has_the_type_of_its_function_beside_any_variable_of_that_name(own):
+    lines = f"{own}got = hour(time)\nagain = got\nasked = {ASKED.format('hour(time)')}\n"
+    assert _by_the_hour(lines, "again", "asked") == [[hour, hour] for hour in range(5)]
+
+
+def test_every_function_of_the_clock_has_its_type_beside_texts_of_all_their_names():
+    names = ("hour", "minute", "second", "dayofmonth", "dayofweek", "month", "year", "weekofyear",
+             "time", "time_close")
+    calls = [f'{name}("60")' if name.startswith("time") else f"{name}(at)" for name in names]
+    texts = "".join(f'{name} = "60"\n' for name in names)
+    # By a call: a line that reads ``time`` itself would refuse the text of that name below it.
+    again, written = [f"again{place}" for place in range(10)], 'at = time("60")\n'
+    lines = "".join(f"given{place} = {call}\nagain{place} = given{place}\n"
+                    for place, call in enumerate(calls))
+    alone = _by_the_hour(written + lines, *again)
+    assert [row[0] for row in alone] == [0, 1, 2, 3, 4]
+    assert _by_the_hour(written + texts + lines, *again) == [
+        pytest.approx(row, nan_ok=True) for row in alone]
+
+
+# A request ``@`` for the built-in ``hour``, or a call of its function, where no variable of the
+# script can be seen or none is meant. ``mine`` is 9, by the script's own ``hour``. What
+# TradingView's compiler says to these scripts isn't known.
+UNSEEN = {
+    "in_a_function_above_it": "asks() => @\nhour = 9\nasked = asks()\nmine = hour\n",
+    "in_a_block_above_it": "asked = 0\nif close > 0\n    asked := hour\nhour = 9\nmine = hour\n",
+    "above_a_block": "asked = @\nmine = 0\nif close > 0\n    hour = 9\n    mine := hour\n",
+    "below_a_block": "mine = 0\nif close > 0\n    hour = 9\n    mine := hour\nasked = @\n",
+    "above_a_parameter": "asked = @\nthrice(int hour) => hour * 3\nmine = thrice(3)\n",
+    "above_a_tuple": "pair() => [9, 1]\nasked = @\n[hour, other] = pair()\nmine = hour\n",
+    "in_its_own_value": "hour = @\nasked = hour\nmine = 9\n",
+    "by_a_call_above_it": "asked = hour(time)\nhour = 9\nmine = hour\n",
+    "by_a_call_below_it": "hour = 9\nasked = hour(time)\nmine = hour\n",
+}
+
+
+@pytest.mark.parametrize("place", list(UNSEEN))
+def test_a_request_reads_the_built_in_value_where_the_variable_of_its_name_is_not_seen(place):
+    lines = UNSEEN[place].replace("@", ASKED.format("hour"))
+    assert _by_the_hour(lines, "asked", "mine") == [[hour, 9] for hour in range(5)]
+
+
+def _refused(lines):
+    """The code, the text and the line of each refusal, where the first of ``lines`` is 1."""
+    with pytest.raises(CompileError) as caught:
+        transpile(HEADER + lines)
+    return [(error.code, error.message, error.location.line - HEADER.count("\n"))
+            for error in caught.value.diagnostics]
+
+
+def _shadowed(name, line):
+    return ("PF-E2116", f'Cannot shadow the built-in variable "{name}" because it has already '
+            "been used as a built-in.", line)
+
+
+def test_a_variable_cannot_have_the_name_of_a_built_in_one_that_was_read_above():
+    # Recorded on TradingView, for both declarations of one script: the chart reads both
+    # built-ins above them, a request and a function the hour alone.
+    assert _refused("first = hour\n"
+                    "price = close\n"
+                    f"asked = {ASKED.format('hour')}\n"
+                    "asks() => hour\n"
+                    "hour = 99\n"
+                    "close = 5\n"
+                    "plot(first + price + asked + asks() + hour + close)\n") == [
+        _shadowed("hour", 5), _shadowed("close", 6)]
+
+
+@pytest.mark.parametrize("lines, declared", [
+    # expectation corrected: the request gives the hour -> refused, here and in the next row,
+    # because TradingView refuses the declaration below it (recorded, the test above).
+    pytest.param(f"asked = {ASKED.format('hour')}\nhour = 9\n", 2, id="in-a-request"),
+    pytest.param(f"asked = {ASKED.format('hour')}\nvar int hour = 8\nhour += 1\n", 2,
+                 id="above-a-var"),
+    pytest.param("before = hour[1]\nhour = 9\n", 2, id="of-its-past"),
+    pytest.param("seen = 0\nif hour > 12\n    seen := 1\nhour = 9\n", 4, id="in-a-condition"),
+])
+def test_every_read_among_the_scripts_own_lines_counts(lines, declared):
+    assert _refused(lines) == [_shadowed("hour", declared)]
+
+
+def test_a_text_is_a_timeframe_and_has_the_name_of_what_is_asked_for():
+    # The method stands above the text, so its ``hour`` is the built-in one.
+    lines = ("method asks(string self) => request.security(syminfo.tickerid, self, hour)\n"
+             f'hour = "60"\nasked = hour.asks()\ncalled = {ASKED.format("hour(time)")}\n'
+             "again = called\n")
+    assert _by_the_hour(lines, "asked", "called", "again") == [[hour] * 3 for hour in range(5)]
 
 
 def _requested(declarations, payload):
@@ -130,19 +259,14 @@ def test_requested_string_local_by_binding():
     _compare_emission(source, "close", history, ".push(", "[1]")
 
 
-def test_requested_string_parameter_by_binding():
-    source = _requested(
+@pytest.mark.parametrize("name", ["close", "plain"])
+def test_requested_string_parameter_by_binding(name):
+    # The hours open at 1, 3, 5, 7 and 9: one digit an hour later, and no text
+    # on the first one.
+    cpp = transpile(_requested(
         "lag(string {name}) => str.length({name}[1])\n", "lag(str.tostring(open))",
-    )
-    refusals = []
-    for name in ("close", "plain"):
-        with pytest.raises(CompileError) as caught:
-            transpile(source.format(name=name))
-        diagnostic, = caught.value.diagnostics
-        refusals.append((diagnostic.code, diagnostic.message, diagnostic.hint,
-                         diagnostic.location.line, diagnostic.location.col))
-    assert refusals[0] == refusals[1]
-    assert refusals[0][0] == "PF-E3100"
+    ).format(name=name))
+    _assert_completed(_run_requested(cpp)["chart15"], [0, 1, 1, 1, 1])
 
 
 def _member_types(cpp, binding):

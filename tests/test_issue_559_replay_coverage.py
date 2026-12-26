@@ -18,8 +18,8 @@ plot(request.security(syminfo.tickerid, "60", h(), lookahead=barmerge.lookahead_
 
 def test_string_history_under_default_lookahead_projection():
     # Runs the skipped-read lookahead_on script at the default historical
-    # lookahead projection (provisional=False -> projection=None) and checks
-    # the completed hourly bars [1:] (closes 42, 316, 2024, 5).
+    # lookahead projection (no gaps added to the request) and checks the
+    # completed hourly bars [1:] (closes 42, 316, 2024, 5).
     assert _requested_values(_SKIPPED_STRING_HISTORY)[1:] == [-2, -1, 3, 4]
 
 

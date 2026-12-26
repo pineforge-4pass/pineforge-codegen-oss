@@ -42,13 +42,16 @@ class _Case:
     expected: str
 
 
+# expectation corrected: int -> double where an int branch can be missing, because a whole
+# number that can be missing is held in a double (docs/reference/known-codegen-quirks.md, 9).
+# The printed values are the old ones.
 _CASES = {
     # The comment changes no value: 35 on bars 0..9 modulo 20, then int na.
     "header_with_comment": _Case(
         _source('''unitsFor(bool selected) => if selected // Inline conditional marker.
     35
 '''),
-        "int unitsFor(",
+        "double unitsFor(",
         "35 35\nna 1\n35 35\nna 1\n",
     ),
     # An int branch yields 41 while selected and int na otherwise; na uses 1.
@@ -56,7 +59,7 @@ _CASES = {
         _source('''unitsFor(bool selected) => if selected
     41
 '''),
-        "int unitsFor(",
+        "double unitsFor(",
         "41 41\nna 1\n41 41\nna 1\n",
     ),
     # Moving the if below the arrow preserves 41, int na and the fallback 1.
@@ -65,7 +68,7 @@ _CASES = {
     if selected
         41
 '''),
-        "int unitsFor(",
+        "double unitsFor(",
         "41 41\nna 1\n41 41\nna 1\n",
     ),
     # Both int arms return their value: 41 for true and 9 for false.
@@ -87,7 +90,7 @@ else
             setup="selected = bar_index % 20 < 10\n",
             candidate="selected.unitsFor()",
         ),
-        "int _udt_bool_unitsFor(",
+        "double _udt_bool_unitsFor(",
         "41 41\nna 1\n41 41\nna 1\n",
     ),
     # A fractional branch is a float: 41.5 on true, float na on false.
@@ -126,7 +129,7 @@ else
     subtotal = 19
     subtotal + 22
 '''),
-        "int unitsFor(",
+        "double unitsFor(",
         "41 41\nna 1\n41 41\nna 1\n",
     ),
     # na() sees the call's int na, so the ternary replaces it with int 1.
@@ -140,7 +143,7 @@ else
                 ": unitsFor(bar_index % 20 < 10)"
             ),
         ),
-        "int unitsFor(",
+        "double unitsFor(",
         "41 41\n1 1\n41 41\n1 1\n",
     ),
     # A one-line ternary already returns its selected int arm, 41 or 9.
@@ -155,7 +158,7 @@ else
     41
 unitsFor(bool selected) => inner(selected)
 '''),
-        "int unitsFor(",
+        "double unitsFor(",
         "41 41\nna 1\n41 41\nna 1\n",
     ),
     # Both helpers use conditional tails; each unmatched path is int na.
@@ -165,7 +168,7 @@ unitsFor(bool selected) => inner(selected)
 unitsFor(bool selected) => if selected
     inner(selected)
 '''),
-        "int unitsFor(",
+        "double unitsFor(",
         "41 41\nna 1\n41 41\nna 1\n",
     ),
     # The outer arm is always taken; its inner unmatched arm still yields na.
@@ -174,7 +177,7 @@ unitsFor(bool selected) => if selected
     if selected
         41
 '''),
-        "int unitsFor(",
+        "double unitsFor(",
         "41 41\nna 1\n41 41\nna 1\n",
     ),
 }

@@ -63,22 +63,32 @@ def test_full_month_calendar_boundaries_and_time_forms(literal, fields, offset):
     _assert_calendar_value(literal, fields, offset)
 
 
+# These were expected to be refused. TradingView takes them: recorded there are
+# 29 February 2023, 30 February, 31 April, 24:00, 12:60, 12:34:60 and a month's
+# name with more letters behind it.
+@pytest.mark.parametrize("literal, fields, offset", [
+    # A day behind the end of its month runs on into the next one.
+    ("29 February 1900 12:00", (1900, 3, 1, 12, 0, 0), 0),
+    ("February 29 2023 00:00 UTC", (2023, 3, 1, 0, 0, 0), 0),
+    ("31 April 2024 23:59:59 +0530", (2024, 5, 1, 23, 59, 59), 330),
+    ("01 February 2024 24:00", (2024, 2, 2, 0, 0, 0), 0),
+    # A minute or a second of 60 is left out.
+    ("February 01 2024 12:60", (2024, 2, 1, 12, 0, 0), 0),
+    ("01 February 2024 12:34:60", (2024, 2, 1, 12, 34, 0), 0),
+    # The first three letters name the month.
+    ("01 Februarysuffix 2024 00:00", (2024, 2, 1, 0, 0, 0), 0),
+    ("Febru 01 2024 00:00", (2024, 2, 1, 0, 0, 0), 0),
+])
+def test_dates_that_run_over_or_are_written_loosely(literal, fields, offset):
+    _assert_calendar_value(literal, fields, offset)
+
+
 @pytest.mark.parametrize("literal", [
-    "29 February 1900 12:00",
-    "February 29 1900 12:00",
-    "29 February 2023 00:00 UTC",
-    "February 29 2023 00:00 UTC",
-    "31 April 2024 23:59:59 +0530",
-    "April 31 2024 23:59:59 +0530",
     "00 January 2024",
     "January 00 2024",
     "32 December 2024",
     "December 32 2024",
-    "01 February 2024 24:00",
-    "February 01 2024 12:60",
-    "01 February 2024 12:34:60",
-    "01 Februarysuffix 2024 00:00",
-    "Febru 01 2024 00:00",
+    "01 February 2024 24:30",
     "01 February 2024 00:00 trailing",
 ])
 def test_invalid_full_month_dates_keep_the_parse_diagnostic(literal):

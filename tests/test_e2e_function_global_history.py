@@ -3,7 +3,7 @@
 TradingView builds the history of a series used inside a function through
 each successive call of it: ``gv[1]`` in ``f() => gv[1]`` is ``gv`` as the
 previous call saw it, whether ``gv`` is ``var`` or not, and the same holds
-for ``bar_index``. The chart built-ins (``close``, ``open``, ``time``, ``hl2``,
+for ``bar_index``. The prices and times of a bar (``close``, ``time``, ``hl2``,
 ...) keep the chart's history. ``fixtures/function_global_history`` holds
 TradingView's own tapes of three synthetic probes on BINANCE:ETHUSDT.P 15 (see
 its README for what each trade encodes): the r4 witness, its
@@ -14,7 +14,7 @@ every bar) and conditional probe (a call whose body skips the read).
 Each tape is replayed end to end -- ``transpile_json``, the built runtime,
 ``run_strategy.py`` over the corpus 15m feed in the tape's own window (the
 tape and its ``metrics.json`` sit in the run directory, as in the corpus), with
-TradingView's BINANCE:ETHUSDT.P lot of 0.0001 as the ``qty_step`` -- and every
+TradingView's lot of BINANCE:ETHUSDT.P as the ``qty_step`` -- and every
 trade must be the tape's: entry and exit time, side, price and quantity. The
 pre-lane build (``LEGACY``) is replayed beside it: it read the chart's history
 and misses the r4, model and conditional tapes, and the built-ins control
@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from tests._checked_ta_cpp import without_nonfinite_float_forms, without_ordered_na_predicate
 from tests._legacy_cpp import legacy_close_sites, legacy_cpp, legacy_tickerid_cpp
-from tests._numeric_expected import integer_arithmetic, require_numeric_hunk
+from tests._numeric_expected import integer_to_double, require_numeric_hunk
 import concurrent.futures
 import csv
 import datetime as dt
@@ -43,13 +43,13 @@ from tests._e2e import (
     REPO_ROOT, build_strategy_library, derive_chart_feed, reference_codegen, reference_engine,
     skip_unless_e2e_env, transpile_json,
 )
+from tests._private_fixtures import fixture_path
+from tests._tape_trades import symbol_facts
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "function_global_history"
 # Pre-change baseline (PR #145, before per-call-site function global history; originally checked against d7e095f).
 LEGACY = "fdcdcbb908b9ea6bdbb135802a7e2aed6a7ec3de"
-# TradingView's BINANCE:ETHUSDT.P quantity step.
-QTY_STEP = 0.0001
 TAPE_UTC_OFFSET_HOURS = 8
 
 PER_CALL_SITE = ("w8e-r4-fn-global-history", "w9-fn-history-model",
@@ -108,14 +108,14 @@ class Outcome:
 
 
 def _replay(engine_root: Path, feed: Path, workdir: Path, tape: str,
-            codegen: Path) -> Outcome:
+            codegen: Path, qty_step: float) -> Outcome:
     outcome = Outcome()
     try:
         workdir.mkdir(parents=True, exist_ok=True)
         for name in ("strategy.pine", "tv_trades.csv", "metrics.json"):
-            shutil.copyfile(FIXTURES / tape / name, workdir / name)
+            shutil.copyfile(fixture_path(FIXTURES / tape / name), workdir / name)
         (workdir / "inputs.json").write_text(
-            json.dumps({"runtime_overrides": {"qty_step": QTY_STEP}}))
+            json.dumps({"runtime_overrides": {"qty_step": qty_step}}))
         transpiled = transpile_json(workdir / "strategy.pine", codegen)
         if not transpiled.get("ok"):
             raise RuntimeError(json.dumps(transpiled.get("diagnostics"), indent=1))
@@ -132,12 +132,15 @@ def _replay(engine_root: Path, feed: Path, workdir: Path, tape: str,
 def outcomes(tmp_path_factory) -> dict[tuple[str, str], Outcome]:
     """Replay each tape with the current pair and with the frozen generator and host."""
     engine_root = skip_unless_e2e_env()
+    for tape in TAPES:
+        _tape(tape)  # each run is compared with one
+    qty_step = symbol_facts()["qty_step"]
     base = tmp_path_factory.mktemp("function_global_history")
     feed = derive_chart_feed(engine_root, base / "ohlcv_ETH-USDT-USDT_15m.csv")
     trees = {"lane": REPO_ROOT, "legacy": reference_codegen(LEGACY)}
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         jobs = {(tape, build): pool.submit(_replay, engine_root, feed,
-                                           base / build / tape, tape, trees[build])
+                                           base / build / tape, tape, trees[build], qty_step)
                 for tape in TAPES for build in BUILDS if trees[build] is not None}
         return {key: job.result() for key, job in jobs.items()}
 
@@ -152,9 +155,9 @@ def _outcome(outcomes: dict, tape: str, build: str) -> Outcome:
 
 
 def _tape(tape: str) -> list[tuple]:
-    rows = trades(FIXTURES / tape / "tv_trades.csv", TAPE_UTC_OFFSET_HOURS)
+    rows = trades(fixture_path(FIXTURES / tape / "tv_trades.csv"), TAPE_UTC_OFFSET_HOURS)
     # Every closed trade of the export, as its metrics.json counts them.
-    metrics = json.loads((FIXTURES / tape / "metrics.json").read_text())
+    metrics = json.loads(fixture_path(FIXTURES / tape / "metrics.json").read_text())
     assert len(rows) == metrics["trades"] > 0, tape
     return rows
 
@@ -182,13 +185,17 @@ def test_the_pre_lane_build_read_the_charts_history(outcomes, tape):
     assert engine[0][3] == expected_qty != tv[0][3], tape
 
 
-@pytest.mark.needs_reference_engine
-def test_chart_builtins_keep_the_pre_lane_lowering(outcomes):
-    current = legacy_cpp(legacy_tickerid_cpp(_outcome(outcomes, BUILTINS, BUILDS[0]).cpp))
+def test_chart_builtins_keep_the_pre_lane_lowering():
+    pine = FIXTURES / BUILTINS / "strategy.pine"
+    legacy_tree = reference_codegen(LEGACY)
+    assert legacy_tree is not None, f"NEEDS historical codegen {LEGACY}"
+    lane, legacy = transpile_json(pine), transpile_json(pine, legacy_tree)
+    assert lane["ok"] and legacy["ok"], (lane.get("diagnostics"), legacy.get("diagnostics"))
+    current = legacy_cpp(legacy_tickerid_cpp(lane["cpp"]))
     # derived from the rule; the old value had no TradingView reading
-    source = (FIXTURES / BUILTINS / "strategy.pine").read_text(encoding="utf-8")
+    source = pine.read_text(encoding="utf-8")
     current = legacy_close_sites(current, source)
-    previous = legacy_cpp(_outcome(outcomes, BUILTINS, "legacy").cpp)
+    previous = legacy_cpp(legacy["cpp"])
     # #725: T now returns the calendar lambda's int64_t directly. Require
     # exact integer equality at every time == T(h, m) before comparing the
     # rest (including the lambda body) with the historical translation.
@@ -207,14 +214,15 @@ def test_chart_builtins_keep_the_pre_lane_lowering(outcomes):
         rhs = f"auto _pna_r = ({call}); "
         current = require_numeric_hunk(current, rhs + old_equality, rhs + equality)
     # Chart timestamp history is int64_t and can be missing before bar one.
-    # Its difference must stay missing before conversion to floating division.
+    # Whoever reads it takes a double, and so does the caller of ft
+    # (docs/reference/known-codegen-quirks.md, 9).
     # A scalar builtin uses its own series member; price fields use _s_*.
     assert "    Series<int64_t> time" in current
-    assert "    int64_t ft()" in current
-    old_division = "((double)((ft() - time[1])) / (double)(900000))"
-    new_difference = integer_arithmetic("ft()", "-", "time[1]")
-    current = require_numeric_hunk(
-        current, old_division,
-        integer_arithmetic(new_difference, "/", "900000"),
-    )
+    earlier = f"({integer_to_double('time[1]')})"
+    for old, new in (
+        ("    int64_t ft()", "    double ft()"),
+        ("return time[1];", f"return {earlier};"),
+        ("(ft() - time[1])", f"(ft() - {earlier})"),
+    ):
+        current = require_numeric_hunk(current, old, new)
     assert without_nonfinite_float_forms(without_ordered_na_predicate(current)) == previous

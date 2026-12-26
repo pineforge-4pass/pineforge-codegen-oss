@@ -1,0 +1,24 @@
+//@version=6
+strategy("Drawings (fast)", overlay = true, default_qty_type = strategy.fixed, default_qty_value = 1)
+
+length = input.int(200, "Length", minval = 2)
+float top = ta.highest(high, length)
+float bottom = ta.lowest(low, length)
+
+// Five price lines with their prices, drawn on the last bar only.
+if barstate.islast
+    for old in line.all
+        line.delete(old)
+    for old in label.all
+        label.delete(old)
+    for i = 0 to 4
+        price = bottom + (top - bottom) * i / 4
+        line.new(bar_index - length, price, bar_index, price)
+        label.new(bar_index, price, str.tostring(price, format.mintick), style = label.style_label_left)
+
+// Buy in the upper quarter of the channel, leave in the lower one.
+if bar_index > length
+    if close > bottom + (top - bottom) * 0.75
+        strategy.entry("Long", strategy.long)
+    if close < bottom + (top - bottom) * 0.25
+        strategy.close("Long")

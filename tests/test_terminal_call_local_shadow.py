@@ -26,9 +26,11 @@ from tests._compile import compile_cpp
 
 HEADER = '//@version=6\nstrategy("terminal call local shadow")\n'
 
+# Recorded on TradingView: a whole number has 64 bits, in a map too. A map and a
+# matrix always hold it so; the 1 in the array is known to fit in 32.
 CASES = {
     "matrix-over-string-map": (
-        "f", "int",
+        "f", "int64_t",
         'var slot = map.new<string, string>()\n'
         "f() =>\n"
         "    slot = matrix.new<int>(1, 1, 5)\n"
@@ -36,7 +38,7 @@ CASES = {
         "result = f()\n",
     ),
     "matrix-after-reading-the-global": (
-        "f", "int",
+        "f", "int64_t",
         'var slot = map.new<string, string>()\n'
         "f() =>\n"
         '    slot.put("k", "v")\n'
@@ -45,7 +47,7 @@ CASES = {
         "result = f()\n",
     ),
     "matrix-with-an-untyped-parameter": (
-        "f", "int",
+        "f", "int64_t",
         'var slot = map.new<string, string>()\n'
         "f(seed) =>\n"
         '    slot = matrix.new<int>(slot.contains("k"), 1, seed)\n'
@@ -64,22 +66,24 @@ CASES = {
 
 CONTROLS = {
     "no-global-of-that-name": (
-        "f", "int",
+        "f", "int64_t",
         "f() =>\n"
         "    slot = matrix.new<int>(1, 1, 5)\n"
         "    slot.get(0, 0)\n"
         "result = f()\n",
     ),
     "global-of-the-same-value-type": (
-        "f", "int",
+        "f", "int64_t",
         'var slot = map.new<string, int>()\n'
         "f() =>\n"
         "    slot = matrix.new<int>(1, 1, 5)\n"
         "    slot.get(0, 0)\n"
         "result = f()\n",
     ),
+    # expectation corrected: 64 bits -> a double, because a map gives na for a key that it
+    # doesn't have (docs/reference/known-codegen-quirks.md, 9).
     "untyped-parameter-takes-the-argument-type": (
-        "pick", "int",
+        "pick", "double",
         "pick(m) =>\n"
         '    m.get("key")\n'
         "observed = pick(map.new<string, int>())\n",

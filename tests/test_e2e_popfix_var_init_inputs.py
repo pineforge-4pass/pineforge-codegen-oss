@@ -1,14 +1,10 @@
 """A ``var`` collection sized from an input is built after the inputs are read.
 
-``var bool[] holding = array.new_bool(gridLines, false)`` with ``gridLines =
-input.int(20, ...)``: on_bar built a global first-bar ``var`` array, matrix,
-map or UDT in the ``_var_initialized`` latch, which ran before the
-``_inputs_initialized_`` block assigned the input members, so the initializer
-read the member's zero and the array was empty -- "Index 0 is out of bounds.
-Array size is 0" at the first ``array.get`` (the grid bots job-2352 / 2674 /
-2696 / 2758, 13 run-error rows). TradingView requires constant input
-defaults, so the inputs read nothing the latch builds; they are now read
-before it.
+With ``gridLines = input.int(20, ...)``, a ``var`` initialized with
+``array.new_bool(gridLines, false)`` needs the selected size on the first
+bar. Reading the input member too early gives zero, so even index 0 is
+out of bounds. Read the inputs before building global ``var`` collections
+and objects so the initializer sees the default or the user's override.
 
 The shapes -- an array and a matrix sized from inputs and a UDT built from
 one -- are replayed end to end beside a reference that builds the same state in

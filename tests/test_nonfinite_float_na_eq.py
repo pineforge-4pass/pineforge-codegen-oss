@@ -118,15 +118,22 @@ def test_named_float_observation_uses_the_same_operand():
     assert assignment("na(x=posValue)") == assignment("na(posValue)")
 
 
+# An ordering with a double asks only what is a whole number in C++ whether it is missing: a NaN
+# orders with nothing, and an infinity isn't missing there.
+_ASKED_BY_TYPE = "!(std::is_integral_v<decltype(_pna_l)> && is_na(_pna_l)) && "
+
+
 def test_ordered_na_predicate_follows_emitted_operand_types():
     pine = """//@version=6
 strategy("Ordered operands")
 int limit = input.int(2)
 int rounded = math.floor(close)
+int quotient = math.floor(100 / close)
 bool bothInts = limit > 0
 bool integralBuiltin = bar_index > 0
 bool rightFloat = bar_index > close
-bool storedFloat = rounded > 0
+bool storedInt = rounded > 0
+bool storedFloat = quotient > 0
 """
     cpp = transpile(pine)
 
@@ -134,17 +141,20 @@ bool storedFloat = rounded > 0
         line, = [line for line in cpp.splitlines() if line.lstrip().startswith(f"{name} = ")]
         return line
 
-    assert "_pf_v" not in assignment("bothInts")
-    assert "_pf_v" not in assignment("integralBuiltin")
-    assert "std::isnan(_pf_v)" in assignment("rightFloat")
-    assert "std::isnan(_pf_v)" in assignment("storedFloat")
+    assert "return !is_na(_pna_l) && " in assignment("bothInts")
+    assert "return !is_na(_pna_l) && " in assignment("integralBuiltin")
+    assert _ASKED_BY_TYPE in assignment("rightFloat")
+    # Only a number that can be infinite is stored as a double
+    # (docs/reference/known-codegen-quirks.md, 9).
+    assert "return !is_na(_pna_l) && " in assignment("storedInt")
+    assert _ASKED_BY_TYPE in assignment("storedFloat")
 
 
 def test_precision_round_ordering_keeps_the_float_predicate():
     cpp = transpile('//@version=6\nstrategy("Rounded order")\n'
                     'bool observed = math.round(close, 2) > 0\n')
     line, = [line for line in cpp.splitlines() if line.lstrip().startswith("observed = ")]
-    assert "std::isnan(_pf_v)" in line
+    assert _ASKED_BY_TYPE in line
 
 
 def test_requested_ordering_uses_substituted_operand_types():
@@ -161,11 +171,11 @@ bool observed = request.security(syminfo.tickerid, "15", sourceValue > 0)
 
     # The evaluator expands the initializers instead of reading the chart slots.
     floating = requested_assignment("int sourceValue = math.floor(close)")
-    integral = requested_assignment("float sourceValue = bar_index")
+    integral = requested_assignment("int sourceValue = bar_index")
     assert "std::floor(bar.close)" in floating
     assert "_sec0_bar_index_" in integral
-    assert "std::isnan(_pf_v)" in floating, floating
-    assert "_pf_v" not in integral, integral
+    assert _ASKED_BY_TYPE in floating, floating
+    assert "return !is_na(_pna_l) && " in integral, integral
 
 
 @pytest.mark.parametrize("expression,expected", [

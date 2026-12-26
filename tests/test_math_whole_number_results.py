@@ -2,7 +2,8 @@
 
 TradingView keeps the type of the arguments in these three functions, so it runs
 a script that gives such a result to an int parameter of a script function. The
-result counts as an int only when every argument is known to be one.
+types decide, not the numbers: a quotient of two ints is an int, too. A result
+counts as a float only when an argument is known to be one.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
 from tests._compile import run_emitted_tu, skip_if_no_engine_lib
+from tests.test_requested_tuple_values import _bars
 
 
 _HEADER = '//@version=6\nstrategy("whole numbers")\n'
@@ -78,6 +80,26 @@ _ADD = "add(int value) => value + 1\n"
             "cell = Cell.new(6)\n"
             "plot(add(math.abs(cell.width)))\n",
             id="record-field"),
+        pytest.param("plot(add(math.max(ta.median(bar_index, 2), 1)))\n", id="median-of-ints"),
+        pytest.param(
+            "middle = ta.median(bar_index, 2)\nplot(add(math.max(middle, 1)))\n",
+            id="variable-that-holds-a-median"),
+        pytest.param(
+            "picks = array.from(3, -8)\nplot(add(math.max(picks.avg(), 1)))\n",
+            id="average-of-an-int-array"),
+        # TradingView is recorded to take these: 7 / 2 is an int that holds
+        # 3.5, na is one beside an int, and so is what wrap(-3) is given.
+        pytest.param("int first = 7\nplot(add(first / 2))\n", id="quotient"),
+        pytest.param("int first = 7\nplot(add(math.abs(first / 2)))\n", id="abs-of-a-quotient"),
+        # An exact quotient and a varying one both have type int, even after a copy.
+        pytest.param("plot(add(math.max(6 / 2, 1)))\n", id="quotient-of-two-literals"),
+        pytest.param("plot(add(bar_index / 2))\n", id="quotient-alone"),
+        pytest.param(
+            "half = bar_index / 2\nplot(add(half))\n", id="variable-that-holds-a-quotient"),
+        pytest.param("int first = 7\nplot(add(math.max(first, na)))\n", id="na-argument"),
+        pytest.param(
+            "wrap(v) => add(math.abs(v))\nplot(wrap(-3))\n",
+            id="parameter-without-a-type"),
     ],
 )
 def test_int_parameter_takes_a_math_result_of_whole_numbers(body: str) -> None:
@@ -93,23 +115,14 @@ def test_int_parameter_takes_a_math_result_of_whole_numbers(body: str) -> None:
             "int first = 1\nplot(add(math.min(first, 2, close)))\n",
             id="one-float-of-three"),
         pytest.param(
-            "int first = 1\nplot(add(math.max(first, na)))\n",
-            id="na-argument"),
-        pytest.param(
-            "wrap(v) => add(math.abs(v))\nplot(wrap(-3))\n",
-            id="parameter-without-a-type"),
-        pytest.param(
             "width = input.float(1.5)\nplot(add(math.max(width, 1)))\n",
             id="float-input"),
         pytest.param(
-            "drift = 1\ndrift := close\nplot(add(math.abs(drift)))\n",
-            id="int-start-then-a-float-write"),
-        pytest.param(
-            "int first = 7\nplot(add(math.abs(first / 2)))\n",
-            id="quotient"),
+            "wrap(v) => add(math.abs(v))\nwhole = wrap(-3)\nplot(wrap(close))\n",
+            id="float-for-a-parameter-without-a-type"),
     ],
 )
-def test_int_parameter_still_refuses_a_float_or_unknown_math_result(body: str) -> None:
+def test_int_parameter_still_refuses_a_float_math_result(body: str) -> None:
     with pytest.raises(CompileError) as caught:
         transpile(_HEADER + _ADD + body)
     diagnostic = caught.value.diagnostics[0]
@@ -177,3 +190,24 @@ def test_math_results_keep_wide_and_missing_whole_numbers(opt: str) -> None:
         "4000000000",     # the value held in a variable
         "1111",           # each of the four has an na argument
     ]
+
+
+@pytest.mark.parametrize("expression, second", [
+    ("math.max(1.0, 2, 3, 4, previous)", "4"),
+    ("math.min(1.0, 2, 3, 4, previous)", "0"),
+    ("math.avg(1.0, 2, 3, 4, 5, 6, previous)", "3"),
+], ids=["max", "min", "avg"])
+def test_a_missing_last_argument_on_chart_and_requested_bars(expression, second):
+    rows = _bars(f"""\
+measure() =>
+    int previous = bar_index[1]
+    {expression}
+int previous = bar_index[1]
+onChart = {expression}
+onHour = request.security(syminfo.tickerid, "60", measure())
+""", ("onChart", "onHour"), (10,) * 8, 15)
+    # Each timeframe starts without a previous bar. On the next bar its
+    # index is zero: the largest is 4, the smallest 0 and the mean 21 / 7.
+    chart = [row[0] for row in rows[:2]]
+    hourly = [row[1] for row in rows[3::4]]
+    assert (chart, hourly) == (["na", second], ["na", second])

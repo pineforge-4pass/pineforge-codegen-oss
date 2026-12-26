@@ -1,4 +1,4 @@
-"""A request payload recomputes callable arguments on the requested bars."""
+"""A request uses each call's context and recomputes its payload on the requested bars."""
 
 from __future__ import annotations
 
@@ -6,13 +6,44 @@ import pytest
 
 import pineforge_codegen
 from pineforge_codegen import transpile
+from pineforge_codegen.errors import CompileError
 from tests._compile import compile_cpp, run_emitted_tu
 from tests._e2e import transpile_json
+from tests.test_method_function_syntax_calls import run_members
 
 
 _PRELUDE = '//@version=6\nstrategy("Requested parameter")\n'
+_WIDE = (
+    "pull(string tf) => request.security(syminfo.tickerid, tf, close)\n"
+    "method wide(float v, string tf) => v * 0 + pull(tf)\n"
+)
 
 _CASES = [
+    pytest.param(
+        'pull(string id) => request.security(id, "60", close - open)\n'
+        "method wide(float v, string id) => v * 0 + pull(id)\n",
+        "close.wide(syminfo.tickerid)", "close - open",
+        ("6 6", "-6 -6"),  # The chart's hourly bodies: 16 - 10 and 14 - 20.
+        id="symbol-through-method",
+    ),
+    pytest.param(
+        _WIDE + "method outer(float v, string tf) => v.wide(tf)\n",
+        'close.outer("60")', "close",
+        ("16 16", "14 14"),  # Both methods pass on the hour: bars four and eight close it.
+        id="timeframe-through-two-methods",
+    ),
+    pytest.param(
+        _WIDE, 'wide(close, "60")', "close",
+        ("16 16", "14 14"),  # The same hourly closes with the receiver written first.
+        id="timeframe-through-method-in-function-syntax",
+    ),
+    pytest.param(
+        "pull(string tf, float source) => request.security(syminfo.tickerid, tf, source)\n"
+        "method wide(float v, string tf) => pull(tf, v)\n",
+        '(close - open).wide("60")', "close - open",
+        ("6 6", "-6 -6"),  # The receiver is recomputed on the hour named by the second argument.
+        id="timeframe-and-payload-through-method",
+    ),
     pytest.param(
         'method sample(float self) => request.security(syminfo.tickerid, "60", self)\n',
         "(close - open).sample()", "close - open",
@@ -102,6 +133,88 @@ _CASES = [
         ("7.5 7.5", "-4.5 -4.5"),  # Integer hourly bodies 6, -6 plus float(1) + 0.5.
         id="cast-integer-method-dispatch",
     ),
+    # A parameter as the offset of a history. The hourly ranges are 17 - 9 = 8 and
+    # 22 - 13 = 9, so an offset that asks for more than 8 is 0 and then 1; the
+    # chart's own last bars, 17 - 11 = 6 and 20 - 13 = 7, would give 0 twice.
+    pytest.param(
+        'pull(int back) => request.security(syminfo.tickerid, "60", close[back])\n',
+        "pull(high - low > 8 ? 1 : 0)", "close[high - low > 8 ? 1 : 0]",
+        ("16 16", "16 16"),  # The first close, 16, then one hour back, the first close again.
+        id="history-offset-by-bar",
+    ),
+    pytest.param(
+        'hours = input.int(1, "Hours")\n'
+        'pull(int back) => request.security(syminfo.tickerid, "60", close[back])\n',
+        "pull(hours)", "close[1]",
+        ("na na", "16 16"),  # One hour back: nothing yet, then the first close, 16.
+        id="history-offset-input",
+    ),
+    pytest.param(
+        'mix(float source, int back) => '
+        'request.security(syminfo.tickerid, "60", source[1] + close[back])\n',
+        "mix(open, high - low > 8 ? 1 : 0)", "open[1] + close[high - low > 8 ? 1 : 0]",
+        ("na na", "26 26"),  # The second hour reads the first hour's open and close, 10 + 16.
+        id="source-and-history-offset",
+    ),
+    pytest.param(
+        'span(int near, int far) => '
+        'request.security(syminfo.tickerid, "60", close[near] - open[far])\n',
+        "span(high - low > 8 ? 1 : 0, high - low > 8 ? 0 : 1)",
+        "close[high - low > 8 ? 1 : 0] - open[high - low > 8 ? 0 : 1]",
+        ("na na", "-4 -4"),  # No open one hour back at first; then 16 - 20.
+        id="two-history-offsets",
+    ),
+    pytest.param(
+        'pull(int back) => request.security(syminfo.tickerid, "60", close[back])\n',
+        "pull(0) * 100 + pull(high - low > 8 ? 1 : 0)",
+        "close * 100 + close[high - low > 8 ? 1 : 0]",
+        ("1616 1616", "1416 1416"),  # 16 * 100 + 16, then 14 * 100 + 16.
+        id="history-offset-of-each-call",
+    ),
+    pytest.param(
+        'pull(int back) => request.security(syminfo.tickerid, "60", (close - open)[back])\n',
+        "pull(1)", "(close - open)[1]",
+        ("na na", "6 6"),  # The body one hour back: nothing yet, then 16 - 10.
+        id="history-offset-of-an-expression",
+    ),
+    pytest.param(
+        'method pull(float source, int back) => '
+        'request.security(syminfo.tickerid, "60", source[back])\n',
+        "close.pull(high - low > 8 ? 1 : 0)", "close[high - low > 8 ? 1 : 0]",
+        ("16 16", "16 16"),  # The receiver's first value, 16, then one hour back.
+        id="method-history-offset-by-bar",
+    ),
+    # A call passes another function's value, or an earlier bar chosen on each
+    # bar. TradingView works out both on the hourly bar.
+    pytest.param(
+        "body() => close - open\n"
+        "mean() => ta.sma(close, 2)\n"
+        'pull(float source) => request.security(syminfo.tickerid, "60", source)\n',
+        "pull(body()) * 100 + pull(mean())", "(close - open) * 100 + ta.sma(close, 2)",
+        ("na na", "-585 -585"),  # No mean of one hour; then (14 - 20) * 100 + (16 + 14) / 2.
+        id="value-of-a-function",
+    ),
+    pytest.param(
+        'pull(float source) => request.security(syminfo.tickerid, "60", source)\n',
+        "pull(open[high - low > 8 ? 1 : 0])", "open[high - low > 8 ? 1 : 0]",
+        ("10 10", "10 10"),  # The first open, 10, then one hour back, the first open again.
+        id="earlier-bar-by-bar",
+    ),
+    # The request's own expression calls a function and leaves an argument out.
+    # Recorded on TradingView: it reads the same as with the default written.
+    pytest.param(
+        "shift(float value, float extra = 2.0) => value + extra\n",
+        'request.security(syminfo.tickerid, "60", shift(close - open))', "close - open + 2.0",
+        ("8 8", "-4 -4"),  # 16 - 10 + 2 and 14 - 20 + 2.
+        id="function-default",
+    ),
+    pytest.param(
+        "pair(float extra = 1.0) => [extra, close - open + extra]\n"
+        "[first, second] = pair()\n",
+        'request.security(syminfo.tickerid, "60", second)', "close - open + 1.0",
+        ("7 7", "-5 -5"),  # 16 - 10 + 1 and 14 - 20 + 1.
+        id="function-default-in-a-tuple",
+    ),
 ]
 
 
@@ -169,6 +282,88 @@ def test_payload_parameters_match_inline_on_hourly_bars(
         result["cpp"], _DRIVER, opt="-O0", label="request payload parameter",
     )
     assert tuple(output.splitlines()) == expected
+
+
+def test_method_calls_keep_distinct_request_timeframes():
+    source = _PRELUDE + _WIDE + 'x = close.wide("60")\ny = close.wide("240")\n'
+    # Five hours from midnight close at 105 through 109. Only the first four
+    # have formed a complete four-hour bar when the fifth hour closes.
+    assert run_members(source, ["x", "y"]) == {"x": 109, "y": 108}
+
+
+def test_uncalled_method_does_not_hide_a_direct_request():
+    cpp = transpile(_PRELUDE + _WIDE + 'x = pull("60")\n')
+    # Only the direct call reaches pull, with the one-hour timeframe.
+    assert 'register_security_eval(0, "60", input_tf_, false, false);' in cpp
+
+
+def test_a_method_that_only_a_trace_calls_makes_its_request():
+    cpp = transpile(_PRELUDE + (
+        'method pull(float v) => v * 0 + request.security(syminfo.tickerid, "60", close)\n'
+        "// @pf-trace hourly=close.pull()\n"))
+    assert 'register_security_eval(0, "60", input_tf_, false, false);' in cpp
+
+
+def test_a_trace_can_call_a_method_whose_line_calls_a_copy():
+    # The payload reads a name of the method, so the line has a copy of its own.
+    cpp = transpile(_PRELUDE + (
+        "method pull(float v) =>\n    m = v\n    m := m + 1\n"
+        '    request.security(syminfo.tickerid, "60", m)\n'
+        "x = close.pull()\n// @pf-trace hourly=close.pull()\n"))
+    assert 'trace(std::string("hourly"), ' in cpp
+
+
+def test_method_passes_each_symbol_to_the_requested_feed():
+    cpp = transpile(_PRELUDE + (
+        'pull(string id) => request.security(id, "60", close)\n'
+        'method wide(float v, string id) => v * 0 + pull(id)\n'
+        'if close.wide("PF:A") > close.wide("PF:B")\n'
+        '    strategy.entry("Long", strategy.long)\n'))
+    # Both symbols are fixed by the calls, so each has its own hourly feed.
+    for index, symbol in enumerate(("PF:A", "PF:B")):
+        assert f'const std::string _pf_symbol = std::string("{symbol}");' in cpp
+        assert f'register_security_eval({index}, _pf_symbol, "60",' in cpp
+
+
+def test_currency_alone_distinguishes_method_requests():
+    cpp = transpile(_PRELUDE + (
+        'method price(float v, string unit) => '
+        'v * 0 + request.security(syminfo.tickerid, "60", close, currency = unit)\n'
+        'x = close.price("CAD")\ny = close.price("EUR")\n'))
+    # The two calls ask for the same hourly close in different currencies.
+    assert '_pf_sec_currency_0 = std::string("CAD");' in cpp
+    assert '_pf_sec_currency_1 = std::string("EUR");' in cpp
+
+
+def test_dynamic_method_request_names_the_feed_that_it_needs():
+    result = pineforge_codegen.transpile_full(_PRELUDE + (
+        'count() =>\n    var int n = 0\n    n += 1\n    n\n'
+        'method price(string id) => '
+        'request.security(id, "60", nz(count() + (session.isfirstbar ? 1 : 0)))\n'
+        'symbol = close > open ? "PF:A" : "PF:B"\n'
+        'if symbol.price() > 0\n    strategy.entry("Long", strategy.long)\n'))
+    # The symbol changes with each bar, so the request opens with the one that
+    # comes. Without a feed for it the run stops where the value is read.
+    # expectation corrected: "no data is pinned" -> the feed that is read, because
+    # a counter and a session flag now run on bars that are chosen during the run.
+    messages = [d.message for d in result["diagnostics"]]
+    assert any("another symbol's bars, read from the feed" in text for text in messages), messages
+    assert not any("no data is pinned" in text for text in messages), messages
+    assert '_PF_OTHER_SYMBOL_STOP("request.security",' in result["cpp"]
+
+
+def test_method_timeframe_reports_the_request_that_needs_a_bar():
+    source = ('//@version=6\nstrategy("Fixed requests", dynamic_requests = false)\n'
+              + _WIDE + 'x = close.wide(close > open ? "60" : "240")\n')
+    with pytest.raises(CompileError) as caught:
+        transpile(source, filename="fixed.pine")
+    diagnostic = caught.value.diagnostics[0]
+    # Fixed requests need the timeframe before close has a value. The call
+    # starts at the opening parenthesis of request.security in pull.
+    assert "request.security timeframe cannot be resolved before the first bar" in diagnostic.message
+    assert "wide() -> pull()" in diagnostic.message
+    loc = diagnostic.location
+    assert (loc.file, loc.line, loc.col) == ("fixed.pine", 3, _WIDE.index("(syminfo") + 1)
 
 
 @pytest.mark.parametrize("definitions,call,payload", [

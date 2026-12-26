@@ -1,16 +1,9 @@
 """Where recent codegen rules meet each other and existing main rules
 (composition checks).
 
-- The modulo/division wide-product rule computes an int product a ``%`` or ``/`` reads in 64 bits
-  (``_wide_int_products``), and the general 64-bit integer arithmetic rule
-  computes every integer ``+ - *`` whose operands' bounds can leave int32 in
-  64 bits, na-aware (``_int_arith_leaves_int32``, ``_wide_int_arith_cpp``). A
-  product both rules reach keeps the general form: the modulo/division cast wrapped it a
-  second time (``_lower_binop``'s ``widened``). The modulo/division form covers the
-  products the general bounds do not see (an ``array.get`` operand) or that fit
-  int32; the general form covers a product no ``%`` or ``/`` reads, which the
-  modulo/division rule left 32 bits wide, and keeps an na operand na where the cast read
-  ``na<int>()`` as -2147483648.
+- An integer ``+ - *`` whose value 32 bits may not hold is computed in 64
+  bits (``_int_range``), whether a ``%`` or ``/`` reads it or not, an
+  ``array.get`` operand among them.
 - The requested-global history rule keeps the history of a global a ``request.security`` payload
   reads at an offset on the requested bars, typed from the global: it is
   typed as the same expression read inline is (an operator expression's is a
@@ -21,17 +14,18 @@
   named locals out of scope, where main compiled).
 - The requested-helper loop rule runs a ``request.security`` helper's ``for`` loop on the
   requested bar: its counter is a counted loop's binder for the 64-bit arithmetic
-  rule, as on the chart (a helper-bound name was left 32-bit), and what the
-  loop refuses -- a TA call, a user call -- it refuses through a helper
-  parameter or a global the loop reads too (such a name is expanded where it
-  is read: ``h(ta.sma(close, 3), n)`` computed the SMA once per iteration).
-- The conditional lazy-source rule reads a ``ta.change`` / ``mom`` / ``roc`` in a top-level if
-  block through the hold-last source clock, and the lazy history rule pushes a pure
-  call read at an offset below a lazy edge once per execution of its scope,
-  before its statement: an if whose head reads such a history and whose body
-  calls ``ta.roc`` takes both rules, as do a value-form if and a nested if
-  whose heads call a function reading its own call's history below a lazy
-  ``and``, and a ternary whose head reads one beside a lazy ``ta.change``.
+  rule, as on the chart (a helper-bound name was left 32-bit), and a helper
+  parameter or a global that the loop reads keeps the value that it had ahead
+  of the loop: the call behind it (``h(ta.sma(close, 3), n)``) runs once, not
+  once per iteration.
+- A ``ta.change`` / ``mom`` / ``roc`` in a top-level if block moves when the
+  block runs and compares with its source a number of chart bars ago, held on
+  the bars that skip the block, and a call with a history mark is a variable
+  of the block its statement stands in, worked out before the statement: an if
+  whose head reads such a history below a lazy ``and`` and whose body calls
+  ``ta.roc`` takes both rules, as do a value-form if and a nested if whose
+  heads call a function reading its own call's history below a lazy ``and``,
+  and a ternary whose head reads one beside a lazy ``ta.change``.
 
 TradingView's tapes of ``fixtures/cgint7_tv`` spell every value on every
 sampled bar; all three replay whole.
@@ -41,18 +35,20 @@ from __future__ import annotations
 
 import csv
 import datetime as dt
+import math
+import re
 from pathlib import Path
 
 import pytest
 
 from pineforge_codegen import transpile
-from pineforge_codegen.errors import CompileError
 from tests._compile import compile_cpp
 from tests._e2e import Build, skip_unless_e2e_env
 from tests._private_fixtures import fixture_path
 from tests._security_tapes import TAPE_TZ, replay, source, tape_exits
 from tests._tail_e_tapes import BAR_MS, DAY_MS, START_MS, build, engine_rows, feed, mismatches
 from tests._tape_trades import Rows, assert_same_trades, tape_trades
+from tests.test_security_helper_arg_history import _assert_completed, _run_requested
 
 FIXTURES = Path(__file__).parent / "fixtures" / "cgint7_tv"
 PRODUCTS = "cgint7_int_products"
@@ -79,17 +75,20 @@ def _rows(name: str) -> Rows:
 
 
 @pytest.fixture(scope="module")
-def replays(tmp_path_factory) -> dict[str, dict[int, str]]:
+def tapes() -> dict[str, Rows]:
+    return {name: tape_exits(name, FIXTURES) for name in (PRODUCTS, LOOPS)}
+
+
+@pytest.fixture(scope="module")
+def replays(tapes, tmp_path_factory) -> dict[str, Rows]:
     engine = skip_unless_e2e_env()
     base = tmp_path_factory.mktemp("compositions")
-    return replay(engine, base, {PRODUCTS: Build(source(PRODUCTS, FIXTURES)),
-                                 LOOPS: Build(source(LOOPS, FIXTURES))})
+    return replay(engine, base, {name: Build(source(name, FIXTURES)) for name in tapes})
 
 
-def _field_differences(name: str, fields: tuple, exits: Rows) -> dict[str, set]:
+def _field_differences(tape: Rows, fields: tuple, exits: Rows) -> dict[str, set]:
     """Per field, the (TradingView, engine) pairs that differ; up to the
     tape's last exit the engine holds exactly the tape's trades."""
-    tape = tape_exits(name, FIXTURES)
     assert len(tape) == 312
     assert_same_trades(tape.trades, exits.trades)
     differ: dict[str, set] = {}
@@ -102,10 +101,10 @@ def _field_differences(name: str, fields: tuple, exits: Rows) -> dict[str, set]:
     return differ
 
 
-def test_the_int_products_tape_replays(replays):
-    differ = _field_differences(PRODUCTS, FIELDS, replays[PRODUCTS])
+def test_the_int_products_tape_replays(tapes, replays):
+    tape = tapes[PRODUCTS]
+    differ = _field_differences(tape, FIELDS, replays[PRODUCTS])
     assert not differ, {name: sorted(v)[:3] for name, v in differ.items()}
-    tape = tape_exits(PRODUCTS, FIXTURES)
     last = max(tape)
     # The tape's values leave int32 (w, p) and na stays na (zz).
     first = tape[min(tape)].split("|")
@@ -113,28 +112,21 @@ def test_the_int_products_tape_replays(replays):
     assert int(tape[last].split("|")[FIELDS.index("p")]) > 2**31
 
 
-def test_a_product_both_rules_reach_keeps_mains_form():
-    cpp = transpile(HEAD + 'var int n = 400\nn += 1\nr = (n * 7200000) % 1000000007\n'
+def test_a_product_has_one_form_whoever_reads_it():
+    cpp = transpile(HEAD + 'var int n = 400\nn += 1\nr = (n * 3600000) % 1000000007\n'
                     'var st = array.new_int(1, 42)\nv = (array.get(st, 0) * 48271) % 2147483647\n'
-                    'w = n * 7200000\nq = (n * 3) / 2\nx = r + v + w + q\n'
+                    'w = n * 3600000\nq = (n * 3) / 2\nx = r + v + w + q\n'
                     'if x > 0\n    strategy.entry("L", strategy.long)\n')
     lines = {line.strip().split(" = ", 1)[0]: line.strip() for line in cpp.splitlines()
              if line.strip()[:2] in ("r ", "v ", "w ", "q ")}
-    # Main's na-aware 64-bit product, cast once, under the % and without one.
+    # The 64-bit product, under the % and without one. Neither side can be
+    # missing, so it is plain (docs/reference/known-codegen-quirks.md, 9).
     for name in ("r", "w"):
-        assert "static_cast<double>((static_cast<int64_t>(_pf_wide_l) * _pf_wide_r))" in lines[name]
-        assert "(int64_t)(static_cast<int64_t>" not in lines[name]
-    # The modulo/division cast where general bounds do not reach: an array element, and a
-    # product that fits int32.
-    from tests._numeric_expected import integer_arithmetic
-    wide = "((int64_t)(_pna_l) * (_pna_r))"
-    product = integer_arithmetic("n", "*", "3", wide)
-    # Both products require the full result family, original-type guards
-    # and casts, independent of their operand spelling.
-    result_contract = product[product.index("using _pf_val_t = "):]
-    assert "auto _pna_l = ([&](auto&& __pf_array)" in lines["v"]
-    assert result_contract in lines["v"]
-    assert product in lines["q"]
+        assert "(static_cast<int64_t>(n) * 3600000)" in lines[name]
+    # The same for an array element, and under a division.
+    assert "(static_cast<int64_t>([&](auto&& __pf_array)" in lines["v"]
+    assert ") * 48271)" in lines["v"]
+    assert "(static_cast<int64_t>(n) * 3)" in lines["q"]
 
 
 def _history_series(decl: str, read: str = "g[1]") -> str:
@@ -146,7 +138,7 @@ def _history_series(decl: str, read: str = "g[1]") -> str:
 
 
 def test_a_payload_global_history_is_a_double():
-    double, integer = "Series<double> _sec0_expr_hist_0;", "Series<int> _sec0_expr_hist_0;"
+    double, integer = "Series<double> _sec0_expr_hist_0;", "Series<int64_t> _sec0_expr_hist_0;"
     assert _history_series("g = bar_index * 86400000\n") == double
     assert _history_series("var int k = 0\nk += 1\ng = k * 86400000\n") == double
     # An int global's history is a double too: its na reads na (a
@@ -155,7 +147,8 @@ def test_a_payload_global_history_is_a_double():
     assert _history_series("g = bar_index * 3\n") == double
     assert _history_series("f() => bar_index * 3\ng = f()\n") == double
     assert _history_series("", "(bar_index * 3)[1]") == double
-    # Main's inline call history is left as it was.
+    # An inline call's history has the type of the function's result, 64 bits
+    # here (a product past 32 bits is whole in a request on TradingView, too).
     assert _history_series("f() => bar_index * 3\n", "f()[1]") == integer
 
 
@@ -170,18 +163,28 @@ def _pick(decl: str, body: str) -> str:
             'if p > 0\n    strategy.entry("L", strategy.long)\n')
 
 
-@pytest.mark.parametrize("decl, body", [
-    (SM, "    if c\n        s := rng[1]\n    s + rng\n"),
-    (SM, "    if c\n        s := rng\n    s + rng[1]\n"),
-    (METHOD_SM, "    if c\n        s := rng[1]\n    s + rng\n"),
-])
-def test_a_stateful_global_read_with_history_is_lowered_where_it_runs_once(decl, body):
+@pytest.mark.parametrize("decl", [SM, METHOD_SM])
+def test_a_stateful_global_read_with_history_is_lowered_where_it_runs_once(decl):
     """A history read on the requested clock and a read in another block
     that runs on the same bar would lower the call twice, its SMA advancing
-    twice a bar; main refused the history read."""
-    with pytest.raises(CompileError) as err:
-        transpile(_pick(decl, body))
-    assert "reads 'rng' with history and outside the helper block" in str(err.value)
+    twice a bar. As a line of the script it runs once."""
+    pine = _pick(decl, "    if c\n        s := rng\n    s + rng[1]\n")
+    cpp = transpile(pine.replace("sm(5)", "sm(2)").replace('"240"', '"60"'))
+    # Every hour closes above its open. The averages of two closes are 4.5, 7.5,
+    # 10.5 and 13.5 from the second hour on.
+    _assert_completed(_run_requested(cpp)["chart15"], [math.nan, math.nan, 12, 18, 24])
+
+
+@pytest.mark.parametrize("decl", [SM, METHOD_SM])
+def test_a_stateful_global_whose_history_an_arm_reads_is_worked_out_ahead(decl):
+    # TradingView works a payload's global out on every requested bar
+    # (test_security_global_history.py), so its SMA advances once there,
+    # whether the arm runs or not. The values are in
+    # test_requested_history_behind_a_condition.py.
+    cpp = transpile(_pick(decl, "    if c\n        s := rng[1]\n    s + rng\n"))
+    evaluator = cpp[cpp.index("void _eval_security_0("):cpp.index("void evaluate_security(")]
+    assert evaluator.count(".compute(") == 1, evaluator
+    compile_cpp(cpp, label="stateful global whose history an arm reads")
 
 
 @pytest.mark.parametrize("body", [
@@ -199,24 +202,22 @@ def test_a_stateful_global_lowered_twice_where_main_compiled_or_never_twice_a_ba
     "nz(g[1], 0) / 2",
     "k(nz(g[1], 0))",
 ])
-def test_a_history_read_under_a_builtin_keeps_mains_lowering(payload):
-    """A read under a builtin keeps the chart's int series: the payload's
-    ``/`` still divides in floating point (a double mark on it made it C++
-    integer division)."""
+def test_a_history_read_under_a_builtin_is_divided_as_a_fraction(payload):
+    """The payload's ``/`` divides in floating point (a double mark on the int
+    history made it C++ integer division)."""
     cpp = transpile(HEAD + "f() => bar_index * 3\ng = f()\nk(x) => x / 2\n"
                     f'p = request.security(syminfo.tickerid, "60", {payload})\n'
                     'if p > 0\n    strategy.entry("L", strategy.long)\n')
-    (line,) = [ln for ln in cpp.splitlines()
-               if ln.strip().startswith("_req_sec_0 = ") and "_nz_v" in ln]
-    assert line.strip().startswith("_req_sec_0 = ((double)(") and "/ (double)(2))" in line
+    # g is 0, 3, 6, 9 and 12 on the five hours.
+    _assert_completed(_run_requested(cpp)["chart15"], [0, 0, 1.5, 3, 4.5])
 
 
-def test_a_string_global_history_on_the_requested_clock_is_refused():
-    with pytest.raises(CompileError) as err:
-        transpile(HEAD + "f() => str.tostring(bar_index)\ng = f()\n"
-                  'p = request.security(syminfo.tickerid, "60", g[1])\n'
-                  'if str.length(p) > 1\n    strategy.entry("L", strategy.long)\n')
-    assert "reads the string global 'g' with history" in str(err.value)
+def test_a_string_global_history_on_the_requested_clock():
+    cpp = transpile(HEAD + "f() => str.tostring(bar_index)\ng = f()\n"
+                    'p = request.security(syminfo.tickerid, "60", g[1])\n'
+                    'if str.length(p) > 1\n    strategy.entry("L", strategy.long)\n')
+    rows = _run_requested(cpp, text_result=True)["chart15"]
+    assert [row.value for row in rows if row.complete] == ["", "0", "1", "2", "3"]
 
 
 def test_an_int_slot_narrows_a_global_history_na_preserving():
@@ -225,10 +226,16 @@ def test_an_int_slot_narrows_a_global_history_na_preserving():
                     'p = request.security(syminfo.tickerid, "60", h())\n'
                     '[a, b] = request.security(syminfo.tickerid, "60", [g[1], close])\n'
                     'if p > 0 and a > 0\n    strategy.entry("L", strategy.long)\n')
-    local = [ln for ln in cpp.splitlines() if "int _sec0_h_1_x = " in ln]
-    assert local and "is_na(_pf_v) ? na<int>()" in local[0]
+    # bar_index * 3 can pass 32 bits: it is worked out in 64, as on TradingView.
+    # expectation corrected: slots of int64_t with na<int64_t>() -> double with na<double>(),
+    # because the value of the bar before is missing on the first bar, and a number that can be
+    # missing is a double (quirk 9 in docs/reference/known-codegen-quirks.md).
+    local = [ln for ln in cpp.splitlines() if "double _sec0_h_1_x = " in ln]
     element = [ln for ln in cpp.splitlines() if "_req_sec_1_0 = [&]" in ln]
-    assert element and "is_na(_pf_v) ? na<int>()" in element[0]
+    assert len(local) == len(element) == 1
+    for sec_id, line in enumerate((*local, *element)):
+        assert "is_na(_pf_w) ? na<double>()" in line
+        assert f"(static_cast<int64_t>(_sec{sec_id}_bar_index_) * 3)" in line
     compile_cpp(cpp, label="int slots of a global history")
 
 
@@ -244,36 +251,39 @@ def test_a_shared_payload_global_read_outside_its_block_compiles():
     compile_cpp(cpp, label="shared global read outside its block")
 
 
-@pytest.mark.parametrize("decl, helper, call, via", [
+@pytest.mark.parametrize("decl, helper, call, values", [
+    # Four rounds of twice the close and 1. The closes are 3, 6, 9, 12 and 15.
     ("sm(x) =>\n    a = x * 2\n    a + 1\ncs = sm(close)\n",
      "h(n) =>\n    float s = 0.0\n    for i = 0 to n\n        s += cs\n    s\n",
-     "h(3)", "a user function call (through the global 'cs')"),
+     "h(3)", (28, 52, 76, 100, 124)),
+    # The averages are 6, 9 and 12 from the third hour on.
     ("",
      "h(v, n) =>\n    float s = 0.0\n    for i = 0 to n\n        s += v\n    s\n",
-     "h(ta.sma(close, 3), 3)", "a TA call (through the parameter 'v')"),
+     "h(ta.sma(close, 3), 3)", (math.nan, math.nan, 24, 36, 48)),
+    # Each hour closes at its high and adds its volume of 4.
     ("",
      "h(v, n) =>\n    float s = 0.0\n    for i = 0 to n\n        s += v\n    s\n",
-     "h(ta.accdist, 3)", "a TA call (through the parameter 'v')"),
+     "h(ta.accdist, 3)", (16, 32, 48, 64, 80)),
+    # The average and 1, and the block's own 1.
     ("sm(x) =>\n    a = ta.sma(x, 3)\n    a + 1\ncs = sm(close)\n",
      "h(n) =>\n    float s = 0.0\n    for i = 0 to n\n        s += cs\n        cs = 1.0\n"
      "        s += cs\n    s\n",
-     "h(3)", "a user function call (through the global 'cs')"),
+     "h(3)", (math.nan, math.nan, 32, 44, 56)),
     # A block's local ends at its block, and an initializer reads the
     # enclosing name.
     ("sm(x) =>\n    a = ta.sma(x, 3)\n    a + 1\ncs = sm(close)\n",
      "h(n) =>\n    float s = 0.0\n    for i = 0 to n\n        if i > 100\n            cs = 1.0\n"
      "            s += cs\n        s += cs\n    s\n",
-     "h(3)", "a user function call (through the global 'cs')"),
+     "h(3)", (math.nan, math.nan, 28, 40, 52)),
     ("",
      "h(v, n) =>\n    float s = 0.0\n    for i = 0 to n\n        v = v + 0.0\n        s += v\n    s\n",
-     "h(ta.sma(close, 3), 3)", "a TA call (through the parameter 'v')"),
+     "h(ta.sma(close, 3), 3)", (math.nan, math.nan, 24, 36, 48)),
 ])
-def test_a_helper_loop_refuses_state_reached_through_a_name(decl, helper, call, via):
-    with pytest.raises(CompileError) as err:
-        transpile(HEAD + decl + helper
-                  + f'p = request.security(syminfo.tickerid, "60", {call})\n'
-                  'if p > 0\n    strategy.entry("L", strategy.long)\n')
-    assert f"request.security helper loops cannot hold {via}" in str(err.value)
+def test_a_helper_loop_reads_a_name_with_state_behind_it(decl, helper, call, values):
+    cpp = transpile(HEAD + decl + helper
+                    + f'p = request.security(syminfo.tickerid, "60", {call})\n'
+                    'if p > 0\n    strategy.entry("L", strategy.long)\n')
+    _assert_completed(_run_requested(cpp)["chart15"], values)
 
 
 @pytest.mark.parametrize("decl, call", [
@@ -291,13 +301,16 @@ def test_a_helper_loop_reads_globals_computed_before_it(decl, call):
     compile_cpp(cpp, label="a global computed before a helper loop")
 
 
-def test_the_loop_products_tape_replays(replays):
-    differ = _field_differences(LOOPS, LOOP_FIELDS, replays[LOOPS])
-    assert not differ, {name: sorted(v)[:3] for name, v in differ.items()}
-    # The payload's counter products are 64-bit, as the chart's.
+def test_a_payload_loops_counter_product_has_64_bits():
+    # As the chart's has.
     cpp = transpile(source(LOOPS, FIXTURES))
     assert "_sec0_h_1_s += (static_cast<int64_t>(_sec0_h_3_i) * 86400000);" in cpp
-    tape = tape_exits(LOOPS, FIXTURES)
+
+
+def test_the_loop_products_tape_replays(tapes, replays):
+    tape = tapes[LOOPS]
+    differ = _field_differences(tape, LOOP_FIELDS, replays[LOOPS])
+    assert not differ, {name: sorted(v)[:3] for name, v in differ.items()}
     assert max(int(signal.split("|")[0]) for signal in tape.values()) > 2**31
 
 
@@ -318,12 +331,18 @@ def test_the_lazy_tape_replays(tmp_path):
 
 def test_the_lazy_compositions_take_both_rules():
     cpp = transpile(source(LAZY, FIXTURES))
-    # Hold-last clock: every change / mom / roc of the if blocks takes the hold-last
-    # clock (r, c, v, m), as the ternary arm's ta.change does (b).
-    for n in (1, 2, 3, 4, 5):
-        assert f"_pf_lazy_src_clock_{n}." in cpp, n
-    assert "_pf_lazy_src_clock_6" not in cpp
-    # Lazy call history: the if head's, the ternary's and isNew's reads (once per body,
-    # in both of its per-call-site variants) are pushed before their
-    # statements, once per execution.
-    assert cpp.count("a call read at an offset runs on every execution") == 4
+    # The change / mom / roc calls of the if blocks (r, c, v, m) and the ternary
+    # arm's ta.change (b) move in their place, never before the run.
+    moving = re.findall(r"^    \S+ (_ta_(?:change|mom|roc)_\d+);$", cpp, re.M)
+    assert len(moving) == 5
+    # expectation corrected: compute(close) -> compute(close, length) for ta.change,
+    # because its constructor only bounds history. The fixture uses 2 for c and 3 for b.
+    changes = [member for member in moving if member.startswith("_ta_change_")]
+    lengths = dict(zip(changes, (2, 3), strict=True))
+    for member in moving:
+        length = f", {lengths[member]}" if member in lengths else ""
+        assert f"{member}.compute(current_bar_.close{length})" in cpp, member
+        assert f"_precalc_{member}" not in cpp, member
+    # Marked calls: the if head's, the ternary's and isNew's (once per body, in
+    # both of its per-call-site variants) stand before their statements.
+    assert cpp.count("// A call with a history mark is a variable of this block.") == 4

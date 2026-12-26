@@ -285,7 +285,9 @@ plot(out)
     )
 
 
-def test_u0_if_block_local_is_refused():
+def test_u0_if_block_local_and_parameter_history_uses_request_bars():
+    # As in u0 every request bar runs the call, so x[2] is two bars back. The
+    # var counts the bars 6, 7 and so on.
     source = """//@version=6
 strategy("context history u0 if block")
 lag(float x) =>
@@ -299,11 +301,14 @@ lag(float x) =>
 out = request.security(syminfo.tickerid, "15", lag(bar_index), lookahead=barmerge.lookahead_on)
 plot(out)
 """
-    with pytest.raises(CompileError, match="derived helper-parameter history requires dependency-aware helper evaluation for this body"):
-        transpile(source)
+    _assert_request_values(
+        source,
+        "context-bar history u0 if block",
+        lambda i: math.nan if i < 2 else max(i - 5, 0) - (i - 2),
+    )
 
 
-def test_u0_switch_block_local_is_refused():
+def test_u0_switch_block_local_and_parameter_history_uses_request_bars():
     source = """//@version=6
 strategy("context history u0 switch block")
 lag(float x) =>
@@ -314,8 +319,11 @@ lag(float x) =>
 out = request.security(syminfo.tickerid, "15", lag(bar_index), lookahead=barmerge.lookahead_on)
 plot(out)
 """
-    with pytest.raises(CompileError, match="derived helper-parameter history requires dependency-aware helper evaluation for this body"):
-        transpile(source)
+    _assert_request_values(
+        source,
+        "context-bar history u0 switch block",
+        lambda i: math.nan if i < 2 else (i + 1 if i > 5 else 0) - (i - 2),
+    )
 
 
 def test_uX_unconditional_parameter_history_uses_request_bars():

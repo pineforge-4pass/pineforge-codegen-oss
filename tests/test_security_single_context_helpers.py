@@ -1,14 +1,9 @@
 """A ``request.security`` helper whose symbol or timeframe parameter every
 call passes one value, and which has no TA or history state of its own.
 
-``Analyzer._check_mixed_callsite_security_tf`` numbered such a helper's call
-sites in ``func_call_cs_map`` before it knew whether they pass different
-contexts. One context clones nothing, so the helper was emitted once as
-``f`` while its calls, keyed off that map, read ``f_cs0(...)``: C++ that did
-not compile (``f(string sym) => request.security(sym, "60", close[1])``,
-``f(tf) => request.security(syminfo.tickerid, tf, close)`` called as
-``f("60")``). The call sites are now numbered only when the request is
-cloned per context.
+One context keeps the original helper. Different contexts each need a
+definition and a call to that definition. A call used to name a copy that
+was never emitted when every call passed the same value.
 
 TradingView's tape of ``xa2_single_context`` (``fixtures/xsym_a2_tv``,
 BINANCE:ETHUSDT.P 15) spells the three helpers' values on each close.
@@ -34,9 +29,9 @@ TRADE = 'if x > close\n    strategy.entry("L", strategy.long)\n'
 
 def _called_and_defined(cpp: str) -> tuple[set[str], set[str]]:
     """The names ``f`` is called and emitted by."""
-    defined = set(re.findall(r"\n    \w[\w:<>]* (f(?:_cs\d+)?)\([^)]*\) \{", cpp))
+    defined = set(re.findall(r"\n    \w[\w:<>]* (f(?:_\w+)?)\([^)]*\) \{", cpp))
     called = {name for line in cpp.splitlines() if line.strip().startswith("x = ")
-              for name in re.findall(r"\b(f(?:_cs\d+)?)\(", line)}
+              for name in re.findall(r"\b(f(?:_\w+)?)\(", line)}
     return called, defined
 
 
@@ -65,7 +60,7 @@ def test_one_context_calls_the_emitted_helper(body):
 def test_differing_contexts_still_clone_the_helper(body, contexts):
     cpp = transpile(PRELUDE + body + TRADE)
     called, defined = _called_and_defined(cpp)
-    assert called == defined == {"f_cs0", "f_cs1"}, (called, defined)
+    assert called == defined and len(defined) == len(contexts), (called, defined)
     assert re.findall(r"register_security_eval\((.*)\);", cpp) == contexts
     compile_cpp(cpp, label="request.security helper with two contexts")
 
@@ -76,10 +71,9 @@ def test_single_context_helpers_replay_tradingview_tape(tmp_path_factory):
     exits = replay(engine, base, {"probe": Build(source("xa2_single_context", XSYM_A2_TV))})
     tape = tape_exits("xa2_single_context", XSYM_A2_TV)
     assert len(tape) == 336
-    # The close exiting at 20:00 UTC on 2025-04-01: the hourly close one
+    # Each close spells the hourly close one
     # requested bar back, the 4-hour close, and the hourly high one requested
     # bar back plus 1.
-    assert tape[1743537600000] == "1907.5|1909.12|1916"
     missed = mismatches(tape, exits["probe"])
     assert not missed, "\n".join(missed[:10])
     print(f"single-context helpers: {len(tape)} of {len(tape)} exit Signals equal TradingView's")

@@ -12,21 +12,24 @@ import math
 import operator
 from collections.abc import Mapping
 from dataclasses import dataclass
+from functools import reduce
 
 from ..ast_nodes import (
     BinOp, BoolLiteral, FuncCall, Identifier, MemberAccess, NaLiteral,
     NumberLiteral, StringLiteral, Ternary, UnaryOp,
 )
+from ..builtin_constants import CONSTANTS
 from ..intrinsic_binding import validate_intrinsic_keywords
-from ..limits import MAX_NESTING_DEPTH
+from ..limits import MAX_NESTING_DEPTH, joined_text
 from ..operator_chains import chain_operands, is_long_chain
 from ..signatures import get_intrinsic, get_param_names
 from .helpers import (
-    NA_PRESERVING_INT_TYPES, NUMERIC_OPERATOR_CPP_TYPE, operator_cpp_type, ternary_cpp_type,
+    NA_PRESERVING_INT_TYPES, NUMERIC_OPERATOR_CPP_TYPE, PINE_FLOAT_COMPARISON_BAND,
+    operator_cpp_type, ternary_cpp_type, whole_operation,
 )
 from .types import (
     comparison_has_double_operand, emitted_operator_is_double, intrinsic_cpp_types, known_scalar_cpp_type,
-    scalar_literal_cpp_type, ternary_target_cpp_type,
+    scalar_literal_cpp_type, selection_queries, ternary_target_cpp_type,
     uses_float_comparator,
 )
 
@@ -38,6 +41,7 @@ _BINARY = {
     ast.Div: operator.truediv,
     ast.Mod: math.fmod,
 }
+_WHOLE_OPERATIONS = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*"}
 _UNARY = {ast.UAdd: operator.pos, ast.USub: operator.neg}
 
 
@@ -67,7 +71,9 @@ def _whole_steps(value: float, step: float) -> float:
     half_step_margin = 1e-10
     count = remainder / step
     full = _integral_double(math.floor, count)
-    steps = blocks * steps_per_block + full + (count - full >= 0.5 - half_step_margin)
+    steps = blocks * steps_per_block + full + _integral_double(
+        math.ceil, count - full - 0.5 + half_step_margin,
+    )
     return math.copysign(steps, value)
 
 
@@ -196,7 +202,11 @@ def fold_numeric_expression(
         if isinstance(node, ast.BinOp) and type(node.op) in _BINARY:
             left, _ = visit(node.left, depth + 1)
             right, _ = visit(node.right, depth + 1)
-            return _numeric(_BINARY[type(node.op)](left, right)), NUMERIC_OPERATOR_CPP_TYPE
+            if type(left) is type(right) is int and type(node.op) in _WHOLE_OPERATIONS:
+                value = whole_operation(_WHOLE_OPERATIONS[type(node.op)], left, right)
+            else:
+                value = _BINARY[type(node.op)](left, right)
+            return _numeric(value), NUMERIC_OPERATOR_CPP_TYPE
         if isinstance(node, ast.Call) and not node.keywords:
             spelling = _spelling(node.func)
             function = _FUNCTIONS[spelling]
@@ -229,6 +239,15 @@ class NamedConstant:
     value: str | int
 
 
+def nominal_type(value):
+    """An enum keeps its Pine type even when stored as text."""
+    if isinstance(value, NamedConstant):
+        constant = CONSTANTS.get(value.spelling)
+        if constant is not None and constant.type_spec.kind == "enum":
+            return constant.type_spec
+    return None
+
+
 @dataclass(frozen=True)
 class FoldedBinding:
     """A missing member still has the type of its storage."""
@@ -249,7 +268,6 @@ _COMPARISONS = {
     "<=": operator.le, ">": operator.gt, ">=": operator.ge,
 }
 _FLOAT_ARITHMETIC = {"+": operator.add, "-": operator.sub, "*": operator.mul}
-PINE_FLOAT_COMPARISON_BAND = 1e-10
 # A proved missing value from the wide narrowing cast, distinct from an
 # ordinary integer with the same magnitude or an unproved expression.
 MISSING_INT64 = object()
@@ -258,13 +276,8 @@ _INT64_MIN = -(1 << 63)
 _INT_LIMITS = {"int": _INT32_MIN, "int64_t": _INT64_MIN}
 
 
-def _missing_wide_integer(value):
-    """The int64 minimum is missing only while the operand is an integer."""
-    return type(value) is int and value == _INT64_MIN
-
-
 def _missing_operand(value):
-    return value is None or value is MISSING_INT64 or _missing_wide_integer(value)
+    return value is None or value is MISSING_INT64
 
 
 def _truth_cast(value):
@@ -289,6 +302,14 @@ def _compare(expr, left, right, result_type, emits_double):
         if band and abs(left - right) <= PINE_FLOAT_COMPARISON_BAND:
             return op in ("==", "<=", ">=")
     return _COMPARISONS[op](left, right)
+
+
+def takes_arm(value, arm) -> bool:
+    """Whether a ``switch`` on the constant ``value`` takes the constant
+    ``arm``: numbers are compared as in ``==`` (``_takes_arm``)."""
+    if {type(value), type(arm)} <= {int, float}:
+        return abs(value - arm) <= PINE_FLOAT_COMPARISON_BAND
+    return type(value) is type(arm) and value == arm
 
 
 def _float_arithmetic(op, left, right):
@@ -320,8 +341,9 @@ _DECLARATION_FUNCTIONS = {
     "math.min": min, "math.max": max,
     "math.sqrt": math.sqrt,
     "math.sign": lambda value: (value > 0) - (value < 0),
-    "math.avg": lambda values: sum(values) / len(values),
-    "math.atan2": math.atan2,
+    # One after the other, as the program adds them. sum() adds floats more
+    # exactly from Python 3.12 on, and the last digit would be another one.
+    "math.avg": lambda values: reduce(operator.add, values, 0) / len(values),
     "math.todegrees": math.degrees, "math.toradians": math.radians,
 }
 _CONSTANT_CALLS = _FUNCTIONS.keys() | _DECLARATION_FUNCTIONS.keys() | _ROUNDING_FUNCTIONS.keys()
@@ -349,8 +371,10 @@ def _call_cpp_types(node):
 
 
 def _stored_value(value, cpp_type, missing=None):
-    """Only an integer destination narrows a double. Its minimum represents na."""
-    if type(value) is not float or cpp_type not in NA_PRESERVING_INT_TYPES:
+    """Only an integer destination narrows a double. Its minimum represents na.
+    A whole number of Pine keeps an infinity, here as on a bar."""
+    if (type(value) is not float or math.isinf(value)
+            or cpp_type not in NA_PRESERVING_INT_TYPES):
         return value
     minimum = _INT_LIMITS[cpp_type]
     if value < minimum:
@@ -476,6 +500,7 @@ def fold_constant_binding(node, known_values: Mapping[str, object],
     # contributes its numeric type without being evaluated. Memoize by
     # syntax identity so a chain of nested selections is still linear.
     result_types = {}
+    operator_doubles = {}
 
     def result_type(expr):
         key = id(expr)
@@ -502,7 +527,11 @@ def fold_constant_binding(node, known_values: Mapping[str, object],
 
     def emits_double(expr):
         if isinstance(expr, (UnaryOp, BinOp, Ternary)):
-            return emitted_operator_is_double(expr, emits_double, result_type)
+            # A selected arm can be asked again by each enclosing conditional.
+            key = id(expr)
+            if key not in operator_doubles:
+                operator_doubles[key] = emitted_operator_is_double(expr, emits_double, result_type)
+            return operator_doubles[key]
         if isinstance(expr, FuncCall):
             return _call_cpp_types(expr)[1] == "double"
         return result_type(expr) == "double"
@@ -559,8 +588,13 @@ def fold_constant_binding(node, known_values: Mapping[str, object],
                 return boolean(expr.left) or boolean(expr.right)
             comparing = expr.op in _COMPARISONS
             operand = comparing or comparison_operand
-            left = primitive(visit(expr.left, comparison_operand=operand))
-            right = primitive(visit(expr.right, comparison_operand=operand))
+            left = visit(expr.left, comparison_operand=operand)
+            right = visit(expr.right, comparison_operand=operand)
+            left_enum, right_enum = nominal_type(left), nominal_type(right)
+            if left_enum is not None or right_enum is not None:
+                if left_enum != right_enum or expr.op not in ("==", "!="):
+                    raise ValueError("an enum only compares with its own type")
+            left, right = primitive(left), primitive(right)
             if comparing:
                 if for_input_default:
                     lt = int if left is MISSING_INT64 else type(left)
@@ -574,12 +608,11 @@ def fold_constant_binding(node, known_values: Mapping[str, object],
                 raise ValueError("arithmetic on a missing integer")
             if left is None or right is None:
                 return None
-            if (reads is not None
-                    and (_missing_wide_integer(left) or _missing_wide_integer(right))
-                    and reads._arithmetic_checks_integer_na(expr)):
-                return missing_int
             if expr.op == "+" and isinstance(left, str) and isinstance(right, str):
-                return left + right
+                text = joined_text(left, right)
+                if text is None:
+                    raise ValueError("not a bounded constant text")
+                return text
             left, right = numeric(left), numeric(right)
             # As in emitted arithmetic, promote before dividing or taking a
             # remainder. A relation can observe the resulting infinity.
@@ -636,7 +669,9 @@ def fold_constant_binding(node, known_values: Mapping[str, object],
 
     try:
         if constant(node):
-            value = visit(node)
+            # Declaration and input folds can run before code generation starts.
+            with selection_queries():
+                value = visit(node)
             # Header bindings supply their planned slot. Input and support
             # proofs run before layout and can carry an explicit float type.
             target = storage_type or (

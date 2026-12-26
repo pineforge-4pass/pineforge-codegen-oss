@@ -1,22 +1,9 @@
-"""Phase C: request.security data-adjustment kwargs must reject non-default values.
+"""request.security has no adjustment of its own, whatever value it is given.
 
-The kwargs ``backadjustment``, ``settlement_as_close`` and ``adjustment`` are
-accepted by the support checker for syntactic compatibility with Pine
-scripts targeting futures / continuous-contract data — but the underlying
-engine uses a fixed unadjusted data source and the codegen drops the
-emitted constants entirely. Scripts that pass an active value (e.g.
-``backadjustment.on``) silently produce a different price series from
-TradingView with no warning.
-
-This module pins the new contract:
-
-* Only no-op values are accepted: ``backadjustment.off`` / ``.inherit``,
-  ``settlement_as_close.off`` / ``.inherit``, ``adjustment.none`` /
-  ``.inherit``.
-* Any active value (``.on``, ``adjustment.dividends``, ``.splits``, ...)
-  must raise CompileError.
-* Non-constant expressions must also raise — the codegen has no way to
-  honor them.
+``backadjustment``, ``settlement_as_close`` and ``adjustment`` are arguments of
+``ticker.new()``. TradingView's compiler refuses them in a request, the values
+that change nothing included: 'The "request.security" function does not have an
+argument with the name "backadjustment"'.
 """
 import pytest
 
@@ -26,51 +13,16 @@ from pineforge_codegen.support_checker import SupportChecker
 from pineforge_codegen.errors import CompileError
 
 
-def _check(src: str) -> None:
-    tokens = Lexer(src).tokenize()
-    ast = Parser(tokens).parse()
-    SupportChecker(ast).check_or_raise()
-
-
-def test_security_backadjustment_on_rejected():
-    src = '''//@version=6
-strategy("t")
-x = request.security(syminfo.tickerid, "D", close, backadjustment=backadjustment.on)
-'''
-    with pytest.raises(CompileError, match="backadjustment"):
-        _check(src)
-
-
-def test_security_backadjustment_off_allowed():
-    """backadjustment.off is the engine's de-facto behavior — accept."""
-    src = '''//@version=6
-strategy("t")
-x = request.security(syminfo.tickerid, "D", close, backadjustment=backadjustment.off)
-'''
-    _check(src)  # should NOT raise
-
-
-def test_security_settlement_as_close_on_rejected():
-    src = '''//@version=6
-strategy("t")
-x = request.security(syminfo.tickerid, "D", close, settlement_as_close=settlement_as_close.on)
-'''
-    with pytest.raises(CompileError, match="settlement_as_close"):
-        _check(src)
-
-
-def test_security_adjustment_none_allowed():
-    src = '''//@version=6
-strategy("t")
-x = request.security(syminfo.tickerid, "D", close, adjustment=adjustment.none)
-'''
-    _check(src)  # should NOT raise
-
-
-def test_security_adjustment_splits_rejected():
-    src = '''//@version=6
-strategy("t")
-x = request.security(syminfo.tickerid, "D", close, adjustment=adjustment.splits)
-'''
-    with pytest.raises(CompileError, match="adjustment"):
-        _check(src)
+@pytest.mark.parametrize("name,value", [
+    ("backadjustment", "on"), ("backadjustment", "off"),
+    ("settlement_as_close", "on"), ("settlement_as_close", "inherit"),
+    ("adjustment", "splits"), ("adjustment", "none"),
+])
+def test_a_request_has_no_adjustment(name, value):
+    source = ('//@version=6\nstrategy("t")\n'
+              f'x = request.security(syminfo.tickerid, "D", close, {name}={name}.{value})\n')
+    with pytest.raises(CompileError) as refused:
+        SupportChecker(Parser(Lexer(source).tokenize()).parse()).check_or_raise()
+    diagnostic, = refused.value.diagnostics
+    assert diagnostic.code == "PF-E1088"
+    assert f"request.security has no parameter '{name}'" in diagnostic.message

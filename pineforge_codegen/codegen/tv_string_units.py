@@ -15,6 +15,9 @@ form for it, so each half is kept as its own three-byte sequence, the form
 The units are ``uint16_t`` in a ``std::vector``. Regex search can widen
 each decoded unit to one regex element, without emitting wide literals.
 
+What only reads a text takes it as a view: the name of a trade
+(``lent_texts.py``) needs no string of its own for that.
+
 The block is emitted only when the body emits a call of one of the helpers
 (a call that is only a plot argument emits nothing). The emitter holds the
 block's place with ``TV_STRING_UNITS_MARKER`` until the body is generated.
@@ -28,7 +31,7 @@ TV_STRING_UNITS_CPP = r"""
 
 // One unit for each character, two for one of four bytes. Eight bytes at a time: a script may ask
 // for the length of a long text in every turn of a loop.
-inline int _pf_u16_length(const std::string& text) {
+inline int _pf_u16_length(std::string_view text) {
     constexpr std::uint64_t ones = 0x0101010101010101u;
     const char* at = text.data();
     const char* const end = at + text.size();
@@ -53,7 +56,7 @@ inline int _pf_u16_length(const std::string& text) {
     return static_cast<int>(units);
 }
 
-inline std::vector<uint16_t> _pf_u16_decode(const std::string& text) {
+inline std::vector<uint16_t> _pf_u16_decode(std::string_view text) {
     std::vector<uint16_t> units;
     units.reserve(text.size());
     std::size_t i = 0;
@@ -114,20 +117,20 @@ inline std::string _pf_u16_encode(const std::vector<uint16_t>& units, std::size_
     return text;
 }
 
-inline bool _pf_u16_half_at(const std::string& text, std::size_t at) {
+inline bool _pf_u16_half_at(std::string_view text, std::size_t at) {
     return at < text.size() && text.size() - at >= 3
         && static_cast<unsigned char>(text[at]) == 0xEDu
         && (static_cast<unsigned char>(text[at + 1]) & 0xE0u) == 0xA0u
         && (static_cast<unsigned char>(text[at + 2]) & 0xC0u) == 0x80u;
 }
 
-inline bool _pf_u16_has_half(const std::string& text) {
+inline bool _pf_u16_has_half(std::string_view text) {
     for (auto i = text.find('\355'); i != std::string::npos; i = text.find('\355', i + 1))
         if (_pf_u16_half_at(text, i)) return true;
     return false;
 }
 
-inline int _pf_u16_pos(const std::string& text, const std::string& needle) {
+inline int _pf_u16_pos(std::string_view text, std::string_view needle) {
     if (needle.empty()) return 0;
     if (!_pf_u16_has_half(needle) && !_pf_u16_has_half(text)) {
         const auto at = text.find(needle);
@@ -139,11 +142,11 @@ inline int _pf_u16_pos(const std::string& text, const std::string& needle) {
     return at == units.end() ? na<int>() : static_cast<int>(at - units.begin());
 }
 
-inline bool _pf_u16_contains(const std::string& text, const std::string& part) {
+inline bool _pf_u16_contains(std::string_view text, std::string_view part) {
     return !is_na(_pf_u16_pos(text, part));
 }
 
-inline bool _pf_u16_affix(const std::string& text, const std::string& part, bool at_end) {
+inline bool _pf_u16_affix(std::string_view text, std::string_view part, bool at_end) {
     if (!_pf_u16_has_half(part) && !_pf_u16_has_half(text)) {
         return part.size() <= text.size()
             && text.compare(at_end ? text.size() - part.size() : 0, part.size(), part) == 0;
@@ -205,7 +208,7 @@ inline std::string _pf_u8_match(const std::string& source, const std::string& pa
             const std::wregex expression(pattern_units.begin(), pattern_units.end());
             std::wsmatch match;
             if (!std::regex_search(text, match, expression)) return {};
-            const auto& part = match[match.size() > 1 ? 1 : 0];
+            const auto& part = match[0];
             return _pf_u16_encode(source_units, part.first - text.cbegin(),
                                   part.second - text.cbegin());
         } catch (const std::regex_error&) {

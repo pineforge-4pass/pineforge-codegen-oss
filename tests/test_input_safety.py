@@ -50,7 +50,10 @@ def test_every_cpp_keyword_compiles_or_pine_rejects_it(name: str) -> None:
         assert exc.diagnostics[0].location.file == "keyword.pine"
         assert exc.diagnostics[0].location.line == 3
     else:
-        assert f"pf_safe_{name}" in cpp or f"_{name}_" in cpp
+        # A word that Pine lets a script give away (int, float, bool) gets a
+        # name with the number of its binding.
+        assert any(spelled in cpp for spelled in (
+            f"pf_safe_{name}", f"_{name}_", f"{name}__pfvar"))
         compile_cpp(cpp, label=f"cpp_keyword_{name}", standard="c++20")
 
 
@@ -101,11 +104,6 @@ def _limit_probe(which: str) -> tuple[str, str]:
     if which == "source":
         return (BASE + "//" + "x" * MAX_SOURCE_CHARS,
                 f"Source size exceeds {MAX_SOURCE_CHARS} characters.")
-    # README, "Limits": a chain such as a / b / c takes one level per operator,
-    # one of + is not nested (tests/test_long_operator_chains.py).
-    if which == "terms":
-        return (BASE + "x = " + " / ".join(["1"] * 10000) + "\n",
-                f"AST nesting depth exceeds {N} nodes.")
     if which == "delimiters":
         return (BASE + "x = " + "(" * 1000 + "1" + ")" * 1000 + "\n",
                 f"Delimiter nesting depth exceeds {N} levels.")
@@ -113,7 +111,9 @@ def _limit_probe(which: str) -> tuple[str, str]:
         return (BASE + "".join("    " * i + "if true\n" for i in range(N + 2)),
                 f"Block nesting depth exceeds {N} levels.")
     if which == "ast":
-        return (BASE + "x = " + " / ".join(["1"] * (N + 2)) + "\n",
+        # Program, declaration, N - 2 nested divisions and the last literal
+        # make N + 1 nodes, with fewer than N pairs of parentheses.
+        return (BASE + "x = " + "1 / (" * (N - 2) + "1" + ")" * (N - 2) + "\n",
                 f"AST nesting depth exceeds {N} nodes.")
     if which == "postfix":
         return (BASE + "a = array.from(1.0)\nb = a" + ".copy()" * N + "\n",
@@ -132,8 +132,14 @@ def _limit_probe(which: str) -> tuple[str, str]:
 
 
 @pytest.mark.parametrize("entrypoint", [transpile, transpile_full])
+def test_flat_divisions_do_not_spend_the_nesting_budget(entrypoint) -> None:
+    # One precedence level, even with ten thousand operands.
+    entrypoint(BASE + "x = " + " / ".join(["1"] * 10000) + "\n")
+
+
+@pytest.mark.parametrize("entrypoint", [transpile, transpile_full])
 @pytest.mark.parametrize("which", [
-    "source", "terms", "delimiters", "blocks", "ast", "postfix", "prefix",
+    "source", "delimiters", "blocks", "ast", "postfix", "prefix",
     "ternary", "else_if",
 ])
 def test_size_and_depth_budgets_have_stable_located_errors(entrypoint, which: str) -> None:
@@ -181,16 +187,69 @@ def test_recursion_headroom_is_raised_and_never_lowered() -> None:
         sys.setrecursionlimit(max(previous, RECURSION_HEADROOM))
 
 
-def test_elapsed_time_guard_is_a_located_compile_error(monkeypatch) -> None:
+def test_transpilation_time_guard_is_a_located_compile_error(monkeypatch) -> None:
     import pineforge_codegen.limits as limits
 
     ticks = iter([0, MAX_TRANSPILE_SECONDS + 1])
-    monkeypatch.setattr(limits, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(limits, "_clock", lambda: next(ticks))
     with pytest.raises(CompileError) as caught:
         transpile(BASE, filename="time.pine")
+    # The source limit in diagnostics_catalog.json keeps its public code.
+    assert caught.value.diagnostics[0].code == "PF-E0010"
     assert str(caught.value) == (
         f"time.pine:1:1: Transpilation time exceeds {MAX_TRANSPILE_SECONDS} seconds."
     )
+
+
+def test_time_budget_ignores_an_hour_waiting_for_the_processor(monkeypatch) -> None:
+    import pineforge_codegen.limits as limits
+
+    wall = 0
+    monkeypatch.setattr(limits, "monotonic", lambda: wall, raising=False)
+    monkeypatch.setattr(limits, "_clock", lambda: 0, raising=False)
+    budget = limits.TimeBudget("waiting.pine")
+    wall += 3600
+    budget.check()
+
+
+def test_time_budget_uses_the_first_working_cpu_clock() -> None:
+    from types import SimpleNamespace
+    import pineforge_codegen.limits as limits
+
+    def unavailable():
+        raise OSError("clock unavailable")
+
+    # A busy process can spend CPU time in other threads. Prefer this one.
+    clocks = SimpleNamespace(thread_time=lambda: 1, process_time=lambda: 2,
+                             monotonic=lambda: 3)
+    assert limits._select_clock(clocks) is clocks.thread_time
+    clocks.thread_time = unavailable
+    assert limits._select_clock(clocks) is clocks.process_time
+    del clocks.thread_time
+    clocks.process_time = unavailable
+    assert limits._select_clock(clocks) is clocks.monotonic
+
+
+def test_time_budget_includes_a_second_attempt(monkeypatch) -> None:
+    from types import SimpleNamespace
+    import pineforge_codegen
+    import pineforge_codegen.limits as limits
+
+    used = 0
+
+    def attempt(source, check_support, filename, libraries, budget, opened, *, payloads, **options):
+        nonlocal used
+        # Each attempt fits separately, but the conversion as a whole does not.
+        used += MAX_TRANSPILE_SECONDS // 2 + 1
+        budget.check()
+        payloads.wrong = True
+        gen = SimpleNamespace(requests_to_run=frozenset())
+        return gen, None, "first attempt", [], []
+
+    monkeypatch.setattr(limits, "_clock", lambda: used)
+    monkeypatch.setattr(pineforge_codegen, "_generate_tree", attempt)
+    with pytest.raises(CompileError, match="Transpilation time exceeds"):
+        transpile(BASE)
 
 
 @pytest.mark.parametrize("expression", ["(1", "1 2"])
@@ -220,8 +279,10 @@ def test_numeric_literals_that_broke_cpp_are_located_errors(literal: str) -> Non
 
 
 def test_nesting_budget_admits_its_last_level() -> None:
-    # The statement's own expression is a level; its brackets fill the rest.
-    transpile(BASE + "x = " + "(" * (N - 1) + "1" + ")" * (N - 1) + "\n")
+    # Recorded on TradingView: 512 brackets around 7 give 7. The statement's own
+    # expression is no nesting.
+    nested = transpile(BASE + "x = " + "(" * N + "7" + ")" * N + "\nplot(x)\n")
+    assert nested == transpile(BASE + "x = 7\nplot(x)\n")
 
 
 def _tradingview_limits_source() -> str:
@@ -274,7 +335,6 @@ def test_nested_calls_cost_linear_time(monkeypatch) -> None:
 
 @pytest.mark.parametrize("shape", ["method_chain", "var_declarations"])
 def test_slow_passes_stop_at_the_time_budget(monkeypatch, shape: str) -> None:
-    import time
     import pineforge_codegen.limits as limits
 
     monkeypatch.setattr(limits, "MAX_TRANSPILE_SECONDS", 2)
@@ -285,20 +345,20 @@ def test_slow_passes_stop_at_the_time_budget(monkeypatch, shape: str) -> None:
         # Each ``var`` member declaration rescans all of them; the passes
         # before code generation take well under a second.
         source = BASE + "".join(f"var float v{i} = 0.0\n" for i in range(20000))
-    started = time.monotonic()
+    started = limits._clock()
     try:
         transpile(source, filename="slow.pine")
     except CompileError as exc:
         assert str(exc).startswith("slow.pine:")
         assert exc.diagnostics[0].message == "Transpilation time exceeds 2 seconds."
     # Either the pass got faster or the budget stopped it; it never hangs.
-    assert time.monotonic() - started < 2 + 10
+    assert limits._clock() - started < 2 + 10
 
 
 def test_existing_security_rejections_and_string_escaping_still_work() -> None:
     for body in (
         "import ../../private",
-        'x = request.security(syminfo.tickerid, "D", close, currency = currency.EUR)',
+        'x = request.security("SYNTH:OTHER", "D")',
     ):
         with pytest.raises(CompileError) as caught:
             transpile(BASE + body + "\n", filename="security.pine")

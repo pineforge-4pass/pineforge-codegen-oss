@@ -8,6 +8,7 @@ difference. Each repair here restores one of them in the older text.
 from __future__ import annotations
 
 from pineforge_codegen.codegen.tv_string_units import TV_STRING_UNITS_CPP
+from tests._legacy_cpp import without_text_views
 
 _CAST = "(int)"
 _LENGTH = ".length()"
@@ -73,9 +74,11 @@ def with_utf16_units(cpp: str) -> str:
     The older emission counted ``str.length`` through ``(int)text.length()`` and
     carried no unit helpers. The calls become calls of the helper and the helper
     block is added before the syminfo helpers, where the current emitter puts
-    it. A text without such a call is returned as it is."""
+    it, without the views that ``tests/_legacy_cpp.py`` takes out of the current
+    text. A text without such a call is returned as it is."""
     spelled, sites = _spell_lengths(cpp)
     if not sites:
         return cpp
     assert spelled.count(_SYMINFO_HELPERS) == 1, spelled
-    return spelled.replace(_SYMINFO_HELPERS, TV_STRING_UNITS_CPP + "\n\n" + _SYMINFO_HELPERS)
+    return spelled.replace(
+        _SYMINFO_HELPERS, without_text_views(TV_STRING_UNITS_CPP) + "\n\n" + _SYMINFO_HELPERS)

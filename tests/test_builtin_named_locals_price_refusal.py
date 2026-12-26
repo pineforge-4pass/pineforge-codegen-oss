@@ -9,12 +9,14 @@ from pineforge_codegen.errors import CompileError, Level, Phase
 from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import legacy_tickerid_cpp
 from tests._number_format_cpp import with_number_formatter
+from tests._numeric_expected import integer_to_double
 from tests._older_codegen import with_utf16_units
 from tests._pine_libraries import Layout
 from tests.test_builtin_named_locals_scope import (
     _chart_local_source, _normalize_local, _program, _requested_source, _variant_source,
 )
 from tests.test_helper_builtin_named_locals import CPP_REFERENCE
+from tests.test_security_helper_arg_history import _assert_completed, _run_requested
 
 
 PRICE_FIELD_NAMES = ("open", "high", "low", "close", "hl2", "hlc3", "hlcc4", "ohlc4", "volume")
@@ -85,6 +87,17 @@ def _glue_entry(diagnostic):
     )
 
 
+def _with_the_length_as_it_is(older):
+    """The older text without its question whether the requested length is missing."""
+    # expectation corrected: a length that is asked for na -> the length, because every text
+    # has one (docs/reference/known-codegen-quirks.md, 9).
+    asked, answered = map(re.escape, integer_to_double("\0").split("\0"))
+    older, count = re.subn(
+        rf"(?m)^( *_req_sec_0 = ){asked}(_pf_u16_length\(.*\)){answered};$", r"\1\2;", older)
+    assert count == 1, f"NOT COMPARED: expected one requested length, found {count}"
+    return older
+
+
 def _assert_keeps_the_base_outcome(source, reference, tmp_path, libraries=None,
                                    string_join_fixed=False, uses_number_formatter=False):
     """Assert that this checkout gives ``source`` exactly what the reference
@@ -101,7 +114,7 @@ def _assert_keeps_the_base_outcome(source, reference, tmp_path, libraries=None,
 
         expected = ("accepted", with_string_join_fixed(expected[1]))
     if expected[0] == "accepted":
-        expected = ("accepted", with_utf16_units(expected[1]))
+        expected = ("accepted", _with_the_length_as_it_is(with_utf16_units(expected[1])))
     try:
         cpp = transpile(source, libraries=libraries)
     except CompileError as error:
@@ -142,10 +155,13 @@ def test_price_named_string_local_positional_history_replaces_base_refusal(
 
 
 def _string_global_source(name):
-    return _requested_source(
+    source = _requested_source(
         f"    bb = {name}[1]\n    str.length(bb)\n", string=False,
         prelude=f"string {name} = str.tostring(close)\n",
     )
+    # The chart reads the built-in close above the variable in a function. Among the script's
+    # own lines TradingView refuses that (tests/test_builtin_name_shadow.py).
+    return source.replace("z = close[n]\n", "past() => close[n]\nz = past()\n")
 
 
 def _string_parameter_source(name):
@@ -190,17 +206,12 @@ def test_price_named_string_global_history_uses_its_own_requested_series(name):
     assert re.search(r"^ {4}Series<std::string> _sec0_aa\b", control, re.MULTILINE)
 
 
-@pytest.mark.parametrize("name", PRICE_FIELD_NAMES)
-def test_price_named_string_parameter_history_checks_body_dependencies(name):
-    for parameter in (name, "aa"):
-        with pytest.raises(CompileError) as caught:
-            transpile(_string_parameter_source(parameter))
-        diagnostic, = caught.value.diagnostics
-        assert diagnostic.phase == Phase.CODEGEN
-        assert diagnostic.code == "PF-E3097"
-        assert diagnostic.location.line == 6
-        assert diagnostic.location.col == len("    bb = ") + len(parameter) + 1
-        assert "__pfhist" not in str(caught.value)
+@pytest.mark.parametrize("name", (*PRICE_FIELD_NAMES, "aa"))
+def test_price_named_string_parameter_history_reads_the_parameter(name):
+    # The hours close at 3, 6, 9, 12 and 15: the lengths of the texts "3", "6",
+    # "9" and "12" an hour later, and that of no text on the first one.
+    cpp = transpile(_string_parameter_source(name))
+    _assert_completed(_run_requested(cpp)["chart15"], [0, 1, 1, 1, 2])
 
 
 @pytest.mark.parametrize("name", PRICE_FIELD_NAMES)

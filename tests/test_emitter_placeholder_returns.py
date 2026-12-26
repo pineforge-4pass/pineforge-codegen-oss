@@ -2,10 +2,11 @@
 
 An emitter catch-all used to return a placeholder (``"0"``, ``"false"`` or
 ``"na<double>()"``) for a construct it had no lowering for, so a script
-reached C++ with a made-up value. The expression and call visitors and
-the color literal helper may return one of these strings only as the value
-of a known Pine constant (``KNOWN_CONSTANTS``) or at an open gap whose
-lowering is still missing (``OPEN_GAPS``). Each entry is named by the Pine
+reached C++ with a made-up value. The expression and call visitors, the
+emitters of drawings and inputs and the color literal helper may return one
+of these strings only as the value of a known Pine constant
+(``KNOWN_CONSTANTS``) or at an open gap whose lowering is still missing
+(``OPEN_GAPS``). Each entry is named by the Pine
 member it stands for, not by a line number: a return is matched by its file,
 its function and the condition of the innermost ``if`` around it (``not
 (...)`` in an ``else`` branch). Both arms of a conditional expression
@@ -23,7 +24,7 @@ from pathlib import Path
 from pineforge_codegen.codegen.helpers import cpp_code_only
 
 CODEGEN = Path(__file__).resolve().parents[1] / "pineforge_codegen" / "codegen"
-FILES = ("visit_expr.py", "visit_call.py", "color_constants.py")
+FILES = ("visit_expr.py", "visit_call.py", "drawing.py", "input.py", "color_constants.py")
 PLACEHOLDERS = frozenset({"false", "0", "na<double>()"})
 
 # Pine values the returned constant is: na, a direction, a chart property
@@ -47,10 +48,6 @@ KNOWN_CONSTANTS = {
         "'right_visible_bar_time')"),
     "timeframe.isticks": (
         "visit_expr.py", "_visit_member_access", "node.member == 'isticks'"),
-    "barstate.isrealtime": (
-        "visit_expr.py", "_visit_member_access", "node.member == 'isrealtime'"),
-    "strategy.commission.percent": (
-        "visit_expr.py", "_visit_member_access", "node.member == 'percent'"),
     "strategy.closedtrades.first_index is zero because trades are not trimmed": (
         "visit_expr.py", "_visit_member_access",
         "sub == 'closedtrades' and node.member == 'first_index'"),
@@ -59,8 +56,17 @@ KNOWN_CONSTANTS = {
     "max_bars_back()": (
         "visit_call.py", "_visit_func_call",
         "func_name == 'max_bars_back' and namespace is None"),
+    "qty, qty_percent, limit, stop, profit, loss and trail_* of an order call "
+    "that leaves them out": (
+        "visit_call.py", "_visit_float_arg", "node is None"),
     "default initializer of an unread helper-local gradient": (
         "visit_call.py", "_visit_color_call", "not effects"),
+    "table(na)": (
+        "visit_call.py", "_visit_func_call",
+        "na_reference_cast_kind(node, ('table',))"),
+    "a method on a parameter without a type, in a function that nothing calls": (
+        "visit_call.py", "_visit_func_call",
+        "recv_spec is None and self._is_uncalled_parameter(obj)"),
 }
 
 # Pine values the emitter cannot yet represent.
@@ -70,13 +76,6 @@ OPEN_GAPS = {
         "ns is None and self._is_omitted_udt_field(node)"),
     "malformed color literal": (
         "color_constants.py", "color_literal_to_int64", "not (digits is not None)"),
-    "table.all has no stored snapshot of live tables": (
-        "visit_expr.py", "_visit_member_access",
-        "ns == 'table' and node.member == 'all'"),
-    "ta call with no lowering": (
-        "visit_call.py", "_visit_func_call", "namespace == 'ta'"),
-    "syminfo call with no lowering": (
-        "visit_call.py", "_visit_func_call", "namespace == 'syminfo'"),
     "visual calls without a stored handle inside an expression": (
         "visit_call.py", "_visit_func_call",
         "namespace in SKIP_NAMESPACES or namespace in SKIP_VAR_TYPES"),
@@ -86,7 +85,7 @@ OPEN_GAPS = {
         "func_name in SKIP_FUNC_NAMES and namespace is None"),
     "request.* returns na for a declared feed without data": (
         "visit_call.py", "_visit_func_call",
-        "func_name in NO_DATA_REQUEST_FUNCS or func_name in ('economic', 'quandl', 'seed')"),
+        "func_name in NO_DATA_REQUEST_FUNCS or func_name in ABSENT_REQUEST_FUNCS"),
     "color.new(color) of an older library": (
         "visit_call.py", "_visit_color_call", "func_name == 'new'"),
 }

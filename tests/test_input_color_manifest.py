@@ -10,6 +10,7 @@ import pytest
 from pineforge_codegen import transpile_full
 from pineforge_codegen.codegen.tables import COLOR_CONST_MAP
 from tests._compile import run_emitted_tu
+from tests._private_fixtures import fixture_path
 from tests.test_input_manifest_values import _titled
 from tests.test_string_settings_constants import RECEIPT_DRIVER
 
@@ -20,12 +21,11 @@ lineColor = input.color(color.red, 'Line color')
 plot(close, color=lineColor)
 """
 
-# Hand-transcribed from the independent TradingView v6 readout in
-# fixtures/color_tv/color-v6-eth15/{strategy.pine,tv_trades.csv}: n0, n1,
-# n2 spell each named color's r,g,b,t. All seventeen have transparency 0.
-# The fixture README records this inventory's provenance and packed-ARGB
-# spelling; this is test evidence, never the production palette or an engine
-# substitute.
+# The codes that TradingView's Pine v6 reference manual gives for its seventeen
+# color constants ("Is a named constant for #00BCD4 color"), packed as ARGB with
+# transparency 0. A probe that TradingView ran reads the same
+# (fixtures/color_tv). This is test evidence, never the production palette or
+# an engine substitute.
 V6_REFERENCE = [
     ("aqua", 0xFF00BCD4), ("black", 0xFF363A45), ("blue", 0xFF2962FF),
     ("fuchsia", 0xFFE040FB), ("gray", 0xFF787B86), ("green", 0xFF4CAF50),
@@ -40,13 +40,21 @@ COLOR_EXPRESSIONS = [
     ("color.new(color.red, 0)", 0xFFF23645),
     ("color.new(color.red, 50)", 0x80F23645),
     ("color.new(color.red, 100)", 0x00F23645),
-    ("color.new(color.red, 10.5)", 0xE4F23645),
+    # Expectation corrected: 0xE4F23645 -> 0xE6F23645, because TradingView cuts the fraction
+    # of a constant transparency (fixtures/cgint6_tv/cgint6_const_transp).
+    ("color.new(color.red, 10.5)", 0xE6F23645),
     ("color.new(transp=50, color=color.blue)", 0x802962FF),
     ("color.new(color.new(color.red, 50), 25)", 0xBFF23645),
     ("color.rgb(12, 34, 56)", 0xFF0C2238),
     ("color.rgb(12, 34, 56, 50)", 0x800C2238),
     ("color.rgb(12, 34, 56, 100)", 0x000C2238),
     ("color.rgb(blue=56, transp=10.5, red=12, green=34)", 0xE40C2238),
+    # Recorded on TradingView, read back with color.r, color.g and color.b: the fraction
+    # is cut, and a number outside 0 to 255 stands for the nearer end.
+    ("color.rgb(256.5, 0, 0)", 0xFFFF0000),
+    ("color.rgb(12.75, 0, 0)", 0xFF0C0000),
+    ("color.rgb(-1, 128.5, 300)", 0xFF0080FF),
+    ("color.rgb(255.9, 256, -0.5)", 0xFFFFFF00),
 ]
 
 
@@ -71,11 +79,14 @@ def test_reporters_exact_script_publishes_a_round_trippable_default():
     _assert_color(_titled(REPORTER_SOURCE)["Line color"], 4294063685)
 
 
-def test_reference_palette_agrees_with_the_recorded_pine_v6_readout():
+def test_reference_palette_has_every_codegen_color_constant():
     assert set(dict(V6_REFERENCE)) == set(COLOR_CONST_MAP)
+
+
+def test_reference_palette_agrees_with_the_recorded_pine_v6_readout():
     fixture = Path(__file__).parent / "fixtures" / "color_tv" / "color-v6-eth15"
     source = (fixture / "strategy.pine").read_text()
-    with (fixture / "tv_trades.csv").open(encoding="utf-8-sig") as stream:
+    with fixture_path(fixture / "tv_trades.csv").open(encoding="utf-8-sig") as stream:
         comments = {row["Signal"] for row in csv.DictReader(stream)
                     if row["Type"].startswith("Exit")}
     for group in ("n0", "n1", "n2"):

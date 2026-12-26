@@ -1,13 +1,12 @@
 """#466: a requested helper parameter has the clock of its written call."""
 
+import re
+
 import pytest
 
 from pineforge_codegen import transpile
 from tests._checked_ta_cpp import without_ordered_na_predicate
-from tests._compile import (
-    historical_security_lookahead_projection_setup,
-    run_emitted_tu,
-)
+from tests._compile import HISTORY_RUN, LIVE_RUN, run_emitted_tu
 from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import legacy_request_clears, legacy_tickerid_cpp
 
@@ -33,7 +32,6 @@ _DRIVER = r"""
 #include <iomanip>
 #include <iostream>
 #include <vector>
-LOOKAHEAD_PROJECTION_DECLS
 struct Observer : GeneratedStrategy {
     void evaluate_security(int id, const Bar& bar, bool complete) override {
         GeneratedStrategy::evaluate_security(id, bar, complete);
@@ -44,11 +42,9 @@ struct Observer : GeneratedStrategy {
 };
 int main() {
     Observer strategy;
-    LOOKAHEAD_PROJECTION_SETUP
     std::cout << std::setprecision(17);
     std::vector<Bar> bars = {BARS};
-    strategy.run(bars.data(), bars.size(), "5", "5");
-    if (!strategy.last_error().empty()) {
+    if (!run_bars(strategy, bars.data(), bars.size(), "5", "5")) {
         std::cerr << strategy.last_error();
         return 1;
     }
@@ -87,9 +83,7 @@ def test_sparse_and_dense_requested_timestamps(helpers, lag, field_lag, depth):
     source = _PINE.replace("lag(time)", lag).replace("lag(int x) => x[3]", helpers)
     output = run_emitted_tu(
         transpile(source),
-        _DRIVER.replace("LOOKAHEAD_PROJECTION_DECLS", "")
-        .replace("LOOKAHEAD_PROJECTION_SETUP", "")
-        .replace("BARS", ",\n".join(bars)),
+        HISTORY_RUN + _DRIVER.replace("BARS", ",\n".join(bars)),
         opt="-O2", label="sparse and dense requested helper argument history",
     )
     rows = [line.split() for line in output.splitlines()]
@@ -136,8 +130,7 @@ def test_sparse_and_dense_requested_timestamps(helpers, lag, field_lag, depth):
 def test_sparse_and_dense_requested_timestamps_with_provisional_evaluations(
     helpers, lag, field_lag, depth
 ):
-    # Derivation under explicit historical_security_lookahead_projection=0 on
-    # three 5m children per 15m bucket: each bucket evaluates twice provisionally
+    # In a live run with three 5m children, each 15m bucket evaluates twice provisionally
     # (complete=0) and once on close (complete=1), with one provisional taken
     # call per bucket (child 0 on untaken buckets, child 1 on taken buckets).
     # Provisional calls never open an extra slot and untaken provisional calls
@@ -151,12 +144,9 @@ def test_sparse_and_dense_requested_timestamps_with_provisional_evaluations(
         for child, take in enumerate((i not in _TAKEN, i in _TAKEN, i in _TAKEN))
     ]
     source = _PINE.replace("lag(time)", lag).replace("lag(int x) => x[3]", helpers)
-    decls, setup = historical_security_lookahead_projection_setup(False)
     output = run_emitted_tu(
         transpile(source),
-        _DRIVER.replace("LOOKAHEAD_PROJECTION_DECLS", decls)
-        .replace("LOOKAHEAD_PROJECTION_SETUP", setup)
-        .replace("BARS", ",\n".join(bars)),
+        LIVE_RUN + _DRIVER.replace("BARS", ",\n".join(bars)),
         opt="-O2", label="sparse and dense requested helper argument history with provisional runs",
     )
     rows = [line.split() for line in output.splitlines()]
@@ -190,6 +180,18 @@ def test_sparse_and_dense_requested_timestamps_with_provisional_evaluations(
         expected = (expected_sparse if float(close) > 10 else -2,
                     times[dense_index] if dense_index >= 0 else -1)
         assert (float(sparse), float(dense)) == expected, (i, complete, sparse, dense, expected)
+
+
+@pytest.mark.parametrize("field", ["time", "time_close"])
+def test_a_ring_is_filled_with_a_cast_that_keeps_a_missing_number_missing(field):
+    # The field's past is a double, na where it is missing. What C++ makes of
+    # it in a whole number without this cast depends on the machine, and can be
+    # right by chance: the line is held here, the values are held above.
+    cpp = transpile(_PINE.replace("lag(time)", f"lag({field}[1])"))
+    lines = re.findall(r"const \w+ _pf_arg_\d+ = .*;", cpp)
+    assert lines, cpp
+    for line in lines:
+        assert line.startswith("const double ") or "? na<int64_t>() : " in line, line
 
 
 def test_dense_helper_and_conditional_field_read_keep_base_cpp(tmp_path):

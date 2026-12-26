@@ -40,6 +40,31 @@ def test_joined_draws_register_each_period(setup, timeframe):
     assert actual == expected, f"NOT COMPARED: expected registrations {expected}, got {actual}"
 
 
+@pytest.mark.parametrize("condition,periods", (
+    pytest.param('time("60") % 7200000 == 0', ("15", "10", "25", "20"), id="clock"),
+    # Two calls on one bar give one answer, so the first arms belong together.
+    pytest.param('timeframe.change("D")', ("15", "20"), id="new-day"),
+))
+def test_a_call_that_moves_with_the_bars_registers_each_period(condition, periods):
+    assert registrations(transpile(request("tf1 + tf2", parts(condition)))) == [
+        f'{i}, "{period}", input_tf_, false, false' for i, period in enumerate(periods)]
+
+
+def test_a_counter_beside_a_session_flag_registers_each_period():
+    # The counter and the flag are worked out on the requested bars, so each
+    # timeframe has a counter of its own.
+    actual = transpile_full(
+        HEADER + "payload() =>\n    var int saved_v = 0\n    saved_v += 1\n    saved_v\n"
+        'value = request.security(syminfo.tickerid, '
+        'str.tostring(timeframe.change("D") ? 60 : 30), '
+        "nz(payload() + (session.isfirstbar ? 1 : 0)))\nplot(value)\n")
+    assert registrations(actual["cpp"]) == [
+        '0, "60", input_tf_, false, false',
+        '1, "30", input_tf_, false, false',
+    ]
+    assert not any("on the chart's bar" in d.message for d in actual["diagnostics"])
+
+
 def test_draw_as_the_direct_condition_registers_both_arms():
     assert registrations(transpile(request(f'{DRAW} ? "60" : "240"'))) == [
         '0, "60", input_tf_, false, false',
@@ -57,23 +82,16 @@ def compare_with_setup(pine, monkeypatch):
     return actual
 
 
-def test_foreign_draw_keeps_the_feed_registration(monkeypatch):
-    pine = request("tf1 + tf2", parts(DRAW), symbol='"AAA:YYY"')
-    actual = compare_with_setup(pine, monkeypatch)
-    # The order reads the result. Only a retained foreign item emits this overload.
-    assert 'const std::string _pf_symbol = std::string("AAA:YYY");' in actual["cpp"]
-    assert "register_security_eval(0, _pf_symbol," in actual["cpp"]
-    assert any("read from the feed the requests manifest pins" in d.message
-               for d in actual["diagnostics"])
-
-
-def test_foreign_timeframe_with_a_price_read_keeps_the_missing_data_warning(monkeypatch):
-    pine = request("tf1 + tf2", parts(f"{DRAW} and close > open"), symbol='"AAA:YYY"')
-    actual = compare_with_setup(pine, monkeypatch)
+@pytest.mark.parametrize("condition", (
+    DRAW, 'timeframe.change("D")', f"{DRAW} and close > open",
+), ids=("draw", "new-day", "draw-and-price"))
+def test_another_symbol_is_asked_for_the_period_each_bar_draws(condition):
+    # The chart's request has an evaluator for each period; another symbol's is
+    # opened with the one the bar has drawn (tests/test_request_symbol_by_bar.py).
+    actual = transpile_full(request("tf1 + tf2", parts(condition), symbol='"AAA:YYY"'))
     assert "register_security_eval(" not in actual["cpp"]
-    assert "_PF_OTHER_SYMBOL_STOP(" in actual["cpp"]
-    assert any("no data is pinned for this request" in d.message
-               and "registration computes its timeframe before the first bar" in d.hint
+    assert "_runtime_request_0(" in actual["cpp"]
+    assert any("read from the feed the requests manifest pins" in d.message
                for d in actual["diagnostics"])
 
 

@@ -1,27 +1,16 @@
-"""A refused series TA length says that TradingView accepts the call only where that is recorded.
+"""A series TA length is read on every call where TradingView compiles it, and refused in plain words where it does not.
 
 PineForge sizes a ta.* indicator buffer from a length that is constant or
 derived from an input. A series length (a loop counter, a value computed per
-bar) is refused for functions that still need a constructor-sized buffer.
-ta.percentile_nearest_rank lowers to its engine series class, and so does a
-chart ta.sma whose length the chart computes per bar: the first test below
-runs it and reads each bar's mean. Where a ta.sma series length is still
-refused (a request.security copy, a length a callable receives, one that reads
-a script-level var and is not shown to vary by bar;
-tests/test_ta_series_sma_binding.py and
-tests/test_codegen_ta_stable_var_literal.py), the refusal names the Pine
-function and says that TradingView accepts the call: ta.sma has a RECORDED
-TradingView result that a series length compiles (the engine's note on its
-TradingView compile probes).
-Every other function keeps the plain wording, with the C++ class name, which
-makes no claim about TradingView: the functions where TradingView refuses a
-series length too (ta.ema, ta.rsi, ...), and the ones with no recorded result.
-A function joins the first group only with its own recorded result.
-ta.pivothigh and ta.pivotlow no longer reach a refusal: a series leftbars or
-rightbars is read on every call (tests/test_codegen_ta_dynamic_length.py).
-Nor do the window functions TradingView compiles with a per-bar length
-(ta.wma, ta.stdev, ta.cci, ...) on the chart: each is lowered to its engine
-series class (tests/test_ta_series_length_classes.py).
+bar) goes to the function's engine series class on every call: the first test
+below runs such a ta.sma and reads each bar's mean. The other functions and
+the places a call can stand in (a request.security, a function that receives
+the length, a script-level var, a loop) are in
+tests/test_ta_series_length_classes.py, tests/test_ta_series_sma_binding.py,
+tests/test_codegen_ta_stable_var_literal.py and
+tests/test_codegen_ta_dynamic_length.py.
+When the analyzer cannot tell whether a length varies and the generator
+cannot use it, the refusal names the class and makes no claim about TradingView.
 """
 
 import pytest
@@ -89,17 +78,16 @@ def test_a_chart_series_sma_length_averages_each_bars_own_window():
         oracle.column(observed), CHART_WINDOWS, "ta.sma(close, n)")
 
 
-@pytest.mark.parametrize("source, argument, class_name", [
-    # TradingView refuses a series length for these too. ta.wma, ta.vwma,
-    # ta.stdev, ta.cci and ta.percentile_linear_interpolation left this list:
-    # TradingView compiles their series length, and
-    # tests/test_ta_series_length_classes.py pins their lowering.
-    (_bar_source("ta.ema(close, n)"), "n", "ta::EMA"),
-    (_bar_source("ta.rsi(close, n)"), "n", "ta::RSI"),
+@pytest.mark.parametrize("function, class_name", [
+    ("ta.ema", "ta::EMA"),
+    ("ta.rsi", "ta::RSI"),
 ], ids=["ema", "rsi"])
 def test_a_function_without_a_recorded_result_keeps_the_plain_wording(
-        source, argument, class_name):
-    diagnostic = _refusal(source)
+        function, class_name):
+    # The analyzer has no qualifier for strategy.equity. The generator still
+    # cannot size a buffer from it.
+    argument = "int(strategy.equity)"
+    diagnostic = _refusal(_bar_source(f"{function}(close, {argument})"))
     assert diagnostic.code == PLAIN_CODE
     assert diagnostic.message == (
         f"Unsupported TA constructor length '{argument}' for {class_name}: {REASON}")

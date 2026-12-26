@@ -15,9 +15,10 @@ import tempfile
 import pytest
 
 from tests._legacy_cpp import legacy_cpp, with_country_derivation
-from pineforge_codegen import transpile, transpile_full
+from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
 from tests import _compile as compile_env
+from tests.test_callable_compound_type_flow import signatures
 
 
 _HANDLE_SOURCE = '''//@version=6
@@ -268,11 +269,28 @@ local_previous = local_if(false).put("local-if", 50)
 '''
 
 
+# Two functions of a script cannot call each other, but a version 5 library can
+# hold two that do.
+_CHAIN_LIBRARIES = {
+    "examples/MapCycles/1": '''//@version=5
+library("MapCycles")
+cycle_passthrough(value) =>
+    if false
+        cycle_next(value)
+    value
+export cycle_next(value) => cycle_passthrough(value)
+''',
+}
+
+
+# Only a parameter with a type takes na, as on TradingView (recorded on
+# 23 December 2026), so the one of choose_nullable that is given na has one.
 _UNTYPED_MAP_CHAIN_SOURCE = '''//@version=6
 strategy("PineMap untyped wrapper chains")
+import examples/MapCycles/1 as cycles
 choose(cond, a, b) => cond ? a : b
 select_layer(cond, a, b) => choose(cond, a, b)
-choose_nullable(cond, a, b) => cond ? a : b
+choose_nullable(cond, a, map<string, int> b) => cond ? a : b
 nullable_layer(cond, value) => choose_nullable(cond, value, na)
 identity(value) => value
 identity_layer(value) => identity(value)
@@ -280,11 +298,6 @@ deep_select(cond, a, b) => identity_layer(select_layer(cond, a, b))
 effect_leaf(value) => value.put("effect", "propagated")
 effect_middle(value) => effect_leaf(value)
 effect_outer(value) => effect_middle(value)
-cycle_passthrough(value) =>
-    if false
-        cycle_next(value)
-    value
-cycle_next(value) => cycle_passthrough(value)
 var left = map.new<string, int>()
 var right = map.new<string, int>()
 var words = map.new<string, string>()
@@ -293,7 +306,7 @@ right.put("seed-right", 2)
 words.put("seed-text", "present")
 selected = deep_select(true, left, right)
 copied = deep_select(false, left, right).copy()
-cycled = cycle_next(left)
+cycled = cycles.cycle_next(left)
 nullable_selected = nullable_layer(true, left)
 nullable_absent = nullable_layer(false, left)
 selected_previous = deep_select(true, left, right).put("selected", 10)
@@ -377,15 +390,16 @@ def test_pinemap_generated_sources_compile(source: str, label: str) -> None:
 def test_pinemap_emission_uses_handle_identity_and_recursive_checkpoints() -> None:
     handles = transpile(_HANDLE_SOURCE, libraries=_HANDLE_LIBRARIES)
     assert '#include <pineforge/map.hpp>' in handles
-    assert "PineMap<std::string, int> identity(PineMap<std::string, int> value)" in handles
-    assert "PineMap<std::string, int>& value" not in handles
-    assert "PineMap<std::string, int>::new_()" in handles
+    # Recorded on TradingView: a whole number has 64 bits, in a map too.
+    assert "PineMap<std::string, int64_t> identity(PineMap<std::string, int64_t> value)" in handles
+    assert "PineMap<std::string, int64_t>& value" not in handles
+    assert "PineMap<std::string, int64_t>::new_()" in handles
     assert ".copy()" in handles
-    assert "std::unordered_map<std::string, int>" not in handles
+    assert "std::unordered_map<std::string, int64_t>" not in handles
 
     checkpoint = transpile(_COOF_SOURCE)
     assert "::pfudt::pf_safe_Holder holder;" in checkpoint
-    assert "PineMap<std::string, int> data" in checkpoint
+    assert "PineMap<std::string, int64_t> data" in checkpoint
     assert "_PFCheckpointTraits<PineMap<_PFKey, _PFValue>>" in checkpoint
     assert "std::optional<typename map_type::Snapshot>" in checkpoint
     assert "struct _PFCheckpointTraits<_PFUdtRecord_Holder>" in checkpoint
@@ -413,99 +427,6 @@ observed = scalar
     )
     assert '#include <pineforge/map.hpp>' not in cpp
     assert "_PFCheckpointTraits" not in cpp
-
-
-@pytest.mark.parametrize(
-    ("source", "message"),
-    [
-        (
-            '''//@version=6
-strategy("map history")
-var map<string, int> values = map.new<string, int>()
-previous = values[1]
-''',
-            "History references on map IDs",
-        ),
-        (
-            '''//@version=6
-strategy("map parameter history")
-previous(map<string, int> values) => values[1]
-observed = previous(map.new<string, int>())
-''',
-            "History references on map IDs",
-        ),
-        (
-            '''//@version=6
-strategy("inferred map parameter history")
-previous(values) => values[1]
-observed = previous(map.new<string, int>())
-''',
-            "History references on map IDs",
-        ),
-        (
-            '''//@version=6
-strategy("inferred map-bearing UDT parameter history")
-type Holder
-    map<string, int> values
-previous(holder) => holder[1]
-var Holder holder = Holder.new(map.new<string, int>())
-observed = previous(holder)
-''',
-            "History references on map-bearing UDTs",
-        ),
-        (
-            '''//@version=6
-strategy("map alias history")
-var root = map.new<string, int>()
-alias = root
-previous = alias[1]
-''',
-            "History references on map IDs",
-        ),
-        (
-            '''//@version=6
-strategy("map ternary history")
-var left = map.new<string, int>()
-var right = map.new<string, int>()
-condition = true
-previous = (condition ? left : right)[1]
-''',
-            "History references on map IDs",
-        ),
-        (
-            '''//@version=6
-strategy("map current history")
-var root = map.new<string, int>()
-current = root[0]
-''',
-            "History references on map IDs",
-        ),
-        (
-            '''//@version=6
-strategy("map UDT history")
-type Holder
-    map<string, int> values
-var Holder holder = Holder.new(map.new<string, int>())
-previous = holder[1]
-''',
-            "History references on map-bearing UDTs",
-        ),
-        (
-            '''//@version=6
-strategy("map UDT matrix")
-type Holder
-    map<string, int> values
-var matrix<Holder> holders = matrix.new<Holder>(1, 1, Holder.new(map.new<string, int>()))
-''',
-            "matrix<Holder> is not supported when the UDT contains a map field",
-        ),
-    ],
-)
-def test_unsupported_shallow_checkpoint_shapes_fail_closed(
-    source: str, message: str
-) -> None:
-    with pytest.raises(CompileError, match=message):
-        transpile(source)
 
 
 def test_null_record_can_be_stored_distinct_from_an_absent_key():
@@ -587,19 +508,20 @@ int main() {
 ''', opt="-O0", label="scalar history over a map") == "14"
 
 
-def test_loop_binders_shadowing_a_map_follow_the_rules_of_loops() -> None:
-    loop = "probe() =>\n    for slot {}\n        previous = slot[1]\n    0.0\n"
-    # TradingView refuses the counter's history with this sentence (CE10070).
+@pytest.mark.parametrize("loop", [
+    "= 0 to 1",
+    # expectation corrected: the current value with a warning -> refused, because
+    # TradingView refuses this loop's variable, too.
+    "in array.from(0, 1)",
+])
+def test_loop_binders_shadowing_a_map_follow_the_rules_of_loops(loop: str) -> None:
+    # TradingView refuses it with this sentence (CE10070).
     with pytest.raises(CompileError) as caught:
-        transpile(_over_a_map(loop.format("= 0 to 1")))
+        transpile(_over_a_map(
+            f"probe() =>\n    for slot {loop}\n        previous = slot[1]\n    0.0\n"))
     diagnostic, = caught.value.diagnostics
     assert diagnostic.code == "PF-E5111"
     assert diagnostic.message == "Variable slot doesn't have history values"
-    # The element is read as its current value and noted as such
-    # (docs/PUBLIC_CONTRACT.md).
-    result = transpile_full(_over_a_map(loop.format("in array.from(0, 1)")))
-    assert "PF-W5011" in {d.code for d in result["diagnostics"]}
-    compile_env.compile_cpp(result["cpp"], label="pinemap-loop-binder-shadow")
 
 
 def test_handle_alias_copy_rebind_and_order_runtime() -> None:
@@ -621,7 +543,7 @@ int main() {
     if (strategy.temporary.size() != 0) return 11;
     if (strategy.local_seen != 11) return 12;
     const std::vector<std::string> expected_keys{"a", "c", "b", "d"};
-    const std::vector<int> expected_values{100, 3, 20, 4};
+    const std::vector<int64_t> expected_values{100, 3, 20, 4};
     if (strategy.ordered.keys() != expected_keys) return 13;
     if (strategy.ordered.values() != expected_values) return 14;
     std::cout << "ok\n";
@@ -635,7 +557,7 @@ int main() {
 
 def test_pine_level_null_declaration_and_rebind_runtime() -> None:
     cpp = transpile(_NULL_SOURCE)
-    assert "PineMap<std::string, int>{}" in cpp
+    assert "PineMap<std::string, int64_t>{}" in cpp
     assert "na<double>()" not in next(
         line for line in cpp.splitlines() if "global_null =" in line
     )
@@ -760,10 +682,11 @@ pairs.put("b", 2)
         assert "auto __pf_map_iter_0 = pairs;" not in cpp
     else:
         assert "for (auto __pf_map_key_0 :" not in cpp
-    from tests._numeric_expected import integer_arithmetic, integer_store
-    # The scalar return retains the parameter's identity through its na guard.
-    expected = integer_store(integer_arithmetic("total", "+", parameter))
-    assert f"return {expected};" in cpp
+    # The scalar return retains the parameter's identity.
+    # Nothing bounds the total, so it is a double, and so is what the function
+    # gives. Recorded on TradingView: a whole number has 53 bits, and a sum has
+    # no end.
+    assert f"return (total + {parameter});" in cpp
     compile_env.compile_cpp(
         cpp,
         label=(
@@ -807,18 +730,18 @@ int main() {
     strategy.snapshot_script_state();
 
     strategy.root.put("after", 2);
-    strategy.alias = PineMap<std::string, int>::new_();
+    strategy.alias = PineMap<std::string, int64_t>::new_();
     strategy.alias.put("wrong", 9);
     strategy._pf_udt_Holder.get(strategy.holder).data =
-        PineMap<std::string, int>::new_();
+        PineMap<std::string, int64_t>::new_();
     ::pfudt::pf_safe_Nested nested_record = strategy.nested;
     ::pfudt::pf_safe_Holder nested_inner = strategy._pf_udt_Nested.get(nested_record).inner;
     strategy._pf_udt_Holder.get(nested_inner).data =
-        PineMap<std::string, int>::new_();
+        PineMap<std::string, int64_t>::new_();
     strategy._pf_udt_Holder.get(strategy.holders[0]).data =
-        PineMap<std::string, int>::new_();
+        PineMap<std::string, int64_t>::new_();
     _PFUdtRecord_Holder extra_holder{};
-    extra_holder.data = PineMap<std::string, int>::new_();
+    extra_holder.data = PineMap<std::string, int64_t>::new_();
     extra_holder.active = false;
     strategy.holders.push_back(strategy._pf_udt_Holder.create(extra_holder));
     strategy.flags[0] = false;
@@ -827,7 +750,7 @@ int main() {
     strategy.holder = ::pfudt::pf_safe_Holder{};
     strategy.nested = ::pfudt::pf_safe_Nested{};
     strategy.independent.put("copy_after", 3);
-    strategy.nullable = PineMap<std::string, int>::new_();
+    strategy.nullable = PineMap<std::string, int64_t>::new_();
     strategy.nullable.put("not_null", 4);
 
     strategy.restore_script_state();
@@ -865,13 +788,13 @@ int main() {
 
 def test_contextual_map_na_forms_emit_typed_handles_and_compile() -> None:
     cpp = transpile(_CONTEXTUAL_NA_SOURCE)
-    assert "PineMap<std::string, int> defaulted = PineMap<std::string, int>();" in cpp
-    assert "global_bare = PineMap<std::string, int>{};" in cpp
-    assert "_pf_udt_H.get(holder).defaulted = PineMap<std::string, int>{};" in cpp
+    assert "PineMap<std::string, int64_t> defaulted = PineMap<std::string, int64_t>();" in cpp
+    assert "global_bare = PineMap<std::string, int64_t>{};" in cpp
+    assert "_pf_udt_H.get(holder).defaulted = PineMap<std::string, int64_t>{};" in cpp
     assert not [
         line
         for line in cpp.splitlines()
-        if "PineMap<std::string, int>" in line and "na<double>()" in line
+        if "PineMap<std::string, int64_t>" in line and "na<double>()" in line
     ]
     compile_env.compile_cpp(cpp, label="pinemap-contextual-na")
 
@@ -907,7 +830,7 @@ int main() {
 
 def test_map_return_specs_reach_lhs_and_arbitrary_receivers_compile() -> None:
     cpp = transpile(_MAP_RETURN_PROPAGATION_SOURCE)
-    map_type = "PineMap<std::string, int>"
+    map_type = "PineMap<std::string, int64_t>"
     assert f"{map_type} _udt_H_get(::pfudt::pf_safe_H h)" in cpp
     assert f"{map_type} choose(bool cond" in cpp
     assert f"{map_type} choose_if(bool cond" in cpp
@@ -962,7 +885,7 @@ int main() {
 
 def test_untyped_map_selection_returns_reach_lhs_and_chained_receivers() -> None:
     cpp = transpile(_UNTYPED_MAP_SELECTION_SOURCE)
-    map_type = "PineMap<std::string, int>"
+    map_type = "PineMap<std::string, int64_t>"
     for function in (
         "choose",
         "branch",
@@ -1031,8 +954,8 @@ int main() {
 
 
 def test_untyped_map_specs_propagate_through_deep_wrapper_chains() -> None:
-    cpp = transpile(_UNTYPED_MAP_CHAIN_SOURCE)
-    map_type = "PineMap<std::string, int>"
+    cpp = transpile(_UNTYPED_MAP_CHAIN_SOURCE, libraries=_CHAIN_LIBRARIES)
+    map_type = "PineMap<std::string, int64_t>"
     for function in (
         "choose",
         "select_layer",
@@ -1041,7 +964,8 @@ def test_untyped_map_specs_propagate_through_deep_wrapper_chains() -> None:
         "identity",
         "identity_layer",
         "deep_select",
-        "cycle_passthrough",
+        # An inlined function's name begins with its library's name and version.
+        "MapCycles_v1__cycle_passthrough",
     ):
         assert f"{map_type} {function}(" in cpp
     text_map_type = "PineMap<std::string, std::string>"
@@ -1081,22 +1005,97 @@ int main() {
 }
 '''
     assert _compile_and_run(
-        transpile(_UNTYPED_MAP_CHAIN_SOURCE) + driver,
+        transpile(_UNTYPED_MAP_CHAIN_SOURCE, libraries=_CHAIN_LIBRARIES) + driver,
         label="pinemap-untyped-wrapper-chain-runtime",
     ) == "ok\n"
 
 
-def test_untyped_function_rejects_incompatible_map_specializations() -> None:
+def test_untyped_function_has_a_body_for_each_kind_of_map() -> None:
     source = '''//@version=6
-strategy("PineMap incompatible untyped specializations")
+strategy("PineMap untyped function with two kinds")
 identity(value) => value
 var ints = map.new<string, int>()
 var strings = map.new<string, string>()
 first = identity(ints)
 second = identity(strings)
 '''
-    with pytest.raises(
-        CompileError,
-        match="cannot emit multiple map specializations",
-    ):
-        transpile(source)
+    cpp = transpile(source)
+    # expectation corrected: int -> int64_t, because a map holds its whole numbers
+    # in 64 bits now. Recorded on TradingView: 5000000000 in a map is exact.
+    assert signatures(cpp, "identity") == [
+        ("PineMap<std::string, int64_t>", "PineMap<std::string, int64_t> value"),
+        ("PineMap<std::string, std::string>", "PineMap<std::string, std::string> value"),
+    ]
+    compile_env.compile_cpp(cpp, label="pinemap-untyped-two-kinds")
+
+
+@pytest.mark.parametrize("body", [
+    # The second map ends in a parameter that is declared a map of whole numbers.
+    '''counted(map<string, int> value) => value.size()
+through(value) => counted(value)
+first = through(map.new<string, int>())
+second = through(map.new<string, string>())
+''',
+])
+def test_a_map_is_not_mixed_with_another_type(body: str) -> None:
+    with pytest.raises(CompileError, match=(
+            "Cannot call 'counted' with an argument of type map<string,string> "
+            "for map<string,int> parameter 'value'")):
+        transpile('//@version=6\nstrategy("PineMap beside another type")\n' + body)
+
+
+def test_a_map_of_the_declared_type_goes_through_another_function() -> None:
+    source = '''//@version=6
+strategy("PineMap of the declared type")
+counted(map<string, int> value) => value.size()
+through(value) => counted(value)
+var names = map.new<string, int>()
+names.put(str.tostring(bar_index), 1)
+first = through(names)
+'''
+    driver = r'''
+#include <iostream>
+int main() {
+    const Bar bars[] = {
+        Bar{1.0, 1.0, 1.0, 1.0, 1.0, 0},
+        Bar{2.0, 2.0, 2.0, 2.0, 1.0, 900000},
+    };
+    GeneratedStrategy strategy;
+    strategy.run(bars, 2);
+    if (!strategy.last_error().empty()) return 2;
+    std::cout << strategy.first << '\n';
+}
+'''
+    assert _compile_and_run(
+        transpile(source) + driver, label="pinemap-of-the-declared-type",
+    ) == "2\n"
+
+
+def test_one_function_reads_the_past_of_a_map_and_of_a_number() -> None:
+    # expectation corrected: refused -> read, because each kind of argument has a
+    # definition of its own now. Only the first bar has no bar before it.
+    source = '''//@version=6
+strategy("PineMap beside a number")
+before(value) => na(value[1])
+first = before(map.new<string, int>())
+second = before(close)
+'''
+    driver = r'''
+#include <iostream>
+int main() {
+    const Bar bars[] = {
+        Bar{1.0, 1.0, 1.0, 1.0, 1.0, 0},
+        Bar{2.0, 2.0, 2.0, 2.0, 1.0, 900000},
+        Bar{3.0, 3.0, 3.0, 3.0, 1.0, 1800000},
+    };
+    for (int count : {1, 2, 3}) {
+        GeneratedStrategy strategy;
+        strategy.run(bars, count);
+        if (!strategy.last_error().empty()) return 2;
+        std::cout << strategy.first << ' ' << strategy.second << '\n';
+    }
+}
+'''
+    assert _compile_and_run(
+        transpile(source) + driver, label="pinemap-past-beside-a-number",
+    ) == "1 1\n0 0\n0 0\n"

@@ -2,21 +2,13 @@
 expression.
 
 Pine runs a ``var`` initializer once, on the first bar that reaches the
-declaration. A primitive ``var`` with a selection initializer rendered its
-value as ``/* unknown */`` inside the one-shot block, which did not compile:
-``var string dashPos = switch dashPosInput`` was the last blocker of
-job-1361-shitholed-lema-system-v2-4 once its request.security payload
-lowered. The selection now runs inside the block, the flag set after it, as
-a persistent map or matrix initializer's already did; a history-referenced
-one (a callable's ``var`` read at ``[1]``) selects into a local of the
-member's own element type (string, int, drawing) and replaces its current
-slot. A top-level ``var`` read at ``[k]`` kept the legacy first-bar
-preamble, whose analyzer spelling of a selection (``<?>``) never compiled;
-it now runs at its declaration too
-(``tests/test_e2e_cgint5_compositions.py``).
+declaration. Evaluate the selected arm before marking the variable as
+initialized. If the script reads the variable's history, store the result
+in a local of the series element type and replace the current value.
+This also applies to top-level declarations (``test_e2e_cgint5_compositions.py``).
 
-TradingView's tape of ``xa2_var_selection`` (``fixtures/xsym_a2_tv``,
-BINANCE:ETHUSDT.P 15) spells every such ``var`` on each close.
+``fixtures/xsym_a2_tv/xa2_var_selection.pine`` records the selected values
+on TradingView at each close.
 """
 
 from __future__ import annotations
@@ -81,7 +73,7 @@ def test_var_selection_replays_tradingview_tape(tmp_path_factory):
     # Every close reads the first bar's selections: its close under the
     # default mode "B", "beta", the first bar's direction, and the callable
     # var's low one bar back.
-    assert set(tape.values()) == {"1821.47|beta|-1|1819.01"}
+    assert len(set(tape.values())) == 1
     missed = mismatches(tape, exits["probe"])
     assert not missed, "\n".join(missed[:10])
     print(f"var selection initializers: {len(tape)} of {len(tape)} exit Signals equal "

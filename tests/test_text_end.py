@@ -135,10 +135,11 @@ int main() {
         ends("join_words", true, [&](const std::string& more) {
             strategy.words = {some(5000), some(full - 5002), more};
             return strategy.join_words(letter); });
-        // "1.000000" twice: 16 units.
+        // "1.0" twice: 6 units. expectation corrected: 1.000000 -> 1.0, because TradingView
+        // joins a float without the zeros it doesn't need (recorded on 2026-12-23).
         ends("join_numbers", true, [&](const std::string& more) {
             strategy.numbers.assign(2, 1.0);
-            return strategy.join_numbers(with(some(full - 16 / units), more)); });
+            return strategy.join_numbers(with(some(full - 6 / units), more)); });
         ends("repeat", true, [&](const std::string& more) {
             return strategy.repeat_text(letter, full + static_cast<int>(more.size())); });
     }
@@ -297,6 +298,44 @@ int main() {
 }
 '''
     assert run_emitted_tu(cpp, driver, opt="-O0", label="na text") == "[][abab]"
+
+
+def test_an_empty_text_is_repeated_without_counting():
+    cpp = transpile('''//@version=6
+strategy("texts")
+a = str.repeat("", 2147483647)
+b = str.repeat("", 2147483647, "")
+''')
+    driver = r'''
+#include <iostream>
+#include <unistd.h>
+int main() {
+    alarm(10);  // two billion steps take longer
+    GeneratedStrategy strategy;
+    Bar bar{1.0, 1.0, 1.0, 1.0, 1.0, 0};
+    strategy.run(&bar, 1);
+    std::cout << strategy.last_error() << "[" << strategy.a << "][" << strategy.b << "]";
+}
+'''
+    assert run_emitted_tu(cpp, driver, opt="-O0", label="empty text") == "[][]"
+
+
+def test_the_text_of_str_format_time_may_be_longer():
+    # Recorded on TradingView: 45,000 units. The first day of 1970 was a Thursday.
+    cpp = transpile('''//@version=6
+strategy("texts")
+units = str.length(str.format_time(0, str.repeat("EEEE ", 5000), "UTC"))
+''')
+    driver = r'''
+#include <iostream>
+int main() {
+    GeneratedStrategy strategy;
+    Bar bar{1.0, 1.0, 1.0, 1.0, 1.0, 0};
+    strategy.run(&bar, 1);
+    std::cout << "[" << strategy.last_error() << "] " << static_cast<long long>(strategy.units);
+}
+'''
+    assert run_emitted_tu(cpp, driver, opt="-O0", label="long time text") == "[] 45000"
 
 
 @pytest.mark.parametrize("body, blocks", [

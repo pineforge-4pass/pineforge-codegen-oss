@@ -158,6 +158,8 @@ FALLBACKS = [
     HEADER + "var a = array.from(2, 5)\na.push(7)\nf() => a.size()\nr = request.security(syminfo.tickerid, \"60\", f())\n",
     # A computed global preserves that requested dependency transitively.
     HEADER + "var a = array.from(2, 5)\na.push(7)\nx = a.size()\nr = request.security(syminfo.tickerid, \"60\", x)\n",
+    # A request that copies another array repeats the calls that fill it from this one.
+    HEADER + "var a = array.from(2, 5)\na.push(7)\nb = array.new<int>()\nb.push(a.size())\nr = request.security(syminfo.tickerid, \"60\", b.size())\n",
     # Reading alone is not mutation reachability.
     HEADER + "var a = array.from(2, 5)\nr = a.size()\n",
     # An uncalled helper does not make its global mutation reachable.
@@ -193,18 +195,12 @@ size = na(previous) ? count : previous.size()
     prepare = CodeGen._prepare_array_journal
 
     def plan(self):
-        calls = []
-        history_names = self._array_history_value_names
-
-        def counted_history_names():
-            calls.append(True)
-            return history_names()
-
-        with monkeypatch.context() as patch:
-            patch.setattr(self, "_array_history_value_names", counted_history_names)
-            prepare(self)
+        before = set(self._array_vars), dict(self._collection_types)
+        prepare(self)
         # The only persistent declaration is scalar, so no array candidate needs registration.
-        assert calls == []
+        # expectation corrected: the calls of a method -> the two lists it wrote, because the
+        # arrays that can be na are known before the plan and that method is gone.
+        assert (self._array_vars, self._collection_types) == before
 
     monkeypatch.setattr(CodeGen, "_prepare_array_journal", plan)
     cpp = transpile(source)
@@ -316,6 +312,8 @@ MUTATIONS = [
     ("pop", "2, 5, 7", "", "a.pop()", "", 7, [2, 5], "", 7, [2, 5]),
     # Insert at 1 shifts 5 right; insert at 0 shifts both original elements.
     ("insert", "2, 5", "int index, int value", "a.insert(index, value)\na.size()", "1, 7", 3, [2, 7, 5], "0, 9", 3, [9, 2, 5]),
+    # Recorded on TradingView (2026-12-23): insert puts its value at the end when the index is missing.
+    ("insert_missing", "2, 5", "int value", "a.insert(int(na), value)\na.size()", "7", 3, [2, 5, 7], "9", 3, [2, 5, 9]),
     # Removing 1 returns 5; removing 0 returns 2 and keeps the suffix order.
     ("remove", "2, 5, 7", "int index", "a.remove(index)", "1", 5, [2, 7], "0", 2, [5, 7]),
     # Clear loses the whole seed, then the new append becomes the sole element.
@@ -900,21 +898,25 @@ int main() {
     # Shift on [] stops before any removal or journal entry.
     ("a.shift()", "array.new_int()", [], "Cannot use shift() if array is empty."),
     # Index 2 lies just past [2,5], so both elements remain unchanged.
-    ("a.set(2, 9)", "array.from(2, 5)", [2, 5], "Index 2 is out of bounds. Array size is 2"),
+    # The words of an index out of bounds: fixtures/krunerr_tv, TradingView's verdicts.
+    ("a.set(2, 9)", "array.from(2, 5)", [2, 5],
+     "In 'array.set()' function. Index 2 is out of bounds, array size is 2."),
     # Recorded on TradingView (2026-12-22): a write at a missing index does nothing, and the run goes on.
     ("a.set(int(na), 9)", "array.from(2, 5)", [2, 5], ""),
     # Insertion may append at 2, but index 3 exceeds the size-2 insertion boundary.
-    ("a.insert(3, 9)", "array.from(2, 5)", [2, 5], "Index 3 is out of bounds. Array size is 2"),
+    ("a.insert(3, 9)", "array.from(2, 5)", [2, 5],
+     "In 'array.insert()' function. Index 3 is out of bounds, array size is 2."),
     # End-relative -3 normalizes to -1 for size 2 and fails before an insertion record.
-    ("a.insert(-3, 9)", "array.from(2, 5)", [2, 5], "Index -3 is out of bounds. Array size is 2"),
-    # An na insertion index stops before the journal receives any edit.
-    ("a.insert(int(na), 9)", "array.from(2, 5)", [2, 5], "Index na is out of bounds. Array size is 2"),
+    ("a.insert(-3, 9)", "array.from(2, 5)", [2, 5],
+     "In 'array.insert()' function. Index -3 is out of bounds, array size is 2."),
     # Removal needs an existing slot, so index 2 is outside [2,5].
-    ("a.remove(2)", "array.from(2, 5)", [2, 5], "Index 2 is out of bounds. Array size is 2"),
+    ("a.remove(2)", "array.from(2, 5)", [2, 5],
+     "In 'array.remove()' function. Index 2 is out of bounds, array size is 2."),
     # End-relative -3 again normalizes below zero and preserves both elements.
-    ("a.remove(-3)", "array.from(2, 5)", [2, 5], "Index -3 is out of bounds. Array size is 2"),
-    # An na removal index stops before saving or erasing either element.
-    ("a.remove(int(na))", "array.from(2, 5)", [2, 5], "Index na is out of bounds. Array size is 2"),
+    ("a.remove(-3)", "array.from(2, 5)", [2, 5],
+     "In 'array.remove()' function. Index -3 is out of bounds, array size is 2."),
+    # Recorded on TradingView (2026-12-23): remove at a missing index takes nothing, and the run goes on.
+    ("a.remove(int(na))", "array.from(2, 5)", [2, 5], ""),
 ])
 def test_rejected_mutations_leave_no_undo_record(operation, seed, content, message):
     source = (HEADER + f"var a = {seed}\nmutate() =>\n    {operation}\n    0\n"
@@ -975,7 +977,8 @@ int main() {
     strategy.snapshot_script_state();
     try { strategy.mutate(2, false); assert(false); }
     catch (const std::exception& error) {
-        assert(std::string(error.what()) == "Index 2 is out of bounds. Array size is 2");
+        assert(std::string(error.what())
+               == "In 'array.set()' function. Index 2 is out of bounds, array size is 2.");
     }
     assert((strategy.a == std::vector<int>{2, 5}));
     assert((strategy.b == std::vector<int>{7, 11, 13}));
@@ -1004,7 +1007,8 @@ int main() {
 
 @pytest.mark.parametrize("operation, content, error", [
     # Pop removes 5 before set checks index 0; only 5 remains until rollback.
-    ("a.set(index, a.pop())", [5], "Index 1 is out of bounds. Array size is 1"),
+    ("a.set(index, a.pop())", [5],
+     "In 'array.set()' function. Index 1 is out of bounds, array size is 1."),
     # C++ assignment evaluates the pop RHS before checking the legacy lvalue.
     ("a[index] := a.pop()", [5], "Array history element index is out of bounds."),
     # Compound assignment also evaluates its RHS first, then adds 5 to the remaining 2.
@@ -1064,23 +1068,25 @@ int main() {
     strategy.snapshot_script_state();
     strategy.step_cs0(2);
     strategy.step_cs1(5);
-    assert((strategy.a == std::vector<int>{3, 6}));
+    assert((strategy.a == std::vector<int64_t>{3, 6}));
     strategy.restore_script_state();
     assert(strategy.a.empty());
     strategy.step_cs1(9);
     strategy.step_cs0(7);
-    assert((strategy.a == std::vector<int>{10, 8}));
+    assert((strategy.a == std::vector<int64_t>{10, 8}));
     strategy.restore_script_state();
     assert(strategy.a.empty());
     strategy.step_cs0(2);
     strategy.commit_script_state();
     strategy.step_cs0(2);
-    assert((strategy.a == std::vector<int>{3, 4}));
+    assert((strategy.a == std::vector<int64_t>{3, 4}));
     strategy.restore_script_state();
-    assert((strategy.a == std::vector<int>{3}));
+    assert((strategy.a == std::vector<int64_t>{3}));
     std::cout << "ok\n";
 }
 '''
+    # The sum value + count may not fit in 32 bits, so the array holds 64. Recorded on
+    # TradingView: a whole number has 64 bits, in an array too.
     # Independent counters first add 1; after commit the first counter adds 2, then rolls back to 1.
     assert run_emitted_tu(cpp, driver, opt="-O2", label="global array callable instances") == "ok\n"
 

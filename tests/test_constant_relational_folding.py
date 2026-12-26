@@ -38,17 +38,18 @@ def test_nonfinite_arithmetic_and_missing_casts_at_a_comparison():
     infinity = BinOp(op="/", left=number(1.0), right=number(0.0))
     nan = BinOp(op="/", left=number(0.0), right=number(0.0))
     overflow = BinOp(op="*", left=number(-1e308), right=number(1e308))
-    saturated_int = FuncCall(callee=Identifier(name="int"), args=[infinity])
+    infinite_int = FuncCall(callee=Identifier(name="int"), args=[infinity])
     missing_int = FuncCall(callee=Identifier(name="int"), args=[nan])
     minimum = number(float(-2**63))
     sentinel = FuncCall(callee=Identifier(name="int"), args=[minimum])
-    # An integer cast caps infinity at the last usable integer. NaN and
+    # An integer cast keeps an infinity, and neither == nor != holds for one
+    # (recorded; quirk 9 in docs/reference/known-codegen-quirks.md). NaN and
     # the reserved minimum stay missing, so neither comparison holds.
     for op, left, right, expected in (
         ("==", infinity, infinity, False),
         ("!=", nan, number(1), False),
         ("<", overflow, number(-1), True),  # unchanged by this PR, not measured
-        ("!=", saturated_int, number(1.0), True),
+        ("!=", infinite_int, number(1.0), False),
         ("!=", missing_int, number(1.0), False),
         ("==", sentinel, minimum, False),
     ):

@@ -353,32 +353,35 @@ def skip_if_no_engine_lib() -> None:
         )
 
 
-def historical_security_lookahead_projection_setup(
-    enabled: bool | None, *, strategy_var: str = "strategy"
-) -> tuple[str, str]:
-    """Return ``(helper_decls, setup_stmt)`` for a C++ driver before ``run()``.
+# Prepend one of these to a driver to observe the same request over history
+# or live. On historical bars, lookahead_on sees the final requested bar
+# from its first chart bar, even with gaps on.
+HISTORY_RUN = r"""
+template <class Strategy>
+static bool run_bars(Strategy& strategy, const Bar* bars, int count,
+                     const char* input_tf, const char* script_tf) {
+    strategy.run(bars, count, input_tf, script_tf);
+    return strategy.last_error().empty();
+}
+"""
 
-    ``helper_decls`` is empty; ``setup_stmt`` holds the C++ statement placed
-    before ``strategy_var.run(...)``. When ``enabled`` is ``False``,
-    ``setup_stmt`` sets ``"historical_security_lookahead_projection"`` to
-    ``0.0`` via ``strategy_var.set_syminfo_metadata(...)``, so the engine
-    evaluates in-progress (provisional) requested bars in addition to
-    completed buckets. When ``enabled`` is ``None``, ``setup_stmt`` is empty
-    and the engine uses its default final-bucket historical projection. Any
-    other value raises ``ValueError``.
-    """
-    if enabled is False:
-        return (
-            "",
-            f'{strategy_var}.set_syminfo_metadata("historical_security_lookahead_projection", 0.0);\n',
-        )
-    if enabled is None:
-        return ("", "")
-    raise ValueError(f"unsupported historical_security_lookahead_projection={enabled!r}")
+LIVE_RUN = r"""
+// Warm up with one chart bar, then update the open requested bar as each
+// new chart bar arrives on the same strategy.
+template <class Strategy>
+static bool run_bars(Strategy& strategy, const Bar* bars, int count,
+                     const char* input_tf, const char* script_tf) {
+    if (!strategy.stream_begin(bars, 1, input_tf, script_tf)) return false;
+    for (int i = 1; i < count; ++i) {
+        if (!strategy.stream_push_bar(bars[i])) return false;
+    }
+    return strategy.stream_end() && strategy.last_error().empty();
+}
+"""
 
 
 def run_emitted_tu(cpp_source: str, driver_main: str, *, opt: str,
-                   label: str = "snippet") -> str:
+                   label: str = "snippet", extra_flags: tuple[str, ...] = ()) -> str:
     """Compile the emitted TU together with ``driver_main`` at ``opt`` and run it.
 
     The generated source is included verbatim — this exercises the translation
@@ -386,7 +389,8 @@ def run_emitted_tu(cpp_source: str, driver_main: str, *, opt: str,
     binary is linked against the real engine runtime. ``opt`` is a single
     optimisation flag (``-O0`` … ``-O3``): the na->int narrowing class resolves
     differently per optimisation level, so a behavioural check is only
-    meaningful when it pins more than one.
+    meaningful when it pins more than one. ``extra_flags`` go to the compiler
+    behind it, as a sanitizer's.
 
     Returns the program's stdout.
     """
@@ -400,7 +404,7 @@ def run_emitted_tu(cpp_source: str, driver_main: str, *, opt: str,
         drv.write_text('#include "generated.cpp"\n' + driver_main)
         exe = Path(tmpdir) / "driver"
         cmd = [
-            _COMPILER, "-std=c++17", opt, *STRATEGY_FP_FLAGS,
+            _COMPILER, "-std=c++17", opt, *STRATEGY_FP_FLAGS, *extra_flags,
             *_include_flags(isolate_headers=True),
             "-I", tmpdir, str(drv), str(_ENGINE_LIB), "-o", str(exe),
         ]

@@ -17,6 +17,8 @@ Bound semantics pinned here, from the Pine v6 reference:
   range — ``index_to`` is "one greater than the last index", so ``index_to ==
   size`` is legal. TradingView probes on 2026-09-25 pinned negative endpoints
   as errors, inverted ``fill`` as a no-op, and inverted ``slice`` as an error.
+  Those of 2026-12-24 pinned a start behind the last element as an error of
+  both, so an array without elements can be neither filled nor sliced.
 """
 
 from __future__ import annotations
@@ -104,7 +106,8 @@ def test_insert_normalizes_negative_indices_like_get_set_remove():
 def test_range_methods_accept_index_to_equal_to_size(body: str, needle: str):
     """``index_to`` is exclusive, so ``index_to == size`` is a legal endpoint."""
     stmt = _statement(_generate(body), needle)
-    assert "__pf_array_index_from<0||__pf_array_index_from>__pf_array_size_index_from)" in stmt
+    # The start is the place of an element.
+    assert "__pf_array_index_from<0||__pf_array_index_from>=__pf_array_size_index_from)" in stmt
     assert "__pf_array_index_to<0||__pf_array_index_to>__pf_array_size_index_to)" in stmt
 
 
@@ -136,10 +139,11 @@ def test_inverted_fill_is_guarded_noop_but_inverted_slice_errors():
     assert "Index 'from' should be less than index 'to'." in sliced
 
 
-def test_single_argument_fill_overload_is_unchanged():
-    """The 1-argument ``array.fill(id, value)`` form has no index to check."""
+def test_single_argument_fill_checks_only_its_first_place():
+    """The 1-argument ``array.fill(id, value)`` form starts at the first element."""
     stmt = _statement(_generate(SETUP + "array.fill(a, 1.0)"), "std::fill")
-    assert stmt.strip() == "std::fill(a.begin(), a.end(), 1.0);"
+    assert stmt.strip().startswith('a.empty() ? _PF_ARRAY_STOP("index_out_of_bounds", "fill", ')
+    assert stmt.endswith(" : void(), std::fill(a.begin(), a.end(), 1.0);")
 
 
 # ---------------------------------------------------------------------------
@@ -185,14 +189,14 @@ values_at_4 = array.get(values, 4)
 filled = array.new_float(4, 0.0)
 array.fill(filled, 2.0, 1, 3)
 filled_sum = array.sum(filled)
-array.fill(filled, 9.0, 4, 4)
+array.fill(filled, 9.0, 3, 3)
 filled_sum_after_empty_fill = array.sum(filled)
 array.fill(filled, 9.0, 3, 1)
 filled_sum_after_inverted_fill = array.sum(filled)
 sliced = array.slice(filled, 1, 4)
 sliced_size = array.size(sliced)
 sliced_sum = array.sum(sliced)
-empty_slice = array.slice(filled, 4, 4)
+empty_slice = array.slice(filled, 3, 3)
 empty_slice_size = array.size(empty_slice)
 """
 
@@ -201,6 +205,7 @@ _ERROR_SOURCE = """//@version=6
 strategy("Array bounds errors")
 selector = close
 values = array.new_float(3, 0.0)
+none = array.new_float(0)
 sink = 0.0
 
 if selector == 1
@@ -219,6 +224,16 @@ else if selector == 7
     sink := array.size(array.slice(values, -1, 2))
 else if selector == 8
     sink := array.size(array.slice(values, 2, 1))
+else if selector == 9
+    sink := array.size(array.slice(none, 0, 0))
+else if selector == 10
+    sink := array.size(array.slice(values, 3, 3))
+else if selector == 11
+    array.fill(none, 1.0)
+else if selector == 12
+    array.fill(none, 1.0, 0, 0)
+else if selector == 13
+    array.fill(values, 1.0, 3, 3)
 """
 
 
@@ -250,11 +265,11 @@ int main() {
         5.0,
         7.0,
         4.0,   # fill(2.0) over [1, 3) of a 4-element zero array
-        4.0,   # empty fill over [4, 4) changes nothing
+        4.0,   # empty fill over [3, 3) changes nothing
         4.0,   # inverted fill over [3, 1) changes nothing (TradingView)
         3.0,   # slice [1, 4) of a 4-element array
         4.0,
-        0.0,   # slice [4, 4) is empty, not out of bounds
+        0.0,   # slice [3, 3) is empty, not out of bounds
     )
 
 
@@ -262,7 +277,7 @@ def test_out_of_range_indices_surface_deterministic_last_error():
     driver = r"""
 #include <iostream>
 int main() {
-    for (int selector = 1; selector <= 8; ++selector) {
+    for (int selector = 1; selector <= 13; ++selector) {
         GeneratedStrategy strategy;
         double value = static_cast<double>(selector);
         Bar bar{value, value, value, value, 1.0, selector};
@@ -272,15 +287,22 @@ int main() {
 }
 """
     output = _compile_and_run(transpile(_ERROR_SOURCE) + driver)
+    # TradingView's words, fixtures/krunerr_tv/array_negative_index_verdicts.json. The starts
+    # behind the last element (9 to 13) were recorded on 2026-12-24.
     assert output.splitlines() == [
-        "1\tIndex 4 is out of bounds. Array size is 3",
-        "2\tIndex -4 is out of bounds. Array size is 3",
-        "3\tIndex 4 is out of bounds. Array size is 3",
-        "4\tIndex -1 is out of bounds. Array size is 3",
+        "1\tIn 'array.insert()' function. Index 4 is out of bounds, array size is 3.",
+        "2\tIn 'array.insert()' function. Index -4 is out of bounds, array size is 3.",
+        "3\tIn 'array.fill()' function. Index 4 is out of bounds, array size is 3.",
+        "4\tIn 'array.fill()' function. Index -1 is out of bounds, array size is 3.",
         "5\t",
-        "6\tIndex 4 is out of bounds. Array size is 3",
-        "7\tIndex -1 is out of bounds. Array size is 3",
+        "6\tIn 'array.slice()' function. Index 4 is out of bounds, array size is 3.",
+        "7\tIn 'array.slice()' function. Index -1 is out of bounds, array size is 3.",
         "8\tIndex 'from' should be less than index 'to'.",
+        "9\tIn 'array.slice()' function. Index 0 is out of bounds, array size is 0.",
+        "10\tIn 'array.slice()' function. Index 3 is out of bounds, array size is 3.",
+        "11\tIn 'array.fill()' function. Index 0 is out of bounds, array size is 0.",
+        "12\tIn 'array.fill()' function. Index 0 is out of bounds, array size is 0.",
+        "13\tIn 'array.fill()' function. Index 3 is out of bounds, array size is 3.",
     ]
 
 

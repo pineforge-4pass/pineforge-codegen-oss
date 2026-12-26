@@ -88,10 +88,12 @@ def test_ta_tr_keyword_handle_na_false_matches_positional_false():
 
 def test_ta_tr_compute_uses_implicit_bar_ohlc():
     # ``handle_na`` is a ctor arg; ``compute`` should receive only the
-    # implicit bar OHLC (high, low, close) — it never sees ``handle_na``.
+    # implicit bar OHLC (high, low, close) — it never sees ``handle_na``, nor
+    # the close before (ta::TR in pineforge/ta.hpp: "The range reads the close
+    # one bar back, never that of the last call").
     cpp = _generate(_wrap("x = ta.tr()"))
     assert (
-        "_ta_tr_1.compute(current_bar_.high, current_bar_.low, current_bar_.close, prev_chart_close())"
+        "_ta_tr_1.compute(current_bar_.high, current_bar_.low, current_bar_.close)"
         in cpp
     ), cpp
     # Defensive: the bool literal must NOT appear inside the compute call.

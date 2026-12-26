@@ -1,21 +1,16 @@
-"""``syminfo.timezone`` spells a UTC exchange zone "Etc/UTC" (a prior item).
+"""``syminfo.timezone`` spells a UTC exchange zone "Etc/UTC".
 
-TradingView names the zone of BINANCE:ETHUSDT.P and BINANCE:BTCUSDT
-"Etc/UTC": ``syminfo.timezone == "Etc/UTC"`` holds and ``== "UTC"`` does not
-(tapes ``te_syminfo_timezone`` on ETHUSDT.P 15 and BTCUSDT 1D,
-``fixtures/tail_e_tv``). The engine names that zone "UTC", the default of its
-symbol facts, and the Pine read returned it as is, so the synthetic oracles
-``pf-probe-quant-roc-admission-*`` and ``pf-probe-quant-*stateful-roc-*``,
-whose guard requires "Etc/UTC" beside BINANCE:ETHUSDT.P, stopped with
-``runtime.error`` where TradingView traded. The Pine read now spells the zone
-TradingView's way; the engine calls taking the symbol's zone keep reading its
-own name, and every other zone reads as it is.
+In ``fixtures/tail_e_tv/te_syminfo_timezone.pine``, TradingView evaluates
+``syminfo.timezone == "Etc/UTC"`` as true and ``syminfo.timezone == "UTC"``
+as false. Only the string exposed to Pine needs this spelling. The engine
+uses its own zone name for time calculations. Other zones keep their names.
 """
 
 from __future__ import annotations
 
 from pineforge_codegen import transpile
 from tests._e2e import skip_unless_e2e_env
+from tests._made_chart import LOT
 from tests._tail_e_tapes import (
     BAR_MS, DAY_MS, START_MS, build, engine_rows, feed, mismatches, source, tape_rows,
 )
@@ -57,7 +52,7 @@ def test_another_zone_reads_as_it_is(tmp_path):
     chart = feed(engine, tmp_path, START_MS + DAY_MS + BAR_MS)
     workdir = build(tmp_path, NAME, source(NAME))
     rows, _ = engine_rows(engine, workdir, chart, syminfo_strings=ETH,
-                          syminfo_timezone="America/New_York")
+                          syminfo_timezone="America/New_York", syminfo_metadata={"qty_step": LOT})
     zones = {value.split("|")[0] for value in rows.values() if value and "|" in value}
     assert zones == {"America/New_York"}
     assert all(value.split("|")[6:8] == ["-", "-"] for value in rows.values()

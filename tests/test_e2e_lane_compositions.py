@@ -11,15 +11,14 @@ rule on its own, or pins the C++ where the rules decide the lowering:
   lowering reads the length on the call. One payload holding both, a
   ``ta.lowest`` whose length a ``var`` global rebinds and a user call under
   ``nz()``, equals the two payloads apart, bar for bar.
-* TA constructor arguments spelled string literals bring to
-  the constructor: an ``input.string`` choice of a length is input-derived and
-  keeps the constructor and its reset; any other such
-  argument -- a ``syminfo.*`` or ``timeframe.*`` comparison, or a choice of a
-  float parameter, which the reset would cast to an int -- keeps dynamic TA
-  lowering, spelled from the declarations: a
-  payload's ``timeframe.*`` is the requested timeframe, a float keeps its
-  value, a callable's one evaluator refuses call sites passing different
-  lengths, and one it cannot spell stays refused.
+* TA constructor arguments that a comparison of texts chooses: one of an
+  ``input.string`` or of ``timeframe.*`` keeps the constructor and its reset,
+  where a payload's ``timeframe.*`` is the requested timeframe and a float
+  keeps its value; one of ``syminfo.*`` is worked out when the run is set up,
+  and in a payload by the call's first run, where the symbol is the requested
+  one. A callable's calls that pass different lengths have an evaluator each.
+  The written text is only compared, so it is a view (``compared_text`` in
+  ``codegen/helpers.py``).
 * ``session.<flag>[k]`` under a builtin call in a payload: the payload
   builder lowers a builtin's arguments on the requested clock, and
   session history keeps a payload's flag history in a bool Series there, so
@@ -33,8 +32,8 @@ rule on its own, or pins the C++ where the rules decide the lowering:
   and string payload typing types a string payload ``std::string``: the requested
   ``str.tostring(chart.is_standard)`` reads ``"true"``.
 * ``CodeGen.generate``: a 64-bit epoch global, a
-  string helper-tuple element, a constant-length class built on
-  the first call and a session-flag Series in one TU each equal a
+  string helper-tuple element, a length worked out when the run is set up
+  and a session-flag Series in one TU each equal a
   spelling of their own.
 * ``scripts/gen_host_members.py``: host-member generation derives the reserved host
   members from the emitter's string constants, leaving out the Pine names the
@@ -49,17 +48,15 @@ from __future__ import annotations
 
 import math
 import re
-from pathlib import Path
 
 import pytest
 
 from pineforge_codegen import transpile
-from pineforge_codegen.errors import CompileError
 from tests._compile import compile_cpp
 from tests._e2e import (
-    Build, assert_same_runs, chart_feed_head, execute_all, ok, same,
-    skip_unless_e2e_env, transpile_json,
+    Build, assert_same_runs, chart_feed_head, execute_all, ok, same, skip_unless_e2e_env,
 )
+from tests.test_codegen_ta_dynamic_length import _first_call, _reset
 from tests.test_e2e_session_history import EXTENDED, _replay, _replay_stamps
 
 HEAD = '//@version=6\nstrategy("lane composition", overlay=true)\n'
@@ -89,7 +86,9 @@ d = request.security(syminfo.tickerid, "60", close - open)
 // @pf-trace both=lo + d
 '''
 
-TF_LENGTH = HEAD + '''lenT = timeframe.period == "D" ? 9 : 14
+# expectation corrected: "D" -> "1D" in the comparison, because TradingView,
+# recorded, gives the period of a requested day its number in version 6.
+TF_LENGTH = HEAD + '''lenT = timeframe.period == "1D" ? 9 : 14
 r = request.security(syminfo.tickerid, "D", ta.rsi(close, lenT))
 // @pf-trace r=r
 '''
@@ -158,9 +157,9 @@ FLOAT_BB_TWIN = HEAD + '''[m, u, l] = ta.bb(close, 20, 2.5)
 '''
 # Arguments whose context-free spelling is empty or unknown to the
 # parameter table: a supertrend factor reassigned under an input.string
-# choice (read on its first execution, like the same factor reassigned on
-# every bar), a length reassigned after the call (the call reads 14), and a
-# VWAP band multiplier chosen by an input.string.
+# choice (its value after the write, worked out when the run is set up), a
+# length reassigned after the call (the call reads 14), and a VWAP band
+# multiplier chosen by an input.string.
 FLOAT_MORE = HEAD + '''mode = input.string("Wide", "Mode", options=["Wide", "Narrow"])
 m = 2.5
 if mode == "Wide"
@@ -224,11 +223,14 @@ def test_a_payload_timeframe_length_reads_the_requested_timeframe(runs):
     outcomes, _ = runs
     subject = ok(outcomes, "tf_length")
     twin9, twin14 = ok(outcomes, "tf_length_9"), ok(outcomes, "tf_length_14")
-    # The constructor reset would compare the chart's "15" (length 14).
-    assert (
-        "pineforge::source::FirstCallBound<pineforge::source::PineFixedRsi> _sec0__ta_rsi_"
-        in subject.transpiled["cpp"]
-    )
+    # The constructor's reset compares the requested "1D", not the chart's
+    # "15" (length 14). The text moved with the rule, no value did: the
+    # comparison used to wait for the first execution.
+    [copy] = re.findall(
+        r"^\s*pineforge::source::PineFixedRsi (_sec0__ta_rsi_\w+);$",
+        subject.transpiled["cpp"], re.M)
+    assert ('::_pf_period_text("D") == std::string_view("1D")'
+            in _reset(subject.transpiled["cpp"], copy))
     summary = assert_same_runs(subject, twin9)
     values9 = _values(twin9.traces["default"], "r")
     values14 = _values(twin14.traces["default"], "r")
@@ -239,20 +241,23 @@ def test_a_payload_timeframe_length_reads_the_requested_timeframe(runs):
 def test_a_float_choice_keeps_its_value(runs):
     # An input.string choice of ta.sar's start and a timeframe comparison of
     # ta.bb's multiplier, on the chart and in a payload: the literal twin's
-    # values bar for bar (the reset path would pass (int)0.02 and 2).
+    # values bar for bar (a reset that casts would pass (int)0.02 and 2). The
+    # text moved from the run's set-up to the reset, which works out every
+    # other argument made of an input or the timeframe; no value did.
     outcomes, _ = runs
     sar, bb = ok(outcomes, "float_sar"), ok(outcomes, "float_bb")
-    assert ("pineforge::source::FirstCallBound<pineforge::source::PineSar>"
-            in sar.transpiled["cpp"])
-    factories = [line for line in bb.transpiled["cpp"].splitlines()
-                 if "return ta::BB(" in line]
-    assert len(factories) == 2 and all("(2.5)" in line and "(int)" not in line
-                                       for line in factories)
-    assert '"60" != std::string("D")' in factories[1]
     more = ok(outcomes, "float_more")
-    bands = [line for line in more.transpiled["cpp"].splitlines()
-             if "return _PFAnchoredVWAPBands(" in line]
-    assert bands and all("(2.5)" in line and "(int)" not in line for line in bands)
+    for outcome, setting, cls in (
+            (sar, "(0.02)", "pineforge::source::PineSar"), (bb, "(2.5)", "ta::BB"),
+            (more, "(2.5)", "_PFAnchoredVWAPBands")):
+        resets = re.findall(
+            rf"^\s*_\w+ = {re.escape(cls)}\(.*\);$", outcome.transpiled["cpp"], re.M)
+        assert resets and all(
+            setting in reset and "(int)" not in reset for reset in resets), cls
+    [requested] = re.findall(r"^\s*ta::BB (_sec0__ta_bb_\w+);$", bb.transpiled["cpp"], re.M)
+    # The text of the period "60", which TradingView, recorded, leaves as it is.
+    assert ('::_pf_period_text("60") != std::string_view("D")'
+            in _reset(bb.transpiled["cpp"], requested))
     print("float choices:", assert_same_runs(sar, ok(outcomes, "float_sar_twin")),
           "|", assert_same_runs(bb, ok(outcomes, "float_bb_twin")),
           "|", assert_same_runs(more, ok(outcomes, "float_more_twin")))
@@ -273,11 +278,14 @@ def test_each_lanes_members_in_one_tu(runs):
     outcomes, first_ts = runs
     subject = ok(outcomes, "members")
     cpp = subject.transpiled["cpp"]
-    assert re.search(r"^\s*int64_t alias = ", cpp, re.M)
+    # expectation corrected: int64_t -> double, because ``t0`` begins as na, and a time that can
+    # be missing is a double ("Epoch ints" in docs/reference/support-contracts.md).
+    assert re.search(r"^\s*double alias = ", cpp, re.M)
     assert re.search(r"^\s*std::string hs = ", cpp, re.M)
-    assert (
-        "pineforge::source::FirstCallBound<pineforge::source::PineFixedRsi> _ta_rsi_" in cpp
-    )
+    # The text moved with the rule, no value did: the set-up of the run works
+    # out ``lenS``, where the first execution used to.
+    assert re.search(
+        r"(_ta_rsi_\d+) = pineforge::source::PineFixedRsi\(_pf_ta_arg0\1\);", cpp)
     assert "Series<bool> _pf_session_hist_ismarket" in cpp
     records = subject.traces["default"]
     alias = _values(records, "alias")
@@ -311,6 +319,8 @@ def test_a_script_variable_named_like_the_hosts_replace_member_is_renamed(runs):
 
 SESSION_BUILTIN = '''//@version=6
 strategy("session history under a builtin", overlay=true)
+g = timeframe.multiplier * 1.0
+t = request.security(syminfo.tickerid, "60", nz(session.ismarket[1] ? g : na))
 a = request.security(syminfo.tickerid, "60", nz(session.ismarket[1] ? 1.0 : na))
 a_ref = request.security(syminfo.tickerid, "60", session.ismarket[1] ? 1.0 : 0.0)
 c = request.security(syminfo.tickerid, "60", math.max(nz(session.ispremarket[2] ? 1.0 : na), 0.0))
@@ -321,6 +331,7 @@ if a > 0 or c > 0
 // @pf-trace a_ref=a_ref
 // @pf-trace c=c
 // @pf-trace c_ref=c_ref
+// @pf-trace t=t
 '''
 
 EPOCH_PARAMETER = '''//@version=6
@@ -348,7 +359,7 @@ def session_runs(tmp_path_factory):
 
 def test_session_history_under_a_builtin_is_the_direct_read(session_runs):
     replay = session_runs["builtin"]
-    assert len(re.findall(r"Series<bool> _sec\d+_expr_hist_\d+", replay.cpp)) == 4
+    assert len(re.findall(r"Series<bool> _sec\d+_expr_hist_\d+", replay.cpp)) == 5
     n = len(_replay_stamps(EXTENDED))
     for name in ("a", "c"):
         got, want = _values(replay.traces, name), _values(replay.traces, f"{name}_ref")
@@ -357,20 +368,17 @@ def test_session_history_under_a_builtin_is_the_direct_read(session_runs):
     assert {0.0, 1.0} <= set(_values(replay.traces, "c"))
 
 
-def test_session_history_beside_a_chart_read_is_still_refused(tmp_path: Path) -> None:
-    # The payload builder keeps this evaluator on the chart's terms (the builtin
-    # also reads the per-run global g); there session history has no requested
-    # history. A global the builder re-evaluates on the requested bar
-    # (``g = close``, requested-bar global fallback, originally commit 5b3791d) no longer keeps it there:
-    # tests/test_e2e_cgint4_compositions.py runs that one.
-    pine = tmp_path / "strategy.pine"
-    pine.write_text(HEAD + 'g = timeframe.multiplier * 1.0\n'
-                    'x = request.security(syminfo.tickerid, "60", nz(session.ismarket[1] ? g : na)) > 0\n'
-                    'if x\n    strategy.entry("L", strategy.long)\n', encoding="utf-8")
-    result = transpile_json(pine)
-    assert not result["ok"]
-    [error] = [d for d in result["diagnostics"] if d["severity"] == "error"]
-    assert (error["line"], error["col"]) == (4, 65) and "request.security" in error["message"]
+def test_session_history_beside_a_value_of_the_timeframe(session_runs):
+    # The flag of the bar before decides when a number comes. Which one a script's
+    # variable of the timeframe has in a request, the chart's 15 or the requested 60,
+    # isn't recorded on TradingView, so both are taken here.
+    replay = session_runs["builtin"]
+    flag, minutes = (_values(replay.traces, name) for name in ("a_ref", "t"))
+    assert len(flag) == len(minutes)
+    [number] = {value for value in minutes if value > 0}
+    assert number in (15.0, 60.0)
+    assert all(same(value, number * on) for value, on in zip(minutes, flag))
+    assert 0.0 in minutes
 
 
 def test_an_epoch_parameter_beside_a_flags_history(session_runs):
@@ -414,80 +422,94 @@ def _line(cpp: str, pattern: str) -> str:
 
 def test_each_ta_length_takes_its_lanes_lowering() -> None:
     cpp = transpile(LENGTHS)
-    choice = 'get_input_string("Mode", std::string("B")) == std::string("A")'
+    choice = 'get_input_string("Mode", std::string("B")) == std::string_view("A")'
     # Input-choice length: the input.string choice keeps the constructor, reset
     # from the input, on the chart and in the payload.
     assert _member_type(cpp, "_ta_ema_2") == "pineforge::source::PineEma"
     assert choice in _line(cpp, r"^\s*_ta_ema_2 = pineforge::source::PineEma\(")
     assert _member_type(cpp, "_sec0__ta_sma_1") == "pineforge::source::PineFixedSma"
     assert choice in _line(cpp, r"^\s*_sec0__ta_sma_1 = pineforge::source::PineFixedSma\(")
-    # Dynamic TA length: the syminfo comparison is built on the call's first
-    # execution, the timeframe one in the requested timeframe.
-    assert _member_type(cpp, "_sec1__ta_sma_1") == (
-        "pineforge::source::FirstCallBound<pineforge::source::PineFixedSma>")
-    assert 'syminfo_.type == std::string("crypto")' in _line(cpp, r"_sec1__ta_sma_1\.compute\(")
-    assert _member_type(cpp, "_sec2__ta_rsi_3") == (
-        "pineforge::source::FirstCallBound<pineforge::source::PineFixedRsi>")
-    rsi = _line(cpp, r"_sec2__ta_rsi_3\.compute\(")
-    assert '"D" == std::string("D")' in rsi and "script_tf_" not in rsi
+    # The syminfo comparison: the copy's first call builds the class, where
+    # the symbol is the requested one (docs/reference/support-contracts.md,
+    # "Requests of other symbols"). Its text moved from the reset, no value did.
+    assert _member_type(cpp, "_sec1__ta_sma_1") == \
+        "pineforge::source::FirstCallBound<pineforge::source::PineFixedSma>"
+    assert 'syminfo_.type == std::string_view("crypto")' in _first_call(cpp, "_sec1__ta_sma_1")
+    # The timeframe comparison: the reset works it out in the requested one.
+    assert _member_type(cpp, "_sec2__ta_rsi_3") == "pineforge::source::PineFixedRsi"
+    rsi = _reset(cpp, "_sec2__ta_rsi_3")
+    # The requested period, in the text TradingView, recorded, gives it in version 6.
+    assert '::_pf_period_text("D") == std::string_view("D")' in rsi and "script_tf_" not in rsi
     compile_cpp(cpp, label="lane composition lengths")
 
 
-def test_a_shared_evaluator_refuses_different_simple_lengths() -> None:
-    # Dynamic TA length rule for a callable's one request.security evaluator:
-    # the constructor would size both calls from the first call site's. An
-    # input.string choice no longer shares one: context specialization copies
-    # the request per value of a payload parameter it can lower, one
-    # evaluator per call path (tests/test_e2e_cgint3_compositions.py). A
-    # simple syminfo length is no such value and still shares it.
+def test_calls_with_different_simple_lengths_have_an_evaluator_each() -> None:
+    # The script's own lines run for each request, and there every call of the
+    # function has an evaluator of its own with the length of that call.
+    # expectation corrected: _sec0__ta_ema_1 and _sec1__ta_ema_1, built at their
+    # first call -> _ta_ema_1 and _ta_ema_1_cs1, built from the length that the
+    # call gave, because a request no longer copies the indicator; no value moved.
     src = HEAD + '''g(len) => request.security(syminfo.tickerid, "60", ta.ema(close, len))
 a = g(syminfo.type == "crypto" ? 9 : 14)
 b = g(syminfo.type == "crypto" ? 21 : 30)
 if a > b
     strategy.entry("L", strategy.long)
 '''
-    with pytest.raises(CompileError, match="its call sites pass different lengths"):
-        transpile(src)
+    cpp = transpile(src)
+    for member, length in (("_ta_ema_1", "(9) : (14)"), ("_ta_ema_1_cs1", "(21) : (30)")):
+        assert _member_type(cpp, member) == "pineforge::source::PineEma"
+        assert length in _line(cpp, rf"^\s*this->_pf_ta_arg0{member} = \[&\]")
+        assert f" {member} = pineforge::source::PineEma(_pf_ta_arg0{member});" in cpp
+    compile_cpp(cpp, label="an evaluator for each simple length")
 
 
-def test_a_length_the_lowering_cannot_spell_stays_refused() -> None:
-    # A timeframe comparison reached through a user function: dynamic TA lowering
-    # cannot spell it context-free and refuses it; the constructor reset
-    # would read the chart's timeframe in the "D" payload.
+def test_a_name_a_function_makes_reads_the_requested_timeframe() -> None:
+    # A timeframe comparison reached through a script function. It was refused:
+    # the reset could only write the chart's timeframe. The copy's own reset
+    # now works out the name and its function in the requested one, as it does
+    # for the comparison written in the payload (``timeframe.*`` in a payload
+    # is the requested timeframe).
     src = HEAD + '''f_len() => timeframe.period == "D" ? 9 : 14
 lenT = f_len()
 r = request.security(syminfo.tickerid, "D", ta.rsi(close, lenT))
 if r > 50
     strategy.entry("L", strategy.long)
 '''
-    with pytest.raises(CompileError, match="Unsupported TA constructor length 'lenT'"):
-        transpile(src)
+    rsi = _reset(transpile(src), "_sec0__ta_rsi_1")
+    assert '::_pf_period_text("D") == std::string_view("D")' in rsi and "script_tf_" not in rsi
 
 
-def test_literals_that_reached_the_constructor_before_keep_it() -> None:
-    # A literal written in a helper's call always reached the constructor
-    # (its AST is stable), in both lanes: it keeps that C++.
+def test_a_comparison_written_in_a_helpers_call_takes_the_requested_symbol() -> None:
+    # The same length as a name's, written in the helper's call itself: it is
+    # the requested symbol's too (docs/reference/support-contracts.md,
+    # "Requests of other symbols"). Its text moved from the reset, which runs
+    # once, for whichever symbol comes first; no value of this script did.
     src = HEAD + '''f(n) => ta.rsi(close, n)
 r = request.security(syminfo.tickerid, "60", f(syminfo.type == "crypto" ? 9 : 14))
 if r > 50
     strategy.entry("L", strategy.long)
 '''
     cpp = transpile(src)
-    assert _member_type(cpp, "_sec0__ta_rsi_1") == "pineforge::source::PineFixedRsi"
+    assert _member_type(cpp, "_sec0__ta_rsi_1") == \
+        "pineforge::source::FirstCallBound<pineforge::source::PineFixedRsi>"
+    assert "(9) : (14)" in _first_call(cpp, "_sec0__ta_rsi_1")
 
 
 def test_a_derived_name_is_spelled_from_its_declarations() -> None:
     # ``b`` reads ``a``, a timeframe comparison: the constant class is built
-    # from the declarations, not from the chart's member ``b``.
+    # from the declarations, not from the chart's member ``b``, which has no
+    # value yet. The text moved from the run's set-up to the reset, no value
+    # did.
     src = HEAD + '''a = timeframe.period == "D" ? 5 : 20
 b = a * 2
 e = ta.ema(close, b)
 if close > e
     strategy.entry("L", strategy.long)
 '''
-    cpp = transpile(src)
-    line = _line(cpp, r"_ta_ema_\d+\.compute\(")
-    assert 'script_tf_ == std::string("D")' in line and "simple_ta_length((b)" not in line
+    length = _reset(transpile(src), "_ta_ema_1")
+    # The chart's period, in the text TradingView, recorded, gives it in version 6.
+    assert ('::_pf_period_text(script_tf_) == std::string_view("D")' in length
+            and not re.search(r"\bb\b", length))
 
 
 def test_an_input_choice_read_twice_is_still_input_derived() -> None:

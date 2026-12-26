@@ -36,7 +36,9 @@ def _emitted_line(cpp: str, needle: str) -> str:
 def test_omitted_int_fill_is_na(statement):
     cpp = transpile(HEADER + statement + "\nplot(c.size())\n")
     line = _emitted_line(cpp, "c = [&](auto _pf_array_new_size")
-    assert line.endswith("}((2), (na<int>()));")
+    # Elements that are missing are kept in doubles (quirk 9 in
+    # docs/reference/known-codegen-quirks.md).
+    assert line.endswith("}((2), (na<double>()));")
 
 
 def test_omitted_float_fill_stays_na():

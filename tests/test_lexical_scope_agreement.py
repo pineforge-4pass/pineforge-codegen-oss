@@ -20,11 +20,13 @@ from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from tests._checked_ta_cpp import without_nonfinite_float_forms, without_ordered_na_predicate
 from tests._compile import compile_cpp
+from tests._e2e import reference_codegen, transpile_json as reference_transpile_json
 from tests._legacy_cpp import (
-    legacy_close_sites, with_country_derivation, with_update_sums_in_parentheses,
-    without_loop_watchdog, without_udt_namespace,
+    ENTRY_AND_CLOSE_FORMS, legacy_close_sites, with_country_derivation, with_order_forms,
+    with_range_loops, with_update_sums_in_parentheses, without_loop_watchdog,
+    without_map_key_checks, without_udt_namespace,
 )
-from tests._numeric_expected import prior_array_index_checks
+from tests._numeric_expected import prior_array_index_checks, without_missing_questions
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "lexical_scope"
@@ -190,6 +192,15 @@ CPP_CHANGED_BY_HEADER_COUNTER_LOWERING = frozenset({
     "block_scope/open_counter_header_step",
 })
 
+# Main's C++ for this accepted script declares ``double lateValue = (lateValue +
+# 1.0)``, which reads itself before it has a value. The function's own variable
+# has a name of its own now, so its value reads the script's variable and the
+# C++ differs from main's on purpose. Its native compile is checked below, and
+# the value in tests/test_storage_by_declaration.py.
+CPP_CHANGED_BY_OWN_NAME = frozenset({
+    "name_resolution/accept_initializer_outer",
+})
+
 # Main's C++ for this accepted script reads the bar's close where the script
 # reads its block's own ``float close = 1.0``: inside the block
 # ``signalValue := close + outerValue`` was lowered to ``current_bar_.close +
@@ -215,14 +226,32 @@ CPP_CHANGED_BY_PRIVATE_FUNCTION_NAME = frozenset({
 CPP_WITH_OWN_PINS = (CPP_CHANGED_BY_SCRIPT_VARIABLE_BINDING | CPP_CHANGED_BY_REQUEST_HISTORY
                      | CPP_CHANGED_BY_PRIVATE_FUNCTION_NAME)
 
+# Main asks before each sum of whole numbers whether one is missing. In these scripts every
+# one is always there: a counter, a written 1 that falls by one, the size of a list. So the
+# sums ask nothing now (docs/reference/known-codegen-quirks.md, 9), and all of the C++ is
+# compared with main's without these questions. Beside a script stand the whole numbers that
+# it changes with ``+=``.
+CPP_WITHOUT_QUESTIONS_FOR_NA = {
+    "block_scope/accept_blocks_and_siblings": (),
+    "block_scope/accept_counter_capture": (),
+    "block_scope/accept_function_blocks": (),
+    "block_scope/accept_loop_results": (),
+    "name_resolution/accept_loops": ("counter",),
+}
+# A commit of main whose converter still asks. Its text gives the stored checksums, too.
+MAIN_WITH_THE_QUESTIONS = "07489943d1e2cd6ca18eccc6fbbe494476e67526"
+
 # The C++ this code generator emits for those scripts, pinned by hash as
 # main's is for the others: ``{"schema": "pineforge-scope-cpp-changed/v1",
 # "probes": {<probe>: {"source_sha256": ..., "cpp_sha256": ...}}}``.
 CHANGED_CPP_PINS = FIXTURES / "changed_cpp.json"
 
 
-def _projected_cpp_sha256(probe, source):
-    cpp = transpile(source, filename=probe + ".pine")
+def _projected_cpp(probe, source):
+    return _as_the_stored_text(transpile(source, filename=probe + ".pine"), source)
+
+
+def _as_the_stored_text(cpp, source):
     cpp = without_udt_namespace(cpp, source)
     cpp = without_ordered_na_predicate(cpp)
     projected = without_nonfinite_float_forms(without_loop_watchdog(cpp))
@@ -230,20 +259,42 @@ def _projected_cpp_sha256(probe, source):
     projected = prior_array_index_checks(projected)
     # derived from the rule; the old value had no TradingView reading
     projected = legacy_close_sites(projected, source)
-    projected = with_country_derivation(projected)
+    # The stored checksums are of text whose receipt listed order forms. Every
+    # probe places one entry with a quantity and one market close.
+    projected = with_order_forms(with_country_derivation(projected), ENTRY_AND_CLOSE_FORMS)
     # TradingView adds the parts of ``total += item + index`` one by one.
     projected = with_update_sums_in_parentheses(projected, source)
-    return hashlib.sha256(projected.encode()).hexdigest()
+    # expectation corrected: unchecked -> checked map loop, because a change of
+    # keys must stop the loop before it takes another pair (test_map_changed_in_its_loop.py).
+    projected = without_map_key_checks(projected)
+    # A loop over an array asks for its size in each pass (issue #827).
+    return with_range_loops(projected)
+
+
+def _projected_cpp_sha256(probe, source):
+    return hashlib.sha256(_projected_cpp(probe, source).encode()).hexdigest()
 
 
 @pytest.mark.parametrize(
     "probe", [probe for probe in ACCEPTED
               if probe not in CPP_CHANGED_BY_HEADER_COUNTER_LOWERING
+              and probe not in CPP_CHANGED_BY_OWN_NAME
               and probe not in CPP_WITH_OWN_PINS])
 def test_measured_acceptance_keeps_fixed_main_cpp(probe, accepted_cpp_baseline):
     source = (FIXTURES / (probe + ".pine")).read_text()
     expected = accepted_cpp_baseline[probe]
     assert hashlib.sha256(source.encode()).hexdigest() == expected["source_sha256"]
+    if probe in CPP_WITHOUT_QUESTIONS_FOR_NA:
+        main = reference_codegen(MAIN_WITH_THE_QUESTIONS)
+        assert main is not None, f"NOT COMPARED: {MAIN_WITH_THE_QUESTIONS} is unavailable"
+        before = reference_transpile_json(FIXTURES / (probe + ".pine"), main)
+        assert before["ok"], before
+        older = _as_the_stored_text(before["cpp"], source)
+        assert hashlib.sha256(older.encode()).hexdigest() == expected["cpp_sha256"], (
+            f"NOT COMPARED: {MAIN_WITH_THE_QUESTIONS} gives another C++ than the stored one")
+        assert _projected_cpp(probe, source) == without_missing_questions(
+            older, *CPP_WITHOUT_QUESTIONS_FOR_NA[probe])
+        return
     assert _projected_cpp_sha256(probe, source) == expected["cpp_sha256"], probe
 
 
@@ -259,7 +310,7 @@ def test_acceptance_changed_on_purpose_keeps_its_own_pinned_cpp(probe, accepted_
         cpp = transpile(source, filename=probe + ".pine")
         projected = without_nonfinite_float_forms(without_loop_watchdog(cpp))
         projected = legacy_close_sites(projected, source)
-        projected = with_country_derivation(projected)
+        projected = with_order_forms(with_country_derivation(projected), ENTRY_AND_CLOSE_FORMS)
         actual = hashlib.sha256(projected.encode()).hexdigest()
     else:
         actual = _projected_cpp_sha256(probe, source)

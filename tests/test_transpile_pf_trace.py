@@ -13,7 +13,10 @@ from __future__ import annotations
 
 import re
 
+import pytest
+
 from pineforge_codegen import transpile
+from pineforge_codegen.errors import CompileError, SourceLocation
 from pineforge_codegen.pragmas import (
     PfTracePragma,
     extract_pf_trace_pragmas,
@@ -219,7 +222,7 @@ strategy("Trace change")
     assert "Series<double> _s_close;" in cpp
 
 
-def test_trace_change_uses_each_helper_argument_type():
+def test_trace_change_uses_the_helper_body_of_each_call():
     cpp = transpile("""//@version=6
 strategy("Trace arguments")
 twice(x) => x * 2
@@ -228,8 +231,83 @@ twice(x) => x * 2
 """)
     trace = _on_bar_body(cpp).split("if (trace_enabled_)", 1)[1]
     assert "twice_cs0(2)" in trace and "twice_cs1(0.75)" in trace
-    assert "twice_cs0(int64_t x)" in cpp
+    # expectation corrected: int64_t -> double for the body that gets 2, because one
+    # parameter has one kind of number, and 0.75 has a fraction
+    # (docs/reference/known-codegen-quirks.md, 9).
+    assert "twice_cs0(double x)" in cpp
     assert "twice_cs1(double x)" in cpp
+
+
+def test_trace_only_sum_has_a_window_of_its_own():
+    cpp = transpile("""//@version=6
+strategy("Trace sum")
+// @pf-trace total=math.sum(close, 5)
+""")
+    before, trace = _on_bar_body(cpp).split("if (trace_enabled_)", 1)
+    (member,) = re.findall(r"PineFixedMathSum\s+(_ta_sum_\w+);", cpp)
+    assert f"{member}." not in before
+    assert f"{member}.compute(" in trace and f"{member}.recompute(" in trace
+
+
+def _trace_refusal(expression):
+    with pytest.raises(CompileError) as caught:
+        transpile(f'//@version=6\nstrategy("Trace refusal")\n// @pf-trace wrong={expression}\n',
+                  filename="trace.pine")
+    diagnostic, = caught.value.diagnostics
+    return diagnostic
+
+
+def test_trace_of_an_unknown_function_names_it():
+    diagnostic = _trace_refusal("ta.smaa(close, 3)")
+    assert diagnostic.code == "PF-E5108"
+    assert diagnostic.message == "Could not find function or function reference 'ta.smaa'"
+    # 19 characters stand before the name, which has 7.
+    assert diagnostic.location == SourceLocation("trace.pine", 3, 20, 27)
+
+
+HOURLY = 'request.security(syminfo.tickerid, "60", close)'
+
+
+# expectation corrected: "Internal error: no value lowering for AST node" -> PF-E3135, because the
+# head of pineforge_codegen/pragmas.py calls such a request an error and says what to trace instead.
+# The requests for recorded data gave na without a word.
+@pytest.mark.parametrize("expression", [
+    pytest.param(HOURLY, id="security"),
+    pytest.param(f"{HOURLY} + 1", id="in-a-sum"),
+    pytest.param(f"nz({HOURLY})", id="in-nz"),
+    pytest.param(f"{HOURLY}[1]", id="an-earlier-value"),
+    pytest.param('array.size(request.security_lower_tf(syminfo.tickerid, "1", close))',
+                 id="security_lower_tf"),
+    pytest.param("request.dividends(syminfo.tickerid)", id="dividends"),
+    pytest.param("request.earnings(syminfo.tickerid)", id="earnings"),
+    pytest.param("request.splits(syminfo.tickerid, splits.numerator)", id="splits"),
+    pytest.param('request.financial(syminfo.tickerid, "TOTAL_REVENUE", "FQ")', id="financial"),
+    pytest.param("ta.sma(request.dividends(syminfo.tickerid), 3)", id="dividends-in-an-indicator"),
+])
+def test_trace_of_a_request_without_a_value_there_is_refused(expression):
+    diagnostic = _trace_refusal(expression)
+    assert (diagnostic.code, diagnostic.message, diagnostic.hint) == (
+        "PF-E3135", "This request can't stand in a @pf-trace comment.",
+        "Give the request a variable in the script and trace that variable.")
+    # 19 characters stand before the expression.
+    start, end = re.search(r"request\.\w+", expression).span()
+    assert diagnostic.location == SourceLocation("trace.pine", 3, 20 + start, 20 + end)
+
+
+@pytest.mark.parametrize("lines, expression, read", [
+    pytest.param("", f"ta.sma({HOURLY}, 3)", "_req_sec_0", id="in-an-indicator"),
+    pytest.param("", f"ta.change({HOURLY})", "_req_sec_0", id="in-a-change"),
+    pytest.param("twice(x) => x * 2\n", f"twice({HOURLY})", "_req_sec_0", id="in-a-function"),
+    pytest.param("before(x) => x[1]\n", f"before({HOURLY})", "_req_sec_0",
+                 id="in-a-function-with-a-past"),
+    pytest.param("", 'request.currency_rate("USD", "USD")', "request_currency_rate(",
+                 id="a-currency-rate"),
+    pytest.param(f"hourly = {HOURLY}\n", "hourly", "hourly", id="a-variable-that-holds-it"),
+])
+def test_trace_of_a_request_with_its_value_is_taken(lines, expression, read):
+    cpp = transpile(f'//@version=6\nstrategy("Trace")\n{lines}// @pf-trace traced={expression}\n')
+    trace = _on_bar_body(cpp).split("if (trace_enabled_)", 1)[1]
+    assert read in trace, trace
 
 
 def test_transpile_pragma_time_call_defines_its_session_day_shim():
@@ -248,7 +326,6 @@ x = close
     cpp = transpile(src, check_support=False)
     body = _on_bar_body(cpp)
     assert "PF_PINE_TIME_SESSION_DAY_ARGS(syminfo_.timezone, syminfo_.session)" in body, body
-    assert "#ifdef PF_PINE_TIME_HAS_SESSION_DAY" in cpp, cpp[:2000]
     assert "#define PF_PINE_TIME_SESSION_DAY_ARGS(tz, sess) , tz, sess" in cpp, cpp[:2000]
 
 

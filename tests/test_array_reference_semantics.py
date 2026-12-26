@@ -3,6 +3,7 @@
 import pytest
 
 from pineforge_codegen import transpile
+from pineforge_codegen.collection_history import NA_ARRAY_MESSAGE
 from tests._compile import run_emitted_tu
 
 
@@ -39,6 +40,24 @@ copied = {call}
 copied.set(0, 99)
 observed = a.get(0)
 ''') == "10"
+
+
+@pytest.mark.parametrize("body", [
+    pytest.param("a = array.from(10, 20)\na.copy()\na.push(30)\nobserved = a.size()\n",
+                 id="at-the-top"),
+    pytest.param("a = array.from(10, 20)\nif close > 0\n    array.copy(a)\n    a.push(30)\n"
+                 "observed = a.size()\n", id="in-a-block"),
+    pytest.param("f(a) =>\n    a.copy()\n    a.size()\nobserved = f(array.from(10, 20, 30))\n",
+                 id="in-a-function"),
+    pytest.param("var a = array.from(10, 20)\nmore() =>\n    a.push(30)\n    a\n"
+                 "if bar_index == 0\n    more().copy()\nobserved = a.size()\n",
+                 id="of-what-a-function-gives"),
+])
+def test_a_copy_that_nobody_takes_leaves_the_array_as_it_is(body):
+    # Written as a type before the name in parentheses, the C++ of the copy
+    # made a new and empty array of the same name. Before a call it declared
+    # the function and didn't call it.
+    assert _observe(body) == "3"
 
 
 @pytest.mark.parametrize("element", ["int", "float", "bool", "string"])
@@ -90,7 +109,8 @@ int main() {
     error = run_emitted_tu(
         cpp, driver, opt="-O0", label="missing array field access",
     )
-    assert "ID of array is 'na'" in error
+    # TradingView gives the same missing-array error for a field and a variable.
+    assert NA_ARRAY_MESSAGE in error
 
 
 def test_wide_field_can_be_na_and_can_be_rebound():

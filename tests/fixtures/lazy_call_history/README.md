@@ -1,23 +1,24 @@
 # A user call's history below a lazy edge
 
-A history read `f(...)[k]` on a user function's call that sits in the lazily
-evaluated right operand of `and`/`or`, or in a ternary's arm, reads the call's
-value `k` executions of its scope ago: `k` bars at the top level, `k` calls
-inside a function. The lazy edge gates only the read; the call runs on every
-execution of its scope. So `isNew(s) => inS(s) and not inS(s)[1]` is true on
+A history mark `f(...)[k]` on a user function's call that sits in the lazily
+evaluated right operand of `and`/`or`, or in a ternary's arm, makes the call a
+variable of the block its statement stands in. The lazy edge gates only the
+read; the call runs whenever that block does, and `[k]` is its value `k` bars
+back. So `isNew(s) => inS(s) and not inS(s)[1]` is true on
 the first bar of every session.
 
 `tg-lazyhist-btc15` is one TradingView export (the export covers the whole
-requested range): `strategy.pine` and `tv_trades.csv` (times at UTC+8) byte
-for byte, alongside `metrics.json` and `meta.json`. `metrics.json` `tvTradesCsvHash` is
+requested range) of the `strategy.pine` in its folder: `tv_trades.csv` (times at
+UTC+8) byte for byte with its `metrics.json` and `meta.json`. A test finds
+these three through `tests/_private_fixtures.py`. `metrics.json` `tvTradesCsvHash` is
 the sha256 of `tv_trades.csv`. The probe is synthetic; no closed
 or scraped strategy is involved. TradingView strategy export:
 `BINANCE:BTCUSDT`, 15-minute chart, `2025-04-07`
 through `2025-04-10`.
 
-| tape | trades | tv_trades.csv sha256 |
-|---|---:|---|
-| `tg-lazyhist-btc15` | 288 | `cf258e419e30230e1a2c617badeda8cff61d082dea83f5db7fdd336cbfa9d964` |
+| tape | tv_trades.csv sha256 |
+|---|---|
+| `tg-lazyhist-btc15` | `cf258e419e30230e1a2c617badeda8cff61d082dea83f5db7fdd336cbfa9d964` |
 
 The probe alternates two positions and closes one on every chart bar; each
 exit's comment spells what the script read on the bar before its fill, in
@@ -33,12 +34,11 @@ three `|` fields:
   bars, `n` for na);
 - the last two shapes again at the top level.
 
-On all 95 `bar_index % 3 == 0` readings TradingView reads `1001` in functions
-and `01` at the top level: `t(bar_index)[1]` is `bar_index - 1`, never na and
+On every bar with `bar_index % 3 == 0` TradingView reads, in functions and at the
+top level, that `t(bar_index)[1]` is `bar_index - 1`, never na and
 never the previous time the operand ran (`bar_index - 3`). `isNew` is true on
-the first bar of every session of the range (04-07 08:00, 04-08 00:00, 04-08
-08:00, 04-09 00:00, 04-09 08:00 UTC). Earlier versions of the codegen pushed the
-call's history only where the operand ran, reading `0103` and `03` there, and
+the first bar of every session of the range. Earlier versions of the codegen pushed the
+call's history only where the operand ran, so they read `bar_index - 3` there, and
 `isNew` true once in a whole run.
 
 The BTCUSDT feed does not ship with this repository, so

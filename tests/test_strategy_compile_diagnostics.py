@@ -102,9 +102,12 @@ def _exit_source(arguments):
     return f'//@version=6\nstrategy("Exit")\nstrategy.exit("x", "L"{suffix})\n'
 
 
+# TradingView CE10042: neither a quantity nor a comment supplies an exit level.
 @pytest.mark.parametrize(("arguments", "check_support", "name"), [
     pytest.param("", False, None, id="omitted-analyzer"),
     pytest.param("", True, None, id="omitted-default"),
+    pytest.param("qty_percent = 50", True, None, id="a-percentage-alone"),
+    pytest.param('qty = 1, comment = "out"', True, None, id="units-and-a-comment"),
     pytest.param("trail_points = 10", True, "trail_points", id="points-only"),
     pytest.param("trail_offset = 5", True, "trail_offset", id="offset-only"),
     pytest.param("qty = 1, trail_price = 10", True, "trail_price", id="price-with-qty"),
@@ -112,9 +115,6 @@ def _exit_source(arguments):
 ])
 def test_exit_requires_fixed_level_or_trailing_pair(arguments, check_support, name):
     source = _exit_source(arguments)
-    if check_support and not arguments:
-        _assert_refusal(source, "(", "PF-E1046", None, {})
-        return
     diagnostic = _assert_refusal(
         source, name or "exit", "PF-E2094" if name else "PF-E2100",
         "CE10042", {"name": name} if name else {}, check_support=check_support,
@@ -122,6 +122,16 @@ def test_exit_requires_fixed_level_or_trailing_pair(arguments, check_support, na
     assert '"profit", "limit", "loss", "stop"' in diagnostic.message
     assert '"trail_offset" and "trail_price" / "trail_points"' in diagnostic.message
     assert 'use "strategy.close"' in diagnostic.message
+
+
+@pytest.mark.parametrize("body", [
+    pytest.param('leave() =>\n    strategy.exit("x", "L")\n', id="in-a-function-that-nothing-calls"),
+    pytest.param('if false\n    strategy.exit("x", "L")\n', id="behind-false"),
+])
+def test_an_exit_without_a_price_is_refused_wherever_it_stands(body):
+    """TradingView compiles every written call, even one that never runs."""
+    source = '//@version=6\nstrategy("Leave")\n' + body
+    _assert_refusal(source, "exit", "PF-E2100", "CE10042", {})
 
 
 @pytest.mark.parametrize("arguments", [

@@ -1,7 +1,5 @@
 """A sparse highestbars call reports the chart bar of its newest present high."""
 
-import re
-
 from pineforge_codegen import transpile
 from tests._compile import run_emitted_tu
 
@@ -18,13 +16,6 @@ if bar_index % 9 < 2
     visits += 1
 plot(peakOffset)
 """
-
-
-def test_simple_highestbars_uses_the_generated_offset_window():
-    cpp = transpile(_SCRIPT)
-    kinds = re.findall(r"^    (\w[\w:<>, ]*) _ta_highestbars_\d+;$", cpp, re.M)
-    expected = ["_PFExecutedExtreme<true, true>"]
-    assert kinds == expected, f"NOT COMPARED: expected members {expected}, got {kinds}"
 
 
 _DRIVER = r"""

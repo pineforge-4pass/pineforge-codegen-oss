@@ -10,7 +10,8 @@ exports. They contain no closed benchmark source or artifact. Exported on
 - `number_edge.pine` (`c6-number-edge`)
 - `number_pattern.pine` (`c6-format-pattern`)
 
-The `ta.tr` tape's entry Signal is `bare-na` on its first chart bar
-(`2025-04-01 08:00`). The three number tapes' entry Signals carry each numeric
+A test finds a tape through `tests/_private_fixtures.py`. The `ta.tr` tape
+enters on its first chart bar, and the Signal says that the bare `ta.tr` is na
+there. The three number tapes' entry Signals carry each numeric
 string, keyed by the prefix before `:`. The E2Es cross-check these Signals
 against independent codegen traces and trades on the engine's chart feed.

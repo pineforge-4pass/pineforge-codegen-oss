@@ -1,0 +1,18 @@
+//@version=6
+strategy("Sorted array (slow)", overlay = true, default_qty_type = strategy.fixed, default_qty_value = 1)
+
+length = input.int(201, "Length", minval = 2)
+
+// Median close of the last `length` bars, from an array that is sorted on every bar.
+var array<float> closes = array.new<float>()
+closes.push(close)
+if closes.size() > length
+    closes.shift()
+float middle = closes.median()
+
+// Hold while the price is above its median.
+if bar_index > length
+    if close > middle
+        strategy.entry("Long", strategy.long)
+    if close < middle
+        strategy.close("Long")

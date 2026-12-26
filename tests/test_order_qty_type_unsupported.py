@@ -1,39 +1,24 @@
-"""Tests for the unsupported strategy.order qty_type warning."""
+"""An order has no sizing kind of its own: TradingView's compiler refuses ``qty_type``.
+
+"The "strategy.order" function does not have an argument with the name "qty_type"".
+"""
 
 from __future__ import annotations
 
-from pineforge_codegen.errors import Level
-from pineforge_codegen.lexer import Lexer
-from pineforge_codegen.parser import Parser
-from pineforge_codegen.support_checker import SupportChecker
+import pytest
+
+from pineforge_codegen import transpile
+from pineforge_codegen.errors import CompileError
 
 
-PRELUDE = '//@version=6\nstrategy("T")\n'
-
-
-def _check(src: str):
-    tokens = Lexer(src).tokenize()
-    ast = Parser(tokens, source=src).parse()
-    return SupportChecker(ast, filename="<test>").check()
-
-
-def _errors(src: str):
-    return [d for d in _check(src) if d.level == Level.ERROR]
-
-
-def _warnings(src: str):
-    return [d for d in _check(src) if d.level == Level.WARNING]
-
-
-def test_strategy_order_qty_type_warns_unsupported() -> None:
-    src = (
-        PRELUDE
-        + 'strategy.order("L", strategy.long, qty = 1, qty_type = strategy.cash)\n'
-    )
-    assert _errors(src) == []
-    warns = _warnings(src)
-    assert any(
-        d.message
-        == "strategy.order parameter 'qty_type' is not supported by PineForge and is ignored."
-        for d in warns
-    )
+@pytest.mark.parametrize("function", ["entry", "order"])
+@pytest.mark.parametrize("check_support", [True, False])
+def test_an_order_takes_no_qty_type(function, check_support) -> None:
+    source = ('//@version=6\nstrategy("T")\n'
+              f'strategy.{function}("L", strategy.long, qty = 1, qty_type = strategy.cash)\n')
+    with pytest.raises(CompileError) as refused:
+        transpile(source, check_support=check_support)
+    diagnostic, = refused.value.diagnostics
+    assert diagnostic.code == "PF-E2027"
+    assert diagnostic.message == f"strategy.{function}: unknown keyword argument 'qty_type'"
+    assert diagnostic.location.line == 3

@@ -7,11 +7,10 @@ import pytest
 from pineforge_codegen import signatures as sigs, transpile
 from pineforge_codegen.analyzer import Analyzer
 from pineforge_codegen.codegen.helpers import CPP_TEMPORARY_NAMES
-from pineforge_codegen.errors import CompileError
+from pineforge_codegen.errors import CompileError, Level
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from pineforge_codegen.symbols import PineType, TypeSpec
-from tests._compile import run_emitted_tu
 
 
 # Each constant's own text, as TradingView names it in the refusal of another
@@ -32,13 +31,11 @@ def _source_body(cpp):
     return match.group(1)
 
 
-def _engine_call(function, argument):
-    if function == "change":
-        return (
-            "tf_change(prev_bar_timestamp_, current_bar_.timestamp, "
-            f"{argument}, syminfo_.timezone, syminfo_.session)"
-        )
-    return f"tf_to_seconds({argument})"
+def _engine_call(argument):
+    return (
+        "tf_change(_pf_period_from(_pf_period_1, current_bar_.timestamp), "
+        f"current_bar_.timestamp, {argument}, syminfo_.timezone, syminfo_.session)"
+    )
 
 
 def _live_timeframe_source(member, function, form):
@@ -70,31 +67,38 @@ def _live_timeframe_source(member, function, form):
     "form", ("direct", "named", "helper", "named-helper", "alias", "return"),
 )
 def test_sizing_timeframe_arguments_reach_live_string_lowering(member, function, form):
-    cpp = transpile(_live_timeframe_source(member, function, form))
+    source = _live_timeframe_source(member, function, form)
+    if form != "return":
+        # expectation corrected: C++ that hands the text to the engine -> a refusal that names the
+        # text, because no run can use it. TradingView stops at a text that is no timeframe:
+        # "Cannot parse resolution 'fixed'. - Invalid format".
+        with pytest.raises(CompileError) as refused:
+            transpile(source)
+        error, = [d for d in refused.value.diagnostics if d.level is Level.ERROR]
+        # expectation corrected for in_seconds: PF-E1099 -> PF-E1100, because TradingView has
+        # other words there.
+        text = SIZING_TEXTS[member]
+        assert (error.code, error.message) == (
+            ("PF-E1100", f"Invalid value of the 'period' argument ('{text}') in the "
+                         "'timeframe.in_seconds()' function.") if function == "in_seconds" else
+            ("PF-E1099", f"Cannot parse resolution '{text}'. - Invalid format"))
+        return
+    # What a function gives is looked at on the bar: there the run stops with the same words.
+    cpp = transpile(source)
     body = _source_body(cpp)
     assert re.search(r"\bsampleValue\s*=", body)
     assert re.search(r"if \([^;]*\bsampleValue\b", body)
     assert 'strategy_entry(std::string("L"), true' in body
     literal = f'std::string("{SIZING_TEXTS[member]}")'
-    if form in ("helper", "named-helper"):
-        assert f"withFrame({literal})" in body
-        assert re.search(r"\bwithFrame\(std::string frameArg\)", cpp)
-        assert _engine_call(function, "frameArg") in cpp
-        assert "(frameArg).empty()" in cpp
-    elif form == "alias":
-        assert f"frameMode = {literal};" in body
-        assert _engine_call(function, "frameMode") in body
-        assert "(frameMode).empty()" in body
-    elif form == "return":
-        assert re.search(r"\bstd::string chosenFrame\(", cpp)
-        assert f"return {literal};" in cpp
-        assert "const std::string _pf_timeframe_arg = (chosenFrame());" in body
-        assert _engine_call(
-            function, "(_pf_timeframe_arg.empty() ? script_tf_ : _pf_timeframe_arg)",
-        ) in body
+    assert re.search(r"\bstd::string chosenFrame\(", cpp)
+    assert f"return {literal};" in cpp
+    if function == "in_seconds":
+        # expectation corrected: the engine's tf_to_seconds() behind a test for an empty text ->
+        # a function of the program that does both and has TradingView's words for the stop.
+        assert "::_pf_timeframe_seconds(chosenFrame(), script_tf_)" in body
     else:
-        assert _engine_call(function, literal) in body
-        assert f"({literal}).empty()" in body
+        assert "const std::string _pf_timeframe_arg = (chosenFrame());" in body
+        assert _engine_call("(_pf_timeframe_arg.empty() ? script_tf_ : _pf_timeframe_arg)") in body
     assert not re.search(r"\(\s*(?:[+-]?\d+(?:\.\d*)?|true|false)\s*\)\.empty\(", cpp)
 
 
@@ -130,40 +134,37 @@ def test_sizing_strings_keep_their_type_in_other_live_consumers(member, consumer
         assert "std::vector<std::string>" in cpp
 
 
-@pytest.mark.parametrize("member,host_value", (("fixed", 0), ("percent_of_equity", 1), ("cash", 2)))
-def test_host_qty_boundary_preserves_codes_without_changing_pine_values(member, host_value):
+# TradingView's entry has no argument qty_type. A risk rule's type is the kind
+# a script hands to the host: only one of the three makes the limit a percent.
+@pytest.mark.parametrize("member,percent",
+                         (("fixed", "false"), ("percent_of_equity", "true"), ("cash", "false")))
+def test_host_qty_boundary_preserves_codes_without_changing_pine_values(member, percent):
     cpp = transpile(
         HEADER + f"modeName = strategy.{member}\n"
-        f'strategy.entry(modeName, strategy.long, qty=1, qty_type=strategy.{member})\n'
+        f"strategy.risk.max_drawdown(10, strategy.{member})\n"
+        "strategy.entry(modeName, strategy.long)\n"
     )
     body = _source_body(cpp)
     assert f'modeName = std::string("{SIZING_TEXTS[member]}");' in body
-    assert f", {host_value})" in body
+    assert f"set_pine_risk_max_drawdown((double)(10), {percent});" in body
     assert sigs.get_variable_type("strategy", member) == PineType.STRING
     assert sigs.STRATEGY_VARIABLES[f"strategy.{member}"] == PineType.STRING
     assert sigs.get_variable_type_spec("strategy", member) == TypeSpec.primitive("string")
 
 
-@pytest.mark.parametrize("consumer", ("order", "risk"))
-def test_computed_sizing_strings_convert_once_at_numeric_host_boundaries(consumer):
+def test_computed_sizing_strings_convert_once_at_numeric_host_boundaries():
     source = (
         HEADER + "chooseMode = input.bool(true)\n"
         "chosenMode() => chooseMode ? strategy.cash : strategy.percent_of_equity\n"
+        "strategy.risk.max_drawdown(10, chosenMode())\n"
+        'strategy.entry("L", strategy.long)\n'
     )
-    if consumer == "order":
-        source += 'strategy.entry("L", strategy.long, qty=1, qty_type=chosenMode())\n'
-    else:
-        source += (
-            "strategy.risk.max_drawdown(10, chosenMode())\n"
-            'strategy.entry("L", strategy.long)\n'
-        )
     body = _source_body(transpile(source))
-    assert body.count("const std::string _pf_qty_type = (chosenMode());") == 1
-    assert '_pf_qty_type == std::string("cash_per_order")' in body
-    assert '_pf_qty_type == std::string("percent_of_equity")' in body
+    assert body.count("const std::string _pf_word = (chosenMode());") == 1
+    assert '_pf_word == std::string("cash_per_order")' in body
+    assert '_pf_word == std::string("percent_of_equity")' in body
     assert "strategy_entry(" in body
-    if consumer == "risk":
-        assert "set_pine_risk_max_drawdown(" in body
+    assert "set_pine_risk_max_drawdown(" in body
 
 
 @pytest.mark.parametrize("namespace,member", (
@@ -217,56 +218,12 @@ def test_computed_qty_type_temporary_is_reserved():
     source = (
         HEADER +
         'qtyMode = input.string("cash", options = ["cash", "percent_of_equity"])\n'
-        'strategy.entry("L", strategy.long, qty = 1, qty_type = qtyMode)\n'
+        "strategy.risk.max_drawdown(10, qtyMode)\n"
     )
     cpp = transpile(source)
-    assert "_pf_qty_type" in cpp
-    assert "_pf_qty_type" in CPP_TEMPORARY_NAMES
-
-
-_DRIVER = r"""
-#include <iostream>
-
-int main() {
-    Bar bars[] = {
-        {100, 100, 100, 100, 1, 60000LL},
-        {100, 100, 100, 100, 1, 120000LL},
-        {100, 100, 100, 100, 1, 180000LL},
-    };
-    for (const char* word : {"fixed", "cash_per_order", "cash"}) {
-        void* strategy = strategy_create(nullptr);
-        strategy_set_input(strategy, "Kind", word);
-        ReportC report{};
-        run_backtest_full(strategy, bars, 3, "1", "1", 0, 4, 1, &report);
-        for (int i = 0; i < report.trades_len; ++i)
-            std::cout << report.trades[i].qty << " units";
-        const char* error = strategy_get_last_error(strategy);
-        std::cout << (error ? error : "") << '\n';
-        report_free(&report);
-        strategy_free(strategy);
-    }
-}
-"""
-
-
-def test_a_size_kind_from_an_input_is_the_text_of_a_constant():
-    cpp = transpile(
-        '//@version=6\nstrategy("Size kinds", initial_capital = 1000000)\n'
-        'kind = input.string("fixed", "Kind")\n'
-        "if bar_index == 0\n"
-        '    strategy.entry("L", strategy.long, qty = 500, qty_type = kind)\n'
-        "if bar_index == 1\n"
-        "    strategy.close_all()\n"
-    )
-    fixed, cash, unknown = run_emitted_tu(
-        cpp, _DRIVER, opt="-O0", label="size kinds").splitlines()
-    # 500 units, or 500 of money, which buys 500 / 100 = 5 units at the price 100.
-    assert (fixed, cash) == ("500 units", "5 units")
-    # No constant holds the text "cash". The run stops with TradingView's sentence.
-    assert unknown.endswith(
-        'Invalid value "cash" for "qty_type" parameter of the "strategy.entry()" function. '
-        'Possible values: ["fixed", "cash_per_order", "percent_of_equity"]'
-    )
+    for name in ("_pf_word", "_pf_unit"):
+        assert name in cpp
+        assert name in CPP_TEMPORARY_NAMES
 
 
 def test_ordinary_live_numeric_control_keeps_its_operands():

@@ -33,6 +33,7 @@ import pytest
 
 from pineforge_codegen import transpile, signatures as sigs
 from pineforge_codegen.errors import CompileError
+from pineforge_codegen.external_requests import ABSENT_REQUEST_FUNCS
 from pineforge_codegen.library_modules import parse_library_module
 from pineforge_codegen.library_v5 import V5_RULES
 from pineforge_codegen.support_checker import (
@@ -47,9 +48,8 @@ from pineforge_codegen.support_checker import (
     SUPPORTED_RUNTIME_FUNC,
     SUPPORTED_COLOR_FUNC,
     SUPPORTED_LOG,
-    HARD_REJECT_FUNC,
-    HARD_REJECT_NAMESPACE,
     NO_DATA_REQUEST_FUNC,
+    NO_DATA_TICKER_FUNC,
     CLOSED_TRADE_ACCESSOR_METHODS,
     OPEN_TRADE_ACCESSOR_METHODS,
 )
@@ -157,8 +157,8 @@ OFFICIAL_STRATEGY_RISK = frozenset({
 
 # ---------------------------------------------------------------------------
 # Items the codegen INTENTIONALLY does not support (with rationale).
-# Everything in these sets must be present in the corresponding
-# HARD_REJECT_* / NOT_YET_* / SKIP_* table or this file fails.
+# Everything in these sets must be present in the corresponding table of the
+# package or this file fails.
 # ---------------------------------------------------------------------------
 
 KNOWN_ARRAY_VISUAL_OMISSIONS = frozenset()
@@ -166,7 +166,7 @@ KNOWN_ARRAY_VISUAL_OMISSIONS = frozenset()
 KNOWN_MATRIX_OMISSIONS = frozenset()
 
 # The other request.* read external aux data feeds, out of scope for offline
-# backtests per coverage.md: intentionally rejected.
+# backtests per coverage.md: lowered as the ones below, with no recorded series.
 KNOWN_REQUEST_OMISSIONS = frozenset({
     "economic", "quandl", "seed",
 })
@@ -198,8 +198,10 @@ KNOWN_COLOR_OMISSIONS = frozenset()
 # ---------------------------------------------------------------------------
 
 def test_supported_math_matches_official():
-    assert SUPPORTED_MATH >= OFFICIAL_MATH, (
-        f"codegen is missing official math.* fns: {sorted(OFFICIAL_MATH - SUPPORTED_MATH)}"
+    expected = OFFICIAL_MATH | set(sigs.MATH_CONSTANTS)
+    assert SUPPORTED_MATH == expected, (
+        f"missing: {sorted(expected - SUPPORTED_MATH)}, "
+        f"extra: {sorted(SUPPORTED_MATH - expected)}"
     )
 
 
@@ -253,7 +255,6 @@ def test_supported_color_matches_official():
         f"missing: {sorted(expected - SUPPORTED_COLOR_FUNC)}, "
         f"extra: {sorted(SUPPORTED_COLOR_FUNC - expected)}"
     )
-    assert "color.from_gradient" not in HARD_REJECT_FUNC
 
 
 def test_supported_timeframe_matches_official():
@@ -303,11 +304,25 @@ def test_signatures_str_matches_official():
     assert set(sigs.STR_FUNCTIONS) == OFFICIAL_STR
 
 
-def test_signatures_math_covers_official():
-    # signatures.MATH_FUNCTIONS may carry a v6 superset (e.g. atan2 was added
-    # to the dispatch table for transpile experiments); the must-have
-    # contract is "every official math.* has a signature".
-    assert set(sigs.MATH_FUNCTIONS) >= OFFICIAL_MATH
+def test_signatures_math_matches_official():
+    assert set(sigs.MATH_FUNCTIONS) == OFFICIAL_MATH
+
+
+def test_built_in_names_have_the_official_members():
+    """A name that is missing here would be read from a library that a script
+    imports under the built-in name."""
+    from pineforge_codegen.support_checker import BUILTIN_NAMESPACE_MEMBERS
+
+    official = {
+        "array": OFFICIAL_ARRAY, "color": OFFICIAL_COLOR, "footprint": OFFICIAL_FOOTPRINT,
+        "input": OFFICIAL_INPUT, "log": OFFICIAL_LOG, "map": OFFICIAL_MAP,
+        "math": OFFICIAL_MATH, "matrix": OFFICIAL_MATRIX, "request": OFFICIAL_REQUEST,
+        "runtime": OFFICIAL_RUNTIME, "str": OFFICIAL_STR, "strategy": OFFICIAL_STRATEGY,
+        "timeframe": OFFICIAL_TIMEFRAME,
+    }
+    missing = {name: sorted(members - BUILTIN_NAMESPACE_MEMBERS[name])
+               for name, members in official.items()}
+    assert not any(missing.values()), missing
 
 
 # ---------------------------------------------------------------------------
@@ -322,7 +337,7 @@ def test_signatures_math_covers_official():
 NAMESPACE_SMOKES = {
     "math.abs":          ("x = math.abs(-5.0)", "std::abs"),
     "math.sqrt":         ("x = math.sqrt(4.0)", "std::sqrt"),
-    "math.sum":          ("x = math.sum(close, 5)", "math::Sum"),
+    "math.sum":          ("x = math.sum(close, 5)", "pineforge::source::PineFixedMathSum"),
     "math.random":       ("x = math.random(0.0, 1.0)", "math::RandomStream"),
     # str.tostring's 1-arg form is short-circuited to std::to_string (still
     # valid C++); the 2-arg form goes through pine_str_tostring. We exercise
@@ -340,7 +355,7 @@ NAMESPACE_SMOKES = {
     "log.warning":       ('log.warning("hi")',         "pine_log_warning"),
     "log.error":         ('log.error("hi")',           "pine_log_error"),
     "runtime.error":     ('runtime.error("boom")',     "pine_runtime_error"),
-    "request.currency_rate": ('x = request.currency_rate("EUR", "USD")', "pine_runtime_error"),
+    "request.currency_rate": ('x = request.currency_rate("EUR", "USD")', "request_currency_rate("),
     "timeframe.change":  ('x = timeframe.change("D")', "tf_change"),
     "timeframe.in_seconds": ('x = timeframe.in_seconds("1")', "tf_to_seconds"),
     "color.new":         ('x = color.new(color.red, 50)', "new_color"),
@@ -375,8 +390,6 @@ INTENTIONALLY_REJECTED = [
     # Neither side of trade accessors has 'direction' in Pine v6.
     'x = strategy.closedtrades.direction(0)',
     'x = strategy.opentrades.direction(0)',
-    # external request feeds PineForge has no ingestion path for.
-    'x = request.seed("seed_crypto_santiment", "BTC_SENTIMENT_POSITIVE_TOTAL", close)',
     # Each constructor slot binds once.
     't = ticker.new("X", "ABC", ticker="DEF")',
     # math.foo doesn't exist.
@@ -442,27 +455,16 @@ def test_no_max_bars_back_leaves_series_at_engine_default():
 
 
 # ---------------------------------------------------------------------------
-# Hard-reject table sanity
+# Functions PineForge has no data for: taken, and lowered (external_requests)
 # ---------------------------------------------------------------------------
-
-EXPECTED_HARD_REJECT_FUNCS = {
-    "request.seed", "request.quandl",
-}
-
-
-def test_hard_reject_func_table_covers_known_unsupported_calls():
-    missing = EXPECTED_HARD_REJECT_FUNCS - set(HARD_REJECT_FUNC)
-    assert not missing, f"HARD_REJECT_FUNC missing entries: {sorted(missing)}"
-
 
 def test_request_inventory_is_accounted_for():
     assert OFFICIAL_REQUEST == (
         {"security", "security_lower_tf"} | set(sigs.REQUEST_FUNCTIONS)
         | KNOWN_REQUEST_OMISSIONS | NO_DATA_REQUESTS)
-    assert not {f"request.{name}" for name in sigs.REQUEST_FUNCTIONS} & set(HARD_REJECT_FUNC)
     assert set(NO_DATA_REQUEST_FUNC) == (
         {f"request.{name}" for name in NO_DATA_REQUESTS} | {"request.footprint"})
-    assert not set(NO_DATA_REQUEST_FUNC) & set(HARD_REJECT_FUNC)
+    assert ABSENT_REQUEST_FUNCS == KNOWN_REQUEST_OMISSIONS
 
 
 def test_footprint_members_are_accounted_for():
@@ -485,11 +487,28 @@ NO_DATA_CALLS = [
 ]
 
 
-@pytest.mark.parametrize("call", NO_DATA_CALLS)
+@pytest.mark.parametrize("call", [
+    *NO_DATA_CALLS,
+    'request.economic("US", "GDP")',
+    'request.quandl("CFTC/1")',
+    'request.seed("seed_crypto_santiment", "BTC_SENTIMENT_POSITIVE_TOTAL", close)',
+])
 def test_no_data_request_reaching_display_only_is_lowered(call):
     cpp = transpile(_pine(f'x = {call}\nplot(x)'))
     assert "na<double>()" in cpp
     assert "no data is pinned" not in cpp
+
+
+@pytest.mark.parametrize("body", [
+    # A comparison: beside a bare ``na`` it was refused.
+    'x = request.financial(syminfo.tickerid, "TOTAL_REVENUE", "FQ") == 5\nplot(x ? 1 : 0)',
+    # An arm of a ``?:``: the run did not stop where a trade reads the value.
+    'x = close > open ? request.earnings(syminfo.tickerid, earnings.actual, currency = currency.USD)'
+    ' : 1\nif x > 0\n    strategy.entry("L", strategy.long)',
+], ids=["compared", "in-an-arm"])
+def test_a_request_without_data_gives_a_missing_number(body):
+    cpp = transpile(_pine(body))
+    assert ("no data is pinned for this request" in cpp) == ("strategy.entry" in body)
 
 
 @pytest.mark.parametrize("call", NO_DATA_CALLS)
@@ -501,25 +520,15 @@ def test_no_data_request_reaching_a_trade_reads_its_recorded_series(call):
     assert "no data is pinned for this request, and its value was read" in cpp
 
 
-def test_hard_reject_namespace_covers_ticker():
-    # G2 sprint: ticker blanket-reject converted to per-function entries.
-    # ticker.inherit / ticker.standard are now codegen passthrough (not rejected).
+def test_the_ticker_modifiers_without_data_are_accounted_for():
+    # ticker.new / ticker.inherit / ticker.standard are codegen passthrough.
     # ticker.heikinashi is contextually supported for the chart's own symbol
     # (see test_ticker_heikinashi_chart_symbol_accepted) — rejected only for a
-    # cross-symbol arg. The remaining chart-type modifiers stay hard-rejected.
-    assert "ticker" not in HARD_REJECT_NAMESPACE, (
-        "ticker blanket-reject was intentionally converted to per-function entries (G2 sprint)"
-    )
-    assert "ticker.heikinashi" not in HARD_REJECT_FUNC, (
-        "ticker.heikinashi is contextually supported for the chart's own symbol, "
-        "not blanket hard-rejected"
-    )
-    assert "ticker.new" not in HARD_REJECT_FUNC
-    for fn in (
+    # cross-symbol arg. The remaining chart-type modifiers have no data.
+    assert set(NO_DATA_TICKER_FUNC) == {
         "ticker.renko", "ticker.kagi", "ticker.linebreak",
         "ticker.pointfigure", "ticker.modify",
-    ):
-        assert fn in HARD_REJECT_FUNC, f"{fn} should be per-function hard-rejected"
+    }
 
 
 # ---------------------------------------------------------------------------

@@ -17,9 +17,8 @@ requested bar with what the payload reads as the global, which it lowers
 once per evaluator; ``security_contexts`` puts such a global in a helper's
 parameter. A Heikin-Ashi request inside the payload (``useHA ?
 request.security(ticker.heikinashi(syminfo.tickerid), timeframe.period,
-close) : close``) reads the requested context's Heikin-Ashi bars on
-TradingView, which the evaluator does not build: evaluating it stops the run,
-so a selection that never takes it runs.
+close) : close``) reads the requested context's Heikin-Ashi bars, as on
+TradingView.
 
 TradingView's tapes of ``taila_nested_bucket`` and its twin with other
 defaults (``fixtures/tail_a_tv``, BINANCE:ETHUSDT.P 15) spell every request's
@@ -147,17 +146,20 @@ def test_cast_of_a_helper_local_in_a_ta_length_is_lowered():
 
 
 @pytest.mark.parametrize("helper", [
-    # A global's value that is not one the builder lowers keeps the warning.
+    # A global that cannot stand in the parameter's place read na, with the
+    # warning. Now a line of the request's own works it out.
     'var float cs = na\ncs := close\n',
     'cs = str.tostring(close) == "1" ? 1.0 : 0.0\n',
 ])
-def test_other_globals_keep_the_na_lowering(helper):
+def test_other_globals_have_a_line_of_their_own(helper):
     result = transpile_full(PRELUDE + HELD + helper + 'x = held(syminfo.tickerid, "120", cs)\n'
                             + TRADE)
-    assert _warnings(result)
+    assert not _warnings(result)
+    assert "_pf_requested_lines_0_();" in _evaluators(result["cpp"])[0]
+    compile_cpp(result["cpp"], label="helper parameter bound to a line of the script")
 
 
-def test_heikin_ashi_request_inside_a_payload_stops_where_taken():
+def test_heikin_ashi_request_inside_a_payload_is_made_on_its_bars():
     cpp = transpile(PRELUDE + SMOOTH + (
         'ha = input.bool(false, "HA")\n'
         'src = ha ? request.security(ticker.heikinashi(syminfo.tickerid), timeframe.period, '
@@ -166,13 +168,12 @@ def test_heikin_ashi_request_inside_a_payload_stops_where_taken():
         'x = request.security(syminfo.tickerid, "120", cs[1], '
         'lookahead = barmerge.lookahead_on)\n') + TRADE)
     chart, requested = _evaluators(cpp)
-    # The chart's own request is unchanged; the payload's arm stops the run.
+    # The chart's own request is unchanged.
     assert chart == "_req_sec_0 = bar.close;"
-    # The requested-context stop adds its fixed reason and original source line.
-    assert ('((get_input_bool("HA", false)) ? (([&]() -> double { _PF_UNSUPPORTED_STOP('
-            '"nested_heikinashi_request", 8, "request.security: a Heikin-Ashi request inside another '
-            "request's expression reads that request's Heikin-Ashi bars, which PineForge "
-            'does not build"); return na<double>(); }())) : (bar.close))') in requested
+    # expectation corrected: the arm stopped the run -> it makes the request, because a
+    # request inside another one has candles of its own there now.
+    assert '((get_input_bool("HA", false)) ? (_runtime_request_2(' in requested
+    assert ")) : (bar.close))" in requested
     compile_cpp(cpp, label="Heikin-Ashi request inside a payload")
 
 
@@ -181,13 +182,12 @@ def test_nested_bucket_replays_tradingview_tapes(tmp_path_factory):
     base = tmp_path_factory.mktemp("taila_nested_bucket")
     exits = replay(engine, base, {"probe": Build(source("taila_nested_bucket", TAIL_A_TV))})
     tape = tape_exits("taila_nested_bucket", TAIL_A_TV)
-    # 673 closes; the export's own close of the last bar shares its instant
-    # with the probe's, and carries no comment.
+    # One row less than the list has: the export's own close of the last bar
+    # shares its instant with the probe's, and carries no comment.
     assert len(tape) == 672
-    # The close sent on the 18:00 UTC bar of 2025-04-01: the "120" bucket
-    # that opened there (20179.75 days) reads the smoothed close and open of
-    # the bucket before, through the helpers and at the top level.
-    assert tape[1743530400000] == "1914.886935|1913.274803|1914.886935|20179.75|20179.8333"
+    # Each close spells the smoothed close and open of the "120" bucket before
+    # the open one, through the helpers and at the top level, and then the
+    # days at which the open one begins and ends.
     missed = mismatches(tape.only(lambda ms, signal: signal), exits["probe"])
     assert not missed, "\n".join(missed[:10])
     # The twin: Hull averages of the close one bar back, whose history the
@@ -197,8 +197,8 @@ def test_nested_bucket_replays_tradingview_tapes(tmp_path_factory):
                               {"Kind": "HULL", "Lag": 1})
     missed = mismatches(twin.only(lambda ms, signal: signal), overridden)
     assert not missed, "\n".join(missed[:10])
-    # A run that takes the Heikin-Ashi arm stops where it reads it.
-    with pytest.raises(RuntimeError, match="a Heikin-Ashi request inside another request"):
-        closed_trades(engine, base / "probe", base / "tape_chart.csv", {"Heikin": "true"})
+    # expectation corrected: a run that takes the Heikin-Ashi arm stopped -> it trades,
+    # because the request inside the other one has candles of its own now.
+    assert closed_trades(engine, base / "probe", base / "tape_chart.csv", {"Heikin": "true"})
     print(f"nested bucket: {len(tape) - 1} of {len(tape) - 1} exit Signals equal TradingView's; "
           f"under Kind=HULL, Lag=1 the twin's {len(twin) - 1} of {len(twin) - 1}")

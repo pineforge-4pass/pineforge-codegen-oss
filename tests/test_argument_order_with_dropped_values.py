@@ -27,6 +27,19 @@ _ROWS = (
     ("drawn", "trend = line.new(next(), next(), next(), next(), width = next())",
      "1000 * line.get_x1(trend) + 100 * line.get_y1(trend)"
      " + 10 * line.get_x2(trend) + line.get_y2(trend)", "1234", 5),
+    # Between two points a line takes its extension before its looks, too.
+    ("drawn_by_name", '''var ran = array.new_string()
+told(string s) =>
+    ran.push(s)
+    ran.size()
+ray = line.new(first_point = chart.point.from_index(0, 1.0),
+     second_point = chart.point.from_index(1, 2.0), width = told("width"),
+     extend = told("extend") > 0 ? extend.right : extend.none)''',
+     'array.join(ran, " ")', "extend width", 0),
+    # The format of its text has the last place of a label.
+    ("formatted", '''plain = label.new(0, 5, "", xloc.bar_index, yloc.price, color.red,
+     label.style_none, color.red, size.normal, text.align_left, "", font.family_default, false,
+     next() == 1 ? text.format_bold : text.format_none)''', "label.get_y(plain)", "5", 1),
     # An object keeps no value for a field that holds a table.
     ("table_first", '''type Board
     table grid
@@ -36,6 +49,35 @@ board = Board.new(table.new(position.top_right, 1, next()), next())''', "board.r
     int rows
     table grid
 tally = Tally.new(next(), table.new(position.top_right, 1, next()))''', "tally.rows", "1", 2),
+    # A choice with a missing arm runs ahead of it too, whatever kind of value it gives.
+    ("table_behind_a_number", '''type Counted
+    int rows
+    table grid
+counted = Counted.new(bar_index < 0 ? na : next(), table.new(position.top_right, 1, next()))''',
+     "counted.rows", "1", 2),
+    ("table_behind_a_color", '''type Painted
+    color tint
+    table grid
+shade() => color.rgb(next(), 0, 0)
+painted = Painted.new(bar_index < 0 ? na : shade(), table.new(position.top_right, 1, next()))''',
+     "color.r(painted.tint)", "1", 2),
+    ("table_behind_a_drawing", '''type Marked
+    label mark
+    table grid
+marked = Marked.new(bar_index < 0 ? na : label.new(next(), close), table.new(position.top_right, 1, next()))''',
+     "label.get_x(marked.mark)", "1", 2),
+    # So does an array that the argument makes, itself or in a function.
+    ("table_behind_an_array", '''type Shelf
+    array<int> items
+    table grid
+shelf = Shelf.new(array.from(next(), 7), table.new(position.top_right, 1, next()))''',
+     "array.get(shelf.items, 0)", "1", 2),
+    ("table_behind_a_made_array", '''type Store
+    array<int> items
+    table grid
+made() => array.from(next(), 7)
+store = Store.new(made(), table.new(position.top_right, 1, next()))''',
+     "array.get(store.items, 0)", "1", 2),
     ("written", '''var seen = array.new_string()
 note(string s) =>
     seen.push(s)

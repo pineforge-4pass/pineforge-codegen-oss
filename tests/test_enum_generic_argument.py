@@ -50,6 +50,23 @@ def test_an_enum_array_element_compares_with_a_member(declaration, member):
     assert member in cpp
 
 
+@pytest.mark.parametrize("name", ("line", "box", "label", "linefill", "polyline"))
+def test_an_enum_named_like_a_drawing_is_the_element_too(name):
+    # Its collections were made for drawings, and the C++ did not compile.
+    cpp = transpile(
+        '//@version=6\nstrategy("enum named like a drawing", initial_capital = 100000)\n'
+        f"enum {name}\n    up\n    down\n"
+        f"kept = array.new<{name}>(2, {name}.down)\n"
+        f"array<{name}> written = array.new<{name}>(1, {name}.up)\n"
+        f"named = map.new<string, {name}>()\n"
+        f'named.put("a", {name}.down)\n'
+        f"grid = matrix.new<{name}>(1, 1, {name}.up)\n"
+        f"ok = kept.get(0) == {name}.down and written.get(0) == {name}.up "
+        f'and named.get("a") == {name}.down and grid.get(0, 0) == {name}.up\n' + ENTRY)
+    assert "std::vector<double> kept;" in cpp and "std::vector<double> written;" in cpp
+    compile_cpp(cpp, label=f"enum-named-{name}")
+
+
 def test_the_omitted_fill_of_an_enum_array_stays_na():
     cpp = transpile(
         HEADER + "b = array.new<Choice>(size=2)\nok = na(b.get(0))\n" + ENTRY)

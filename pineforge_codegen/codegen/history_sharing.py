@@ -98,6 +98,10 @@ public:
     uint64_t run() const noexcept { return run_; }
     bool reusable() const noexcept { return next_ != std::numeric_limits<uint64_t>::max(); }
     void reset_for_run() noexcept { run_ = allocate(); }
+    PF_SAVED_INSIDE(@CLOCK@) {
+        visit(self.next_);
+        visit(self.run_);
+    }
 };
 """
 
@@ -112,6 +116,15 @@ class @HISTORY@ {
     const void* cached_owner_ = nullptr;
     uint64_t cached_run_ = 0;
     uint64_t cached_content_ = 0;
+    PF_SAVED_INSIDE(@HISTORY@) {
+        visit(self.slots_);
+        visit(self.open_);
+        visit(self.content_);
+        visit(self.cached_);
+        visit(self.cached_owner_);
+        visit(self.cached_run_);
+        visit(self.cached_content_);
+    }
 public:
     explicit @HISTORY@(int max_len = 500) : slots_(max_len) {}
     void open_slot(const T& value, bool new_slot, const @CLOCK@& versions) {

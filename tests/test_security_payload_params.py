@@ -10,10 +10,11 @@ refused as an unknown variable, and ``f(3)`` and ``f(6)`` with
 ``ta.sma(close, len)`` shared one evaluator built from the first call's
 length. ``security_contexts`` resolves each such parameter on every call
 path, copies the requests once per distinct value and puts the value in the
-parameter's place. What the analyzer's call-site clones already bind exactly
-keeps its lowering, and so does a value the requested bars do not recompute
-(a user call, a ``var`` global, a name the helper shadows), with a warning
-where it reads ``na``. An ``input.source`` value is put in
+parameter's place. Calls that pass the same values share a request.
+A value that cannot stand in the parameter's place (a user
+call's history, a ``var`` global, a name the helper shadows) is worked out by a
+line of the request's own (``pineforge_codegen/requested_lines.py``); it read
+``na``, with a warning. An ``input.source`` value is put in
 (``tests/test_security_input_source.py``), and so are ``hl2`` and its family
 and a global declared after the helper
 (``tests/test_security_price_history_and_later_globals.py``).
@@ -31,9 +32,10 @@ from pathlib import Path
 import pytest
 
 from pineforge_codegen import transpile, transpile_full
-from pineforge_codegen.errors import CompileError
-from tests._compile import compile_cpp
+from tests import _series_sma_oracle as oracle
+from tests._compile import compile_cpp, run_emitted_tu
 from tests._e2e import Build, skip_unless_e2e_env
+from tests._own_lines import no_own_lines
 from tests._security_tapes import mismatches, replay, source, tape_exits
 
 
@@ -99,6 +101,115 @@ def test_bare_reads_used_to_be_unknown_variables(payload, lowered):
     assert evaluators == [lowered]
 
 
+@pytest.mark.parametrize("definition, arguments, first, second", [
+    pytest.param(
+        'fetch(float expr) => request.security_lower_tf(syminfo.tickerid, "15", expr)',
+        "", "close", "open", id="fixed-context"),
+    pytest.param(
+        'fetch(sym, tf, expr) => request.security_lower_tf(sym, tf, expression = expr)',
+        'syminfo.tickerid, "15", ', "high - low", "close", id="passed-context"),
+    # Written again after its declaration: on each quarter it is the quarter's close.
+    pytest.param(
+        "var float level = 0.0\nlevel := close\n"
+        'fetch(float expr) => request.security_lower_tf(syminfo.tickerid, "15", expr)',
+        "", "level", "open", id="value-that-changes"),
+])
+def test_lower_timeframe_arguments_match_each_inline_list(definition, arguments, first, second):
+    cpp = transpile(PRELUDE + f"""\
+{definition}
+firstList = fetch({arguments}{first})
+secondList = fetch({arguments}{second})
+firstInline = request.security_lower_tf(syminfo.tickerid, "15", {first})
+secondInline = request.security_lower_tf(syminfo.tickerid, "15", {second})
+plot(array.size(firstList) + array.size(secondList))
+plot(array.size(firstInline) + array.size(secondInline))
+""")
+    driver = r"""
+#include <iostream>
+int main() {
+    GeneratedStrategy strategy;
+    pf_bar_t quarters[] = {
+        {10, 12,  9, 11, 1, 1704067200000LL},
+        {11, 15, 10, 13, 1, 1704068100000LL},
+        {13, 14, 12, 12, 1, 1704069000000LL},
+        {12, 17, 11, 16, 1, 1704069900000LL},
+    };
+    Bar hour{10, 17, 9, 16, 4, 1704067200000LL};
+    const int status = strategy_set_aux_security_feed(&strategy, quarters, 4, "15");
+    if (status != 0) {
+        std::cerr << "NOT COMPARED: expected feed status 0, got " << status;
+        return 1;
+    }
+    strategy.run(&hour, 1, "60", "60");
+    if (!strategy.last_error().empty()) {
+        std::cerr << "NOT COMPARED: expected a completed hour, got " << strategy.last_error();
+        return 2;
+    }
+    auto print = [](const auto& values) {
+        for (double value : values) std::cout << value << ' ';
+        std::cout << '\n';
+    };
+    print(strategy.firstList);
+    print(strategy.secondList);
+    print(strategy.firstInline);
+    print(strategy.secondInline);
+}
+"""
+    output = run_emitted_tu(cpp, driver, opt="-O0", label="lower timeframe arguments")
+    rows = [list(map(float, line.split())) for line in output.splitlines()]
+    # Four quarters in the hour above, in order. The ranges are 12-9, 15-10, 14-12, 17-11.
+    expected = {"close": [11, 13, 12, 16], "open": [10, 11, 13, 12], "high - low": [3, 5, 2, 6],
+                "level": [11, 13, 12, 16]}
+    assert rows[2:] == [expected[first], expected[second]], (
+        f"NOT COMPARED: expected inline lists {[expected[first], expected[second]]}, got {rows[2:]}")
+    assert rows[:2] == rows[2:]
+
+
+def test_argument_uses_the_requested_bar_index():
+    value = "bar_index % 2 == 0 ? float(na) : close"
+    cpp = transpile(PRELUDE + (
+        'fetch(float expr) => request.security(syminfo.tickerid, "D", expr)\n'
+        f'actual = fetch({value})\n'
+        f'reference = request.security(syminfo.tickerid, "D", {value})\n'
+        'plot(actual + reference)\n'))
+    closes = oracle.CLOSES[:6]
+    driver = oracle.per_bar_driver(("actual", "reference"), closes=closes, minutes=720)
+    output = run_emitted_tu(cpp, driver, opt="-O0", label="daily bar index argument")
+    rows = oracle.per_bar_rows(output, 2, bars=len(closes))
+    # Two chart bars per day. The first daily close has index 0, the next has index 1.
+    reference = oracle.column(rows, 1)
+    expected = [float("nan"), closes[3]]
+    assert reference[1:4:2] == pytest.approx(expected, nan_ok=True), (
+        f"NOT COMPARED: expected the first two daily closes to give {expected}, got {reference[1:4:2]}")
+    assert oracle.column(rows) == pytest.approx(reference, nan_ok=True)
+
+
+@pytest.mark.parametrize("simple_first", [True, False], ids=["simple-first", "series-first"])
+def test_series_argument_leaves_the_simple_request_unused(simple_first):
+    simple = 'fetch(simple float expr) => request.security(syminfo.tickerid, "D", expr)\n'
+    series = 'fetch(series float expr) => expr * 2.0\n'
+    cpp = transpile(PRELUDE + (simple + series if simple_first else series + simple)
+                    + 'actual = fetch(close)\nplot(actual)\n')
+    # No call reaches the request, so it has no expression to evaluate.
+    assert not _evaluators(cpp)
+    output = run_emitted_tu(cpp, oracle.per_bar_driver(("actual",)), opt="-O0",
+                            label="series overload beside a simple request")
+    # Only the series definition takes close. It doubles every chart close.
+    values = oracle.column(oracle.per_bar_rows(output, 1))
+    assert sum(values) == 2 * sum(oracle.CLOSES)
+
+
+def test_only_the_fixed_argument_selects_the_simple_request():
+    cpp = transpile(PRELUDE + (
+        'fetch(simple float expr) => request.security(syminfo.tickerid, "1", expr)\n'
+        'fetch(series float expr) => expr * 2.0\n'
+        'fixed = fetch(expr = 7.0)\nmoving = fetch(close)\nplot(fixed + moving)\n'))
+    driver = oracle.per_bar_driver(("fixed", "moving"))
+    output = run_emitted_tu(cpp, driver, opt="-O0", label="qualified request arguments")
+    # The literal fits simple and stays 7. The close needs series and is doubled.
+    assert oracle.per_bar_rows(output, 2) == [(7, 2 * close) for close in oracle.CLOSES]
+
+
 @pytest.mark.parametrize("body", [
     # A user call: every earlier build refuses its history on the requested bars.
     'u() => ta.sma(close, 5)\n'
@@ -112,7 +223,9 @@ def test_bare_reads_used_to_be_unknown_variables(payload, lowered):
     'x = g(x0)\n',
     # History of a literal, na, or another history read does not compile.
     'g(_e) => request.security(syminfo.tickerid, "D", _e[1])\nx = g(1.5)\n',
-    'g(_e) => request.security(syminfo.tickerid, "D", _e[1])\nx = g(na)\n',
+    # Only a parameter with a type takes na, as on TradingView (recorded on
+    # 23 December 2026).
+    'g(float _e) => request.security(syminfo.tickerid, "D", _e[1])\nx = g(na)\n',
     'g(_e) => request.security(syminfo.tickerid, "D", _e[1])\nx = g(close[1])\n',
     'prev = close[1]\n'
     'g(_e) => request.security(syminfo.tickerid, "D", _e[1])\nx = g(prev)\n',
@@ -121,16 +234,20 @@ def test_bare_reads_used_to_be_unknown_variables(payload, lowered):
     # put in: tests/test_security_global_history.py).
     'am = math.abs(close - open)\n'
     'g(_e) => request.security(syminfo.tickerid, "D", _e[1])\nx = g(am)\n',
+    # A text, which is also what the request gives.
+    'g(_e) => request.security(syminfo.tickerid, "D", _e[1])\n'
+    'x = str.tonumber(g(str.tostring(close)))\n',
     # A value doubling through twenty nested helpers.
     'g(_e) => request.security(syminfo.tickerid, "D", _e[1])\n'
     + "".join(f'h{i}(x) => {"g" if i == 1 else f"h{i - 1}"}(x + x)\n' for i in range(1, 21))
     + 'x = h20(close)\n',
 ])
-def test_value_not_recomputed_keeps_its_lowering_and_warns(body):
+def test_a_value_that_cannot_stand_in_the_place_has_a_line_of_its_own(body):
+    # tests/test_requests_in_functions.py shows the values.
     result = transpile_full(PRELUDE + body + TRADE)
-    assert _evaluators(result["cpp"]) == ["_req_sec_0 = _e[1];"]
-    assert "__pfctx" not in result["cpp"]
-    assert any(d.message.endswith(UNBOUND) for d in result["diagnostics"])
+    evaluator, = _evaluators(result["cpp"])
+    assert "_pf_requested_lines_0_();" in evaluator
+    assert not any(d.message.endswith(UNBOUND) for d in result["diagnostics"])
 
 
 @pytest.mark.parametrize("body", [
@@ -196,23 +313,6 @@ def test_heikin_ashi_alias_declared_after_the_helper(body):
     assert registrations and all(r.endswith(", true") for r in registrations)
 
 
-@pytest.mark.parametrize("body", [
-    # A global under a builtin the builder renders on the chart's terms.
-    'gs1 = ta.sma(close, 3)\n'
-    'h(_v) => request.security(syminfo.tickerid, "60", nz(_v))\nx = h(gs1)\n',
-    # A tuple payload: a helper returning one does not compile.
-    'h(_v) => request.security(syminfo.tickerid, "D", [_v, _v * 2])\n'
-    '[p, q] = h(close)\nx = p - q\n',
-    # A caller's local holding an if expression.
-    'g(_v) => request.security(syminfo.tickerid, "60", _v)\n'
-    'h(x) =>\n    y = if x > 0\n        close\n    else\n        open\n    g(y)\n'
-    'x = h(close - open)\n',
-])
-def test_bare_reads_the_builder_cannot_lower_stay_unknown_variables(body):
-    with pytest.raises(CompileError, match="Unknown variable '_v'"):
-        transpile(PRELUDE + body + TRADE)
-
-
 def test_proven_overloaded_helper_carrying_a_context_resolves():
     cpp = transpile(PRELUDE + (
         'g(tf) => request.security(syminfo.tickerid, tf, close)\n'
@@ -241,20 +341,31 @@ def test_symbol_and_timeframe_parameters_beside_the_payload_compile(body, read):
 
 @pytest.mark.parametrize("declare", ["src = close\n", "var float src = close\nsrc := open\n"])
 def test_warning_names_a_global_of_the_parameters_name(declare):
-    result = transpile_full(PRELUDE + declare + (
-        'y = src[3]\n'
-        'f(src) => request.security(syminfo.tickerid, "D", src[1])\n'
-        'x = f(src) + y * 0\n') + TRADE)
+    with no_own_lines():
+        result = transpile_full(PRELUDE + declare + (
+            'y = src[3]\n'
+            'f(src) => request.security(syminfo.tickerid, "D", src[1])\n'
+            'x = f(src) + y * 0\n') + TRADE)
     assert any(d.message.endswith("it reads the global 'src' instead")
                for d in result["diagnostics"])
 
 
 def test_helper_copies_warn_once_under_the_helpers_name():
-    result = transpile_full(PRELUDE + (
-        'g(tf, _e) => request.security(syminfo.tickerid, tf, _e[1])\n'
-        'h(tf, _e) => g(tf, _e)\nx = h("60", close[1]) + h("D", close[1])\n') + TRADE)
+    with no_own_lines():
+        result = transpile_full(PRELUDE + (
+            'g(tf, _e) => request.security(syminfo.tickerid, tf, _e[1])\n'
+            'h(tf, _e) => g(tf, _e)\nx = h("60", close[1]) + h("D", close[1])\n') + TRADE)
     warned = [d.message for d in result["diagnostics"] if d.message.endswith(UNBOUND)]
     assert len(warned) == 1 and "parameter of 'g'" in warned[0]
+
+
+def test_a_past_that_reads_na_has_the_parameters_type():
+    with no_own_lines():
+        result = transpile_full(PRELUDE + (
+            'g(_e) => request.security(syminfo.tickerid, "D", str.tonumber(_e[1]))\n'
+            'x = g(str.tostring(close))\n') + TRADE)
+    assert any(d.message.endswith(UNBOUND) for d in result["diagnostics"])
+    compile_cpp(result["cpp"], label="the past of a text that reads na")
 
 
 def test_proven_overloaded_payload_helper_resolves_its_length():
@@ -287,23 +398,22 @@ def test_a_helper_nothing_reaches_does_not_warn():
     assert not any(d.message.endswith(UNBOUND) for d in result["diagnostics"])
 
 
-@pytest.mark.parametrize("name, sample", [
-    # The close exiting at 20:00 UTC on 2025-04-01. a/b: the 3- and 6-hour
-    # SMA one requested bar back; c/d: the 4-hour SMA of 3 bars, and of 6,
-    # not yet warm; e/o: the hourly close and open one requested bar back.
+@pytest.mark.parametrize("name", [
+    # What each close spells. a/b: the 3- and 6-hour
+    # SMA one requested bar back; c/d: the 4-hour SMA of 3 bars, and of 6;
+    # e/o: the hourly close and open one requested bar back.
     # The call sites of each helper read different values.
-    ("xa_payload_param", "1912.3533|1901.4283|1896.1633|na|1907.5|1914.56"),
+    "xa_payload_param",
     # p/q: the hourly hl2 and open; u/w: the 4-hour SMA of the high minus the
-    # high over 3 bars, and of the low over 6, not yet warm.
-    ("xa_payload_bare", "1906.25|1907.49|-9.35|na"),
+    # high over 3 bars, and of the low over 6.
+    "xa_payload_bare",
 ])
-def test_payload_parameters_replay_tradingview_tape(tmp_path_factory, name, sample):
+def test_payload_parameters_replay_tradingview_tape(tmp_path_factory, name):
     engine = skip_unless_e2e_env()
     base = tmp_path_factory.mktemp(name)
     exits = replay(engine, base, {"probe": Build(source(name, XSYM_TV))})
     tape = tape_exits(name, XSYM_TV)
     assert len(tape) == 265
-    assert tape[1743537600000] == sample
     missed = mismatches(tape, exits["probe"])
     assert not missed, "\n".join(missed[:10])
     print(f"{name}: {len(tape)} of {len(tape)} exit Signals equal TradingView's")

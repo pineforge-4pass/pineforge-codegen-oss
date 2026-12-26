@@ -1,8 +1,8 @@
 """The history of an array or a matrix, end to end.
 
 TradingView's ``a[k]`` on an array or a matrix is a read-only copy of the
-collection as the variable left it at the end of its scope's execution k
-executions back: a ``var`` array's history is the array as the previous bar
+collection as the variable left it k bars back: a ``var`` array's history is
+the array as the previous bar
 left it, not the array itself (``fixtures/array_history_tv``, see its
 README). Its tapes of the synthetic probes read, through the history: a
 ``var`` array grown before and after the reads, a fresh array per bar, a
@@ -14,9 +14,10 @@ the variable holds now; an array changed after its declaration, an if
 block's local, a dynamic offset, the history bound to a variable and given
 to a function, a ``var`` array rebound every fourth bar and an array of
 objects; two sibling blocks that each declare an array of the same name,
-each reading its own block's previous run. Each probe closes its position
-with a comment spelling the values it read, and every exit Signal of a tape
-must be the engine's.
+each reading its own block's previous run; an array and a matrix parameter, a
+function's local array and what a call gave a bar before (``f(x)[1]``). Each
+probe closes its position with a comment spelling the values it read, and
+every exit Signal of a tape must be the engine's.
 
 A change to the history stops TradingView's run (RE10051), and so does a
 method on it before the variable has one (RE10052 / RE10053); the engine's
@@ -39,42 +40,43 @@ from tests._e2e import (
     skip_unless_e2e_env, transpile_json,
 )
 from tests._security_tapes import mismatches, replay, source, tape_exits
+from tests._tape_trades import Rows
+from tests.test_e2e_made_chart import assert_the_recording_follows
 
 FIXTURES = Path(__file__).parent / "fixtures" / "array_history_tv"
 TAPES = ("ahist_ref", "ahist_mtx", "ahist_field", "ahist_loop", "ahist_more",
-         "ahist_sibling")
+         "ahist_sibling", "ahist_fn")
 # Codegen main before array and matrix history (#157).
 BASE = "01b4ee3514ee57b3080f33072431bfd0699597a4"
 
 
 @pytest.fixture(scope="module")
-def exits(tmp_path_factory) -> dict[str, dict[int, str]]:
+def tapes() -> dict[str, Rows]:
+    return {name: tape_exits(name, FIXTURES) for name in TAPES}
+
+
+@pytest.fixture(scope="module")
+def exits(tapes, tmp_path_factory) -> dict[str, Rows]:
     engine = skip_unless_e2e_env()
     base = tmp_path_factory.mktemp("array_history")
     return replay(engine, base, {name: Build(source(name, FIXTURES)) for name in TAPES})
 
 
 @pytest.mark.parametrize("name", TAPES)
-def test_the_tape_replays(exits, name):
-    tape = tape_exits(name, FIXTURES)
+def test_the_tape_replays(tapes, exits, name):
+    tape = tapes[name]
     assert len(tape) == 336
     missed = mismatches(tape, exits[name])
     assert not missed, f"{len(missed)} of {len(tape)} exits differ:\n" + "\n".join(missed[:5])
 
 
-def test_the_tapes_read_copies():
-    # What TradingView read, before any replay: a var array's history is one
-    # element shorter than the array (d1 = 1) and ends with the previous
-    # bar's last element (n2 = -1); a var matrix's history holds the previous
-    # bar's value (vd = -1); a for...in loop over b[1] sums the current
-    # [bar_index] (l1 = bar_index, every close's first field is odd).
-    ref = {tuple(s.split("|")[:2]) for s in tape_exits("ahist_ref", FIXTURES).values()}
-    assert ref == {("-1", "-1"), ("1", "-1")}
-    mtx = {s.split("|")[0] for s in tape_exits("ahist_mtx", FIXTURES).values()}
-    assert mtx == {"-1"}
-    loop = tape_exits("ahist_loop", FIXTURES)
-    sums = sorted(int(s.split("|")[0]) for s in loop.values())
-    assert sums[0] == -1 and all(v % 2 == 1 for v in sums[1:])
+def test_the_tapes_read_copies(tapes):
+    # What TradingView read, before any replay, is what the rule gives for the
+    # bar that placed the close (tests/test_e2e_made_chart.py): the history of
+    # a var array and of a var matrix is the collection as the bar before left
+    # it, and a for...in loop over b[1] goes over this bar's array.
+    for name in ("ahist_ref", "ahist_mtx", "ahist_loop"):
+        assert_the_recording_follows(f"array_history_tv/{name}", tapes[name])
 
 
 @pytest.mark.parametrize("name", [n for n in TAPES if n != "ahist_field"])

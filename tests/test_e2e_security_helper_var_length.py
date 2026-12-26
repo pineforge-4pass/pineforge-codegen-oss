@@ -12,18 +12,15 @@ Python's stack ran out; and a local an if arm rebinds kept the value it held
 before the if.
 
 Each such local is now a value of the requested bar, as the evaluator keeps
-it: ``ta.highest`` / ``ta.lowest`` (and the ``bars`` forms) re-window every
-call with it (``pineforge::source::Series*``), and any other ``ta.*`` is
-refused naming the local. TradingView refuses such a length for
-``ta.ema`` (a series int where a simple int is expected) and computes
-``ta.sma`` over it, which PineForge does not lower.
+it: every function whose length TradingView lets change by bar
+(``ta.highest``, ``ta.sma``, ...) re-windows every call with it
+(``pineforge::source::Series*``), and any other ``ta.*`` is refused naming
+the local, as TradingView refuses such a length for ``ta.ema`` (a series int
+where a simple int is expected).
 
 TradingView's tape of ``fixtures/silent_tv/cgs_sec_var_len`` reads each
 shape on the 60- and 240-minute bars, one with ``lookahead_on``, beside the
-chart's call. The engine replays it with its historical lookahead projection
-(``historical_security_lookahead_projection``, one of the verifier's
-candidates): without it the ``lookahead_on`` field reads the requested bar
-in progress, and every other field still replays.
+chart's call. The engine replays it without any run flag.
 """
 
 from __future__ import annotations
@@ -41,31 +38,22 @@ from tests._security_tapes import engine_exits, mismatches, source, tape_exits, 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "silent_tv"
 NAME = "cgs_sec_var_len"
-LOOKAHEAD_ON_FIELD = 6  # ``hon``
 
 
-def _engine_exits(tmp_path, metadata: dict | None) -> dict[int, str]:
+def _engine_exits(tmp_path) -> dict[int, str]:
     engine = skip_unless_e2e_env()
     feed = tape_feed(engine, tmp_path)
     ok(execute_all(engine, feed, tmp_path, {NAME: Build(source(NAME, FIXTURES))}), NAME)
-    return engine_exits(engine, tmp_path / NAME, feed, syminfo_metadata=metadata)
+    return engine_exits(engine, tmp_path / NAME, feed)
 
 
 def test_the_helper_var_length_tape_replays(tmp_path):
-    exits = _engine_exits(tmp_path, {"historical_security_lookahead_projection": 1})
+    exits = _engine_exits(tmp_path)
     tape = tape_exits(NAME, FIXTURES)
     assert len(tape) == 336
     missed = mismatches(tape, exits)
     assert not missed, f"{len(missed)} of {len(tape)} exits differ:\n" + "\n".join(missed[:5])
     print(f"helper var lengths: {len(tape)} of {len(tape)} exit Signals equal TradingView's")
-
-
-def test_every_field_but_lookahead_on_replays_without_the_projection(tmp_path):
-    exits = _engine_exits(tmp_path, None)
-    tape = tape_exits(NAME, FIXTURES)
-    drop = lambda s: "|".join(f for i, f in enumerate((s or "").split("|")) if i != LOOKAHEAD_ON_FIELD)
-    missed = [ms for ms, signal in tape.items() if drop(exits.get(ms)) != drop(signal)]
-    assert not missed, f"{len(missed)} of {len(tape)} exits differ"
 
 
 def test_the_requested_copies_read_the_helper_state():
@@ -86,22 +74,26 @@ def test_the_requested_copies_read_the_helper_state():
     compile_cpp(cpp)
 
 
-def test_a_self_reading_var_update_plans_without_recursing():
+@pytest.mark.parametrize("call, member", [
+    ("ta.highest(high, c % 4 + 1)", "pineforge::source::SeriesHighest _sec0__ta_highest_1;"),
+    ("ta.sma(close, c % 4 + 1)", "_PFSeriesSma _sec0__ta_sma_1;"),
+])
+def test_a_self_reading_var_update_plans_without_recursing(call, member):
     cpp = transpile(
         "//@version=6\n"
         'strategy("self-reading var")\n'
         "f() =>\n"
         "    var int c = 0\n"
         "    c := c + 1\n"
-        "    ta.highest(high, c % 4 + 1)\n"
+        f"    {call}\n"
         'x = request.security(syminfo.tickerid, "60", f())\n'
         "plot(x)\n"
     )
-    assert "pineforge::source::SeriesHighest _sec0__ta_highest_1;" in cpp
+    assert member in cpp
 
 
 @pytest.mark.parametrize("update", ["c += 1", "c := c % 5 + 1"])
-@pytest.mark.parametrize("call", ["ta.sma(close, c)", "ta.ema(close, c)", "ta.rsi(close, c)"])
+@pytest.mark.parametrize("call", ["ta.ema(close, c)", "ta.rsi(close, c)"])
 def test_another_family_is_refused_naming_the_local(update, call):
     with pytest.raises(CompileError) as caught:
         transpile(

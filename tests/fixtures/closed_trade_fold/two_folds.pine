@@ -20,7 +20,6 @@ if strategy.closedtrades > 0
         if longIdentity == "Long"
             longRows += 1
             longTotal += longAmount
-        // fold-body-end
 
 shortRows = 0
 shortTotal = 0.25
@@ -31,7 +30,6 @@ if strategy.closedtrades > 0
         if "Short" == shortIdentity
             shortRows += 1
             shortTotal += shortAmount
-        // fold-body-end
 
 // @pf-trace longRows=longRows
 // @pf-trace longTotal=longTotal

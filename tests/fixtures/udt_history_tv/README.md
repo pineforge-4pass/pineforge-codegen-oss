@@ -10,7 +10,7 @@ returned range, `rangeProof: covered`). Every probe trades a fixed quantity
 of 1, enters on the bars at minute 0 and 30 and closes on the bars at minute
 15 and 45; each close's comment spells the values the probe reads on that
 bar, so a tape's exit `Signal`s are TradingView's values, one sample per
-close (336 trades each). The tapes' `Date and time` column is the exporting
+close. The tapes' `Date and time` column is the exporting
 account's chart timezone, Asia/Taipei (UTC+8).
 
 | Probe | sha256 of the `.pine` | Tape sha256 |
@@ -27,6 +27,9 @@ account's chart timezone, Asia/Taipei (UTC+8).
 | `udth_lazy` | `4a8598e8439739430d902ef745d372eea64aff21237bc8b745343012e443e9b3` | `3b8f541af6056116c8b2a5e18e7c06e2e13c5ad489e37e3811531d3dec456f84` |
 | `udth_clock` | `b2dbf4eda4eadc24ce195f2de3dafcea762d67a51cb7f9cb476d2535f9cb44f0` | `3d407d52759da5e14549268e3fbd4fb6e8029b15f34b0e35cd39b68f11233e93` |
 | `udth_clock_method` | `ffd9a777b36274493f4048f91276493695d1b5ad6e666d5e51bb783bb06d49be` | `b457dff115e6ac1d688ada9b59a07825420c832c6b670b596e38f99995b04a52` |
+
+A test finds a tape through `tests/_private_fixtures.py`. What the closes say
+by the rule is checked on made prices, too (`tests/test_e2e_made_chart.py`).
 
 Each exit Signal joins these fields with `|`, in this order:
 
@@ -70,8 +73,9 @@ probes' `-1` / `x` placeholders):
   third bar reads, through `vb[1]`, the box it held on the previous bar
   (`vt`).
 - `udth_fn`: inside a function and an `if` block the history of a
-  user-defined object counts the executions of its scope, not bars:
-  `prevParam(x) => (x[1]).v` reads the previous call's argument, at a call on
+  user-defined object goes by the chart's bars, and a bar that skips the
+  scope shows the object given last: `prevParam(x) => (x[1]).v` reads the
+  previous call's argument, at a call on
   every bar (`a`: `bar_index - 1`) and at one on every other bar (`b`: the
   argument of two bars back, `(bar_index - 2) * 100`, na at its first call);
   a function's local (`l`) and a function's box (`t`) read the previous
@@ -87,9 +91,9 @@ probes' `-1` / `x` placeholders):
   `firstNa`; `s7`); `l != l[1]` and `lb != lb[1]` hold on every bar, a `var`
   equals its history (`vl == vl[1]`, `vlb == vlb[1]`), a line equals its
   alias and not another line, and a line deleted through `l[1]` still equals
-  itself (`l[1] == l[1]`, `s9`). Every close reads `1011|1111011111`.
+  itself (`l[1] == l[1]`, `s9`).
 - `udth_expr`: the history of an expression whose value is an object is the
-  reference it produced at its previous evaluation: `(o.inner[1]).v` reads
+  reference it produced on the bar before: `(o.inner[1]).v` reads
   the previous bar's `o.inner` of a `var` object whose field is reassigned
   every bar (`f1`: `bar_index - 1`), `(mk(bar_index * 7)[1]).v` the previous
   call's new object (`c1`: `(bar_index - 1) * 7`) and `((bar_index % 2 == 0 ?
@@ -98,8 +102,9 @@ probes' `-1` / `x` placeholders):
   which the first bar skips and every later bar takes; the first close
   already reads the first bar's values, where reading a na object would have
   stopped the run. `udth_lazy` skips the arm on every other bar.
-- `udth_lazy`: below a lazy edge such a history is kept on every bar, the
-  bars the arm is skipped included: in a ternary arm the selector skips on
+- `udth_lazy`: below a lazy edge the expression is worked out with its
+  statement, on every bar here, those that skip the arm included: in a
+  ternary arm the selector skips on
   every even bar, each odd bar's `(o.inner[1]).v` reads the even bar before
   it (`f1`: `bar_index - 1`, where the bars that took the arm would give
   `bar_index - 2`), `(mk(bar_index * 7)[1]).v` that bar's call (`c1`: `7 *
@@ -113,14 +118,8 @@ probes' `-1` / `x` placeholders):
   holding the last call's value: on bar 7 they read bar 4's call (`a`, `c`,
   `d`: 4), where two calls back would be bar 1's; `-1` at the first call and
   `-2` on bars without one. The codegen's parameter history has kept that
-  clock since #109 (TradingView's LLLL discriminator), and `udth_clock`
-  replays. A typed method's receiver does not keep that clock: typed
-  methods kept their own bridge when #109 moved plain functions to it, so a
-  receiver built at the call is pushed once per call, and on every call bar
-  from bar 7 on the engine reads `udth_clock_method`'s `d` three bars
-  further back (bar 1's call on bar 7), on 111 of its 336 closes, while a
-  variable receiver reads that variable's own history. A known difference
-  from before this work, which `tests/test_e2e_udt_history.py` pins.
+  clock since #109 (TradingView's LLLL discriminator), a typed method's
+  receiver and arguments keep it too, and both probes replay.
 - `udth_fn2`: in a function too: a `var` object read through `s[1]` is the
   object itself at each of two call sites (`k1`: `bar_index`, `k2`:
   `bar_index * 100`, the field set before the read), a typed parameter's
@@ -181,7 +180,3 @@ historical reference is wrapped in parentheses, otherwise it is invalid").
   there or in a function it calls: TradingView reads the references the
   variable held on the requested timeframe's bars, which PineForge does not
   keep (the expression read the chart's history, and never compiled).
-- The history of a `chart.point` in a script that changes a `chart.point`
-  field: PineForge holds a point as a value, so the history of a changed point
-  would read its old value. Points no field write changes read alike either
-  way, and their history is kept.

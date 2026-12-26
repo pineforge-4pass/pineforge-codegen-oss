@@ -9,12 +9,13 @@ from ..analyzer.value_bindings import ValueBindings
 from ..ast_nodes import (
     Assignment, BinOp, BoolLiteral, ExprStmt, FuncCall, FuncDef, Identifier,
     IfStmt, MemberAccess, MethodDef, NumberLiteral, StringLiteral, Subscript,
-    SwitchStmt, Ternary, UnaryOp, VarDecl,
+    SwitchStmt, Ternary, TupleAssign, TupleLiteral, UnaryOp, VarDecl,
 )
 from ..drawing_all import drawing_all_result_spec
 from ..errors import Phase
 from ..limits import iter_ast_nodes, syntax_children
 from ..symbols import PineType, TypeSpec
+from ..unread_results import _last_values
 
 
 _BOOL = TypeSpec.primitive("bool")
@@ -154,10 +155,16 @@ class BoolTextTypes:
             binding = self._binding_of(value)
             if binding is not None:
                 declaration = self.nodes.get(binding[0])
+                if isinstance(declaration, TupleAssign):
+                    return spec(declaration.value, env, declaration.names.index(binding[1]))
                 if not isinstance(declaration, VarDecl):
                     return None
                 if declaration.type_hint:
                     return self.hint_spec(declaration.type_hint)
+                if spec(declaration.value, env) == _BOOL:
+                    # It takes nothing but bools then. A new value that is made
+                    # of the variable itself can't say so.
+                    return _BOOL
                 return join(
                     spec(rhs, env) for rhs in
                     [declaration.value, *self.writes.get(binding, ())]
@@ -174,14 +181,14 @@ class BoolTextTypes:
                     return symbol.type_spec or _PRIMITIVES.get(symbol.pine_type)
             return None
 
-        def call_type(value, env):
+        def call_type(value, env, position=None):
             user = self.user_calls.get(id(value))
             if user is not None:
                 info, args = user
                 bound = dict(env)
                 for param, arg in zip(info.node.params, args):
                     bound[(info.name, param)] = spec(arg, env)
-                return spec(self._terminal(info.node.body), bound)
+                return spec(self._terminal(info.node.body), bound, position)
 
             callee = value.callee
             namespace = None
@@ -201,6 +208,11 @@ class BoolTextTypes:
                 return None
             method_receiver = receiver
             full_name = f"{namespace}.{member}" if namespace else member
+            if position is not None:
+                if full_name == "request.security":
+                    payload = value.args[2] if len(value.args) > 2 else value.kwargs.get("expression")
+                    return spec(payload, env, position)
+                return None
             template = (callee.annotations or {}).get("template_args", ())
             if namespace in ("array", "matrix") and (
                     member == "new" or (namespace == "array" and member.startswith("new_"))):
@@ -211,7 +223,7 @@ class BoolTextTypes:
             if namespace == "array" and member == "from":
                 return TypeSpec.array(join(spec(arg, env) for arg in value.args) or _FLOAT)
             if namespace == "map" and member == "new" and len(template) == 2:
-                return TypeSpec.map(*(self.hint_spec(str(t)) for t in template))
+                return self.hint_spec(f"map<{template[0]},{template[1]}>")
             if namespace == "request" and member == "security_lower_tf":
                 payload = value.args[2] if len(value.args) > 2 else value.kwargs.get("expression")
                 return TypeSpec.array(spec(payload, env) or _FLOAT)
@@ -219,32 +231,30 @@ class BoolTextTypes:
                 receiver = receiver if receiver is not None else (
                     value.args[0] if value.args else value.kwargs.get("id")
                 )
-                receiver_spec = spec(receiver, env)
-                if receiver_spec is not None:
-                    if namespace == "array" and member in ("get", "first", "last", "pop", "shift", "remove"):
-                        return receiver_spec.element
-                    if namespace == "matrix" and member == "get":
-                        return receiver_spec.element
-                    if namespace == "map" and member in ("put", "get", "remove"):
-                        return receiver_spec.value
-                    if member in ("copy", "slice"):
-                        return receiver_spec
+                result = signatures.collection_result(spec(receiver, env), member)
+                if result is not None:
+                    return result
             function = signatures.get_value_function(full_name)
             if function is not None:
                 bool_overloads = [s for s in function.signatures if s.return_type == PineType.BOOL]
                 if len(bool_overloads) == len(function.signatures):
                     return _BOOL
+                in_other_forms = {
+                    (p.name, p.pine_type) for s in function.signatures
+                    if s.return_type != PineType.BOOL for p in s.params}
                 for signature in bool_overloads:
                     args = self._arguments(
                         [p.name for p in signature.params], value,
                         method_receiver,
                     )
-                    # Select source/payload-dependent bool overloads using Pine
-                    # argument types, rather than the legacy arity-only choice.
+                    # The argument in which this form differs from the others
+                    # chooses it: a bool argument that every form takes, written
+                    # or left out, says nothing about the value.
                     if all(spec(arg, env) == _BOOL for p, arg in zip(signature.params, args)
-                           if p.pine_type == PineType.BOOL):
+                           if p.pine_type == PineType.BOOL
+                           and (p.name, p.pine_type) not in in_other_forms):
                         return _BOOL
-                return _PRIMITIVES.get(function.primary.return_type)
+                return function.primary.result or _PRIMITIVES.get(function.primary.return_type)
             if namespace in self.ctx.udt_defs and member == "new":
                 return TypeSpec.udt(namespace)
             return None
@@ -286,10 +296,25 @@ class BoolTextTypes:
                 return call_type(value, env)
             return None
 
-        def spec(value, env):
+        def tuple_part(value, env, position):
+            # Join only the selected position: the other parts need not
+            # have the same type in every arm. Keep each call's arguments
+            # bound until we reach the expression that supplies this part.
+            if isinstance(value, TupleLiteral):
+                if position < len(value.elements):
+                    return spec(value.elements[position], env)
+            elif isinstance(value, TupleAssign):
+                return spec(value.value, env, position)
+            elif isinstance(value, FuncCall):
+                return call_type(value, env, position)
+            elif isinstance(value, (IfStmt, SwitchStmt)):
+                return join(spec(arm, env, position) for arm in _last_values(value))
+            return None
+
+        def spec(value, env, position=None):
             if value is None:
                 return None
-            key = (id(value), _bindings_key(env))
+            key = (id(value), _bindings_key(env), position)
             if key in cache:
                 return cache[key]
             if key in visiting:
@@ -299,7 +324,8 @@ class BoolTextTypes:
                 self.budget.check(getattr(value, "loc", None), Phase.CODEGEN)
             visiting.add(key)
             try:
-                result = infer(value, env)
+                result = (infer(value, env) if position is None
+                          else tuple_part(value, env, position))
                 cache[key] = result
                 return result
             finally:

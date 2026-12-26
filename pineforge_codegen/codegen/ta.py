@@ -24,37 +24,26 @@ from __future__ import annotations
 
 import copy
 import re
+from functools import cached_property
 from typing import TYPE_CHECKING
 
 from .. import signatures as sigs
 from ..ast_nodes import (
-    ASTNode, Assignment, BinOp, BoolLiteral, ColorLiteral, EnumDecl, ExprStmt,
+    ASTNode, Assignment, BinOp, BoolLiteral, ColorLiteral, ExprStmt,
     FuncCall, ForInStmt, ForStmt, FuncDef, Identifier, IfStmt, MemberAccess,
     MethodDef, NaLiteral, NumberLiteral, StringLiteral, Subscript, SwitchStmt,
-    Ternary, TupleAssign, TupleLiteral, TypeDecl, TypeField, UnaryOp, VarDecl,
-    WhileStmt,
+    Ternary, TupleAssign, TupleLiteral, TypeDecl, UnaryOp, VarDecl, WhileStmt,
 )
+from ..analyzer.qualifiers import fixed_value_parts, parameter_qualifier
 from ..analyzer.value_bindings import ValueBindings
-from ..collection_history import history_annotation
+from ..binding_memo import BindingMemo
 from ..errors import CompileError, Phase
 from ..limits import iter_ast_nodes, syntax_children
-from ..parser import short_circuits
-from ..security_contexts import GLOBAL_ANNOTATION, _request_name, _request_payload
-from ..session_reads import _dropped_arguments
+from ..security_contexts import GLOBAL_ANNOTATION
 from ..symbols import PineType
-from .helpers import pine_index_int_cast
+from .helpers import checked_int_length, cpp_code_only
+from .setup_values import setup_cpp
 from .tables import (
-    ARRAY_JOURNAL_DELTA_METHODS,
-    ARRAY_JOURNAL_FULL_METHODS,
-    ARRAY_JOURNAL_READ_METHODS,
-    ARRAY_NEW_CTORS,
-    BAR_SERIES_PUSH,
-    DRAWING_NS,
-    MATH_FUNC_MAP,
-    SKIP_FUNC_NAMES,
-    STR_FUNC_MAP,
-    TA_CHART_PREV_CLOSE,
-    TA_CHART_PREV_CLOSE_ARG,
     TA_IMPLICIT_APPEND,
     TA_IMPLICIT_COMPUTE_FULL,
     _bind_kwargs_aligned,
@@ -98,11 +87,13 @@ class TaSiteHelper:
         """Extract the TA function name (e.g. ``"rsi"`` or ``"vwap_bands"``) from a TACallSite.
 
         Member names follow the ``_ta_<name>_<n>`` convention where <name>
-        may itself contain underscores (e.g. ``_ta_vwap_bands_1``). We split
+        may itself contain underscores (e.g. ``_ta_vwap_bands_1``). A copy for
+        another call of the function that holds the site adds ``_cs<i>``, and
+        ``_u<j>`` where that name is taken. We drop what a copy adds, split
         on ``_``, drop the leading empty string and ``"ta"`` prefix (parts 0
         and 1 after split), then drop the trailing numeric counter (last part)
         and rejoin the remaining components with ``_``."""
-        parts = site.member_name.split("_")
+        parts = re.sub(r"(?:_(?:cs|u)\d+)+$", "", site.member_name).split("_")
         # parts = ['', 'ta', ...name_parts..., '<n>']
         if len(parts) >= 4:
             return "_".join(parts[2:-1])
@@ -133,6 +124,11 @@ class TaSiteHelper:
         "change": frozenset({1}),
         "valuewhen": frozenset({2}),
     }
+    # The strengths of a pivot count from zero: its class takes a zero, and
+    # answers na for a missing number and for one below zero. Every other
+    # whole number that only the constructor gets is a length: a missing one,
+    # and one of zero or less, stops the run.
+    _TA_NUMBERS_FROM_ZERO = frozenset({"leftbars", "rightbars"})
 
     def _ta_compute_arg_cpp(self, ta_name: str, position: int, node,
                             render=None) -> str:
@@ -141,7 +137,11 @@ class TaSiteHelper:
         if position in self._TA_BOOL_COMPUTE_ARGS.get(ta_name, ()):
             return self._coerce_bool_expr(rendered, node)
         if position in self._TA_INT_COMPUTE_ARGS.get(ta_name, ()):
-            return rendered
+            # C++ has no conversion of a missing double or a missing 64-bit
+            # number to an int.
+            return (checked_int_length(rendered)
+                    if self._emitted_value_is_double(node)
+                    else self._coerce_int_slot(rendered, node, "int"))
         return self._coerce_int_slot(rendered, node, "double")
 
     def _ta_compute_args_for_site(self, site: "TACallSite") -> str:
@@ -153,24 +153,6 @@ class TaSiteHelper:
         # that call site's clone: its own constructor arguments decide.
         site = self._ta_active_site(site)
         plan = self._ta_dynamic_plan(site)
-        if self._is_block_extreme(site):
-            # FirstCallBound consumes the factory, then forwards bar and
-            # source to the same window that the series-length form uses.
-            args = f"bar_index_, {args}"
-            if plan is None and site.ctor_nodes and self._is_value_extreme(site):
-                # A constant or an input length keeps its constructor, and
-                # the window checks no constructor length: for one of zero
-                # or less it answered na on every call. The call passes its
-                # length too, as the series-length form does, so the check
-                # the window makes on a per-call length
-                # (``simple_ta_length``) stops the run on the first call,
-                # with TradingView's text for the function and the value.
-                # Only ta.lowest and ta.highest: TradingView's answer was
-                # measured for them. ta.highestbars shares the window and
-                # keeps this base form, so its length of zero or less still
-                # answers na.
-                length = self._visit_expr(site.ctor_nodes[0])
-                args = f"{args}, pineforge::source::ta_number({length})"
         if plan is not None:
             args = self._ta_dynamic_compute_args(site, plan, args, self._visit_expr)
         return args
@@ -209,8 +191,8 @@ class TaSiteHelper:
         ta_name = self._ta_name_from_site(site)
 
         # TA1's new stateful wrappers need the Pine anchor after the chart
-        # clock arguments. The compatibility shims use the timestamp and
-        # symbol clock only on an older engine; the TA1 branch ignores them.
+        # clock arguments. The compatibility shims take the timestamp and the
+        # symbol clock and ignore them.
         if site.class_name in ("_PFAnchoredVWAP", "_PFAnchoredVWAPBands"):
             explicit = [
                 self._ta_compute_arg_cpp(ta_name, i, a)
@@ -238,10 +220,6 @@ class TaSiteHelper:
 
         if ta_name in TA_IMPLICIT_COMPUTE_FULL:
             implicit = TA_IMPLICIT_COMPUTE_FULL[ta_name]
-            # issue #178: chart-context atr / tr take the previous CHART
-            # bar's close as a 4th argument (see TA_CHART_PREV_CLOSE).
-            if ta_name in TA_CHART_PREV_CLOSE:
-                implicit = f"{implicit}, {TA_CHART_PREV_CLOSE_ARG}"
             if site.compute_args:
                 explicit = ", ".join(
                     self._ta_compute_arg_cpp(ta_name, i, a)
@@ -314,8 +292,12 @@ class TaSiteHelper:
             decl = self._ta_read_declaration(expr)
             if decl is None:
                 return expr.name in self._PRECALC_BAR_IDENTIFIERS
+            # The sweep replays a source input as its declaration reads it on each bar. A var
+            # keeps what it read on its first one, and a later line can give the name another
+            # value.
             return (id(decl) in self._precalc_bar_aliases()
-                    or (id(decl) in self._direct_program_var_decl_nodes
+                    or (id(decl) in self._ordinary_global_var_decl_nodes
+                        and (id(decl), decl.name) not in self._writes_by_decl
                         and isinstance(decl.value, FuncCall)
                         and self._is_source_input(decl.value)))
         if isinstance(expr, MemberAccess):
@@ -333,6 +315,9 @@ class TaSiteHelper:
                 and self._expr_safe_for_ta_precalc(expr.false_val)
             )
         if isinstance(expr, Subscript):
+            if ("hist_call", id(expr), None) in self._inline_history_member_by_key:
+                # The history of an expression is written as the bars run.
+                return False
             return self._expr_safe_for_ta_precalc(expr.object) and self._expr_safe_for_ta_precalc(expr.index)
         if isinstance(expr, TupleLiteral):
             return all(self._expr_safe_for_ta_precalc(elem) for elem in expr.elements)
@@ -347,1338 +332,92 @@ class TaSiteHelper:
         return False
 
     # ------------------------------------------------------------------
-    # Lazy-edge classification in every scope -- consumed by the precalc gate
+    # On which bars an indicator moves
     # ------------------------------------------------------------------
+    #
+    # A call moves when it is reached, wherever it is written: behind ``and``,
+    # ``or`` or ``?:``, in a block, in a function, in a loop
+    # (tests/fixtures/call_memory). Its sums, averages, counters and windows
+    # take one value for each bar that reaches it. The history of its source,
+    # ``source[i]``, goes by the chart's bars, and a bar that skipped the call
+    # shows the value given last. Which of the two a function works with is
+    # the business of its class in the engine, and that class is the same at
+    # every place (``_ta_plan_cpp_type``). The place of a call decides one
+    # thing here, and no value: whether the sweep before the run can work it
+    # out.
+    #
+    # A variable such as ``ta.obv`` is no call: it moves on every bar,
+    # wherever the script reads it (``_emit_ta_variables``). Only ``ta.accdist``
+    # and ``ta.vwap`` go on with the calls of a function that reads them.
 
-    _LAZY_SCOPE_STMT_TYPES = (
-        VarDecl, Assignment, TupleAssign, ExprStmt, IfStmt, ForStmt, ForInStmt,
-        WhileStmt, SwitchStmt, FuncDef, MethodDef, TypeDecl, EnumDecl,
-    )
+    @cached_property
+    def _live_ta_initializers(self) -> set[int]:
+        """Whole initializers that need no work before the first bar.
 
-    def _ta_call_nodes_by_lazy_scope(self) -> tuple[set[int], set[int]]:
-        """Classify chart ``ta.*`` call nodes below lazy edges, everywhere.
-
-        Returns ``(and_rhs, lazy_rhs)``: sites below a short-circuit ``and`` RHS,
-        and sites below any short-circuit RHS or ``?:`` arm, walking the
-        top level, control-flow bodies, user-function bodies and UDT field
-        defaults. Entering a statement resets both flags, expression nodes
-        propagate them, and a ``request.security*`` payload is skipped because
-        its own evaluator lowers it. Consumed by the precalc gate in
-        ``_ta_site_uses_precalc``: a site below a lazy edge that
-        ``_lazy_edge_ta_hoist_plan`` does not hoist never precalcs.
+        Match the expression itself, not its children. A nested call, a
+        persistent initializer and a reassignment use the expression visitor,
+        which can read a precalculated value.
         """
-        cached = getattr(self, "_lazy_scope_ta_call_nodes", None)
-        if cached is not None:
-            return cached
-
-        and_rhs: set[int] = set()
-        lazy_rhs: set[int] = set()
-
-        def note(value, under_and: bool, under_lazy: bool) -> None:
-            if value is None:
-                return
-            if isinstance(value, (list, tuple)):
-                for item in value:
-                    note(item, under_and, under_lazy)
-                return
-            if isinstance(value, dict):
-                for item in value.values():
-                    note(item, under_and, under_lazy)
-                return
-            if isinstance(value, TypeField):
-                note(value.default, False, False)
-                return
-            if not isinstance(value, ASTNode):
-                return
-            if isinstance(value, self._LAZY_SCOPE_STMT_TYPES):
-                for child in vars(value).values():
-                    note(child, False, False)
-                return
-            if isinstance(value, FuncCall):
-                callee = value.callee
-                is_security = (
-                    isinstance(callee, MemberAccess)
-                    and isinstance(callee.object, Identifier)
-                    and callee.object.name == "request"
-                    and callee.member in ("security", "security_lower_tf")
-                )
-                # A chained receiver (``label.new(...).get_y()``) is an
-                # evaluated expression too; namespace/identifier callees are
-                # leaves.
-                note(callee, under_and, under_lazy)
-                for idx, arg in enumerate(getattr(value, "args", ()) or ()):
-                    if is_security and idx == 2:
-                        continue
-                    note(arg, under_and, under_lazy)
-                for key, kw_value in (getattr(value, "kwargs", None) or {}).items():
-                    if is_security and key == "expression":
-                        continue
-                    note(kw_value, under_and, under_lazy)
-                if (
-                    isinstance(callee, MemberAccess)
-                    and isinstance(callee.object, Identifier)
-                    and callee.object.name == "ta"
-                ):
-                    if under_and:
-                        and_rhs.add(id(value))
-                    if under_lazy:
-                        lazy_rhs.add(id(value))
-                return
-            if isinstance(value, BinOp) and short_circuits(value):
-                note(value.left, under_and, under_lazy)
-                note(value.right, under_and or value.op == "and", True)
-                return
-            if isinstance(value, Ternary):
-                note(value.condition, under_and, under_lazy)
-                note(value.true_val, under_and, True)
-                note(value.false_val, under_and, True)
-                return
-            for child in vars(value).values():
-                note(child, under_and, under_lazy)
-
-        note(getattr(self.ctx, "ast", None), False, False)
-        for finfo in getattr(self.ctx, "func_infos", None) or []:
-            note(getattr(finfo, "node", None), False, False)
-
-        result = (and_rhs, lazy_rhs)
-        self._lazy_scope_ta_call_nodes = result
-        return result
-
-    def _ta_call_nodes_under_and_rhs(self) -> set[int]:
-        return self._ta_call_nodes_by_lazy_scope()[0]
-
-    def _ta_call_nodes_under_lazy_rhs(self) -> set[int]:
-        return self._ta_call_nodes_by_lazy_scope()[1]
-
-    def _logical_rhs_call_nodes(self) -> tuple[set[int], set[int]]:
-        """Calls behind a short circuit, and calls with a separate clock."""
-        calls: set[int] = set()
-        separate_clock: set[int] = set()
-        work: list[tuple[ASTNode, bool | None]] = [(self.ctx.ast, False)]
-        while work:
-            node, gated = work.pop()
-            if self._budget is not None:
-                self._budget.check(node.loc, Phase.CODEGEN)
-            if isinstance(node, (FuncDef, MethodDef)):
-                gated = False
-            if gated is not None and isinstance(node, BinOp) and short_circuits(node):
-                work.append((node.left, gated))
-                work.append((node.right, True))
+        live = set()
+        for stmt in self.ctx.ast.body:
+            if (id(stmt) not in self._ordinary_global_var_decl_nodes
+                    and id(stmt) not in self._direct_program_tuple_decl_nodes):
                 continue
-            if isinstance(node, FuncCall):
-                if gated is None:
-                    separate_clock.add(id(node))
-                elif gated:
-                    calls.add(id(node))
-            # A request or a call read at an offset can run outside the operand.
-            boundary = None
-            if _request_name(node) in ("security", "security_lower_tf"):
-                boundary = _request_payload(node)
-            elif isinstance(node, Subscript) and isinstance(node.object, FuncCall):
-                boundary = node.object
-            work.extend(
-                (child, None if child is boundary else gated)
-                for child in syntax_children(node)
-            )
-        return calls - separate_clock, separate_clock
+            site = self._get_ta_site(stmt.value)
+            if site is None or not site.is_static:
+                continue
+            # Replay defers a bad indicator length to the live call, but
+            # errors in string operations and checked history reads escape
+            # preparation itself. Keep that ordering and consume the result
+            # if preparation succeeds.
+            if any(
+                (isinstance(part, Subscript) and not isinstance(part.index, NumberLiteral))
+                or (isinstance(part, FuncCall) and isinstance(part.callee, MemberAccess)
+                    and ValueBindings.namespace_name(part.callee.object) == "str")
+                for arg in site.compute_args if arg is not None
+                for part, _ in iter_ast_nodes(arg)
+            ):
+                continue
+            live.add(id(stmt.value))
+        return live
 
-    # ------------------------------------------------------------------
-    # TradingView's per-family clocks below a top-level lazy edge
-    # ------------------------------------------------------------------
-    #
-    # Pinned on a daily US-stock probe (tapes kept outside this repository;
-    # cadence-7 ternary probes ``v = bar_index % 7 == 3 ? <call> :
-    # na`` exposing the value through the entry size, plus lazy-``and``
-    # probes), each scored per call against three models:
-    #
-    #   every-bar natives   highest, sma, ema (every trade matched) -- the runtime
-    #                       advances the built-in on every chart bar; only the
-    #                       value is gated (``_lazy_edge_ta_hoist_plan``).
-    #   hold-last source    roc, change, mom (every trade matched) --
-    #                       TradingView computes these from the CALL'S
-    #                       OWN ``source[length]`` history: the source is
-    #                       written only on bars where the call executes, the
-    #                       last executed value is held on skipped bars, and
-    #                       the history is na before the first execution
-    #                       (call 1 of every value probe has no TV entry).
-    #                       the every-bar clock matched almost no trade and the
-    #                       ring-of-executions clock at most one.
-    #   per-execution       cum, barssince, valuewhen, cross, crossover,
-    #                       rising (strictly monotonic over its executed
-    #                       samples) and math.sum (na until three
-    #                       executed samples), every trade matched -- the native
-    #                       only ever sees the samples of bars where the call
-    #                       executes, which is exactly the reached-only inline
-    #                       ``compute`` lowering (the every-bar clock matched
-    #                       fewer than all of them).
-    #
-    # The hoist is an ALLOW-LIST and requires a direct ``[k]`` read. A broad
-    # every-bar hoist of every stateful family measured on Cloud Run against
-    # the full population (like-for-like vs the same lab bundle)
-    # fixed the pinned shapes but cost many tiers and hard-lane regressions,
-    # and hoisting allow-listed families WITHOUT a history read still broke
-    # four ETH hard-lane probes that main matched at 100%: ``adxVal > 30 and
-    # adxVal > ta.sma(adxVal, 7)`` (louislapis9), ``volume < ta.sma(volume,
-    # 20)`` under ``and`` (oliver1002 -- the original pf-probe-oliver-dual-
-    # vol-sma pin), ``ta.change(ta.sma(close, 50)) > 0`` under ``and``
-    # (ycelestine77), five ``ta.ema(close, 200)`` under ``or`` (quantbyboji),
-    # ``ta.highest(high, n) / entry > 1.05`` under ``and`` (miemomo3). Every
-    # every-bar tape (highest/sma/ema ``[1]`` under ``and``, the ternary
-    # ``ta.highest(high, 5)[1]``, robmagnaye) reads ``[k]`` on the call, and
-    # the bare twins of those tapes (same cadence-7 probes) are
-    # per-execution: ``close > ta.sma(close, 5)`` ring matched every trade
-    # (every-bar did not), likewise ``close > ta.ema(close, 5)``,
-    # ``? ta.sma(close, 5) : na`` (na until five executed samples) and
-    # ``? ta.highest(high, 5) : na`` (ring matched all but one trade; TV is na
-    # with one executed sample, then the partial maximum). So: TradingView keeps a lazily executed call on the
-    # reached-only clock unless the call's own history is referenced (``[k]``),
-    # in which case it materialises a continuous series and the call is
-    # evaluated on every bar. Only ``LAZY_EVERY_BAR_TA`` families
-    # (``lowest`` is ``highest``'s mirror) with such a read hoist.
-    # ``LAZY_SOURCE_CLOCK_TA`` routes to the hold-last clock;
-    # ``LAZY_PER_EXECUTION_TA`` (the seven taped families -- ``math.sum``
-    # 39/39 per-execution, na until three executed samples -- plus the exact
-    # mirrors ``crossunder``/``falling``) keeps the inline compute and never
-    # precalcs. Every other family keeps its existing lowering unchanged
-    # (inline compute when reached, in batch and inline runs alike: a site
-    # below a lazy edge precalcs only when it is hoisted) until a tape pins
-    # it -- ``_lazy_edge_ta_hoist_plan()["skipped"]`` lists them per script.
-    LAZY_EVERY_BAR_TA = frozenset({"highest", "lowest", "sma", "ema"})
-    LAZY_SOURCE_CLOCK_TA = frozenset({"change", "mom", "roc"})
-    LAZY_PER_EXECUTION_TA = frozenset({
-        "cum", "barssince", "valuewhen", "cross", "crossover", "crossunder",
-        "rising", "falling", "sum",
-    })
-    UNPINNED_LAZY_EDGE_REASON = (
-        "family not pinned every-bar by tape (LAZY_EVERY_BAR_TA allow-list): "
-        "existing lowering"
-    )
-    NO_HISTORY_READ_REASON = (
-        "allow-listed family without a direct [k] history read: TradingView "
-        "keeps the reached-only clock"
-    )
-
-    @staticmethod
-    def _lazy_source_clock_length_node(node):
-        kwargs = getattr(node, "kwargs", None) or {}
-        if "length" in kwargs:
-            return kwargs["length"]
-        args = getattr(node, "args", ()) or ()
-        return args[1] if len(args) > 1 else None
-
-    @staticmethod
-    def _lazy_source_clock_length_literal(length_node) -> int | None:
-        if length_node is None:
-            return 1
-        if (
-            isinstance(length_node, NumberLiteral)
-            and not isinstance(length_node.value, bool)
-            and float(length_node.value) == int(length_node.value)
-        ):
-            return int(length_node.value)
-        return None
-
-    def _lazy_source_clock_eligible(self, site: "TACallSite") -> bool:
-        """change/mom/roc with a numeric source; anything else keeps its lowering."""
-        if getattr(site, "owner_func", None) is not None or getattr(site, "returns_tuple", False):
-            return False
-        if not site.compute_args:
-            return False
-        return self._infer_type(site.compute_args[0]) in ("double", "int", "int64_t")
-
-    def _prepare_lazy_source_clock_sites(self) -> None:
-        """Allocate one clock + one held-source Series per routed site (idempotent)."""
-        if hasattr(self, "_lazy_source_clock_by_node"):
-            return
-
-        def allocate(base: str, reserved: set[str]) -> str:
-            candidate = base
-            suffix = 2
-            while candidate in reserved:
-                candidate = f"{base}_{suffix}"
-                suffix += 1
-            reserved.add(candidate)
-            return candidate
-
-        # Pine permits leading-underscore identifiers. Reserve every emitted
-        # user member, not only history/var members already tracked by
-        # _all_member_names, before minting generated support names.
-        reserved_members = set(getattr(self, "_all_member_names", set()))
-        reserved_members.update(
-            self._safe_name(name)
-            for name, _ptype in getattr(self.ctx, "global_var_decls", ())
-        )
-        reserved_members.update(
-            self._safe_name(name)
-            for name, _ptype, _init in getattr(self.ctx, "var_members", ())
-        )
-        reserved_types = set(getattr(self, "_udt_defs", {}))
-        for info in getattr(self.ctx, "func_infos", ()):
-            emitted = self._func_cpp_base_name(info.name)
-            reserved_members.add(emitted)
-            reserved_types.add(emitted)
-            total = self.ctx.func_call_site_counts.get(info.name, 0)
-            for callsite in range(total):
-                reserved_members.add(self._func_variant_name(info.name, callsite))
-        for instance in getattr(self, "_fresh_instances", ()):
-            reserved_members.add(instance["name"])
-        self._lazy_source_clock_type_name = allocate("_PFLazySourceClock", reserved_types)
-
-        clocks: dict[int, dict] = {}
-        routed = self._lazy_edge_ta_hoist_plan()["source_clock"]
-        for index, (node_id, info) in enumerate(routed.items(), start=1):
-            clocks[node_id] = {
-                "clock": allocate(f"_pf_lazy_src_clock_{index}", reserved_members),
-                "hist": allocate(f"_pf_lazy_src_hist_{index}", reserved_members),
-                "site": info["site"],
-                "node": info["node"],
-                "length_literal": info["length_literal"],
-            }
-        self._lazy_source_clock_by_node = clocks
-
-    def _lazy_source_clock_expr(self, site: "TACallSite", node) -> str:
-        """Lower a reached change/mom/roc site through its hold-last source clock."""
-        info = self._lazy_source_clock_by_node[id(node)]
-        source = self._visit_expr(site.compute_args[0])
-        length_node = self._lazy_source_clock_length_node(node)
-        literal = self._lazy_source_clock_length_literal(length_node)
-        if literal is None and self._history_capacity is not None:
-            from .run_stops import checked_history_offset
-
-            length_raw = self._visit_expr(length_node)
-            length_expr = self._coerce_int_slot("_pf_raw", length_node, "int")
-            if (length_expr == "_pf_raw"
-                    and not self._emitted_value_is_double(length_node)):
-                length_expr = pine_index_int_cast("_pf_raw")
-            line = getattr(getattr(length_node, "loc", None), "line", 0) or 0
-            offset = checked_history_offset(
-                "_pf_raw - 1", line, self._history_capacity,
-            )
-            index = pine_index_int_cast("_pf_prior")
-            method = "roc" if self._ta_name_from_site(site) == "roc" else "change"
-            # Bind both arguments once. The held-source address is length-1,
-            # checked in its original width before the Series int conversion.
-            return (
-                f"([&]() -> double {{ auto _pf_series_raw = ({source}); "
-                f"auto _pf_raw = ({length_raw}); "
-                "double _pf_out = na<double>(); "
-                "if (!is_na(_pf_raw) && _pf_raw >= 1) { "
-                f"auto _pf_prior = {offset}; "
-                f"_pf_out = {info['hist']}[{index}]; }} "
-                f"return {info['clock']}.{method}(_pf_series_raw, "
-                f"{info['clock']}.previous_source(_pf_out, {length_expr})); }}())"
-            )
-        if literal is not None:
-            length_expr = str(literal)
-            held = f"{info['hist']}[{literal - 1}]" if literal >= 1 else "na<double>()"
-        else:
-            length_raw = self._visit_expr(length_node)
-            length_expr = self._coerce_int_slot(
-                length_raw, length_node, "int"
-            )
-            if (length_expr == length_raw
-                    and not self._emitted_value_is_double(length_node)):
-                length_expr = pine_index_int_cast(length_raw)
-            held = (
-                f"(({length_expr}) >= 1 ? {info['hist']}[({length_expr}) - 1] "
-                f": na<double>())"
-            )
-        previous = f"{info['clock']}.previous_source({held}, {length_expr})"
-        method = "roc" if self._ta_name_from_site(site) == "roc" else "change"
-        return f"{info['clock']}.{method}({source}, {previous})"
-
-    def _emit_lazy_source_clock_helper(self, lines: list[str]) -> None:
-        """Emit the value-copyable generated runtime helper when needed."""
-        self._prepare_lazy_source_clock_sites()
-        if not self._lazy_source_clock_by_node:
-            return
-        type_name = self._lazy_source_clock_type_name
-        lines.extend(
-            [
-                "// TradingView keeps a lazily executed call's `source[k]` history per",
-                "// call: the source is written only on bars where the call executes,",
-                "// the last executed value is held on the bars it skips, and the",
-                "// history is na before the first execution. The paired hist Series",
-                "// holds `bar_base_source` (the value committed by earlier bars) once",
-                "// per chart bar, so `hist[length - 1]` is the source at the most",
-                "// recent execution at or before bar-length, also when the previous",
-                "// execution is closer than `length` bars.",
-                f"struct {type_name} {{",
-                "    double committed_source = na<double>();",
-                "    int committed_bar = -1;",
-                "    double bar_base_source = na<double>();",
-                "    int bar_base_bar = -1;",
-                "    int working_bar = -1;",
-                "",
-                "    void reset() {",
-                "        committed_source = na<double>();",
-                "        committed_bar = -1;",
-                "        bar_base_source = na<double>();",
-                "        bar_base_bar = -1;",
-                "        working_bar = -1;",
-                "    }",
-                "",
-                "    // Once per bar before the script body; a same-bar recalculation",
-                "    // keeps the base frozen so the evaluation stays idempotent.",
-                "    void begin_bar(int bar) {",
-                "        if (working_bar != bar) {",
-                "            bar_base_source = committed_source;",
-                "            bar_base_bar = committed_bar;",
-                "            working_bar = bar;",
-                "        }",
-                "    }",
-                "",
-                "    double previous_source(double held, int length) const {",
-                "        if (bar_base_bar < 0 || length < 1) {",
-                "            return na<double>();",
-                "        }",
-                "        return held;",
-                "    }",
-                "",
-                "    double change(double source, double previous) {",
-                "        committed_source = source;",
-                "        committed_bar = working_bar;",
-                "        if (is_na(source) || is_na(previous)) {",
-                "            return na<double>();",
-                "        }",
-                "        return source - previous;",
-                "    }",
-                "",
-                "    double roc(double source, double previous) {",
-                "        committed_source = source;",
-                "        committed_bar = working_bar;",
-                "        if (is_na(source) || is_na(previous) || previous == 0.0) {",
-                "            return na<double>();",
-                "        }",
-                "        return (source - previous) / previous * 100.0;",
-                "    }",
-                "};",
-                "",
-            ]
+    def _ta_initializer_cpp(self, site: "TACallSite") -> str:
+        """Step a direct declaration, using a required replay only when available."""
+        if self._ta_site_uses_precalc(site):
+            return self._visit_expr(site.node)
+        member = self._ta_member_name(site)
+        return self._staged_call_expr(
+            site.node, lambda: self._ta_step_cpp(member, self._ta_compute_args_for_site(site))
         )
 
     def _ta_site_uses_precalc(self, site: "TACallSite") -> bool:
-        """Whether a static TA site can safely read from ``_precalc_*``.
+        """Whether the site's values are worked out before the run and read
+        from ``_precalc_*``.
 
-        Static-ness from the analyzer means the expression can be represented
-        from bar data and constants, but the standalone precompute loop only
-        replays source inputs and immutable copies of bar data. Other series
-        are empty there and must use the live object during ``on_bar``.
-
-        A site hoisted to unconditional per-bar evaluation (top-level lazy
-        ``and``/``or`` RHS or ternary arm -- see
-        ``_lazy_edge_ta_hoist_plan``) advances on every chart bar by the pinned
-        TV rule. A hoist that needs a bar copy uses the live copy at its
-        statement; other hoists can use the cache. A top-level lazy-edge site routed to
-        the hold-last source clock (change/mom/roc) or left on its
-        per-execution inline compute (cum/barssince/valuewhen/cross*/rising/...)
-        must never precalc.
-
-        Every other site below a lazy edge (``_ta_call_nodes_under_lazy_rhs``:
-        an ``and``/``or`` right operand or a ``?:`` arm, in any statement) is
-        stepped only on the bars that reach it on the inline path, so it never
-        precalcs, whatever its family: precalculate() would step it on every
-        chart bar, and a batch run would read values that the inline run of
-        the same script never computes. The bare twins of the every-bar tapes
-        (``? ta.sma(close, 5) : na``, ``? ta.highest(high, 5) : na``) are
-        per-execution on TradingView
-        (``tests/test_lazy_edge_ta_every_bar.py``); the old opt-outs covered
-        only ``ta.sma`` under an ``and`` RHS and ``ta.ema``. The analyzer
-        never marks a site inside an ``if``/loop/function scope static, and a
-        ``request.security*`` payload is not classified: its own evaluator
-        lowers it. A conditional extreme the analyzer marked
-        (``_is_block_extreme``: a ``ta.lowest`` / ``ta.highest`` an ``if`` /
-        ``else`` block runs, ``_mark_execution_window_sites``) keeps its
-        execution window and never precalcs either."""
-        if (not getattr(site, "is_static", False) or self._is_block_extreme(site)
-                or site.uses_fixed_call_window):
+        The question is whether every bar reaches the call once
+        (codegen/marked_calls.py): then it takes the same samples in the sweep
+        as on the bars, and only the time differs. A call that a bar can skip
+        moves when it is reached. Arguments have to be known in the sweep: it
+        replays the source inputs and the immutable copies of bar data, and
+        every other series is empty there."""
+        if (not getattr(site, "is_static", False)
+                or id(site.node) not in self._statement_walk.reached):
+            return False
+        node = getattr(site, "node", None)
+        if id(node) in self._live_ta_initializers:
             return False
         if self._ta_dynamic_plan(site) is not None:
             # The length is read on the bar (its first execution, or every
             # call); precalculate() has no such value.
             return False
-        node = getattr(site, "node", None)
-        plan = self._lazy_edge_ta_hoist_plan()
-        if node is not None and (
-            id(node) in plan["source_clock"] or id(node) in plan["per_execution_nodes"]
-        ):
-            # Hold-last / per-execution clocks: precalc would advance the site
-            # on every bar, which the tapes refute for these families.
-            return False
-        hoisted = node is not None and id(node) in plan["call_nodes"]
-        if not hoisted and node is not None and id(node) in self._ta_call_nodes_under_lazy_rhs():
-            # Reached-only on the inline path: an ``and``/``or`` right operand
-            # or a ``?:`` arm the hoist left alone steps the indicator only on
-            # the bars that reach it. precalculate() steps it on every chart
-            # bar, so a batch run read values the inline run never computes
-            # (``take ? ta.sma(close, 3) : na``: the closes of the unselected
-            # bars entered the window). Every family, not only sma/ema.
-            return False
         if not all(self._expr_safe_for_ta_precalc(arg) for arg in site.compute_args):
             return False
-        # Only eager, fixed-constructor sites need the extra alias replay.
-        # A hoist already samples the live expression for its history; a
+        # Only fixed-constructor sites need the extra alias replay: a
         # run-sized site reads the alias after its live constructor reset.
         if self._ta_precalc_alias_reads(site):
-            if hoisted:
-                return False
             _, runtime_reset = self._ta_run_ctor_args(site)
             return not runtime_reset
         return True
-
-    # ------------------------------------------------------------------
-    # Every-bar hoisting of stateful ``ta.*`` sites below top-level lazy edges
-    # ------------------------------------------------------------------
-    #
-    # TradingView rule, pinned on a daily US-stock probe (tapes kept outside
-    # this repository; out-pin-ring-lazyand / lazyand-sma / lazyand-ema / ring-ternary): a
-    # stateful ``ta.*`` call inside ANY expression operand of a top-level
-    # statement -- the RHS of a Pine-v6 lazy ``and``/``or``, either branch of a
-    # ternary, nested comparisons -- is evaluated on EVERY bar. Short-circuiting
-    # and branch selection gate only the *value*, never the built-in's state,
-    # and ``[1]`` on such a call is the previous BAR's value:
-    #
-    #   c = bar_index % 7 == 3 and close > ta.highest(high,5)[1]
-    #   c = bar_index % 7 == 3 and close > ta.sma(close,5)[1]
-    #   c = bar_index % 7 == 3 and close > ta.ema(close,5)[1]
-    #   v = bar_index % 7 == 3 ? ta.highest(high,5)[1] : na
-    #
-    # (the per-call / "previous evaluation" model mispredicts these).
-    # Production instance: robmagnaye14 ``bullMSS = setupAlive and
-    # dir == 1 and close > ta.highest(high, 10)[1]``.
-    #
-    # A stateful call INSIDE an ``if``/local-block/function body that does not
-    # execute every bar IS execution-gated on TV (pinned separately) and keeps
-    # the in-block compute + ``_hist_call_*`` push lowering untouched.
-    #
-    # Lowering: every eligible site below a lazy edge of a top-level statement
-    # is evaluated once, unconditionally, in a ``const auto _pf_every_bar_ta_N``
-    # local emitted BEFORE the statement (in dynamic mode too -- this is
-    # independent of ``_use_precalc``). A direct ``[k]`` on the hoisted call
-    # pushes its ``_hist_call_*`` Series there as well, so ``[1]`` reads the
-    # previous chart bar. The statement's expression then reads the local /
-    # the Series instead of stepping the indicator when the operand is reached.
-
-    _LAZY_EDGE_HOIST_NAME_PREFIX = "_pf_every_bar_ta_"
-
-    def _lazy_edge_hoist_block_reason(
-        self, site: "TACallSite", history_read: bool = False
-    ) -> str | None:
-        """Why an otherwise-eligible lazy-edge site is left on its lowering."""
-        if getattr(site, "owner_func", None) is not None:
-            return "site belongs to a user function body"
-        if getattr(site, "returns_tuple", False):
-            return "tuple-returning site"
-        family = self._ta_name_from_site(site)
-        if family in self.LAZY_PER_EXECUTION_TA:
-            return (
-                "per-execution native: the reached-only inline compute is "
-                "TradingView's clock (evidence dated 2026-09-03)"
-            )
-        if family in self.LAZY_SOURCE_CLOCK_TA:
-            return "hold-last source-clock family with a non-numeric source"
-        if family not in self.LAZY_EVERY_BAR_TA:
-            return self.UNPINNED_LAZY_EDGE_REASON
-        if not history_read:
-            return self.NO_HISTORY_READ_REASON
-        return None
-
-    def _lazy_edge_ta_hoist_plan(self) -> dict:
-        """Plan (once) which top-level lazy-edge TA sites are hoisted.
-
-        Returns ``{"by_stmt": {id(stmt): [unit, ...]}, "call_nodes": set,
-        "source_clock": {id(node): {"node", "site", "length_literal"}},
-        "per_execution_nodes": set,
-        "skipped": [(node, site, reason), ...]}``.
-        Only ``LAZY_EVERY_BAR_TA`` families whose call carries a direct
-        ``[k]`` history read (``Subscript`` on the call) become hoist units.
-        ``source_clock`` sites (change/mom/roc) lower through
-        ``_lazy_source_clock_expr``; ``per_execution_nodes`` keep the inline
-        compute; both are opted out of precalc. Every other family is listed
-        in ``skipped`` with ``UNPINNED_LAZY_EDGE_REASON`` and keeps its
-        existing lowering. A hoist unit is either
-        ``{"kind": "call", "node": FuncCall, "site": TACallSite, "name": str}``
-        or ``{"kind": "hist", "node": Subscript}`` (a direct ``[k]`` on a hoisted
-        call). Units are in evaluation order: a nested hoisted call precedes the
-        call whose argument it is, and a ``hist`` unit follows its call.
-
-        Only top-level statement expressions are scanned (``VarDecl`` values
-        except ``var``/``varip`` initializers, ``Assignment`` target/value,
-        ``TupleAssign`` value, ``ExprStmt`` expression, and the head condition
-        of an ``IfStmt``). ``if``/``for``/``while``/``switch`` bodies, ``else
-        if`` conditions (Pine's ``else if`` is an ``if`` inside the ``else``
-        local block) and user-function bodies are never hoisted. Inside an
-        expression, the walk descends into every operand and call argument
-        except a ``request.security*`` payload, which its own evaluator runs.
-        Block-local arguments cannot occur at top level, so the skip list only
-        carries the shapes named in ``_lazy_edge_hoist_block_reason``.
-        """
-        cached = getattr(self, "_lazy_edge_hoist_plan_cache", None)
-        if cached is not None:
-            return cached
-
-        by_stmt: dict[int, list[dict]] = {}
-        call_nodes: set[int] = set()
-        source_clock: dict[int, dict] = {}
-        per_execution_nodes: set[int] = set()
-        skipped: list[tuple] = []
-        counter = [0]
-
-        def scan(
-            expr, under_lazy: bool, units: list[dict], history_read: bool = False
-        ) -> None:
-            if expr is None:
-                return
-            if isinstance(expr, FuncCall):
-                callee = expr.callee
-                is_security = (
-                    isinstance(callee, MemberAccess)
-                    and isinstance(callee.object, Identifier)
-                    and callee.object.name == "request"
-                    and callee.member in ("security", "security_lower_tf")
-                )
-                # Chained receivers (``label.new(...).get_y()``) are evaluated
-                # expressions too; namespace/identifier callees are leaves.
-                scan(callee, under_lazy, units)
-                for idx, arg in enumerate(getattr(expr, "args", ()) or ()):
-                    if is_security and idx == 2:
-                        continue
-                    scan(arg, under_lazy, units)
-                for key, value in (getattr(expr, "kwargs", None) or {}).items():
-                    if is_security and key == "expression":
-                        continue
-                    scan(value, under_lazy, units)
-                if not under_lazy:
-                    return
-                site = self._get_ta_site(expr)
-                if site is None:
-                    return
-                family = self._ta_name_from_site(site)
-                if family in self.LAZY_SOURCE_CLOCK_TA and self._lazy_source_clock_eligible(site):
-                    source_clock[id(expr)] = {
-                        "node": expr,
-                        "site": site,
-                        "length_literal": self._lazy_source_clock_length_literal(
-                            self._lazy_source_clock_length_node(expr)
-                        ),
-                    }
-                    return
-                reason = self._lazy_edge_hoist_block_reason(site, history_read)
-                if reason is not None:
-                    if family in self.LAZY_PER_EXECUTION_TA:
-                        per_execution_nodes.add(id(expr))
-                    skipped.append((expr, site, reason))
-                    return
-                counter[0] += 1
-                units.append({
-                    "kind": "call",
-                    "node": expr,
-                    "site": site,
-                    "name": f"{self._LAZY_EDGE_HOIST_NAME_PREFIX}{counter[0]}",
-                })
-                call_nodes.add(id(expr))
-                return
-            if isinstance(expr, BinOp):
-                scan(expr.left, under_lazy, units)
-                scan(expr.right, under_lazy or short_circuits(expr), units)
-                return
-            if isinstance(expr, Ternary):
-                scan(expr.condition, under_lazy, units)
-                scan(expr.true_val, True, units)
-                scan(expr.false_val, True, units)
-                return
-            if isinstance(expr, UnaryOp):
-                scan(expr.operand, under_lazy, units)
-                return
-            if isinstance(expr, Subscript):
-                # ``call(...)[k]``: the call's own history is referenced.
-                scan(expr.object, under_lazy, units, history_read=True)
-                scan(expr.index, under_lazy, units)
-                if isinstance(expr.object, FuncCall) and id(expr.object) in call_nodes:
-                    units.append({"kind": "hist", "node": expr})
-                return
-            if isinstance(expr, MemberAccess):
-                scan(expr.object, under_lazy, units)
-                return
-            if isinstance(expr, TupleLiteral):
-                for element in expr.elements:
-                    scan(element, under_lazy, units)
-                return
-            # ``x = if cond ... else ...`` / ``x = switch ...`` value forms: the
-            # head expression is top-level, the bodies are local blocks.
-            if isinstance(expr, IfStmt):
-                scan(expr.condition, under_lazy, units)
-                return
-            if isinstance(expr, SwitchStmt):
-                scan(expr.expr, under_lazy, units)
-                return
-            # Literals, identifiers and anything else are leaves.
-
-        ast = getattr(self.ctx, "ast", None)
-        for stmt in getattr(ast, "body", ()) or ():
-            units: list[dict] = []
-            for root in self._lazy_edge_statement_roots(stmt):
-                scan(root, False, units)
-            if units:
-                by_stmt[id(stmt)] = units
-
-        # A change / mom / roc call in a top-level if block -- an else-if's
-        # and a nested if's too -- runs only on the bars its block runs, and
-        # reads its own held source history as a lazy operand's call does:
-        # TradingView's tape of te_lazy_if_source reads ta.roc(close, 3) on
-        # its tenth bar from the close its third bar held, where the
-        # executions' own ring is still short (and the stateful ROC oracles
-        # pf-probe-quant-stateful-roc-* read their reached ROC so). Loop and
-        # switch bodies, a var initializer and a call read with history keep
-        # their lowering.
-        def block_sites(node, history_read: bool = False) -> None:
-            if node is None or isinstance(node, (str, int, float, bool)):
-                return
-            if isinstance(node, (list, tuple)):
-                for child in node:
-                    block_sites(child)
-                return
-            if not isinstance(node, ASTNode) or isinstance(
-                    node, (FuncDef, MethodDef, ForStmt, ForInStmt, WhileStmt, SwitchStmt)):
-                return
-            if isinstance(node, VarDecl) and (node.is_var or node.is_varip):
-                return
-            if isinstance(node, Subscript):
-                block_sites(node.object, history_read=True)
-                block_sites(node.index)
-                return
-            if isinstance(node, FuncCall):
-                callee = node.callee
-                is_security = (
-                    isinstance(callee, MemberAccess)
-                    and isinstance(callee.object, Identifier)
-                    and callee.object.name == "request"
-                    and callee.member in ("security", "security_lower_tf")
-                )
-                site = None if history_read else self._get_ta_site(node)
-                if (site is not None
-                        and self._ta_name_from_site(site) in self.LAZY_SOURCE_CLOCK_TA
-                        and self._lazy_source_clock_eligible(site)):
-                    source_clock.setdefault(id(node), {
-                        "node": node,
-                        "site": site,
-                        "length_literal": self._lazy_source_clock_length_literal(
-                            self._lazy_source_clock_length_node(node)
-                        ),
-                    })
-                for idx, arg in enumerate(getattr(node, "args", ()) or ()):
-                    if not (is_security and idx == 2):
-                        block_sites(arg)
-                for key, value in (getattr(node, "kwargs", None) or {}).items():
-                    if not (is_security and key == "expression"):
-                        block_sites(value)
-                return
-            for key, value in vars(node).items():
-                if key not in ("loc", "annotations"):
-                    block_sites(value)
-
-        for stmt in getattr(ast, "body", ()) or ():
-            blocks = [stmt] if isinstance(stmt, IfStmt) else [
-                value for value in (getattr(stmt, "value", None),)
-                if isinstance(stmt, (VarDecl, Assignment)) and isinstance(value, IfStmt)
-            ]
-            for block in blocks:
-                block_sites(block.body)
-                block_sites(block.else_body)
-
-        plan = {
-            "by_stmt": by_stmt,
-            "call_nodes": call_nodes,
-            "source_clock": source_clock,
-            "per_execution_nodes": per_execution_nodes,
-            "skipped": skipped,
-        }
-        self._lazy_edge_hoist_plan_cache = plan
-        return plan
-
-    # Conditional chart sites can use these kernels: the sites the analyzer
-    # marks (``analyzer/call_handlers.py::_mark_execution_window_sites``) and
-    # the extremes of helpers that only a short-circuit operand reaches
-    # (``_lazy_helper_extreme_members``).
-    _BLOCK_EXTREME_TYPES = {
-        "ta::Highest": "_PFExecutedExtreme<true>",
-        "ta::Lowest": "_PFExecutedExtreme<false>",
-        "ta::HighestBars": "_PFExecutedExtreme<true, true>",
-    }
-
-    @staticmethod
-    def _is_value_extreme(site: "TACallSite") -> bool:
-        """The value windows; an offset window has its own admission rule."""
-        return site.class_name in ("ta::Lowest", "ta::Highest")
-
-    def _is_block_extreme(self, site: "TACallSite") -> bool:
-        # The analyzer marks the bound call in its execution context.
-        return (site.uses_execution_window
-                or site.member_name in getattr(self, "_lazy_helper_extreme_members", ()))
-
-    def _lazy_edge_hoisted_ta_call_nodes(self) -> set[int]:
-        return self._lazy_edge_ta_hoist_plan()["call_nodes"]
-
-    def _emit_lazy_edge_ta_hoists(self, stmt, lines: list[str], indent: int) -> None:
-        """Emit the every-bar evaluations a top-level statement depends on.
-
-        Must be paired with ``_clear_lazy_edge_ta_hoists`` after the statement
-        is visited: the maps make ``_visit_func_call`` / ``_visit_subscript``
-        read the hoisted local / Series while the statement is lowered.
-        """
-        units = self._lazy_edge_ta_hoist_plan()["by_stmt"].get(id(stmt))
-        if not units:
-            return
-        pad = "    " * indent
-        lines.append(
-            f"{pad}// Pine v6 lazy operand: TA state advances every bar, only the "
-            "value is gated."
-        )
-        for unit in units:
-            node = unit["node"]
-            if unit["kind"] == "call":
-                rendered = self._visit_expr(node)
-                lines.append(f"{pad}const auto {unit['name']} = {rendered};")
-                self._hoisted_ta_values[id(node)] = unit["name"]
-            else:
-                member = self._inline_history_member("hist_call", node)
-                value = self._hoisted_ta_values[id(node.object)]
-                self._emit_history_series_write(lines, pad, member, value)
-                self._hoisted_hist_reads[id(node)] = member
-
-    def _clear_lazy_edge_ta_hoists(self) -> None:
-        self._hoisted_ta_values.clear()
-        self._hoisted_hist_reads.clear()
-
-    @staticmethod
-    def _lazy_edge_statement_roots(stmt) -> list:
-        """The expressions of one statement a scope runs on every execution:
-        a ``VarDecl`` value (not a ``var``/``varip`` initializer), an
-        ``Assignment``'s target and value, a ``TupleAssign`` value, an
-        ``ExprStmt`` and an ``IfStmt``'s head condition."""
-        if isinstance(stmt, VarDecl):
-            if stmt.is_var or stmt.is_varip:
-                return []
-            return [stmt.value]
-        if isinstance(stmt, Assignment):
-            return [stmt.target, stmt.value]
-        if isinstance(stmt, TupleAssign):
-            return [stmt.value]
-        if isinstance(stmt, ExprStmt):
-            return [stmt.expr]
-        if isinstance(stmt, IfStmt):
-            return [stmt.condition]
-        return []
-
-    # ------------------------------------------------------------------
-    # A user call's history below a lazy edge
-    # ------------------------------------------------------------------
-    #
-    # TradingView's BINANCE:BTCUSDT 15 tape (``tests/fixtures/lazy_call_history``)
-    # pins this for pure calls: ``f(...)[k]`` in a ternary arm or on the right
-    # of ``and``/``or`` reads the value k executions of its scope ago. The
-    # producer runs before selection; only the indexed read stays lazy.
-    #
-    # In chart statements and direct function bodies (including inlined
-    # functions), a full-arity positional call with simple arguments can be sampled
-    # before selection when the function keeps state of its own and that
-    # state stays local to its call site. This includes the local series
-    # recurrence in the reported ternary case. Calls without a history read
-    # stay lazy, as do newly considered callees without state of their own
-    # and callees with orders, alerts, logs, ``runtime.error``, drawing,
-    # table, request, varip, external writes, a read of an object field, of
-    # strategy state or of a collection they did not create, or unresolved
-    # calls. This adds no scheduling rule for selection bodies, loops,
-    # methods or requested contexts.
-
-    _LAZY_CALL_HISTORY_BUILTINS = frozenset({"na", "nz", "time", "time_close"})
-    _LAZY_CALL_HISTORY_NAMESPACES = frozenset({"timeframe", "syminfo"})
-
-    def _lazy_call_history_pure_expr(self, expr, params: set[str] | None) -> bool:
-        """Whether ``expr`` reads only literals, names and fixed facts through
-        operators -- and, when ``params`` is given (a function body), bar
-        fields, parameters and the calls ``_lazy_call_history_pure_call``
-        admits instead of arbitrary names."""
-        stack = [expr]
-        while stack:
-            n = stack.pop()
-            if isinstance(n, (NumberLiteral, BoolLiteral, StringLiteral, NaLiteral,
-                              ColorLiteral)):
-                continue
-            if isinstance(n, Identifier):
-                if (params is None or n.name in params or n.name in BAR_SERIES_PUSH
-                        or n.name in ("bar_index", "time")):
-                    continue
-                return False
-            if isinstance(n, MemberAccess):
-                if (isinstance(n.object, Identifier)
-                        and n.object.name in self._LAZY_CALL_HISTORY_NAMESPACES):
-                    continue
-                return False
-            if isinstance(n, BinOp):
-                stack.extend((n.left, n.right))
-            elif isinstance(n, UnaryOp):
-                stack.append(n.operand)
-            elif isinstance(n, Ternary):
-                stack.extend((n.condition, n.true_val, n.false_val))
-            elif (params is not None and isinstance(n, FuncCall)
-                    and isinstance(n.callee, Identifier) and not n.kwargs
-                    and (n.callee.name in self._LAZY_CALL_HISTORY_BUILTINS
-                         or self._lazy_call_history_pure_call(n))):
-                stack.extend(n.args)
-            else:
-                return False
-        return True
-
-    def _lazy_call_history_pure_call(self, call) -> bool:
-        """A positional call of the one user function of its name whose body
-        is a single ``_lazy_call_history_pure_expr`` of its parameters. A body
-        reached again through its own calls is not pure."""
-        if not isinstance(call, FuncCall) or not isinstance(call.callee, Identifier):
-            return False
-        name = call.callee.name
-        overloads = [fi for fi in self.ctx.func_infos if fi.name == name]
-        if call.kwargs or len(overloads) != 1 or overloads[0].node is None:
-            return False
-        node = overloads[0].node
-        if len(call.args) != len(node.params):
-            return False
-        cache = getattr(self, "_lazy_call_history_pure_cache", None)
-        if cache is None:
-            cache = self._lazy_call_history_pure_cache = {}
-        if id(node) not in cache:
-            cache[id(node)] = False
-            body = getattr(node, "body", None) or []
-            cache[id(node)] = (
-                len(body) == 1 and isinstance(body[0], ExprStmt)
-                and self._lazy_call_history_pure_expr(body[0].expr, set(node.params))
-            )
-        return cache[id(node)]
-
-    def _lazy_call_history_stateful_call(self, call) -> bool:
-        """Admit a full positional call only when its inputs and effects can move."""
-        if (not isinstance(call, FuncCall) or not isinstance(call.callee, Identifier)
-                or call.kwargs):
-            return False
-        node = self._lazy_call_history_user_body(call)
-        return (node is not None
-                and len(call.args) == len(node.params)
-                and all(self._lazy_call_history_pure_expr(arg, None) for arg in call.args)
-                and self._lazy_call_history_local_state(node) is True)
-
-    def _lazy_call_history_user_body(self, call) -> FuncDef | None:
-        """Resolve a bare call to one function after library inlining."""
-        name = call.callee.name
-        definitions = getattr(self, "_lazy_call_history_definitions", None)
-        if definitions is None:
-            definitions = self._lazy_call_history_definitions = {}
-            for info in self.ctx.func_infos:
-                definitions[info.name] = info if info.name not in definitions else None
-        if name in SKIP_FUNC_NAMES:
-            return None
-        info = definitions.get(name)
-        if info is None or info.is_udt_method or not isinstance(info.node, FuncDef):
-            return None
-        bound = self.ctx.func_call_cs_map.get(id(call))
-        inherited = self.ctx.func_inherited_call_names.get(id(call))
-        if ((bound is not None and bound[0] != name)
-                or (inherited is not None and inherited != name)):
-            return None
-        notes = info.node.annotations or {}
-        if notes.get("scalar_overload_fallback"):
-            return None
-        return info.node
-
-    _LAZY_LOCAL_BUILTINS = frozenset(
-        name for name in sigs.BUILTIN_FUNCTIONS
-        if "." not in name and name not in {"input", "max_bars_back"}
-    )
-    _LAZY_LOCAL_NAMESPACES = {
-        "ta": sigs.TA_FUNCTIONS,
-        "math": sigs.MATH_FUNCTIONS.keys() | MATH_FUNC_MAP.keys(),
-        "str": sigs.STR_FUNCTIONS.keys() | STR_FUNC_MAP.keys(),
-        "timeframe": frozenset({"change", "in_seconds"}),
-    }
-    _LAZY_LOCAL_ARRAY_CTORS = ARRAY_NEW_CTORS | {"new", "from"}
-    # concat and covariance also read a second array the body may not own.
-    _LAZY_LOCAL_ARRAY_METHODS = (
-        ARRAY_JOURNAL_DELTA_METHODS | ARRAY_JOURNAL_FULL_METHODS
-        | ARRAY_JOURNAL_READ_METHODS | {"sort_indices"}
-    ) - {"concat", "covariance"}
-
-    @staticmethod
-    def _lazy_call_history_namespace(callee) -> str | None:
-        if (isinstance(callee, MemberAccess)
-                and isinstance(callee.object, Identifier)
-                and not ValueBindings.has_value_binding(callee.object)):
-            return callee.object.name
-        return None
-
-    @staticmethod
-    def _lazy_call_history_has_stateful_read(read: Subscript, node: FuncDef) -> bool:
-        obj = read.object
-        # Existing chart fields already advance on the chart clock.
-        return (not isinstance(obj, Identifier)
-                or ValueBindings.declaration_of(obj) is not None
-                or obj.name in node.params
-                or obj.name == "bar_index")
-
-    def _lazy_call_history_series_read(self, read: Subscript, owned_arrays) -> bool:
-        """Whether a history read cannot see a collection the body did not create.
-
-        In a function the history of an array, or of a selection of arrays,
-        reads an element of the current array, which a guard earlier in the
-        statement can change. A declared name read with ``[]`` must therefore
-        be a series the analyzer keeps (a collection is never one) or an array
-        the body created, and a selection is never sampled."""
-        obj = read.object
-        if isinstance(obj, Ternary):
-            return False
-        if not isinstance(obj, Identifier):
-            return True
-        binding = ValueBindings.declaration_of(obj)
-        return (binding is None or binding in owned_arrays
-                or self._decl_binding_is_series(*binding))
-
-    def _lazy_call_history_local_state(self, root: FuncDef) -> bool | None:
-        """Summarize a body: stateful, stateless, or unsafe (including cycles)."""
-        cache = self.__dict__.setdefault("_lazy_call_history_local_cache", {})
-        stack = [(root, None, False)]
-        while stack:
-            node, dependencies, stateful = stack.pop()
-            key = id(node)
-            if dependencies is not None:
-                states = [cache[id(dep)] for dep in dependencies]
-                cache[key] = None if None in states else stateful or any(states)
-            elif key not in cache:
-                cache[key] = None
-                summary = self._lazy_call_history_local_dependencies(node)
-                if summary is not None:
-                    dependencies, stateful = summary
-                    stack.append((node, dependencies, stateful))
-                    stack.extend((dep, None, False) for dep in reversed(dependencies))
-        return cache[id(root)]
-
-    def _lazy_call_history_local_dependencies(
-        self, node: FuncDef,
-    ) -> tuple[list[FuncDef], bool] | None:
-        """Find the user calls in a body with no effects outside its own state."""
-        items = [item for stmt in node.body for item, _ in iter_ast_nodes(stmt)]
-        locals_ = {(id(item), item.name) for item in items if isinstance(item, VarDecl)}
-        locals_.update((id(item), name) for item in items
-                       if isinstance(item, TupleAssign) for name in item.names)
-        owned_arrays = {
-            (id(item), item.name) for item in items
-            if isinstance(item, VarDecl) and isinstance(item.value, FuncCall)
-            and self._lazy_call_history_namespace(item.value.callee) == "array"
-            and item.value.callee.member in self._LAZY_LOCAL_ARRAY_CTORS
-        }
-        stateful = False
-        callees = {id(item.callee) for item in items if isinstance(item, FuncCall)}
-        for item in items:
-            if isinstance(item, VarDecl):
-                if item.is_varip:
-                    return None
-                stateful |= item.is_var
-            if isinstance(item, MemberAccess) and id(item) not in callees:
-                # A field read can observe a guard's mutation of a shared
-                # object even when the sampled function itself only reads,
-                # and strategy.* state changes within the execution when a
-                # guard closes a position immediately.
-                if self._lazy_call_history_namespace(item) in (None, "strategy"):
-                    return None
-            if isinstance(item, Subscript):
-                stateful |= self._lazy_call_history_has_stateful_read(item, node)
-            if isinstance(item, Assignment):
-                if not isinstance(item.target, Identifier):
-                    return None
-                binding = ValueBindings.declaration_of(item.target)
-                if binding not in locals_:
-                    return None
-                # A rebound reference is no longer known to be fresh.
-                owned_arrays.discard(binding)
-        for item in items:
-            # Iterating a collection reads it, as a field read does: a guard
-            # earlier in the statement can change any collection the body
-            # did not create.
-            if isinstance(item, ForInStmt) and not (
-                    isinstance(item.iterable, Identifier)
-                    and ValueBindings.declaration_of(item.iterable) in owned_arrays):
-                return None
-            # So does the history of a collection.
-            if isinstance(item, Subscript) and not self._lazy_call_history_series_read(
-                    item, owned_arrays):
-                return None
-
-        dependencies = []
-        pending = [item for item in items if isinstance(item, FuncCall)]
-        seen = set()
-        seen_defaults = set()
-        while pending:
-            item = pending.pop()
-            if id(item) in seen:
-                continue
-            seen.add(id(item))
-            callee = item.callee
-            if isinstance(callee, Identifier):
-                dep = self._lazy_call_history_user_body(item)
-                if dep is not None:
-                    # Defaults run at the nested call. Inspect the omitted
-                    # ones without letting the argument binder rewrite it.
-                    if (len(item.args) > len(dep.params)
-                            or not item.kwargs.keys() <= set(dep.params[len(item.args):])):
-                        return None
-                    defaults = (dep.annotations or {}).get("param_defaults", ())
-                    for index in range(len(item.args), len(dep.params)):
-                        if dep.params[index] in item.kwargs:
-                            continue
-                        if index >= len(defaults) or defaults[index] is None:
-                            return None
-                        default = defaults[index]
-                        if id(default) in seen_defaults:
-                            continue
-                        seen_defaults.add(id(default))
-                        for child, _ in iter_ast_nodes(default):
-                            if isinstance(child, (Assignment, VarDecl)):
-                                return None
-                            if isinstance(child, MemberAccess):
-                                if self._lazy_call_history_namespace(child) in (None, "strategy"):
-                                    return None
-                            if isinstance(child, Subscript):
-                                if not self._lazy_call_history_series_read(
-                                        child, owned_arrays):
-                                    return None
-                                stateful |= self._lazy_call_history_has_stateful_read(child, dep)
-                            if isinstance(child, FuncCall):
-                                pending.append(child)
-                    dependencies.append(dep)
-                    continue
-                if (callee.name in self._LAZY_LOCAL_BUILTINS
-                        and callee.name not in self._lazy_call_history_definitions):
-                    stateful |= callee.name == "fixnan"
-                    continue
-            elif isinstance(callee, MemberAccess):
-                namespace = self._lazy_call_history_namespace(callee)
-                if callee.member in self._LAZY_LOCAL_NAMESPACES.get(namespace, ()):
-                    stateful |= (namespace == "ta" or (namespace, callee.member)
-                                 in {("math", "random"), ("math", "sum")})
-                    continue
-                if namespace == "array":
-                    if callee.member in self._LAZY_LOCAL_ARRAY_CTORS:
-                        continue
-                    receiver = item.args[0] if item.args else item.kwargs.get("id")
-                    if (callee.member in self._LAZY_LOCAL_ARRAY_METHODS
-                            and isinstance(receiver, Identifier)
-                            and ValueBindings.declaration_of(receiver) in owned_arrays):
-                        continue
-            # Unknown calls and writes through unproven references stay lazy.
-            return None
-        return dependencies, stateful
-
-    def _lazy_ctor_history_call(self, call) -> bool:
-        """A fully bound call of the one user function of its name whose body
-        is a single ``T.new(...)`` of a user-defined type over
-        ``_lazy_call_history_pure_expr`` arguments of its parameters: its value
-        is a new object of fixed fields, and TradingView runs it on every
-        execution of its scope below a lazy edge when its history is read
-        (fixtures/udt_history_tv udth_expr: ``(mk(bar_index * 7)[1]).v`` in a
-        ternary's arm reads the previous bar's call)."""
-        if not isinstance(call, FuncCall) or not isinstance(call.callee, Identifier):
-            return False
-        node = self._lazy_call_history_user_body(call)
-        if node is None:
-            return False
-        bound = _bind_kwargs_aligned(call.args, call.kwargs, node.params)
-        body = getattr(node, "body", None) or []
-        if (len(body) != 1 or len(bound) != len(node.params)
-                or not all(self._lazy_call_history_pure_expr(arg, None) for arg in bound)):
-            return False
-        ctor = body[0].expr if isinstance(body[0], ExprStmt) else None
-        if not (isinstance(ctor, FuncCall)
-                and isinstance(ctor.callee, MemberAccess)
-                and isinstance(ctor.callee.object, Identifier)
-                and ctor.callee.object.name in self._udt_defs
-                and ctor.callee.member == "new"):
-            return False
-        params = set(node.params)
-        return all(self._lazy_call_history_pure_expr(arg, params)
-                   for arg in [*ctor.args, *ctor.kwargs.values()])
-
-    def _lazy_reference_history_object(self, obj) -> bool:
-        """Whether the history of the object or drawing reference ``obj``
-        below a lazy edge is kept on every execution of its scope, as
-        TradingView keeps it (udth_expr): a pure call or a
-        ``_lazy_ctor_history_call`` over pure arguments, a ternary over
-        names, literals and operators, or a field of a named object (read
-        na while the object is na, ``_lazy_history_read_cpp``)."""
-        if self._reference_cpp_type(obj) is None:
-            return False
-        if isinstance(obj, FuncCall):
-            return (self._lazy_ctor_history_call(obj)
-                    or (self._lazy_call_history_pure_call(obj)
-                        and all(self._lazy_call_history_pure_expr(arg, None)
-                                for arg in obj.args)))
-        if isinstance(obj, Ternary):
-            return self._lazy_call_history_pure_expr(obj, None)
-        return (isinstance(obj, MemberAccess)
-                and isinstance(obj.object, Identifier)
-                and self._reference_cpp_type(obj.object) is not None)
-
-    def _lazy_history_read_cpp(self, obj) -> str:
-        """The value a hoisted history read pushes: the expression, a field of
-        a na object reading na (TradingView stops on the read itself)."""
-        if (isinstance(obj, MemberAccess)
-                and self._reference_cpp_type(obj.object) is not None):
-            handle = self._reference_cpp_type(obj)
-            receiver = self._visit_expr(obj.object)
-            return (f"(is_na({receiver}) ? {handle}{{}} : "
-                    f"{handle}({self._visit_expr(obj)}))")
-        return self._visit_expr(obj)
-
-    def _lazy_call_history_units(self, stmt) -> list:
-        """The eligible call, reference and scalar history reads below a lazy
-        edge of ``stmt``'s roots, in evaluation order. A
-        ``request.security*`` payload, which its own evaluator runs, is not
-        walked."""
-        cache = getattr(self, "_lazy_call_history_units_cache", None)
-        if cache is None:
-            cache = self._lazy_call_history_units_cache = {}
-        owner_name = getattr(self, "_active_func_name", None)
-        owner = self._func_info_map.get(owner_name)
-        chart_context = (
-            self._security_fallback_frame is None
-            and not self._security_payload_depth
-            and (owner is None or (
-                not owner.is_udt_method
-                and isinstance(owner.node, FuncDef)
-            ))
-            and (owner_name, self._current_instance_name)
-            not in self._requested_context_only_inline_contexts
-        )
-        key = (id(stmt), chart_context)
-        if key in cache:
-            return cache[key]
-        units: list = []
-        # A statement the lowering drops (plot, bgcolor, ...) reads nothing.
-        if isinstance(stmt, ExprStmt) and self._is_skip_expr(stmt.expr):
-            cache[key] = units
-            return units
-        hoisted_ta = self._lazy_edge_hoisted_ta_call_nodes()
-
-        def scan(expr, under_lazy: bool, local_calls: bool) -> None:
-            if expr is None:
-                return
-            if isinstance(expr, Subscript):
-                call = expr.object
-                if (under_lazy and self._lazy_call_history_pure_call(call)
-                        and all(self._lazy_call_history_pure_expr(arg, None)
-                                for arg in call.args)):
-                    units.append(expr)
-                    return
-                handle = under_lazy and self._registered_history_handle(expr) is not None
-                if handle and self._lazy_reference_history_object(call):
-                    units.append(expr)
-                    return
-                if (under_lazy and local_calls and history_annotation(expr) is None
-                        and self._lazy_call_history_stateful_call(call)):
-                    # Retain any legacy units already found in the offset.
-                    scan(expr.index, under_lazy, False)
-                    units.append(expr)
-                    return
-                scan(expr.object, under_lazy, local_calls)
-                # The new admission never moves a producer written in the offset.
-                scan(expr.index, under_lazy, False)
-                # Only pure operators can be sampled like a named series.
-                # Moving a nested call or subscript would change when it runs,
-                # even if it has no externally visible side effects.
-                if (under_lazy and local_calls and not handle
-                        and isinstance(call, (BinOp, UnaryOp, Ternary))
-                        and history_annotation(expr) is None
-                        and ("hist_call", id(expr), self._current_instance_name)
-                        in self._inline_history_member_by_key
-                        and self._is_compound_history_object(call)
-                        and self._lazy_call_history_pure_expr(call, None)):
-                    units.append(expr)
-            elif isinstance(expr, FuncCall):
-                # An every-bar ta.* hoist evaluates its arguments on every
-                # bar, so a read inside one already pushes on every bar.
-                if id(expr) in hoisted_ta:
-                    return
-                callee = expr.callee
-                is_security = (
-                    isinstance(callee, MemberAccess)
-                    and isinstance(callee.object, Identifier)
-                    and callee.object.name == "request"
-                    and callee.member in ("security", "security_lower_tf")
-                )
-                if local_calls and self._is_skip_expr(expr):
-                    local_calls = False
-                dropped = (
-                    {id(arg) for arg in _dropped_arguments(expr)}
-                    if local_calls else ()
-                )
-                if local_calls and self._resolve_callee(callee)[1] in DRAWING_NS:
-                    # Some drawing operands are rendered and then discarded.
-                    local_calls = False
-                scan(callee, under_lazy, local_calls)
-                for idx, arg in enumerate(getattr(expr, "args", ()) or ()):
-                    if not (is_security and idx == 2):
-                        scan(arg, under_lazy, local_calls and id(arg) not in dropped)
-                for name, value in (getattr(expr, "kwargs", None) or {}).items():
-                    if not (is_security and name == "expression"):
-                        scan(value, under_lazy, local_calls and id(value) not in dropped)
-            elif isinstance(expr, BinOp):
-                scan(expr.left, under_lazy, local_calls)
-                scan(expr.right, under_lazy or short_circuits(expr), local_calls)
-            elif isinstance(expr, Ternary):
-                scan(expr.condition, under_lazy, local_calls)
-                scan(expr.true_val, True, local_calls)
-                scan(expr.false_val, True, local_calls)
-            elif isinstance(expr, UnaryOp):
-                scan(expr.operand, under_lazy, local_calls)
-            elif isinstance(expr, MemberAccess):
-                scan(expr.object, under_lazy, local_calls)
-            elif isinstance(expr, TupleLiteral):
-                for element in expr.elements:
-                    scan(element, under_lazy, local_calls)
-            elif isinstance(expr, IfStmt):
-                scan(expr.condition, under_lazy, local_calls)
-            elif isinstance(expr, SwitchStmt):
-                scan(expr.expr, under_lazy, local_calls)
-
-        dropped_rhs = (
-            chart_context and isinstance(stmt, (VarDecl, Assignment))
-            and isinstance(stmt.value, FuncCall) and self._is_skip_expr(stmt.value)
-        )
-        for root in self._lazy_edge_statement_roots(stmt):
-            scan(root, False, chart_context and not dropped_rhs)
-        cache[key] = units
-        return units
-
-    def _emit_lazy_call_history_hoists(self, stmt, lines: list[str], indent: int) -> list[int]:
-        """Push each ``_lazy_call_history_units`` read's value once, before
-        ``stmt``, and make the read return its Series. Returns the reads to
-        hand ``_clear_lazy_call_history_hoists`` once ``stmt`` is lowered."""
-        units = self._lazy_call_history_units(stmt)
-        if not units:
-            return []
-        pad = "    " * indent
-        lines.append(
-            f"{pad}// Pine v6 lazy operand: a call read at an offset runs on every "
-            "execution, only the read is gated."
-        )
-        hoisted = []
-        for read in units:
-            member = self._inline_history_member("hist_call", read)
-            self._emit_history_series_write(
-                lines, pad, member, self._lazy_history_read_cpp(read.object))
-            self._hoisted_hist_reads[id(read)] = member
-            hoisted.append(id(read))
-        return hoisted
-
-    def _clear_lazy_call_history_hoists(self, hoisted: list[int]) -> None:
-        for key in hoisted:
-            self._hoisted_hist_reads.pop(key, None)
 
     def _security_ta_compute_args_for_site(
         self,
@@ -1739,7 +478,9 @@ class TaSiteHelper:
             if position in self._TA_BOOL_COMPUTE_ARGS.get(ta_name, ()):
                 return self._coerce_bool_expr(rendered, arg)
             if position in self._TA_INT_COMPUTE_ARGS.get(ta_name, ()):
-                return rendered
+                return (checked_int_length(rendered)
+                        if self._security_emits_double(arg, helper_binding_stack)
+                        else rendered)
             return self._security_float_cpp(rendered, arg, helper_binding_stack)
 
         if site.class_name in ("_PFAnchoredVWAP", "_PFAnchoredVWAPBands"):
@@ -1803,115 +544,81 @@ class TaSiteHelper:
     # 2026-09-26; the engine header pineforge/source/pine_ta_length.hpp states
     # every rule with its tape):
     #
-    # * simple (fixed for the run -- a syminfo preset, str.* over one):
-    #   TradingView answers exactly the constant-length call
-    #   (including the execution window of a conditional ta.lowest). Lowered
-    #   onto ``pineforge::source::FirstCallBound<class>``, built from the call's
+    # * simple (fixed for the run -- a syminfo preset, str.* over one, a
+    #   script-level ``var`` that nothing writes again, and what a function,
+    #   an ``if`` or a tuple makes of such values: ``fixed_value_parts``):
+    #   TradingView answers exactly the constant-length call. The value is
+    #   worked out once, when the run is set up (``_emit_run_setup``,
+    #   codegen/emit_top.py; for a request.security copy
+    #   ``_security_fixed_ctor_arg``), and the site keeps the class of a
+    #   constant length with its constructor, reset and precalculation. The
+    #   class decides about a length it cannot use. Where the class takes any
+    #   length, the call decides: its first execution checks the one that was
+    #   worked out and builds the class from it, as below
+    #   (``_ta_call_checks_length``).
+    # * made of a name that a line below writes again -- the name itself, one
+    #   declared from it, or either handed over by a function's caller: the
+    #   call takes the value of its own line (``_ta_ctor_arg_at_line``). A
+    #   literal known there goes to the constructor. A value that is the same
+    #   on every bar is read once, by
+    #   ``pineforge::source::FirstCallBound<class>``, built from the call's
     #   first execution; a length goes through ``simple_ta_length`` (0, a
-    #   negative length or na stops the run, as TradingView does).
-    # * series, for ta.highest / ta.lowest / ta.highestbars / ta.lowestbars:
-    #   re-windowed on every call. The sites the analyzer marks for the
-    #   execution window (``_mark_execution_window_sites``: the #458 sites,
-    #   and a ta.lowest / ta.highest an ``if`` / ``else`` block runs)
-    #   use `_PFExecutedExtreme`; other sites use ``pineforge::source::Series*``.
-    # * series, for ta.percentile_nearest_rank: each call appends to its own
-    #   buffer and passes source, length and percentage to
-    #   ``pineforge::source::SeriesPercentileNearestRank``.
+    #   negative length or na stops the run, as TradingView does). One that
+    #   changes is a series, as below.
     # * series, for the window functions TradingView compiles with a per-bar
-    #   length (``_TA_SERIES_LENGTH_CLASSES``: ta.sma, ta.wma, ta.vwma,
-    #   ta.alma, ta.linreg, ta.bb, ta.bbw, ta.stdev, ta.variance, ta.dev,
-    #   ta.range, ta.median, ta.mode, ta.percentrank,
+    #   length (``_TA_SERIES_LENGTH_CLASSES``: ta.highest, ta.lowest,
+    #   ta.highestbars, ta.lowestbars, ta.sma, ta.wma, ta.vwma, ta.alma,
+    #   ta.linreg, ta.bb, ta.bbw, ta.stdev, ta.variance, ta.dev, ta.range,
+    #   ta.median, ta.mode, ta.percentrank, ta.percentile_nearest_rank,
     #   ta.percentile_linear_interpolation, ta.correlation, math.sum,
-    #   ta.stoch, ta.cci, ta.mfi, ta.mom, ta.roc, ta.cmo, ta.wpr, ta.cog,
-    #   ta.rising, ta.falling, and the stdev multiplier of ta.vwap's bands),
-    #   outside request.security, and neither a length a callable receives
-    #   from its call sites nor an unadmitted persistent length, nor (ta.sma
-    #   excepted) a call written inside a loop or in a function or method
-    #   reached from one (``_ta_series_length_call_is_in_loop``): each call
+    #   ta.stoch, ta.cci, ta.mfi, ta.mom, ta.change, ta.roc, ta.cmo, ta.wpr,
+    #   ta.cog, ta.rising, ta.falling, both strengths of ta.pivothigh and
+    #   ta.pivotlow, and the stdev multiplier of ta.vwap's bands): each call
     #   passes its inputs and the length its call site binds to the
     #   function's ``pineforge::source::Series*`` class (ta.sma through
-    #   ``_PFSeriesSma``). A length that reads a script-level
-    #   ``var`` / ``varip`` is admitted when the script shows that it varies
-    #   by bar (``_ta_period_is_series``): the call reads that declaration's
-    #   storage, as it reads any other name of a series length.
+    #   ``_PFSeriesSma``), wherever the call stands: on the chart, in a
+    #   request.security copy, in a loop, with a length a callable receives
+    #   from its call sites or one read from a written script-level ``var``.
     # * ta.supertrend: the factor (series or simple) of the first execution is
     #   the run's -- ``pineforge::source::PineSupertrend``.
-    # * series leftbars or rightbars, for ta.pivothigh / ta.pivotlow (both
-    #   overloads): each call passes its source and both strengths to
-    #   ``_PFSeriesPivotHigh`` / ``_PFSeriesPivotLow``, classes written into
-    #   the translation unit (``emit_top._TA_SERIES_PIVOT_CPP``). The call
-    #   keeps its own source history and tests ``source[rightbars]`` against
-    #   the ``leftbars`` values before it and the ``rightbars`` values after
-    #   it, with ta::PivotHigh / ta::PivotLow's comparisons and the strengths
-    #   of the current call. TradingView compiles these calls; its values for
-    #   a strength that changes between bars are not recorded here.
     #
-    # TradingView refuses a series length for ta.rma / ema / rsi / atr / dmi /
-    # macd / kc / kcw / hma / tsi / rci and supertrend's atrPeriod at compile
-    # time, so those only ever carry a simple one here; it refuses a series
-    # ``mult`` of ta.bb and a series ``offset`` of ta.linreg too
-    # (``_ta_linreg_series_offset``). A series length of a requested-context
-    # or forwarded site (``_ta_length_is_forwarded``), or one with a
-    # script-level ``var`` length that is not shown to vary by bar, or of a
-    # call written inside a loop or in a function or method reached from one
-    # (``_TA_SERIES_LENGTH_LOOP_CLASSES`` names the exception), keeps the
-    # refusal, as does any other constructor argument that varies by bar.
+    # Which arguments TradingView takes simple, and so refuses a series for at
+    # compile time, is ``analyzer/qualifiers.py::parameter_qualifier``'s to
+    # say: the length of ta.ema, the ``mult`` of ta.bb, the ``offset`` of
+    # ta.linreg, the ``atrPeriod`` of ta.supertrend. A constructor takes no
+    # series anyway; an argument that every call hands over is asked by
+    # ``_ta_changing_simple_argument``. One that isn't known to be a series
+    # for TradingView is refused where it varies by bar.
     # Constant- and input-length sites never reach this plan: they retain
     # their constructor/reset/precalculation cadence. EMA-family objects use
-    # the checked source adapters for every qualifier. An input.string choice
-    # of a length (``mode == "A" ? 5 : 10``)
-    # is an input length since string literals are spelled in length expressions; the other
-    # arguments those literals bring to the constructor stay here
-    # (``_ta_arg_takes_plan``).
+    # the checked source adapters for every qualifier.
+    # The reset builds the indicators of the chart and of every request at
+    # once, in the context whose bar comes first. So it works out no argument
+    # that reads the symbol (``_ta_reads_the_symbol``): the set-up of the run
+    # does it for the chart, and the first call of a requested copy, in its
+    # own context, for that copy.
 
-    # The ta.* functions with a RECORDED TradingView result that still reach a
-    # refusal name the Pine function and say that TradingView accepts the call.
-    # Every other function keeps the plain wording, which makes no claim about
-    # TradingView -- the functions in the list above, where TradingView
-    # refuses a series length as well, and the ones with no recorded result.
-    # Recorded results:
-    # * ta.sma: pine_ta_length.hpp, the engine's note on its TradingView
-    #   compile probes, names it among the functions that declare a series
-    #   length;
-    # * ta.percentile_nearest_rank: issue #295 reports that a script with a
-    #   loop-counter length compiles on TradingView; it is lowered by the
-    #   dynamic plan below and therefore does not reach this refusal set.
-    # A function joins this set only with its own recorded result.
-    _TA_TV_ACCEPTS_SERIES_LENGTH = frozenset({
-        "sma",
-    })
-
-    def _ta_tradingview_series_length_name(self, site: "TACallSite") -> str | None:
-        """``ta.<name>`` of a ta.* site whose series length TradingView is
-        recorded to compile but PineForge cannot size (the refusal says so),
-        or None for every other site: a function with no recorded result, one
-        where TradingView refuses a series length as well, or a site that is
-        not a ta.* call."""
+    def _ta_tradingview_series_length_name(self, site: "TACallSite",
+                                           refusal: dict | None) -> str | None:
+        """``ta.<name>`` of a refused ta.* call that TradingView compiles: a
+        function of ``_TA_SERIES_LENGTH_CLASSES`` whose length is the one
+        argument that changes by bar. The refusal then names the Pine function
+        and says that TradingView accepts the call. None for every other site,
+        whose refusal makes no claim about TradingView."""
         node = getattr(site, "node", None)
-        if not isinstance(node, FuncCall):
+        if refusal is None or not isinstance(node, FuncCall):
             return None
         func_name, namespace = self._resolve_callee(node.callee)
         if namespace != "ta" or not func_name:
             return None
-        if func_name not in self._TA_TV_ACCEPTS_SERIES_LENGTH:
+        refused = refusal["refused"]
+        simple = refusal.get("simple") or dict.fromkeys(refused)
+        bound = getattr(site, "_bound_ctor_nodes", site.ctor_nodes) or ()
+        if (not self._ta_series_length_admits(site, refused, simple, bound)
+                or self._TA_SERIES_LENGTH_CLASSES[site.class_name][4] != ("length",)):
             return None
         return f"ta.{func_name}"
 
-    _TA_SERIES_EXTREME_CLASSES = {
-        "highest": "pineforge::source::SeriesHighest",
-        "lowest": "pineforge::source::SeriesLowest",
-        "highestbars": "pineforge::source::SeriesHighestBars",
-        "lowestbars": "pineforge::source::SeriesLowestBars",
-    }
-    _TA_SERIES_PERCENTILE_CLASS = (
-        "pineforge::source::SeriesPercentileNearestRank"
-    )
-    # ta.pivothigh / ta.pivotlow with a series leftbars or rightbars: the
-    # classes ``_settle_ta_series_pivot`` writes into the translation unit.
-    _TA_SERIES_PIVOT_CLASSES = {
-        "pivothigh": "_PFSeriesPivotHigh",
-        "pivotlow": "_PFSeriesPivotLow",
-    }
     # Pure str.* functions of simple arguments (a simple result).
     _SIMPLE_STR_FUNCS = frozenset({
         "upper", "lower", "contains", "startswith", "endswith", "length",
@@ -1931,11 +638,10 @@ class TaSiteHelper:
     def _ta_dynamic_plan(self, site: "TACallSite") -> dict | None:
         """The lowering of a site with a constructor argument the constructor
         cannot take, or None (the ordinary constructor / runtime-reset path).
-        ``kind`` is ``first_call`` / ``series_extreme`` /
-        ``series_percentile`` / ``series_length`` / ``series_pivot`` /
-        ``supertrend``. A series Supertrend period
-        is reported here so the constructor guard cannot blame its factor;
-        so is a series ta.linreg offset, which no constructor takes."""
+        ``kind`` is ``first_call`` / ``series_length`` / ``supertrend``. A
+        series that TradingView refuses in an argument every call hands over
+        is reported here (``_ta_changing_simple_argument``), so the
+        constructor guard cannot blame another argument."""
         plan = self._ta_cached_plan(site)
         if plan is not None and plan["kind"] == "refused":
             if "series_period" in plan:
@@ -1956,136 +662,134 @@ class TaSiteHelper:
             return plan
         return None
 
-    def _ta_length_literal_facts(self, arg: ASTNode | None,
-                                 inline: bool = True) -> tuple[bool, bool]:
-        """Whether the constructor argument ``arg`` reaches the constructor
-        only because string literals are spelled -- a derived name whose value
-        holds a literal (it went untracked), or, when ``inline``, a literal
-        naming something written in ``arg`` itself (the reset path's
-        identifier scans read it as a name) -- and whether it then reads
-        anything beside inputs, literals and ``math.*``.
+    @staticmethod
+    def _ta_reads_the_symbol(cpp: str) -> bool:
+        """Whether ``cpp`` reads the record of a symbol, as ``syminfo.*`` and
+        ``math.round_to_mintick`` do. While a request of another symbol runs,
+        it is that symbol's."""
+        code = cpp_code_only(cpp)
+        return "syminfo_" in code or "_pf_round_to_mintick_(" in code
 
-        Spelling those literals ensures that a length chosen by
-        comparing an ``input.string`` with its options is input-derived and
-        keeps its constructor. Any other argument they bring to the
-        constructor -- a ``syminfo.*`` or ``timeframe.*`` comparison,
-        ``str.*`` over one -- stays with this module's lowering, as before
-        (the reset path reads ``timeframe.*`` on the chart's timeframe in a
-        request.security copy, where TradingView reads the requested one)."""
-        newly = outside = False
-        pending = [(arg, False, frozenset())]
-        seen = set()
-        seen_controls = set()
-        expansions = {}
+    def _ta_reset_args(self, site: "TACallSite", args: list[str],
+                       stable: list[bool] | None) -> dict[int, str]:
+        """The constructor arguments of a requested copy that hold for the
+        run, with the C++ that its reset would take for each.
+        ``_security_ta_ctor_args_for_variant`` gives ``args`` and ``stable``."""
+        texts = {}
+        for pos, arg in enumerate(args):
+            param = self._ta_ctor_param(site, pos)
+            text = self._runtime_ctor_arg_for_reset(
+                arg, param.pine_type if param is not None else PineType.INT)
+            if text is None and stable is not None and stable[pos]:
+                text = arg
+            if text is not None:
+                texts[pos] = text
+        return texts
+
+    def _ta_parameter_qualifier(self, site: "TACallSite", name: str) -> str | None:
+        """The qualifier TradingView declares for the argument ``name`` of the
+        function that ``site`` calls (``parameter_qualifier``)."""
+        function, namespace = self._resolve_callee(site.node.callee)
+        return parameter_qualifier(f"{namespace}.{function}", name)
+
+    def _ta_changing_simple_argument(self, site: "TACallSite", arguments) -> dict | None:
+        """The refusal of the first of ``arguments`` (its Pine name, its node
+        and how to show a node without a spelling) that TradingView takes
+        simple and that the script shows to change by bar, or None. TradingView
+        refuses such a call at compile time. Asked of the arguments that every
+        call hands over: no constructor stops those. Only positive evidence
+        counts (``_ta_period_is_series``): one that is not shown to change
+        keeps compiling."""
+        for name, node, shown in arguments:
+            if (self._ta_parameter_qualifier(site, name) == "simple"
+                    and self._ta_period_is_series(node)):
+                return {"kind": "refused", "refused": [],
+                        "series_period": self._quote(node) or shown}
+        return None
+
+    def _ta_arguments_of_the_call(self, site: "TACallSite") -> list[tuple]:
+        """The arguments of ``site``'s call that no constructor takes, for
+        ``_ta_changing_simple_argument``."""
+        if not isinstance(getattr(site, "node", None), FuncCall):
+            return []
+        family = self._ta_site_function(site)
+        built = {getattr(self._ta_ctor_param(site, position), "name", None)
+                 for position in range(len(site.ctor_args))}
+        return [
+            (name, node, name)
+            for name, node in zip(sigs.get_param_names("ta", family) or (),
+                                  self._merge_ta_call_args(family, site.node))
+            if node is not None and name not in built
+        ]
+
+    def _ta_written_reads(self, node):
+        """Each read of a written top-level name that the constructor
+        argument ``node`` is made of, with the name's binding, and whether
+        the read stands in the declaration of another name. Such a
+        declaration is followed: a name that no line writes again holds for
+        the rest of the bar what its own line read. A script function's body
+        is not."""
+        pending, followed = [(node, False)], set()
         while pending:
-            node, derived, helpers = pending.pop()
-            if node is None or (id(node), derived) in seen:
+            value, inside = pending.pop()
+            if value is None:
                 continue
-            seen.add((id(node), derived))
             if self._budget is not None:
-                self._budget.check(node.loc, Phase.CODEGEN)
-            if isinstance(node, StringLiteral):
-                if derived or (inline and re.search(r"[A-Za-z_]", node.value)):
-                    newly = True
-            elif isinstance(node, Identifier):
-                decl = self._ta_read_declaration(node)
-                name = node.name
+                self._budget.check(value.loc, Phase.CODEGEN)
+            for read, _ in iter_ast_nodes(value):
+                if not isinstance(read, Identifier):
+                    continue
+                decl = self._ta_read_declaration(read)
                 if (id(decl) not in self._direct_program_var_decl_nodes
-                        or self._known_var_is_lexically_shadowed(name)):
-                    outside = True
-                elif name in self._derived_input_expr:
-                    pending.append((decl.value, True, frozenset()))
-                    for write_id in self._writes_by_decl.get((id(decl), name), ()):
-                        write, controls = self._ta_write_sources()[write_id]
-                        pending.append((write.value, True, frozenset()))
-                        while controls is not None and id(controls) not in seen_controls:
-                            seen_controls.add(id(controls))
-                            guard, controls = controls
-                            pending.append((guard, True, frozenset()))
-                elif name not in self._input_backed_vars and name not in self._known_vars:
-                    outside = True
-            elif isinstance(node, MemberAccess):
-                # Only an actual math qualifier makes its member a builtin.
-                if (ValueBindings.namespace_name(node.object) != "math"
-                        or node.member not in self._MATH_MEMBER_CPP):
-                    outside = True
-            elif isinstance(node, FuncCall):
-                if self._is_stable_inline_input(node):
-                    continue  # Neither the input title nor its options are reads.
-                if isinstance(node.callee, Identifier):
-                    # A derived reset expression includes the helper body
-                    # with its actuals substituted (_arith_expr_to_str).
-                    # Inspect that same tree once per binding, so a shared
-                    # helper cannot hide a literal or a timeframe read.
-                    name = node.callee.name
-                    if (derived and name not in helpers and len(helpers) < self._UDF_INLINE_MAX_DEPTH
-                            and self._get_udf_def(name) is not None):
-                        key = (name, tuple(map(id, node.args)), bool(node.kwargs))
-                        if key not in expansions:
-                            expansions[key] = self._inline_single_expr_udf(node)
-                        if expansions[key] is not None:
-                            pending.append((expansions[key], derived, helpers | {name}))
-                            continue
-                    # A user function of a builtin's name is not that builtin.
-                    builtin, _ = self._effect_builtin_callee(node)
-                    if builtin not in self._PURE_CALLS:
-                        outside = True
-                else:
-                    pending.append((node.callee, derived, helpers))
-                pending.extend((value, derived, helpers)
-                               for value in (*node.args, *node.kwargs.values()))
-            else:
-                pending.extend((child, derived, helpers) for child in syntax_children(node))
-        return newly, outside
+                        and id(decl) not in self._direct_program_tuple_decl_nodes):
+                    continue
+                binding = (id(decl), read.name)
+                if binding in self._writes_by_decl:
+                    yield read, binding, inside
+                elif id(decl) not in followed:
+                    followed.add(id(decl))
+                    pending.append((decl.value, True))
 
-    def _ta_arg_takes_plan(self, site: "TACallSite", position: int,
-                           arg: ASTNode | None = None, *, inline: bool = True) -> bool:
-        """A constructor argument the constructor path takes only because
-        string literals are spelled, that this module lowers instead
-        (``_ta_length_literal_facts``): anything beside an input.string
-        choice, and an input.string choice of a parameter that is not known
-        to be an int -- a float (a VWAP band multiplier among them), or one
-        ``_ta_ctor_param`` does not know (``math.sum``'s length) -- since the
-        runtime reset casts its expression to a length."""
-        if inline:
-            bound = getattr(site, "_bound_ctor_nodes", site.ctor_nodes)
-            arg = bound[position] if position < len(bound) else None
-        newly, outside = self._ta_length_literal_facts(arg, inline)
-        if not newly:
-            return False
-        if outside:
-            return True
-        param = self._ta_ctor_param(site, position)
-        return param is None or param.pine_type != PineType.INT
+    def _ta_handed_ctor_args(self, site: "TACallSite") -> list:
+        """The constructor arguments of ``site`` as its call reads them, one
+        for each of ``ctor_args`` (None: unknown). For a call in a function
+        these are what the function's callers hand over, each read on its
+        caller's line. A call written in a request keeps its own: the
+        request's evaluator binds them (``_security_ta_ctor_literals``)."""
+        requested = self.__dict__.get("_ta_requested_calls_cache")
+        if requested is None:
+            requested = self.__dict__["_ta_requested_calls_cache"] = frozenset(
+                id(call) for item in self._security_calls if item["expr_node"] is not None
+                for call, _ in iter_ast_nodes(item["expr_node"]) if isinstance(call, FuncCall))
+        nodes = getattr(site, "ctor_nodes", None) or ()
+        if not nodes or id(site.node) not in requested:
+            nodes = getattr(site, "_bound_ctor_nodes", nodes)
+        return list(nodes) + [None] * (len(site.ctor_args) - len(nodes))
 
-    def _ta_bound_arg_takes_plan(self, site: "TACallSite", position: int, node) -> bool:
-        """``_ta_arg_takes_plan`` of a helper-bound argument's AST. A literal
-        written in the helper call itself always reached the constructor
-        (its AST is stable); only a derived name's counts."""
-        return self._ta_arg_takes_plan(site, position, node, inline=False)
+    def _ta_takes_a_changing_length(self, site: "TACallSite") -> bool:
+        """Whether the function of ``site`` has a class that takes the length,
+        or the factor of ``ta.supertrend``, on every call."""
+        return (site.class_name in self._TA_SERIES_LENGTH_CLASSES
+                or self._ta_site_function(site) == "supertrend")
 
-    def _ta_linreg_series_offset(self, site: "TACallSite") -> str | None:
-        """The Pine spelling of a ta.linreg ``offset`` shown to vary by bar,
-        or None. TradingView declares ``offset`` simple and refuses a series
-        one at compile time; here it is a compute() argument, which every
-        call renders, so nothing else refuses it. Only positive evidence
-        counts (``_ta_period_is_series``): an offset that is not shown to
-        vary keeps compiling."""
-        if site.class_name != "ta::Linreg" or len(site.compute_args) < 2:
-            return None
-        offset = site.compute_args[1]
-        if not self._ta_period_is_series(offset):
-            return None
-        return self._arith_expr_to_str(offset) or "offset"
+    def _ta_read_by_the_call(self, node) -> str | None:
+        """How a call takes the argument ``node``, which only its own line
+        knows (``_ta_ctor_arg_at_line``): ``""`` once, on its first
+        execution, for a value that is the same on every bar; None on every
+        call, which a function that has no class for a length that changes
+        refuses."""
+        return "" if self._ta_value_is_fixed(node, every_value=True) else None
 
-    def _build_ta_dynamic_plan(self, site: "TACallSite") -> dict | None:
+    def _build_ta_dynamic_plan(self, site: "TACallSite", final=()) -> dict | None:
+        """The plan of ``site``. ``final`` holds the arguments of a requested
+        copy that take the final value of a name that the script writes
+        again, on whatever line they are read."""
+        changing = self._ta_changing_simple_argument(site, self._ta_arguments_of_the_call(site))
+        if changing is not None:
+            # The refusal names this argument, whatever the length is.
+            return changing
         if not site.ctor_args:
             return None
-        series_offset = self._ta_linreg_series_offset(site)
-        if series_offset is not None:
-            # Reported by ``_ta_dynamic_plan``, as a series Supertrend period
-            # is: the refusal names the offset, whatever the length is.
-            return {"kind": "refused", "refused": [], "series_period": series_offset}
         nodes = list(getattr(site, "ctor_nodes", None) or [])
         bound = getattr(site, "_bound_ctor_nodes", nodes)
         # Resolve constructor leaves where they were written. For a borrowed
@@ -2097,34 +801,40 @@ class TaSiteHelper:
                    and not self._ta_identifier_reads_top_level(read)
                    for read in self._walk_ast(node))
         }
-        # A written declaration takes the value it holds at the call's line:
-        # a literal known there is the constructor's, and one not known there
-        # is read where the call runs (``_ta_ctor_arg_at_line``).
-        at_line = {pos: self._ta_ctor_arg_at_line(node) for pos, node in enumerate(nodes)}
+        # An argument takes the value it has at the call's line: a literal
+        # known there is the constructor's, and what isn't known there the
+        # call reads itself (``_ta_ctor_arg_at_line``).
+        at_line = [None if pos in final else self._ta_ctor_arg_at_line(node)
+                   for pos, node in enumerate(self._ta_handed_ctor_args(site))]
+        read = {pos for pos, value in enumerate(at_line) if value == ""}
         refused = [
             pos for pos, arg in enumerate(site.ctor_args)
-            if pos in shadowed
-            or (not at_line.get(pos)
+            if pos in shadowed or pos in read
+            or (not at_line[pos]
                 and not self._is_compile_time_value(self._resolve_ta_ctor_arg(arg))
-                and (self._runtime_ctor_arg_for_reset(arg) is None
-                     or self._ta_arg_takes_plan(site, pos)))
+                and ((text := self._runtime_ctor_arg_for_reset(arg)) is None
+                     or (pos not in final and self._ta_reads_the_symbol(text))))
         ]
-        read = {pos: self._ta_value_read_at_call(nodes[pos])
-                for pos, value in at_line.items() if value == ""}
-        if read:
-            # The value at the call's line is not known: the call reads it, or
-            # the site is refused. The final value never sizes it.
-            positions = sorted(set(refused) | set(read))
-            plan = (None if None in read.values()
-                    else self._ta_plan_of_refused(site, positions, nodes, bound, read))
-            return plan if plan is not None else {"kind": "refused", "refused": positions}
-        return self._ta_plan_of_refused(site, refused, nodes, bound, {})
+        checked = set()
+        if len(bound) == len(site.ctor_args):
+            # What holds from before the first bar is worked out once, when
+            # the run is set up, and the constructor takes it from there. A
+            # length that only the call checks waits there for the call.
+            set_up = [pos for pos in refused
+                      if pos not in read and self._ta_value_is_fixed(bound[pos])
+                      and not (pos < len(nodes) and self._ta_is_float_var(site, pos, nodes[pos]))]
+            if not final:
+                self.__dict__.setdefault("_ta_set_up_arguments", {})[id(site)] = {
+                    pos: self._ta_run_argument(site, pos) for pos in set_up}
+                checked = {pos for pos in set_up if self._ta_call_checks_length(site, pos)}
+            refused = [pos for pos in refused if pos not in set_up or pos in checked]
+        return self._ta_plan_of_refused(site, refused, bound, read, checked)
 
-    def _ta_plan_of_refused(self, site: "TACallSite", refused: list, nodes: list,
-                            bound: list, read: dict) -> dict | None:
+    def _ta_plan_of_refused(self, site: "TACallSite", refused: list,
+                            bound: list, read: set, checked: set) -> dict | None:
         """The plan of ``site`` whose ``refused`` constructor arguments the
-        constructor cannot take; ``read`` gives the C++ of those read where
-        the call runs."""
+        constructor cannot take; the call itself reads those in ``read``, and
+        checks those in ``checked``, which are worked out by then."""
         if not refused and site.class_name != "ta::Supertrend":
             return None
         # The omitted-anchor VWAP multiplier has only a bound node. Its
@@ -2132,28 +842,12 @@ class TaSiteHelper:
         if len(bound) != len(site.ctor_args):
             return {"kind": "refused", "refused": refused} if refused else None
         simple = {
-            pos: read[pos] if pos in read else self._simple_ta_arg_cpp_node(bound[pos])
+            pos: ("" if pos in checked
+                  else self._ta_read_by_the_call(bound[pos]) if pos in read
+                  else self._simple_ta_arg_cpp_node(bound[pos]))
             for pos in refused
         }
-        if len(nodes) != len(bound) and not self._ta_series_length_admits(site, refused, simple):
-            return {"kind": "refused", "refused": refused}
-        if site.class_name == "ta::Supertrend":
-            return self._ta_plan_for(site, refused, simple, bound)
-        return self._ta_plan_for(site, refused, simple, bound,
-                                 requested=self._ta_site_is_requested(site),
-                                 forwarded=self._ta_length_is_forwarded(site),
-                                 persistent=self._ta_length_needs_stable_var(site))
-
-    def _ta_site_is_requested(self, site: "TACallSite") -> bool:
-        """Whether a request.security evaluator computes a copy of ``site``
-        (the same Pine call node)."""
-        node = getattr(site, "node", None)
-        for info in getattr(self, "_security_eval_info", ()) or ():
-            for idx in info.get("ta_variants") or {}:
-                other = self.ctx.ta_call_sites[idx]
-                if other is site or (node is not None and other.node is node):
-                    return True
-        return False
+        return self._ta_plan_for(site, refused, simple, bound)
 
     def _ta_length_is_forwarded(self, site: "TACallSite") -> bool:
         """Whether a callable's site takes its constructor arguments from the
@@ -2254,60 +948,6 @@ class TaSiteHelper:
             )
             self.__dict__["_ta_script_var_decls_cache"] = cached
         return cached
-
-    def _ta_length_needs_stable_var(self, site: "TACallSite") -> bool:
-        """Whether an authored constructor argument needs the stable-var
-        path. Except for previously sized lengths written in a value block,
-        and for a length the script shows to vary by bar
-        (``_ta_period_is_series``), this includes any read of a script-level
-        persistent declaration (``var`` / ``varip``), itself or through the
-        declaration of a name it reads. TradingView qualifies a length with
-        that evidence series whatever declaration holds a part of it, so the
-        call reads it on every call; a persistent length without it may be
-        fixed for the run, which the series lowering does not claim to
-        answer. Each identifier answers from the
-        declaration the analyzer bound it to (``_ta_read_declaration``), so a
-        parameter, a loop counter, a block local or a tuple spelled like such
-        a declaration is not one, whatever the call site's spelling of the
-        argument. A read whose declaration cannot be placed answers true: it
-        is not shown to be bound where the call runs."""
-        persistent = self._ta_script_var_decls()
-        if not persistent:
-            return False
-        nodes = list(getattr(site, "ctor_nodes", None) or ())
-        # Asked once, and only of a length that reads such a declaration.
-        varies_by_bar: bool | None = None
-        pending = list(nodes)
-        seen: set[int] = set()
-        while pending:
-            if self._budget is not None:
-                self._budget.check(phase=Phase.CODEGEN)
-            for read in self._walk_ast(pending.pop()):
-                if not isinstance(read, Identifier):
-                    continue
-                declaration = self._ta_read_declaration(read)
-                if declaration is self._TA_UNPLACED_DECLARATION:
-                    return True
-                if not isinstance(declaration, VarDecl):
-                    continue
-                key = id(declaration)
-                if key in self._written_var_setups:
-                    init = self._written_var_setups[key]
-                    if init is None or self._runtime_ctor_arg_for_reset(init) is not None:
-                        continue
-                if key in persistent:
-                    if varies_by_bar is None:
-                        varies_by_bar = any(
-                            self._ta_period_is_series(node) for node in nodes)
-                    if not varies_by_bar:
-                        return True
-                    # Read from its storage at the call: its initializer
-                    # runs once and is not part of the length.
-                    continue
-                if id(declaration) not in seen:
-                    seen.add(id(declaration))
-                    pending.append(declaration.value)
-        return False
 
     def _ta_write_sources(self) -> dict:
         """The RHS and controlling expressions of each bound scalar write."""
@@ -2436,6 +1076,152 @@ class TaSiteHelper:
                 pending.extend(syntax_children(node))
         return False
 
+    def _ta_fixed_value_parts(self, node: ASTNode | None, every_value: bool = False):
+        """What the bound constructor argument ``node`` is made of when it
+        holds one value from before the first bar, however it is made
+        (``fixed_value_parts``), else None. A local or a parameter that
+        ``node`` itself reads is not followed. A written name counts with its
+        final value, where the read runs after every write; with
+        ``every_value`` it counts wherever it is read, if each value that it
+        can get is fixed."""
+        if node is None:
+            return None
+        if self._budget is not None:
+            self._budget.check(node.loc, Phase.CODEGEN)
+        for read in self._walk_ast(node):
+            if not isinstance(read, Identifier):
+                continue
+            binding = self.ctx.identifier_decl_bindings.get(id(read))
+            if ValueBindings.is_ctor_parameter(read) or (
+                    binding is not None
+                    and binding[0] not in self._direct_program_var_decl_nodes
+                    and binding[0] not in self._direct_program_tuple_decl_nodes):
+                return None
+        questions = self.__dict__.setdefault("_ta_fixed_value_parts_of", {})
+        if every_value not in questions:
+            questions[every_value] = fixed_value_parts(
+                self.ctx.ast.body or [], self.ctx.identifier_decl_bindings,
+                self._writes_by_decl, self._is_stable_inline_input,
+                self._every_value if every_value else self._final_value_read)
+        return questions[every_value]([node])
+
+    def _ta_value_is_fixed(self, node: ASTNode | None, every_value: bool = False) -> bool:
+        """Whether the bound constructor argument ``node`` holds one value
+        from before the first bar (``_ta_fixed_value_parts``)."""
+        return self._ta_fixed_value_parts(node, every_value) is not None
+
+    def _ta_is_float_var(self, site: "TACallSite", position: int, node: ASTNode) -> bool:
+        """Whether ``node`` gives an int argument the name of a script-level
+        ``var`` that holds a float literal, which is no length."""
+        decl = self._ta_read_declaration(node) if isinstance(node, Identifier) else None
+        return (id(decl) in self._ta_script_var_decls() and isinstance(decl.value, NumberLiteral)
+                and (decl.type_hint == "float" or isinstance(decl.value.value, float))
+                and self._ta_ctor_slot_type(site, position) == "int")
+
+    def _final_value_read(self, read: Identifier, binding):
+        """The expression that a read of a written top-level name holds on
+        every bar, or None: its final value (``_final_values``), where the
+        read runs after every write."""
+        placed = self._writes_around(read, binding)
+        if placed is None:
+            after = (isinstance(self._enclosing_statement(read), (FuncDef, MethodDef))
+                     and self._ta_ctor_arg_at_calls(read, binding) is None)
+        else:
+            after = not placed[2]
+        return self._final_values.get(binding) if after else None
+
+    def _every_value(self, read: Identifier, binding):
+        """Every value that a written top-level name can get, and what
+        decides between them, as one tuple; None where a loop or a compound
+        write makes a value of the one before (``_final_values``)."""
+        if binding not in self._final_values:
+            return None
+        cache = self.__dict__.setdefault("_ta_every_value_cache", {})
+        if binding not in cache:
+            values, guards = [self._written_declaration(binding).value], set()
+            for write_id in self._writes_by_decl[binding]:
+                write, controls = self._ta_write_sources()[write_id]
+                values.append(write.value)
+                while controls is not None and id(controls) not in guards:
+                    guards.add(id(controls))
+                    guard, controls = controls
+                    values.append(guard)
+            cache[binding] = TupleLiteral(elements=values, loc=read.loc)
+        return cache[binding]
+
+    def _ta_ctor_slot_type(self, site: "TACallSite", position: int) -> str:
+        """The C++ type a constructor argument is handed over in."""
+        if self._ta_ctor_arg_is_bool(site, position):
+            return "bool"
+        param = self._ta_ctor_param(site, position)
+        return "double" if param is not None and param.pine_type == PineType.FLOAT else "int"
+
+    def _ta_ctor_takes_an_int(self, site: "TACallSite", position: int) -> bool:
+        """Whether the class of ``site`` takes this argument as a C++ ``int``.
+        One that checks it takes any number (``_ta_fixed_type_is_checked``)."""
+        return (self._ta_ctor_slot_type(site, position) == "int"
+                and not self._ta_fixed_type_is_checked(site))
+
+    def _security_int_ctor_cpp(self, sec_id: int, site: "TACallSite", position: int,
+                               cpp: str, stack) -> str:
+        """``cpp``, which the evaluator wrote for an argument of a requested
+        copy, as its constructor slot takes it: C++ has no conversion of a
+        missing double to an ``int``."""
+        if (not self._ta_ctor_takes_an_int(site, position)
+                or position in self._security_fixed_ctor_args(sec_id, site, stack)
+                or not self._security_emits_double(
+                    self._security_ta_ctor_arg_nodes(site)[position], stack)):
+            return cpp
+        return checked_int_length(cpp)
+
+    def _ta_run_argument(self, site: "TACallSite", position: int) -> tuple[str, str]:
+        """The class member that keeps a constructor argument for the run, and its type."""
+        used = self.__dict__.setdefault(
+            "_ta_run_argument_used", set(getattr(self, "_safe_name_occupied", ())))
+        return self._allocate_generated_cpp_name(
+            f"_pf_ta_arg{position}{site.member_name}", used), self._ta_ctor_slot_type(site, position)
+
+    def _ta_run_argument_cpp(self, value: str, node, cpp_type: str) -> str:
+        """``value``, the C++ of the argument ``node``, as its constructor slot
+        takes it. The class decides about a length it can't use."""
+        if cpp_type == "bool":
+            return self._ta_ctor_bool_cpp(value)
+        if cpp_type == "double":
+            return self._coerce_double_slot(value, node)
+        return checked_int_length(value)
+
+    def _in_run_order(self, statements: list) -> list:
+        """Declarations in the order in which their names get the value they
+        hold on every bar: a written name at its last write."""
+        order = {id(stmt): index for index, stmt in enumerate(self.ctx.ast.body or [])}
+
+        def place(stmt):
+            binding = (id(stmt), getattr(stmt, "name", None))
+            if binding not in self._final_values:
+                return order[id(stmt)], 0, 0
+            sources = self._ta_write_sources()
+            last = max((sources[write_id][0] for write_id in self._writes_by_decl[binding]),
+                       key=lambda write: (write.loc.line, write.loc.col))
+            return order[id(self._enclosing_statement(last))], last.loc.line, last.loc.col
+
+        return sorted(statements, key=place)
+
+    def _ta_set_up_args(self, site: "TACallSite") -> dict[int, tuple[str, str]]:
+        """The constructor arguments of a chart site that the run's set-up
+        works out before the first bar, each with its member and type."""
+        self._ta_cached_plan(site)
+        return self.__dict__.get("_ta_set_up_arguments", {}).get(id(site), {})
+
+    def _ta_run_arguments(self) -> list[tuple[str, str, ASTNode]]:
+        """The member, the type and the expression of every such argument
+        that a live chart site is built from."""
+        dead = getattr(self, "_dead_ta_indices", set())
+        return [
+            (member, cpp_type, getattr(site, "_bound_ctor_nodes", site.ctor_nodes)[position])
+            for index, site in enumerate(self.ctx.ta_call_sites) if index not in dead
+            for position, (member, cpp_type) in self._ta_set_up_args(site).items()
+        ]
+
     def _refuse_ta_period(self, site: "TACallSite", shown: str) -> None:
         from ..diagnostic_codes import render_diagnostic
 
@@ -2444,93 +1230,64 @@ class TaSiteHelper:
         )
         self._codegen_error(site.node, message, hint=hint)
 
-    def _ta_plan_for(self, site: "TACallSite", refused: list, simple: dict, bound: list,
-                     requested: bool = False, forwarded: bool = False,
-                     persistent: bool = False) -> dict | None:
+    def _ta_plan_for(self, site: "TACallSite", refused: list, simple: dict,
+                     bound: list) -> dict | None:
         """The plan of a site whose ``refused`` constructor arguments have the
-        context-free C++ ``simple`` (None: series). A ``requested`` copy (a
-        request.security evaluator's) keeps the refusal of a series length of
-        a ``_TA_SERIES_LENGTH_CLASSES`` function (ta.sma, ta.wma, ...): the
-        chart-context lowering is not qualified there. So does a
-        ``forwarded`` one (``_ta_length_is_forwarded``): the length a callable
-        receives from its call sites stays with the constructor path, which
-        sizes the site from the call site's argument. And so does a
-        ``persistent`` one (``_ta_length_needs_stable_var``): a script-level
-        ``var`` / ``varip`` is the stable-var path's binding, which sizes the
-        constructor from it (the literal admission, a runtime reset) or leaves
-        the constructor guard's refusal. The simple spelling leaves those
-        declarations out (``_simple_ta_top_level_decls``), so ``simple`` being
-        None does not say that such a length varies by bar. One the script
-        shows to vary by bar (``_ta_period_is_series``) is not ``persistent``
-        here: it takes the series lowering, which reads the declaration's
-        storage at the call. A call written inside a loop, or in a function
-        or method reached from one, keeps the refusal as well, ta.sma's
-        excepted (``_ta_series_length_call_is_in_loop``)."""
+        context-free C++ ``simple``. ``""``: the call reads the argument
+        itself, once. None: the argument changes, or can.
+
+        What holds one value for the whole run, however it is made, is not
+        among them: the set-up of the run works it out, and for a requested
+        copy its own reset (``_ta_set_up_args``, ``_security_fixed_ctor_args``).
+        A length that only the call's own line knows is read on the first
+        execution, if it is the same on every bar. Any other is handed to the
+        function's class on every call (``_TA_SERIES_LENGTH_CLASSES``),
+        wherever the call stands. A function without such a class is
+        refused."""
         family = self._ta_site_function(site)
-        if family == "percentile_nearest_rank":
-            kind = "series_percentile" if simple[refused[0]] is None else "first_call"
-        elif family in self._TA_SERIES_EXTREME_CLASSES:
-            kind = "first_call" if simple[refused[0]] is not None else "series_extreme"
-        elif family == "supertrend":
-            # Both callers supply constructor nodes in signature order, with
-            # helper actuals substituted. Only atrPeriod requires a simple int.
-            if len(bound) > 1 and self._ta_period_is_series(bound[1]):
-                shown = self._arith_expr_to_str(bound[1]) or site.ctor_args[1]
-                return {"kind": "refused", "refused": [1], "series_period": shown}
-            if not refused:
-                return None
+        if family == "supertrend":
             kind = "supertrend"
         elif all(simple[pos] is not None for pos in refused):
             kind = "first_call"
-        elif family in self._TA_SERIES_PIVOT_CLASSES:
-            # A strength that is a value of each bar: TradingView declares
-            # leftbars and rightbars series for both overloads. The call
-            # passes both strengths every time, wherever the series value is
-            # bound (a block, a loop, a callable, a script-level ``var``, a
-            # request.security payload).
-            kind = "series_pivot"
-        elif (not requested and not forwarded and not persistent
-                and not self._ta_series_length_call_is_in_loop(site)
-                and self._ta_series_length_admits(site, refused, simple)):
+        elif site.class_name in self._TA_SERIES_LENGTH_CLASSES:
             kind = "series_length"
         else:
-            return {"kind": "refused", "refused": refused}
+            return {"kind": "refused", "refused": refused, "simple": simple}
+        if kind != "first_call":
+            # Every call hands the constructor's arguments over as well. The
+            # bound ones hold what a helper's caller passes.
+            changing = self._ta_changing_simple_argument(site, [
+                (getattr(self._ta_ctor_param(site, pos), "name", None), node, shown)
+                for pos, (node, shown) in enumerate(
+                    zip(bound, site.shown_ctor_args or site.ctor_args))])
+            if changing is not None:
+                return changing
+        if kind == "series_length" and not self._ta_series_length_admits(
+                site, refused, simple, bound):
+            return {"kind": "refused", "refused": refused, "simple": simple}
+        if not refused:
+            return None
         return {"kind": kind, "refused": refused, "simple": simple, "family": family}
 
     def _ta_series_length_admits(self, site: "TACallSite", refused: list,
-                                 simple: dict) -> bool:
+                                 simple: dict, bound) -> bool:
         """Whether the series class of ``site``'s function
         (``_TA_SERIES_LENGTH_CLASSES``) takes its constructor arguments: the
-        per-call one (the first: the length, or the multiplier of ta.vwap's
-        bands) is the argument that varies by bar, every other unsized one
-        has a simple spelling (TradingView refuses a series ``mult`` of
-        ta.bb), and the call spells as many of the others as the class has
-        an overload for."""
+        call spells as many of them as the class has an overload for, and
+        TradingView is known to take a series for each one that the script
+        shows to vary by bar (``parameter_qualifier``)."""
         row = self._TA_SERIES_LENGTH_CLASSES.get(site.class_name)
         if row is None:
             return False
-        required, optional = row[3], row[4]
-        given = len(site.ctor_args) - 1
-        if not required <= given <= required + optional:
+        required, optional, per_call = row[2], row[3], len(row[4])
+        if not required <= len(site.ctor_args) - per_call <= required + optional:
             return False
-        if 0 not in refused or simple[0] is not None:
-            return False
-        return all(simple[pos] is not None for pos in refused if pos != 0)
-
-    # The functions of ``_TA_SERIES_LENGTH_CLASSES`` whose per-bar length is
-    # lowered for a call a loop runs as well: one written inside a loop, or
-    # in a function or method reached from one (``_ta_loop_members``).
-    # Such a call runs once on every pass, so one object is called several
-    # times on a bar, each time with that pass's length (a loop counter:
-    # ``for i = 2 to 4`` with ``ta.wma(close, i)``; or ``f() => ta.wma(close,
-    # n)`` with ``f()`` called in the loop). TradingView's sample for each
-    # bar (``_ta_keeps_one_sample_per_bar``) is recorded for calls whose
-    # length stays the same. No value of TradingView is recorded for a length
-    # that changes from pass to pass, so the call keeps its refusal, as
-    # before these classes were lowered. ta.sma is the one row lowered before
-    # them; its loop call already compiles, and stays so. A function joins
-    # this set only with its own recorded result.
-    _TA_SERIES_LENGTH_LOOP_CLASSES = frozenset({"ta::SMA"})
+        return all(
+            simple[pos] is not None or pos >= len(bound)
+            or not self._ta_period_is_series(bound[pos])
+            or self._ta_parameter_qualifier(
+                site, getattr(self._ta_ctor_param(site, pos), "name", None)) == "series"
+            for pos in refused)
 
     def _ta_loop_members(self, instances=None, targets=None) -> set[str]:
         """TA storage a loop can step repeatedly, including in its header: the
@@ -2607,15 +1364,6 @@ class TaSiteHelper:
                     pending.extend((stmt, instance, in_loop) for stmt in body.body)
         return members
 
-    def _ta_series_length_call_is_in_loop(self, site: "TACallSite") -> bool:
-        """Whether a loop can run ``site``'s call more than once on a bar
-        (``_ta_loop_members``: the call is written inside a loop, or in a
-        body reached from one), for a function whose series class is not
-        lowered there (``_TA_SERIES_LENGTH_LOOP_CLASSES``)."""
-        if site.class_name in self._TA_SERIES_LENGTH_LOOP_CLASSES:
-            return False
-        return site.member_name in self._loop_ta_members
-
     # TradingView brings an indicator forward once a bar, by the last call
     # that ran: each pass of a loop starts again from what the bar before
     # left. These functions are the exceptions. Each is RECORDED on
@@ -2642,12 +1390,14 @@ class TaSiteHelper:
     # constant-length form, the first-call form and the per-bar-length form
     # of a call take the same arguments in both methods, so one rule serves
     # the three. A call no loop reaches runs once on a bar and keeps its
-    # lowering, byte for byte.
+    # lowering, byte for byte. A variable that the start of the bar moves
+    # (``_emit_ta_variables``) has the marker too: its reads come second.
     def _ta_keeps_one_sample_per_bar(self, site: "TACallSite") -> bool:
-        """Whether a loop can run ``site``'s chart call more than once on a
-        bar (``_ta_loop_members``) and its function does not count every call
-        (``_TA_COUNTS_EVERY_CALL_CLASSES``)."""
-        return (site.member_name in self._loop_ta_members
+        """Whether a bar can run ``site``'s chart call or variable more than
+        once (``_ta_loop_members``, ``_ta_variables``) and its function does
+        not count every call (``_TA_COUNTS_EVERY_CALL_CLASSES``)."""
+        return ((site.member_name in self._loop_ta_members
+                 or site.member_name in self._ta_variables)
                 and site.class_name not in self._TA_COUNTS_EVERY_CALL_CLASSES)
 
     def _ta_bar_marker(self, member: str) -> str:
@@ -2678,14 +1428,39 @@ class TaSiteHelper:
             compute = f"({marker} = bar_index_, {compute})"
         return f"({opens} ? {compute} : {member}.recompute({compute_args}))"
 
+    def _ta_variable_cpp(self, name: str, site: "TACallSite") -> str:
+        """One step of ``site``, a read of the variable ``ta.<name>``. Its
+        inputs are the prices of the bar."""
+        if name == "vwap":
+            # The same tail as TA_IMPLICIT_APPEND["vwap"]: the symbol clock
+            # keys the Daily anchor reset. The variable is the VWAP of hlc3
+            # (Pine v6 reference; on a recorded daily stock chart
+            # TradingView's read equals hlc3), never of the close.
+            hlc3 = "((current_bar_.high + current_bar_.low + current_bar_.close) / 3.0)"
+            args = (
+                f"{hlc3}, current_bar_.volume, current_bar_.timestamp"
+                " PF_VWAP_SESSION_ANCHOR_ARGS(syminfo_.timezone, syminfo_.session)"
+            )
+        else:
+            args = TA_IMPLICIT_COMPUTE_FULL[name]
+        return self._ta_step_cpp(self._ta_member_name(site), args)
+
+    def _emit_ta_variables(self, lines: list[str]) -> None:
+        """Move, at the start of the bar, each variable such as ``ta.obv``
+        whose read a bar can leave out. TradingView works these variables out
+        on every bar, wherever the script reads them
+        (tests/fixtures/call_memory)."""
+        for site in self._ta_variables.values():
+            lines.append(f"        {self._ta_variable_cpp(site.node.member, site)};")
+
     def _ta_series_length_rows(self) -> list[tuple]:
-        """The rows of ``_TA_SERIES_LENGTH_CLASSES`` a live chart site is
-        lowered to, in the table's order: their headers are included and
-        their feature macros required (``_ta_pine_layer_include_lines``,
-        codegen/emit_top.py). A request.security copy never takes this
-        lowering (``_ta_plan_for``). The plans are read without reporting a
-        refusal, which stays with the first caller that needs the site's
-        plan (``_ta_dynamic_plan``)."""
+        """The rows of ``_TA_SERIES_LENGTH_CLASSES`` a live chart site or a
+        request.security copy is lowered to, in the table's order: their
+        headers are included
+        (``_ta_pine_layer_include_lines``, codegen/emit_top.py). The plans
+        are read without reporting a refusal, which stays with the first
+        caller that needs the plan (``_ta_dynamic_plan``,
+        ``_ta_security_plan``)."""
         dead = getattr(self, "_dead_ta_indices", set())
         lowered = set()
         for index, site in enumerate(self.ctx.ta_call_sites):
@@ -2694,52 +1469,22 @@ class TaSiteHelper:
             plan = self._ta_cached_plan(site)
             if plan is not None and plan["kind"] == "series_length":
                 lowered.add(site.class_name)
-        return [
-            row for class_name, row in self._TA_SERIES_LENGTH_CLASSES.items()
-            if class_name in lowered
-        ]
-
-    def _ta_fixed_type_classes(self) -> set[str]:
-        """The class identities whose fixed type (``_ta_fixed_cpp_type``) a
-        member of the translation unit is declared with, as itself or as the
-        type a FirstCallBound builds (``_ta_plan_names_fixed_type``): the
-        feature macro of such a row of ``_TA_PINE_LAYER_CLASSES`` is required
-        after its header (``_ta_pine_layer_include_lines``,
-        codegen/emit_top.py).
-
-        The members are the ones the class declares: a live chart site's and
-        every request.security copy's, a dead chart site's copies included.
-        A dead chart site has no member, and a site declares another type
-        when its length is computed per bar (a series class), when it keeps
-        an execution window (``_PFExecutedExtreme``) and when its Supertrend
-        factor is not fixed (``PineSupertrend``). The plans are read without
-        reporting a refusal, which stays with the first caller that needs the
-        plan (``_ta_dynamic_plan``, ``_ta_security_plan``)."""
-        dead = getattr(self, "_dead_ta_indices", set())
-        named: set[str] = set()
-        for index, site in enumerate(self.ctx.ta_call_sites):
-            if index in dead or site.class_name in named:
-                continue
-            plan = self._ta_cached_plan(site)
-            if plan is not None and plan["kind"] == "refused":
-                plan = None
-            if self._ta_plan_names_fixed_type(site, plan, chart=True):
-                named.add(site.class_name)
         for info in self._security_eval_info:
             for index, variants in (info.get("ta_variants") or {}).items():
                 site = self.ctx.ta_call_sites[index]
                 for variant in variants:
-                    if site.class_name in named:
-                        break
                     try:
                         plan = self._ta_security_plan(
                             info["sec_id"], site, variant.get("binding_stack", ()))
                     except CompileError:
                         # Reported where the copy is declared.
                         continue
-                    if self._ta_plan_names_fixed_type(site, plan, chart=False):
-                        named.add(site.class_name)
-        return named
+                    if plan is not None and plan["kind"] == "series_length":
+                        lowered.add(site.class_name)
+        return [
+            row for class_name, row in self._TA_SERIES_LENGTH_CLASSES.items()
+            if class_name in lowered
+        ]
 
     def _ta_security_plan(self, sec_id: int, site: "TACallSite",
                           helper_binding_stack=None) -> dict | None:
@@ -2747,14 +1492,22 @@ class TaSiteHelper:
         ``sec_id`` evaluates through ``helper_binding_stack`` (the variant
         key), or None (the constructor / runtime-reset path, whose guards
         report a length they cannot take). A copy reached through a helper
-        call is planned from the arguments that call binds; a copy of a
-        callable's request.security cloned per call site, from that call
-        site's clone of the TA site."""
-        stack = tuple(helper_binding_stack or ())
+        call is planned from the arguments that call binds. A direct read
+        uses the TA site of the specialized request itself."""
+        # A copy's own stack brings the key that its call has there.
+        stack = helper_binding_stack or ()
         key = (sec_id, id(site), self._security_binding_stack_signature(stack))
         cache = self.__dict__.setdefault("_ta_security_plan_cache", {})
         if key not in cache:
-            plan = self._build_ta_security_plan(sec_id, site, stack)
+            try:
+                plan = self._build_ta_security_plan(sec_id, site, stack)
+            except CompileError as error:
+                # A method that asks for this length stays on the chart: its
+                # copy is declared and never computed.
+                if (getattr(error, "limit", False)
+                        or not self._security_refuse_method(sec_id, stack, error)):
+                    raise
+                plan = None
             if plan is not None and key in self._security_ta_literals:
                 # Another slot needs per-call evaluation. Keep the literals
                 # of this copy even when the chart has a different plan.
@@ -2764,36 +1517,33 @@ class TaSiteHelper:
 
     def _build_ta_security_plan(self, sec_id: int, site: "TACallSite",
                                 stack: tuple) -> dict | None:
+        key = (sec_id, id(site), self._security_binding_stack_signature(stack))
         if not stack:
-            ctor_site = self._security_ta_ctor_site(sec_id, site)
-            plan = self._ta_dynamic_plan(ctor_site)
-            if (plan is None and ctor_site is not site
-                    and self._ta_dynamic_plan(site) is not None):
-                # The constructor path sizes every copy from the first call
-                # site's arguments, which are not this call site's: build
-                # the constant-length class from this call site's.
-                plan = {"kind": "first_call", "refused": [], "simple": {},
-                        "family": self._ta_site_function(ctor_site)}
-            if plan is None:
-                # An input.string choice keeps the constructor, which sizes a
-                # callable's one evaluator from its first call site's
-                # arguments: refuse call sites passing different ones, as the
-                # lowering above does (``_ta_length_literal_facts``).
-                dead = getattr(self, "_dead_ta_indices", set())
-                if any(
-                    self._ta_length_literal_facts(arg)[0]
-                    for index, other in enumerate(self.ctx.ta_call_sites)
-                    if other.node is site.node and index not in dead
-                    for arg in getattr(other, "_bound_ctor_nodes", other.ctor_nodes)
-                ):
-                    self._refuse_shared_security_ta_lengths(sec_id, site)
-                return None
+            plan = self._ta_dynamic_plan(site)
             self._refuse_shared_security_ta_lengths(sec_id, site)
-            return {**plan, "site": ctor_site, "sec_id": sec_id}
+            later = self._security_later_lengths.get(key)
+            if later:
+                # The evaluator can't read these where the request runs.
+                plan = self._build_ta_dynamic_plan(site, final=later)
+                if plan is not None and plan["kind"] == "refused":
+                    self._refuse_requested_length(site, *next(iter(later.items())))
+            if plan is None and (later or self._ta_dynamic_refusal(site) is None):
+                reset = self._ta_reset_args(
+                    site, *self._security_ta_ctor_args_for_variant(sec_id, site, ()))
+                own = {pos: text for pos, text in reset.items()
+                       if self._ta_reads_the_symbol(text)}
+                if own:
+                    plan = self._ta_plan_for(site, list(own), own, getattr(
+                        site, "_bound_ctor_nodes", site.ctor_nodes))
+            if plan is None:
+                return None
+            return {**plan, "site": site, "sec_id": sec_id,
+                    "fixed": self._security_fixed_ctor_args(sec_id, site, ())}
         if not site.ctor_args:
             return None
         nodes = self._security_ta_ctor_arg_nodes(site)
-        ctor_args, stability = self._security_ta_ctor_args_for_variant(sec_id, site, stack)
+        ctor_args, stability = self._security_ta_ctor_args_for_variant(
+            sec_id, site, stack, per_call=True)
         if stability is None or len(nodes) != len(ctor_args):
             if self._ta_dynamic_plan(site) is not None:
                 self._codegen_error(
@@ -2805,55 +1555,69 @@ class TaSiteHelper:
                 )
             return None
         bound = [self._security_helper_bound_ast(node, stack) for node in nodes]
-        # The positions the runtime-reset path would refuse
+        fixed = self._security_fixed_ctor_args(sec_id, site, stack)
+        read = {pos for pos, literal in self._security_ta_literals.get(key, {}).items()
+                if not literal}
+        reset = self._ta_reset_args(site, ctor_args, stability)
+        own = {pos for pos, text in reset.items()
+               if self._ta_reads_the_symbol(text)
+               or (pos in fixed and not self._expr_is_stable(bound[pos])
+                   and self._ta_call_checks_length(site, pos))}
+        # The positions that the call reads itself, those that read the
+        # symbol, the worked-out lengths that only the call checks (as on the
+        # chart, not those made of inputs and ``timeframe.*``), and those
+        # the runtime-reset path would refuse
         # (``_collect_ta_runtime_resets``); none -> that path, unchanged.
-        # ``ctor_args`` are rendered C++ here; inspect the bound AST instead.
         refused = [
             pos for pos, arg in enumerate(ctor_args)
-            if not self._is_compile_time_value(self._resolve_ta_ctor_arg(arg))
-            and ((self._runtime_ctor_arg_for_reset(arg) is None and not stability[pos])
-                 or self._ta_bound_arg_takes_plan(site, pos, bound[pos]))
+            if pos in read or pos in own or (
+                pos not in reset
+                and not self._is_compile_time_value(self._resolve_ta_ctor_arg(arg)))
         ]
         if not refused and site.class_name != "ta::Supertrend":
             return None
         bound_simple = {
-            pos: self._simple_ta_arg_cpp_node(node)
-            for pos, node in enumerate(bound) if refused and node is not None
+            pos: (self._ta_read_by_the_call(node) if pos in read
+                  else reset[pos] if pos in own
+                  else self._simple_ta_arg_cpp_node(node) or reset.get(pos))
+            for pos, node in enumerate(bound) if refused
         }
         plan = self._ta_plan_for(
-            site, refused, {pos: bound_simple.get(pos) for pos in refused}, bound,
-            requested=True)
+            site, refused, {pos: bound_simple.get(pos) for pos in refused}, bound)
         if plan is None:
             return None
         if plan["kind"] == "refused":
             if "series_period" in plan:
                 self._refuse_ta_period(site, plan["series_period"])
-            forced = [pos for pos in plan["refused"]
-                      if stability[pos] or self._runtime_ctor_arg_for_reset(ctor_args[pos]) is not None]
+            forced = [pos for pos in plan["refused"] if pos in reset and pos not in own]
             if forced:
-                # An argument the constructor path takes only because string
-                # literals are spelled (``_ta_bound_arg_takes_plan``) that this
-                # lowering cannot spell either: refused, as before.
+                # The reset would take the final value of a name that the
+                # call has to read on its own line.
                 pos = forced[0]
                 self._refuse_security_ta_ctor_arg(site, pos, ctor_args[pos], nodes[pos], stack)
             return None
-        return {**plan, "site": site, "sec_id": sec_id, "bound_simple": bound_simple}
+        if plan["kind"] == "first_call":
+            # The constructor takes these as they are, and checks none of them.
+            bound_simple.update({
+                pos: self._security_int_ctor_cpp(sec_id, site, pos, cpp, stack)
+                for pos, cpp in bound_simple.items() if cpp and pos not in refused})
+        return {**plan, "site": site, "sec_id": sec_id, "bound_simple": bound_simple,
+                "fixed": fixed}
 
     def _refuse_security_ta_ctor_arg(self, site: "TACallSite", pos: int, cpp: str,
                                      node, stack) -> None:
         """Refuse a requested-context TA constructor argument the evaluator
         cannot size the object from, naming it. One that reads a helper's
-        ``var`` (or a local an if arm or a history read makes a value of each
-        requested bar) is named in Pine, with the local."""
+        ``var``, array, matrix or map (or a local an if arm or a history read
+        makes a value of each requested bar) is named in Pine, with the local."""
         shown, reason = cpp, ""
         state = self._security_helper_state_reads(node, stack) if node is not None else []
         if state:
-            shown = self._arith_expr_to_str(node) or cpp
+            shown = self._quote(node) or cpp
             reason = (
                 f": it reads {', '.join(repr(name) for name in state)}, a helper "
-                "local holding a value of each requested bar, and PineForge takes "
-                "such a length only for ta.highest, ta.lowest, ta.highestbars and "
-                "ta.lowestbars"
+                "local holding a value of each requested bar, and this argument "
+                "takes one value for the whole run"
             )
         self._codegen_error(
             site.node,
@@ -2871,35 +1635,22 @@ class TaSiteHelper:
                 return item
         return {}
 
-    def _security_ta_ctor_site(self, sec_id: int, site: "TACallSite") -> "TACallSite":
-        """The site whose constructor arguments the ``sec_id`` copy of
-        ``site`` takes: a callable's request.security cloned per call site
-        uses that call site's clone (``_collect_ta_runtime_resets`` does the
-        same)."""
-        item = self._security_call_item(sec_id)
-        containing = item.get("containing_func") or ""
-        cs_idx = item.get("callsite_idx")
-        if containing and cs_idx is not None:
-            remap = self._func_cs_ta_remap.get((containing, cs_idx)) or {}
-            name = remap.get(site.member_name)
-            if name and name != site.member_name:
-                return self._ta_site_by_member().get(name, site)
-        return site
-
     def _refuse_shared_security_ta_lengths(self, sec_id: int, site: "TACallSite") -> None:
-        """A callable's request.security that is not cloned per call site is
-        one evaluator for every call: it can only take a length all the
-        calls spell the same."""
+        """Calls sharing an evaluator must agree on its length. A refusal
+        retries translation with ``security_contexts.PayloadNames``."""
         item = self._security_call_item(sec_id)
         containing = item.get("containing_func") or ""
-        if not containing or item.get("callsite_idx") is not None:
+        if not containing:
             return
         dead = getattr(self, "_dead_ta_indices", set())
+        # A length is the same one under any name: compare the texts that
+        # the objects are built from.
         spellings = sorted({
-            ", ".join(other.ctor_args)
+            tuple(self._runtime_ctor_arg_for_reset(arg) or self._resolve_ta_ctor_arg(arg)
+                  for arg in other.ctor_args): ", ".join(other.ctor_args)
             for index, other in enumerate(self.ctx.ta_call_sites)
             if other.node is site.node and index not in dead
-        })
+        }.values())
         if len(spellings) > 1:
             self._codegen_error(
                 site.node,
@@ -2913,6 +1664,11 @@ class TaSiteHelper:
 
     _TF_EXPR_ATOM = re.compile(r'"[^"\\]*"|\w+')
 
+    def _ta_payload_timeframe(self, sec_id: int) -> str:
+        """The timeframe of a request, spelled so that it can stand for ``script_tf_``."""
+        tf = self._security_timeframe_expr(sec_id)
+        return tf if self._TF_EXPR_ATOM.fullmatch(tf) else f"({tf})"
+
     def _ta_payload_cpp(self, cpp: str, sec_id: int) -> str:
         """``cpp`` (a length rendered for the chart) evaluated in the
         request.security context ``sec_id``: ``timeframe.*`` reads that
@@ -2920,9 +1676,7 @@ class TaSiteHelper:
         it for the rest of the payload."""
         if "script_tf_" not in cpp:
             return cpp
-        tf = self._security_timeframe_expr(sec_id)
-        if not self._TF_EXPR_ATOM.fullmatch(tf):
-            tf = f"({tf})"
+        tf = self._ta_payload_timeframe(sec_id)
         # String literals are left alone.
         parts = re.split(r'("(?:\\.|[^"\\])*")', cpp)
         return "".join(
@@ -2932,13 +1686,13 @@ class TaSiteHelper:
 
     # Analyzer class identities also select signature/result/implicit-OHLC
     # rules. Keep those identities and map the concrete execution type only
-    # at emission. Two tables do it, with the same header and feature-macro
-    # columns: this one, a row for every class identity whose fixed object is
+    # at emission. Two tables do it, with the same header column: this one,
+    # a row for every class identity whose fixed object is
     # built from the engine's Pine source layer (every other family keeps the
     # kernel class its identity names), and ``_TA_SERIES_LENGTH_CLASSES``
     # below it, the type of a site whose length the script computes per bar.
     #
-    #     class identity: (emitted type, header, feature macro, checked)
+    #     class identity: (emitted type, header, checked)
     #
     # * emitted type: what every declaration, reset and factory of a site
     #   spells (``_ta_fixed_cpp_type``). It takes the constructor arguments
@@ -2947,29 +1701,17 @@ class TaSiteHelper:
     # * header: the engine header that declares the type, named by its key in
     #   ``_TA_PINE_LAYER_INCLUDES`` (codegen/emit_top.py, which owns the
     #   include lines the generated-C++ allowlist's table lists).
-    # * feature macro: the macro that header defines beside the type, or
-    #   None. Every one is reserved in ``CPP_STANDARD_MACROS``
-    #   (codegen/helpers.py): a script name with that spelling would be
-    #   expanded. One with an entry in ``_TA_PINE_LAYER_GUARDS``
-    #   (codegen/emit_top.py) is also required by name after the include,
-    #   in a translation unit that declares a member of the type
-    #   (``_ta_fixed_type_classes``).
     # * checked: the type checks an argument on the call's first execution
     #   and can stop the run there, so a replay that reaches it keeps the
     #   invalid-argument handler (``_ta_fixed_type_is_checked``).
     _TA_LENGTH_HEADER = "pine_ta_length"
     _TA_FLAT_RANGE_HEADER = "pine_ta_flat_range"
     _TA_CCI_HEADER = "pine_ta_cci"
-    _TA_FIXED_CALL_WINDOW_TYPES = {
-        "ta::Range": "pineforge::source::PineFixedRange",
-        "ta::Stoch": "pineforge::source::PineFixedStoch",
-        "ta::WPR": "pineforge::source::PineFixedWpr",
-    }
     _TA_PINE_LAYER_CLASSES = {
         # The EMA family checks its lengths. The Keltner shims retain their
         # existing seeding scope and wrap PineKc/PineKcw.
-        "ta::EMA": ("pineforge::source::PineEma", _TA_LENGTH_HEADER, None, True),
-        "ta::TSI": ("pineforge::source::PineTsi", _TA_LENGTH_HEADER, None, True),
+        "ta::EMA": ("pineforge::source::PineEma", _TA_LENGTH_HEADER, True),
+        "ta::TSI": ("pineforge::source::PineTsi", _TA_LENGTH_HEADER, True),
         # ta.supertrend with a constant or input factor and ATR period keeps
         # its constructor, reset and precalculation cadence on
         # PineFixedSupertrend, which makes on the call's first execution the
@@ -2978,12 +1720,11 @@ class TaSiteHelper:
         # less or na, stops the run there) and otherwise delegates to
         # ta::Supertrend.
         "ta::Supertrend": (
-            "pineforge::source::PineFixedSupertrend", _TA_LENGTH_HEADER,
-            "PINEFORGE_HAS_PINE_FIXED_SUPERTREND", True,
+            "pineforge::source::PineFixedSupertrend", _TA_LENGTH_HEADER, True,
         ),
-        "ta::MACD": ("pineforge::source::PineMacd", _TA_LENGTH_HEADER, None, True),
-        "_PFKC": ("_PFKC", _TA_LENGTH_HEADER, None, True),
-        "_PFKCW": ("_PFKCW", _TA_LENGTH_HEADER, None, True),
+        "ta::MACD": ("pineforge::source::PineMacd", _TA_LENGTH_HEADER, True),
+        "_PFKC": ("_PFKC", _TA_LENGTH_HEADER, True),
+        "_PFKCW": ("_PFKCW", _TA_LENGTH_HEADER, True),
         # TradingView's ta.mom and ta.roc read ``source[length]`` by bar
         # position: a bar whose source is na keeps its place, and the call is
         # na when either end is na. ta::Mom and ta::ROC count present samples
@@ -2992,12 +1733,10 @@ class TaSiteHelper:
         # constructor argument and never stop a run, so they are not checked:
         # precalculation needs no handler.
         "ta::Mom": (
-            "pineforge::source::PineMom", _TA_LENGTH_HEADER,
-            "PINEFORGE_HAS_PINE_POSITIONAL_LAG", False,
+            "pineforge::source::PineMom", _TA_LENGTH_HEADER, False,
         ),
         "ta::ROC": (
-            "pineforge::source::PineRoc", _TA_LENGTH_HEADER,
-            "PINEFORGE_HAS_PINE_POSITIONAL_LAG", False,
+            "pineforge::source::PineRoc", _TA_LENGTH_HEADER, False,
         ),
         # TradingView's ta.vwma is ``ta.sma(source * volume, length) /
         # ta.sma(volume, length)``, and each of the two averages skips an na
@@ -3008,8 +1747,7 @@ class TaSiteHelper:
         # Pine-layer object PineVwma, through its checked fixed-length form
         # (the fixed-length rows at the end of this table).
         "ta::VWMA": (
-            "pineforge::source::PineFixedVwma", _TA_LENGTH_HEADER,
-            "PINEFORGE_HAS_PINE_FIXED_LENGTH", True,
+            "pineforge::source::PineFixedVwma", _TA_LENGTH_HEADER, True,
         ),
         # TradingView's ta.iii and ta.wvad divide by the bar's range and are
         # na on a bar whose high equals its low, where ta::III and ta::WVAD
@@ -3017,12 +1755,10 @@ class TaSiteHelper:
         # objects, which have a header of their own. They take no constructor
         # argument and never stop a run either.
         "ta::III": (
-            "pineforge::source::PineIii", _TA_FLAT_RANGE_HEADER,
-            "PINEFORGE_HAS_PINE_FLAT_RANGE", False,
+            "pineforge::source::PineIii", _TA_FLAT_RANGE_HEADER, False,
         ),
         "ta::WVAD": (
-            "pineforge::source::PineWvad", _TA_FLAT_RANGE_HEADER,
-            "PINEFORGE_HAS_PINE_FLAT_RANGE", False,
+            "pineforge::source::PineWvad", _TA_FLAT_RANGE_HEADER, False,
         ),
         # Built-ins whose Pine rule differs from the kernel class's own on a
         # few bars. Each Pine-layer type wraps its kernel class: ta.sar
@@ -3037,24 +1773,19 @@ class TaSiteHelper:
         # through their checked fixed-length forms (the rows at the end of
         # this table).
         "ta::SAR": (
-            "pineforge::source::PineSar", _TA_LENGTH_HEADER,
-            "PINEFORGE_HAS_PINE_SAR", False,
+            "pineforge::source::PineSar", _TA_LENGTH_HEADER, False,
         ),
         "ta::DMI": (
-            "pineforge::source::PineFixedDmi", _TA_LENGTH_HEADER,
-            "PINEFORGE_HAS_PINE_FIXED_LENGTH", True,
+            "pineforge::source::PineFixedDmi", _TA_LENGTH_HEADER, True,
         ),
         "ta::MFI": (
-            "pineforge::source::PineFixedMfi", _TA_LENGTH_HEADER,
-            "PINEFORGE_HAS_PINE_FIXED_LENGTH", True,
+            "pineforge::source::PineFixedMfi", _TA_LENGTH_HEADER, True,
         ),
         "ta::RCI": (
-            "pineforge::source::PineRci", _TA_LENGTH_HEADER,
-            "PINEFORGE_HAS_PINE_RCI", False,
+            "pineforge::source::PineRci", _TA_LENGTH_HEADER, False,
         ),
         "ta::CCI": (
-            "pineforge::source::PineCci", _TA_CCI_HEADER,
-            "PINEFORGE_HAS_PINE_CCI", False,
+            "pineforge::source::PineCci", _TA_CCI_HEADER, False,
         ),
         # Checked fixed-length types. TradingView compiles each of these
         # calls with a constant or an input length of zero or less and stops
@@ -3068,62 +1799,82 @@ class TaSiteHelper:
         # makes on the call's first execution the check a simple length gets
         # (``simple_ta_length``, which words the text as TradingView does for
         # the call), and then builds the type it wraps, whose values a valid
-        # length keeps: the kernel class of the identity for the nine rows
+        # length keeps: the kernel class of the identity for the rows
         # here, and the Pine-layer type of the call for ta.vwma (PineVwma),
         # ta.dmi (PineDmiReference, both lengths, diLength first) and ta.mfi
-        # (PineMfi) in the rows above. A site whose length is simple, read on
-        # its first execution, is a FirstCallBound of the same type. One
-        # feature macro stands for all twelve. A chart site that keeps an
-        # execution window (``_is_block_extreme``) is not declared with its
-        # row's type: ``_ta_kernel_type`` gives it ``_PFExecutedExtreme``,
-        # which checks no constructor length. A ta.lowest or ta.highest call
-        # passes its length too, and the check the window makes on a
-        # per-call length stops the run there (``_ta_compute_args_for_site``);
-        # a ta.highestbars call does not, and a length of zero or less
-        # answers na. Its request.security copies are the row's type.
+        # (PineMfi) in the rows above. A site whose length is read at the
+        # call's own line is a FirstCallBound of the same type.
         "ta::RMA": (
-            "pineforge::source::PineFixedRma", _TA_LENGTH_HEADER,
-            "PINEFORGE_HAS_PINE_FIXED_LENGTH", True,
+            "pineforge::source::PineFixedRma", _TA_LENGTH_HEADER, True,
         ),
         "ta::SMA": (
-            "pineforge::source::PineFixedSma", _TA_LENGTH_HEADER,
-            "PINEFORGE_HAS_PINE_FIXED_LENGTH", True,
+            "pineforge::source::PineFixedSma", _TA_LENGTH_HEADER, True,
         ),
         "ta::RSI": (
-            "pineforge::source::PineFixedRsi", _TA_LENGTH_HEADER,
-            "PINEFORGE_HAS_PINE_FIXED_LENGTH", True,
+            "pineforge::source::PineFixedRsi", _TA_LENGTH_HEADER, True,
         ),
         "ta::ATR": (
-            "pineforge::source::PineFixedAtr", _TA_LENGTH_HEADER,
-            "PINEFORGE_HAS_PINE_FIXED_LENGTH", True,
+            "pineforge::source::PineFixedAtr", _TA_LENGTH_HEADER, True,
         ),
         "ta::HMA": (
-            "pineforge::source::PineFixedHma", _TA_LENGTH_HEADER,
-            "PINEFORGE_HAS_PINE_FIXED_LENGTH", True,
+            "pineforge::source::PineFixedHma", _TA_LENGTH_HEADER, True,
         ),
         "ta::Highest": (
-            "pineforge::source::PineFixedHighest", _TA_LENGTH_HEADER,
-            "PINEFORGE_HAS_PINE_FIXED_LENGTH", True,
+            "pineforge::source::PineFixedHighest", _TA_LENGTH_HEADER, True,
         ),
         "ta::Lowest": (
-            "pineforge::source::PineFixedLowest", _TA_LENGTH_HEADER,
-            "PINEFORGE_HAS_PINE_FIXED_LENGTH", True,
+            "pineforge::source::PineFixedLowest", _TA_LENGTH_HEADER, True,
         ),
         "ta::HighestBars": (
-            "pineforge::source::PineFixedHighestBars", _TA_LENGTH_HEADER,
-            "PINEFORGE_HAS_PINE_FIXED_LENGTH", True,
+            "pineforge::source::PineFixedHighestBars", _TA_LENGTH_HEADER, True,
         ),
         "ta::LowestBars": (
-            "pineforge::source::PineFixedLowestBars", _TA_LENGTH_HEADER,
-            "PINEFORGE_HAS_PINE_FIXED_LENGTH", True,
+            "pineforge::source::PineFixedLowestBars", _TA_LENGTH_HEADER, True,
+        ),
+        "ta::Range": (
+            "pineforge::source::PineFixedRange", _TA_LENGTH_HEADER, True,
+        ),
+        "ta::Stoch": (
+            "pineforge::source::PineFixedStoch", _TA_LENGTH_HEADER, True,
+        ),
+        "ta::WPR": (
+            "pineforge::source::PineFixedWpr", _TA_LENGTH_HEADER, True,
+        ),
+        "ta::Linreg": (
+            "pineforge::source::PineFixedLinreg", _TA_LENGTH_HEADER, True,
+        ),
+        "ta::PercentRank": (
+            "pineforge::source::PineFixedPercentrank", _TA_LENGTH_HEADER, True,
+        ),
+        "math::Sum": (
+            "pineforge::source::PineFixedMathSum", _TA_LENGTH_HEADER, True,
+        ),
+        # These three keep their other constructor arguments beside the length.
+        "ta::ALMA": (
+            "pineforge::source::PineFixedAlma", _TA_LENGTH_HEADER, True,
+        ),
+        "ta::StdDev": (
+            "pineforge::source::PineFixedStdev", _TA_LENGTH_HEADER, True,
+        ),
+        "ta::Variance": (
+            "pineforge::source::PineFixedVariance", _TA_LENGTH_HEADER, True,
+        ),
+        # The two percentiles also check the percentage, on every call: outside
+        # 0 to 100 it stops the run.
+        "ta::PercentileNearestRank": (
+            "pineforge::source::PineFixedPercentileNearest",
+            _TA_LENGTH_HEADER, True,
+        ),
+        "ta::PercentileLinearInterpolation": (
+            "pineforge::source::PineFixedPercentileLinear",
+            _TA_LENGTH_HEADER, True,
         ),
     }
 
     # The window functions TradingView compiles with a per-bar length, by the
     # analyzer's class identity of the site.
     #
-    #     class identity: (series type, header, feature macro, required,
-    #                      optional)
+    #     class identity: (series type, header, required, optional, per call)
     #
     # * series type: what the member of a site with a per-bar length is
     #   declared with (``_ta_plan_cpp_type``, plan kind ``series_length``).
@@ -3131,16 +1882,17 @@ class TaSiteHelper:
     #   it is default-constructed, and ``compute`` / ``recompute`` take the
     #   arguments the fixed class's ``compute`` takes, then the fixed class's
     #   other constructor arguments in constructor (Pine) order, then the
-    #   per-call value LAST -- the length, or the stdev multiplier of
-    #   ta.vwap's bands, the one constructor argument those have.
-    # * header, feature macro: as in the table above. Every engine class of
-    #   this table has a guard in ``_TA_PINE_LAYER_GUARDS``; ``SeriesSma``
-    #   (the ``_PFSeriesSma`` member type) is older than these macros and
-    #   has none.
+    #   per-call values LAST -- the length, both strengths of a pivot, or the
+    #   stdev multiplier of ta.vwap's bands.
+    # * header: as in the table above.
     # * required, optional: how many of the fixed class's other constructor
     #   arguments a call must spell and may spell. The engine class has an
     #   overload without each optional one (the ``floor`` of ta.alma, the
     #   ``biased`` of ta.stdev and ta.variance) and applies its default.
+    # * per call: the Pine names of the constructor arguments that are the
+    #   per-call values, the fixed class's first ones in constructor order.
+    #   One that the fixed class's ``compute`` takes already, the length of
+    #   ta.change, goes over once.
     #
     # Where the fixed object of a function is a Pine-layer type of the table
     # above, its series class answers by the same Pine rule (the engine
@@ -3152,124 +1904,156 @@ class TaSiteHelper:
     _TA_SERIES_STATS_HEADER = "pine_ta_series_stats"
     _TA_SERIES_OSC_HEADER = "pine_ta_series_osc"
     _TA_SERIES_LENGTH_CLASSES = {
-        "ta::SMA": ("_PFSeriesSma", _TA_LENGTH_HEADER, None, 0, 0),
+        "ta::Highest": (
+            "pineforge::source::SeriesHighest", _TA_LENGTH_HEADER,
+            0, 0, ("length",),
+        ),
+        "ta::Lowest": (
+            "pineforge::source::SeriesLowest", _TA_LENGTH_HEADER,
+            0, 0, ("length",),
+        ),
+        "ta::HighestBars": (
+            "pineforge::source::SeriesHighestBars", _TA_LENGTH_HEADER,
+            0, 0, ("length",),
+        ),
+        "ta::LowestBars": (
+            "pineforge::source::SeriesLowestBars", _TA_LENGTH_HEADER,
+            0, 0, ("length",),
+        ),
+        "ta::SMA": ("_PFSeriesSma", _TA_LENGTH_HEADER, 0, 0, ("length",)),
         "ta::WMA": (
             "pineforge::source::SeriesWma", _TA_SERIES_MA_HEADER,
-            "PINEFORGE_HAS_PINE_SERIES_WMA", 0, 0,
+            0, 0, ("length",),
         ),
         "ta::VWMA": (
             "pineforge::source::SeriesVwma", _TA_SERIES_MA_HEADER,
-            "PINEFORGE_HAS_PINE_SERIES_VWMA", 0, 0,
+            0, 0, ("length",),
         ),
         # offset and sigma, then floor.
-        "_PFALMA": (
+        "ta::ALMA": (
             "pineforge::source::SeriesAlma", _TA_SERIES_MA_HEADER,
-            "PINEFORGE_HAS_PINE_SERIES_ALMA", 2, 1,
+            2, 1, ("length",),
         ),
         "ta::Linreg": (
             "pineforge::source::SeriesLinreg", _TA_SERIES_MA_HEADER,
-            "PINEFORGE_HAS_PINE_SERIES_LINREG", 0, 0,
+            0, 0, ("length",),
         ),
         # mult.
         "ta::BB": (
             "pineforge::source::SeriesBb", _TA_SERIES_MA_HEADER,
-            "PINEFORGE_HAS_PINE_SERIES_BB", 1, 0,
+            1, 0, ("length",),
         ),
         "ta::BBW": (
             "pineforge::source::SeriesBbw", _TA_SERIES_MA_HEADER,
-            "PINEFORGE_HAS_PINE_SERIES_BBW", 1, 0,
+            1, 0, ("length",),
         ),
         # The per-call value is the stdev multiplier: the omitted-anchor
         # form, then the form with an anchor argument. One engine class takes
         # both, the multiplier last after either form's compute() arguments.
         "ta::VWAPBands": (
             "pineforge::source::SeriesVwapBands", _TA_SERIES_MA_HEADER,
-            "PINEFORGE_HAS_PINE_SERIES_VWAPBANDS", 0, 0,
+            0, 0, ("stdev_mult",),
         ),
         "_PFAnchoredVWAPBands": (
             "pineforge::source::SeriesVwapBands", _TA_SERIES_MA_HEADER,
-            "PINEFORGE_HAS_PINE_SERIES_VWAPBANDS", 0, 0,
+            0, 0, ("stdev_mult",),
         ),
         # biased.
         "ta::StdDev": (
             "pineforge::source::SeriesStdev", _TA_SERIES_STATS_HEADER,
-            "PINEFORGE_HAS_PINE_SERIES_STDEV", 0, 1,
+            0, 1, ("length",),
         ),
         "ta::Variance": (
             "pineforge::source::SeriesVariance", _TA_SERIES_STATS_HEADER,
-            "PINEFORGE_HAS_PINE_SERIES_VARIANCE", 0, 1,
+            0, 1, ("length",),
         ),
         "ta::Dev": (
             "pineforge::source::SeriesDev", _TA_SERIES_STATS_HEADER,
-            "PINEFORGE_HAS_PINE_SERIES_DEV", 0, 0,
+            0, 0, ("length",),
         ),
         "ta::Range": (
             "pineforge::source::SeriesRange", _TA_SERIES_STATS_HEADER,
-            "PINEFORGE_HAS_PINE_SERIES_RANGE", 0, 0,
+            0, 0, ("length",),
         ),
         "ta::Median": (
             "pineforge::source::SeriesMedian", _TA_SERIES_STATS_HEADER,
-            "PINEFORGE_HAS_PINE_SERIES_MEDIAN", 0, 0,
+            0, 0, ("length",),
         ),
         "ta::Mode": (
             "pineforge::source::SeriesMode", _TA_SERIES_STATS_HEADER,
-            "PINEFORGE_HAS_PINE_SERIES_MODE", 0, 0,
+            0, 0, ("length",),
         ),
         "ta::PercentRank": (
             "pineforge::source::SeriesPercentrank", _TA_SERIES_STATS_HEADER,
-            "PINEFORGE_HAS_PINE_SERIES_PERCENTRANK", 0, 0,
+            0, 0, ("length",),
+        ),
+        "ta::PercentileNearestRank": (
+            "pineforge::source::SeriesPercentileNearest", _TA_LENGTH_HEADER,
+            0, 0, ("length",),
         ),
         "ta::PercentileLinearInterpolation": (
             "pineforge::source::SeriesPercentileLinear", _TA_SERIES_STATS_HEADER,
-            "PINEFORGE_HAS_PINE_SERIES_PERCENTILELINEAR", 0, 0,
+            0, 0, ("length",),
         ),
         "ta::Correlation": (
             "pineforge::source::SeriesCorrelation", _TA_SERIES_STATS_HEADER,
-            "PINEFORGE_HAS_PINE_SERIES_CORRELATION", 0, 0,
+            0, 0, ("length",),
         ),
         "math::Sum": (
             "pineforge::source::SeriesMathSum", _TA_SERIES_STATS_HEADER,
-            "PINEFORGE_HAS_PINE_SERIES_MATHSUM", 0, 0,
+            0, 0, ("length",),
         ),
         "ta::Stoch": (
             "pineforge::source::SeriesStoch", _TA_SERIES_OSC_HEADER,
-            "PINEFORGE_HAS_PINE_SERIES_STOCH", 0, 0,
+            0, 0, ("length",),
         ),
         "ta::CCI": (
             "pineforge::source::SeriesCci", _TA_SERIES_OSC_HEADER,
-            "PINEFORGE_HAS_PINE_SERIES_CCI", 0, 0,
+            0, 0, ("length",),
         ),
         "ta::MFI": (
             "pineforge::source::SeriesMfi", _TA_SERIES_OSC_HEADER,
-            "PINEFORGE_HAS_PINE_SERIES_MFI", 0, 0,
+            0, 0, ("length",),
         ),
         "ta::Mom": (
             "pineforge::source::SeriesMom", _TA_SERIES_OSC_HEADER,
-            "PINEFORGE_HAS_PINE_SERIES_MOM", 0, 0,
+            0, 0, ("length",),
+        ),
+        "ta::Change": (
+            "pineforge::source::SeriesChange", _TA_SERIES_OSC_HEADER,
+            0, 0, ("length",),
         ),
         "ta::ROC": (
             "pineforge::source::SeriesRoc", _TA_SERIES_OSC_HEADER,
-            "PINEFORGE_HAS_PINE_SERIES_ROC", 0, 0,
+            0, 0, ("length",),
         ),
         "ta::CMO": (
             "pineforge::source::SeriesCmo", _TA_SERIES_OSC_HEADER,
-            "PINEFORGE_HAS_PINE_SERIES_CMO", 0, 0,
+            0, 0, ("length",),
         ),
         "ta::WPR": (
             "pineforge::source::SeriesWpr", _TA_SERIES_OSC_HEADER,
-            "PINEFORGE_HAS_PINE_SERIES_WPR", 0, 0,
+            0, 0, ("length",),
         ),
         "ta::COG": (
             "pineforge::source::SeriesCog", _TA_SERIES_OSC_HEADER,
-            "PINEFORGE_HAS_PINE_SERIES_COG", 0, 0,
+            0, 0, ("length",),
         ),
         "ta::Rising": (
             "pineforge::source::SeriesRising", _TA_SERIES_OSC_HEADER,
-            "PINEFORGE_HAS_PINE_SERIES_RISING", 0, 0,
+            0, 0, ("length",),
         ),
         "ta::Falling": (
             "pineforge::source::SeriesFalling", _TA_SERIES_OSC_HEADER,
-            "PINEFORGE_HAS_PINE_SERIES_FALLING", 0, 0,
+            0, 0, ("length",),
+        ),
+        "ta::PivotHigh": (
+            "pineforge::source::SeriesPivotHigh", _TA_LENGTH_HEADER,
+            0, 0, ("leftbars", "rightbars"),
+        ),
+        "ta::PivotLow": (
+            "pineforge::source::SeriesPivotLow", _TA_LENGTH_HEADER,
+            0, 0, ("leftbars", "rightbars"),
         ),
     }
 
@@ -3283,57 +2067,46 @@ class TaSiteHelper:
         execution and can stop the run there (the ``checked`` column of
         ``_TA_PINE_LAYER_CLASSES``)."""
         row = self._TA_PINE_LAYER_CLASSES.get(site.class_name)
-        return row is not None and row[3]
+        return row is not None and row[2]
 
-    def _ta_kernel_type(self, site: "TACallSite", *, chart: bool) -> str:
-        if chart and self._is_block_extreme(site):
-            return self._BLOCK_EXTREME_TYPES[site.class_name]
-        return self._ta_fixed_cpp_type(site)
+    def _ta_argument_is_a_length(self, site: "TACallSite", position: int) -> bool:
+        """Whether a constructor argument is a length: a whole number that only
+        the constructor gets and that doesn't count from zero
+        (``_TA_NUMBERS_FROM_ZERO``)."""
+        param = self._ta_ctor_param(site, position)
+        given = self._ta_call_param_names(self._ta_site_function(site))
+        return (param is not None and param.pine_type == PineType.INT
+                and param.name not in (self._TA_NUMBERS_FROM_ZERO | given))
 
-    def _ta_plan_cpp_type(self, site: "TACallSite", plan: dict | None, *, chart: bool) -> str:
+    def _ta_call_checks_length(self, site: "TACallSite", position: int) -> bool:
+        """Whether a constructor argument is a length that the site's class
+        takes as it is (``_ta_fixed_type_is_checked``). The call's first
+        execution checks one that the script works out for the run
+        (``simple_ta_length``)."""
+        return (self._ta_argument_is_a_length(site, position)
+                and not self._ta_fixed_type_is_checked(site))
+
+    def _ta_plan_cpp_type(self, site: "TACallSite", plan: dict | None) -> str:
+        """The type of a site's member. It depends on the function and on its
+        lengths, never on the place the call is written in: on which bars the
+        call moves is decided by the bars that reach it."""
         if plan is None:
-            if chart and site.uses_fixed_call_window:
-                return self._TA_FIXED_CALL_WINDOW_TYPES[site.class_name]
-            return self._ta_kernel_type(site, chart=chart)
-        if plan["kind"] == "series_extreme":
-            if chart and self._is_block_extreme(site):
-                return self._BLOCK_EXTREME_TYPES[site.class_name]
-            return self._TA_SERIES_EXTREME_CLASSES[plan["family"]]
-        if plan["kind"] == "series_percentile":
-            return self._TA_SERIES_PERCENTILE_CLASS
+            return self._ta_fixed_cpp_type(site)
         if plan["kind"] == "series_length":
             return self._TA_SERIES_LENGTH_CLASSES[plan.get("site", site).class_name][0]
-        if plan["kind"] == "series_pivot":
-            # ``_settle_ta_series_pivot`` writes the classes once a member is
-            # declared with one of them.
-            self._uses_ta_series_pivot = True
-            return self._TA_SERIES_PIVOT_CLASSES[plan["family"]]
         if plan["kind"] == "supertrend":
             return "pineforge::source::PineSupertrend"
-        return f"pineforge::source::FirstCallBound<{self._ta_kernel_type(site, chart=chart)}>"
-
-    def _ta_plan_names_fixed_type(self, site: "TACallSite", plan: dict | None, *,
-                                  chart: bool) -> bool:
-        """Whether the type ``_ta_plan_cpp_type`` gives a member of ``site``
-        names the site's fixed type (``_ta_fixed_cpp_type``): the type itself
-        (no plan) or the FirstCallBound that builds it (a ``first_call``
-        plan), and not the execution-window type of a chart site
-        (``_ta_kernel_type``). Every other plan declares a class of its
-        own."""
-        if plan is not None and plan["kind"] != "first_call":
-            return False
-        return self._ta_kernel_type(site, chart=chart) == self._ta_fixed_cpp_type(site)
+        return f"pineforge::source::FirstCallBound<{self._ta_fixed_cpp_type(site)}>"
 
     def _ta_member_cpp_type(self, site: "TACallSite") -> str:
         """The C++ type a site's member is declared with."""
-        return self._ta_plan_cpp_type(site, self._ta_dynamic_plan(site), chart=True)
+        return self._ta_plan_cpp_type(site, self._ta_dynamic_plan(site))
 
     def _ta_security_member_cpp_type(self, sec_id: int, site: "TACallSite",
                                      variant: dict) -> str:
         """The C++ type of one request.security copy of a site."""
         return self._ta_plan_cpp_type(
-            site, self._ta_security_plan(sec_id, site, variant.get("binding_stack", ())),
-            chart=False)
+            site, self._ta_security_plan(sec_id, site, variant.get("binding_stack", ())))
 
     def _ta_uses_dynamic_lengths(self) -> bool:
         """Whether any live site or request.security copy takes the lowering
@@ -3357,7 +2130,7 @@ class TaSiteHelper:
     def _ta_ctor_param(self, site: "TACallSite", position: int):
         """The signature parameter a constructor argument binds (Param or None)."""
         from ..analyzer.tables import TA_MULTI_CTOR, TA_PERIOD_ARG
-        from ..signatures import TA_FUNCTIONS
+        from ..signatures import MATH_FUNCTIONS, TA_FUNCTIONS
         family = self._ta_site_function(site)
         if site.class_name in ("ta::VWAPBands", "_PFAnchoredVWAPBands"):
             # Both analyzer dispatches construct bands from stdev_mult only.
@@ -3370,7 +2143,8 @@ class TaSiteHelper:
             indices = [TA_PERIOD_ARG[family]]
         else:
             return None
-        func = TA_FUNCTIONS.get(family)
+        # math.sum keeps its samples as a call of ta.* does.
+        func = TA_FUNCTIONS.get(family) or MATH_FUNCTIONS.get(family)
         if func is None or position >= len(indices):
             return None
         widest = max(func.signatures, key=lambda sig: len(sig.params))
@@ -3379,24 +2153,43 @@ class TaSiteHelper:
             return None
         return widest.params[index]
 
+    @staticmethod
+    def _ta_call_param_names(family: str) -> frozenset[str]:
+        """The Pine names of the arguments that every call of ``ta.<family>``
+        gives its class (``analyzer/tables.py::TA_COMPUTE_ARGS``). Where the
+        constructor gets one of them too, the length of ta.change or the
+        occurrence of ta.valuewhen, it only bounds what the class keeps: the
+        class answers for the number itself, a zero and a missing one too."""
+        from ..analyzer.tables import TA_COMPUTE_ARGS
+
+        names = sigs.get_param_names("ta", family) or ()
+        return frozenset(names[index] for index in TA_COMPUTE_ARGS.get(family, ())
+                         if index < len(names))
+
     def _ta_dynamic_ctor_arg(self, site: "TACallSite", plan: dict, position: int,
                              render_node) -> str:
         """One constructor argument of a lowered site: a compile-time value, a
-        runtime-reset expression, a context-free simple expression, or (a
-        series argument) the call site's own rendering. A request.security
+        runtime-reset expression, a value fixed before the first bar, a
+        context-free simple expression, or the call site's own rendering, for
+        an argument that the call reads itself (``""``) and for a series. A
+        request.security
         copy reached through a helper call takes the argument that call
         binds (``ctor_args`` holds the first call site's); any request.security
         copy reads ``timeframe.*`` in its requested context."""
-        if position in plan.get("ctor_literals", {}):
+        if plan.get("sec_id") is None:
+            set_up = self._ta_set_up_args(site)
+            if position in set_up:
+                return set_up[position][0]
+        if position in plan.get("fixed", {}):
+            value = plan["fixed"][position]
+        elif position in plan.get("ctor_literals", {}):
             value = plan["ctor_literals"][position]
         elif "bound_simple" in plan:
             value = plan["bound_simple"].get(position)
         elif position in plan.get("refused", ()):
             # A refused position takes its context-free spelling, else (a
             # series one) the call site's rendering: never the reset path's
-            # reading, which one ``_ta_arg_takes_plan`` sends here would
-            # have cast to an int length, on the chart's timeframe, at the
-            # end of the bar.
+            # reading, which is that of the bar's end.
             value = plan["simple"].get(position)
         else:
             arg = site.ctor_args[position]
@@ -3406,18 +2199,20 @@ class TaSiteHelper:
             # the call's line (``_ta_ctor_arg_at_line``).
             param = self._ta_ctor_param(site, position)
             pine_type = param.pine_type if param is not None else PineType.INT
-            nodes = site.ctor_nodes or ()
-            value = (self._ta_ctor_arg_at_line(nodes[position])
-                     if plan.get("sec_id") is None and position < len(nodes) else None)
+            value = (self._ta_ctor_arg_at_line(self._ta_handed_ctor_args(site)[position])
+                     if plan.get("sec_id") is None else None)
             if not value:
-                value = self._runtime_ctor_arg_for_reset(arg, pine_type)
+                # The other kinds hand every number to their call as it is.
+                value = self._runtime_ctor_arg_for_reset(
+                    arg, pine_type, plan["kind"] == "first_call"
+                    and self._ta_ctor_takes_an_int(site, position))
             if value is None:
                 resolved = self._resolve_ta_ctor_arg(arg)
                 if self._is_compile_time_value(resolved):
                     value = resolved
             if value is None:
                 value = plan["simple"].get(position)
-        if value is None:
+        if not value:
             if site.ctor_nodes:
                 node = site.ctor_nodes[position]
             else:
@@ -3428,7 +2223,8 @@ class TaSiteHelper:
                 names = sigs.get_param_names("ta", family)
                 args = self._merge_ta_call_args(family, site.node)
                 node = args[names.index(param.name)]
-            value = render_node(node)
+            text = render_node(node)
+            value = text if value is None else f"({text})"
         elif plan.get("sec_id") is not None:
             value = self._ta_payload_cpp(value, plan["sec_id"])
         if self._ta_ctor_arg_is_bool(site, position):
@@ -3440,68 +2236,54 @@ class TaSiteHelper:
         """The ``compute()`` / ``recompute()`` arguments of a lowered site."""
         kind = plan["kind"]
         site = plan.get("site", site)
-        if kind == "series_extreme":
-            length = self._ta_dynamic_ctor_arg(site, plan, 0, render_node)
-            return f"{base_args}, pineforge::source::ta_number({length})"
+        family = plan["family"]
+        given = self._ta_call_param_names(family)
         if kind == "series_length":
             # The inputs are the call's own (``base_args``: what the fixed
             # class's compute() takes); then the fixed class's other
-            # constructor arguments the call spells; then the per-call value,
-            # the call site's binding read on every call
-            # (``_TA_SERIES_LENGTH_CLASSES``).
+            # constructor arguments the call spells; then the per-call
+            # values that are not among the inputs, the call site's bindings
+            # read on every call (``_TA_SERIES_LENGTH_CLASSES``).
             if not base_args:
                 raise AssertionError("series-length TA site must have compute arguments")
             values = [base_args]
-            for position in range(1, len(site.ctor_args)):
-                values.append(self._ta_dynamic_ctor_arg(site, plan, position, render_node))
-            per_call = self._ta_dynamic_ctor_arg(site, plan, 0, render_node)
-            values.append(f"pineforge::source::ta_number({per_call})")
+            per_call = self._TA_SERIES_LENGTH_CLASSES[site.class_name][4]
+            for position in range(len(per_call), len(site.ctor_args)):
+                value = self._ta_dynamic_ctor_arg(site, plan, position, render_node)
+                if (position in plan["refused"] and not plan["simple"].get(position)
+                        and not self._ta_ctor_arg_is_bool(site, position)):
+                    # A missing whole number stays missing where the class
+                    # takes a number with decimals.
+                    value = f"pineforge::source::ta_number({value})"
+                values.append(value)
+            for position, name in enumerate(per_call):
+                if name not in given:
+                    value = self._ta_dynamic_ctor_arg(site, plan, position, render_node)
+                    values.append(f"pineforge::source::ta_number({value})")
             return ", ".join(values)
-        if kind == "series_pivot":
-            # The source is the call's own (``base_args``: the explicit
-            # source, else the bar's high / low); leftbars and rightbars are
-            # the call site's bindings, read on every call.
-            if len(site.ctor_args) != 2 or not base_args:
-                raise AssertionError("series pivot site must have one source")
-            left = self._ta_dynamic_ctor_arg(site, plan, 0, render_node)
-            right = self._ta_dynamic_ctor_arg(site, plan, 1, render_node)
-            return (f"{base_args}, pineforge::source::ta_number({left}), "
-                    f"pineforge::source::ta_number({right})")
-        if kind == "series_percentile":
-            if len(site.compute_args) != 2:
-                raise AssertionError(
-                    "percentile_nearest_rank series site must have source and percentage"
-                )
-            length = self._ta_dynamic_ctor_arg(site, plan, 0, render_node)
-            source = self._ta_compute_arg_cpp(
-                "percentile_nearest_rank", 0, site.compute_args[0], render_node
-            )
-            percentage = self._ta_compute_arg_cpp(
-                "percentile_nearest_rank", 2, site.compute_args[1], render_node
-            )
-            return (
-                f"{source}, pineforge::source::ta_number({length}), "
-                f"{percentage}"
-            )
         if kind == "supertrend":
             factor = self._ta_dynamic_ctor_arg(site, plan, 0, render_node)
             period = self._ta_dynamic_ctor_arg(site, plan, 1, render_node)
             dynamic = (f"pineforge::source::ta_number({factor}), "
                        f"pineforge::source::ta_number({period})")
             return f"{dynamic}, {base_args}" if base_args else dynamic
-        family = plan["family"]
         ctor = []
         for position in range(len(site.ctor_args)):
             value = self._ta_dynamic_ctor_arg(site, plan, position, render_node)
             param = self._ta_ctor_param(site, position)
             if (position in plan["refused"] and param is not None
-                    and param.pine_type == PineType.INT
                     and not self._ta_ctor_arg_is_bool(site, position)):
-                value = (f'pineforge::source::simple_ta_length({value}, '
-                         f'"{family}", "{param.name}")')
+                if self._ta_argument_is_a_length(site, position):
+                    value = (f'pineforge::source::simple_ta_length({value}, '
+                             f'"{family}", "{param.name}")')
+                elif param.pine_type == PineType.INT:
+                    value = checked_int_length(value)
+                elif not plan["simple"].get(position):
+                    # Read where the call runs: a whole number that is
+                    # missing there stays missing in a setting with decimals.
+                    value = f"pineforge::source::ta_number({value})"
             ctor.append(value)
-        kernel = self._ta_kernel_type(site, chart="sec_id" not in plan)
-        make = f"[&]() {{ return {kernel}({', '.join(ctor)}); }}"
+        make = f"[&]() {{ return {self._ta_fixed_cpp_type(site)}({', '.join(ctor)}); }}"
         return f"{make}, {base_args}" if base_args else make
 
     def _simple_ta_top_level_decls(self) -> dict:
@@ -3535,7 +2317,7 @@ class TaSiteHelper:
         return (id(decl) in self._direct_program_var_decl_nodes
                 or id(decl) in self._direct_program_tuple_decl_nodes)
 
-    def _simple_ta_arg_ast(self, node, seen: frozenset = frozenset(), depth: int = 0):
+    def _simple_ta_arg_ast(self, node, memo=None, depth: int = 0):
         """A context-free copy of ``node`` whose leaves are literals, inputs,
         ``syminfo.*`` / ``timeframe.*`` metadata and ``math`` constants
         combined by operators, ternaries, casts and pure ``math.*`` /
@@ -3545,6 +2327,12 @@ class TaSiteHelper:
         top-level declaration (``_ta_identifier_reads_top_level``)."""
         if node is None or depth > 64:
             return None
+        if memo is None:
+            memo = BindingMemo()
+
+        def part(child):
+            return self._simple_ta_arg_ast(child, memo, depth + 1)
+
         if isinstance(node, (NumberLiteral, StringLiteral, BoolLiteral, NaLiteral)):
             return copy.deepcopy(node)
         if isinstance(node, Identifier):
@@ -3553,19 +2341,18 @@ class TaSiteHelper:
                 return None
             if not self._ta_identifier_reads_top_level(node):
                 return None
-            # A derived name tracked only since string literals are spelled
-            # (``_ta_length_literal_facts``) is expanded from its declaration,
-            # as before, not read from the chart's member.
-            literal_derived = (name in self._derived_input_expr
-                               and self._ta_length_literal_facts(node, inline=False)[0])
-            if not literal_derived and (name in self._input_backed_vars
-                                        or name in self._known_vars):
+            # An input's name is its getter's text and a constant's its value.
+            # Any other is written out from its declaration: its member has
+            # no value before the chart's first bar, where a request can run.
+            if name in self._input_var_to_call or (
+                    name in self._known_vars and name not in self._input_backed_vars):
                 return copy.deepcopy(node)
             decl = self._simple_ta_top_level_decls().get(name)
-            if decl is None or name in seen:
+            if decl is None:
                 return None
-            # The declaration's own nodes carry the analyzer's scope.
-            return self._simple_ta_arg_ast(decl.value, seen | {name}, depth + 1)
+            # A deeper read has less room left for expansion. A cycle
+            # gives no simple argument at any remaining depth.
+            return memo.read((id(decl), depth), lambda: part(decl.value), binding=id(decl))
         if isinstance(node, MemberAccess):
             if not isinstance(node.object, Identifier):
                 return None
@@ -3576,23 +2363,22 @@ class TaSiteHelper:
                 return copy.deepcopy(node)
             return None
         if isinstance(node, BinOp):
-            left = self._simple_ta_arg_ast(node.left, seen, depth + 1)
-            right = self._simple_ta_arg_ast(node.right, seen, depth + 1)
+            left = part(node.left)
+            right = part(node.right)
             if left is None or right is None:
                 return None
             out = copy.copy(node)
             out.left, out.right = left, right
             return out
         if isinstance(node, UnaryOp):
-            operand = self._simple_ta_arg_ast(node.operand, seen, depth + 1)
+            operand = part(node.operand)
             if operand is None:
                 return None
             out = copy.copy(node)
             out.operand = operand
             return out
         if isinstance(node, Ternary):
-            parts = [self._simple_ta_arg_ast(child, seen, depth + 1)
-                     for child in (node.condition, node.true_val, node.false_val)]
+            parts = [part(child) for child in (node.condition, node.true_val, node.false_val)]
             if any(part is None for part in parts):
                 return None
             out = copy.copy(node)
@@ -3610,9 +2396,8 @@ class TaSiteHelper:
             )
             if not pure:
                 return None
-            args = [self._simple_ta_arg_ast(arg, seen, depth + 1) for arg in node.args]
-            kwargs = {key: self._simple_ta_arg_ast(value, seen, depth + 1)
-                      for key, value in (node.kwargs or {}).items()}
+            args = [part(arg) for arg in node.args]
+            kwargs = {key: part(value) for key, value in (node.kwargs or {}).items()}
             if any(arg is None for arg in args) or any(v is None for v in kwargs.values()):
                 return None
             out = copy.copy(node)
@@ -3630,7 +2415,7 @@ class TaSiteHelper:
         previous = self._reset_input_getter_mode
         self._reset_input_getter_mode = True
         try:
-            rendered = self._visit_expr(expanded)
+            rendered = setup_cpp(self, expanded)
         except Exception:
             rendered = None
         finally:

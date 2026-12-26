@@ -75,16 +75,18 @@ def test_binding_and_call_paths_preserve_the_refused_domain(body, forbid_emissio
     assert diagnostic.location.col > 0
 
 
-def test_array_history_through_a_call_parameter_is_refused_by_its_own_code(forbid_emission):
-    # The history of an array parameter is refused by its own code (PF-E6073,
-    # in main's catalog: a collection parameter's history is not supported),
-    # so this route is stopped before the operator pair and keeps that code.
+def test_a_sum_over_the_past_of_a_list_parameter_is_refused_at_its_operand(forbid_emission):
+    # expectation corrected: PF-E6073 at 3:27 -> PF-E2066 at 3:20, because the list that a call
+    # hands over is known now before the function is read. The sum is refused where the one of
+    # the first row above is, and TradingView refuses that one there. 1.16.0 said "value_v[1]:
+    # history for an array parameter is not supported in PineForge", which isn't what is wrong.
     body = ('pick_f(value_v) => value_v[1] + 1.0\n'
             'parts_v = str.split("a,b", ",")\nprobe_v = pick_f(parts_v)\n')
     with pytest.raises(CompileError) as caught:
         transpile(HEADER + body)
     (diagnostic,) = caught.value.diagnostics
-    assert diagnostic.code == "PF-E6073"
+    assert diagnostic.code == "PF-E2066"
+    assert (diagnostic.location.line, diagnostic.location.col) == (3, 20)
 
 
 @pytest.mark.parametrize("expression", [
@@ -99,12 +101,15 @@ def test_numeric_width_does_not_restrict_numeric_operators(expression):
     assert isinstance(transpile(HEADER + f"probe_v = {expression}\n"), str)
 
 
-@pytest.mark.parametrize("expression", [
-    "math.round(close)", "math.avg(close, open)", "math.abs(nz(close))",
-    "math.max(close, nz(open))", "math.min(close, nz(open))",
-    "math.sign(nz(close))",
+@pytest.mark.parametrize("expression,domain", [
+    ("math.round(close)", "number"), ("math.abs(nz(close))", "number"),
+    ("math.max(close, nz(open))", "number"), ("math.min(close, nz(open))", "number"),
+    # These two have no form for ints: TradingView asks a float for each of
+    # their arguments, and an int for those of the four above (its compile
+    # answers of 23 December 2026).
+    ("math.avg(close, open)", "float"), ("math.sign(nz(close))", "float"),
 ])
-def test_math_result_retains_number_domain_when_width_is_open(expression):
+def test_math_result_retains_number_domain_when_width_is_open(expression, domain):
     # Each math result is numeric even where no exact int/float proof exists.
     source = HEADER + f"probe_v = {expression}\n"
     ast = Parser(Lexer(source).tokenize(), source=source).parse()
@@ -113,7 +118,7 @@ def test_math_result_retains_number_domain_when_width_is_open(expression):
     declaration = next(
         node for node in ast.body if isinstance(node, VarDecl) and node.name == "probe_v"
     )
-    assert analyzer._operator_operand_type(declaration.value) == TypeSpec.primitive("number")
+    assert analyzer._operator_operand_type(declaration.value) == TypeSpec.primitive(domain)
 
 
 @pytest.mark.parametrize("operator", ["+", "-", "*", "/", "%", "<", "=="])

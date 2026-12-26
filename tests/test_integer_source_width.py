@@ -14,7 +14,7 @@ def _cpp(body):
     ("", "    int vMaybe = 1\n", ""),
 ])
 def test_field_missingness_uses_the_write_scope(formal, local, actual):
-    # A missing integer must remain missing when its storage width changes.
+    # A missing integer must remain missing in the local that takes it.
     # Only the declaration that supplied the field can determine that.
     cpp = _cpp("type Reading\n    int amount\n"
                "int vMaybe = close > open ? na : 3\n"
@@ -23,8 +23,10 @@ def test_field_missingness_uses_the_write_scope(formal, local, actual):
                "    int vLocal = vItem.amount\n"
                "    vLocal + vMaybe\n"
                f"vResult = readAmount({actual})\nplot(vResult)\n")
-    line, = [line for line in cpp.splitlines() if "int vLocal = " in line]
-    assert "na<int>()" in line
+    # expectation corrected: an int that asks for na -> a double, because the field can be
+    # missing (docs/reference/known-codegen-quirks.md, 9).
+    line, = [line for line in cpp.splitlines() if "double vLocal = " in line]
+    assert "na<int>()" not in line
 
 
 def _comparison_cpp(extra):
@@ -47,16 +49,16 @@ def test_comparison_reads_the_integer_operand_directly(extra):
     assert "auto _pna_l = (vShares);" in cpp
 
 
-# Report a persistent name conflict where the second declaration appears.
+# TradingView refuses the second of two declarations in one scope (CE10095).
+# One in a block has a value of its own.
 def test_persistent_shadow_reports_the_conflicting_declaration():
     with pytest.raises(CompileError) as error:
-        _comparison_cpp("if close > open\n    var int vShares = 3\n    vShares += 1\n")
+        _comparison_cpp("var int vShares = 3\nvShares += 1\n")
     diagnostic, = error.value.diagnostics
-    assert (diagnostic.location.line, diagnostic.location.col) == (8, 5)
+    assert (diagnostic.location.line, diagnostic.location.col) == (7, 1)
     assert diagnostic.message == (
-        "Persistent bindings named 'vShares' still share generated storage across "
-        "distinct lexical declarations; this declaration shape is not supported yet."
-    )
+        '"vShares" is already defined in this scope. Use another name, '
+        "or write := to change the value of an existing variable.")
 
 
 def test_parameter_comparison_keeps_the_other_global_integral():
@@ -68,13 +70,18 @@ def test_parameter_comparison_keeps_the_other_global_integral():
 
 
 # An integer cast of a known floating source widens the array seed.
-@pytest.mark.parametrize("source", ["math.abs(number = close)", "ta.change(close)"])
+# expectation corrected: int64_t -> double for ta.change, because it can be missing
+# (docs/reference/known-codegen-quirks.md, 9).
+CAST_ELEMENTS = {"math.abs(number = close)": "int64_t", "ta.change(close)": "double"}
+
+
+@pytest.mark.parametrize("source", CAST_ELEMENTS)
 def test_cast_seed_keeps_the_array_element_type(source):
     cpp = _cpp(f"vSeed = int({source})\n"
                "vData = array.new_int(1, vSeed)\n"
                "vData.push(3000000000)\n"
                "plot(vSeed + vData.last())\n")
-    assert "std::vector<int64_t> vData" in cpp
+    assert f"std::vector<{CAST_ELEMENTS[source]}> vData" in cpp
 
 
 # Both writes must preserve the floating result for ordered comparisons.
@@ -94,7 +101,7 @@ def test_rounding_emits_both_the_initializer_and_reassignment():
 
 
 # A field has one width across all records, even those initialized to zero.
-@pytest.mark.parametrize("source", ["math.abs(number = close)", "ta.change(close)"])
+@pytest.mark.parametrize("source", CAST_ELEMENTS)
 def test_cast_field_keeps_both_array_element_types(source):
     cpp = _cpp("type Packet\n    int amount\n"
                f"vSeed = int({source})\n"
@@ -105,5 +112,5 @@ def test_cast_field_keeps_both_array_element_types(source):
                "vData.push(3000000000)\n"
                "vOther.push(3000000000)\n"
                "plot(vSeed + vData.last() + vOther.last())\n")
-    assert "std::vector<int64_t> vData" in cpp
-    assert "std::vector<int64_t> vOther" in cpp
+    assert f"std::vector<{CAST_ELEMENTS[source]}> vData" in cpp
+    assert f"std::vector<{CAST_ELEMENTS[source]}> vOther" in cpp

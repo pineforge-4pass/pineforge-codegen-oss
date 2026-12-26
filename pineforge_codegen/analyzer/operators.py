@@ -1,71 +1,15 @@
 """Pine operator overloads over semantic types, independent of C++ storage."""
 
-from functools import lru_cache
+from __future__ import annotations
 
-from ..symbols import TypeSpec
-from ..builtin_constants import is_builtin_enum
+from collections.abc import Callable
+from functools import lru_cache, reduce
 
-
-# Only argument-independent scalar results belong here. The signature
-# registry also contains storage-oriented approximations of polymorphic calls.
-_FIXED_RESULT_CALLS = {
-    "str": frozenset({
-        "tostring", "format", "format_time", "length", "contains", "startswith",
-        "endswith", "pos", "substring", "replace", "replace_all", "lower",
-        "upper", "trim", "tonumber", "repeat",
-    }),
-    "math": frozenset({
-        "ceil", "floor", "round_to_mintick", "pow", "sqrt", "exp", "log",
-        "log10", "random", "sin", "cos", "tan", "asin", "acos", "atan",
-        "atan2", "todegrees", "toradians",
-    }),
-    "ta": frozenset({
-        "sma", "ema", "rma", "wma", "hma", "vwma", "alma", "swma",
-        "linreg", "rsi", "stoch", "cci", "mfi", "roc", "cmo", "tsi",
-        "wpr", "cog", "bbw", "kcw", "atr", "tr", "stdev", "variance",
-        "sar", "crossover", "crossunder", "cross", "rising", "falling",
-        "highestbars", "lowestbars", "percentrank",
-        "percentile_linear_interpolation", "dev", "barssince", "correlation",
-        "rci",
-    }),
-}
-
-_INPUT_RESULTS = {
-    "int": "int", "float": "float", "bool": "bool", "string": "string",
-    "color": "color", "source": "float", "price": "float", "time": "int",
-    "timeframe": "string", "session": "string", "symbol": "string",
-    "text_area": "string",
-}
-_BOOLEAN_TA_RESULTS = frozenset({
-    "crossover", "crossunder", "cross", "rising", "falling",
-})
-
-
-def fixed_builtin_result(namespace: str, name: str, arity: int) -> TypeSpec | None:
-    """Return a proven fixed result; polymorphic or unlisted calls stay open."""
-    if namespace == "input":
-        result = _INPUT_RESULTS.get(name)
-        return TypeSpec.primitive(result) if result is not None else None
-    if namespace == "table" and name in {"new", "copy"}:
-        return reference_value_type(namespace)
-    if name not in _FIXED_RESULT_CALLS.get(namespace, ()):
-        return None
-    if namespace == "ta":
-        result = (
-            "bool" if name in _BOOLEAN_TA_RESULTS
-            else "int" if name in {"barssince", "highestbars", "lowestbars"}
-            else "float"
-        )
-    elif namespace == "str":
-        result = (
-            "bool" if name in {"contains", "startswith", "endswith"}
-            else "int" if name in {"length", "pos"}
-            else "float" if name == "tonumber"
-            else "string"
-        )
-    else:
-        result = "int" if name in {"ceil", "floor"} else "float"
-    return TypeSpec.primitive(result)
+from ..ast_nodes import ASTNode, FuncCall
+from ..builtin_constants import constant_value, is_builtin_enum
+from ..intrinsic_binding import deciding_arguments
+from ..signatures import MEAN, NUMBER, FuncSig, IntrinsicFunc, Param
+from ..symbols import PineType, TypeSpec, public_type_name
 
 
 def reference_value_type(name: str | None) -> TypeSpec | None:
@@ -75,45 +19,66 @@ def reference_value_type(name: str | None) -> TypeSpec | None:
     } else None)
 
 
-def source_builtin_result(
-    namespace: str, name: str, arguments: tuple[TypeSpec | None, ...],
+def _is_number(spec: TypeSpec | None) -> bool:
+    return (spec is not None and spec.kind == "primitive"
+            and spec.name in {"int", "int64", "float", "number"})
+
+
+def _takes(parameter: Param, actual: TypeSpec) -> bool:
+    if parameter.pine_type in (PineType.INT, PineType.FLOAT):
+        return _is_number(actual)
+    return actual == TypeSpec.primitive(parameter.pine_type.value)
+
+
+def _form_result(form: FuncSig, sources: list[TypeSpec | None]) -> TypeSpec | None:
+    """What one form gives, by the types of the arguments that decide it."""
+    if form.returns_tuple:
+        return None
+    result = (reduce(join_value_types, sources) if sources and None not in sources
+              else form.value_type)
+    # A mean of ints is one to the type check, and still can hold a half.
+    is_open = MEAN in (result, form.result) and result != TypeSpec.primitive("float")
+    return NUMBER if is_open else result
+
+
+def builtin_result(
+    function: IntrinsicFunc | None, call: FuncCall,
+    type_of: Callable[[ASTNode], TypeSpec | None] = lambda value: None,
 ) -> TypeSpec | None:
-    """Resolve source-dependent overloads from proven arguments, never storage."""
-    # "number" is an operator-domain proof, not a runtime storage type:
-    # the value is numeric while its int/float overload remains unresolved.
-    numeric = {"int", "int64", "float", "number"}
-    if namespace == "math" and name in {"abs", "sign", "max", "min"}:
-        sources = arguments if name in {"max", "min"} else arguments[:1]
-        if not sources or any(
-            source is None or source.kind != "primitive" or source.name not in numeric
-            for source in sources
-        ):
-            return TypeSpec.primitive("number")
-        result = sources[0]
-        for source in sources[1:]:
-            result = join_value_types(result, source)
-        return result
-    if namespace == "math":
-        return TypeSpec.primitive("number")
-    if namespace == "ta":
-        index = 1 if name == "valuewhen" else 0
-        if len(arguments) <= index:
-            return None
-        source = arguments[index]
-        if source is None or source.kind != "primitive":
-            return None
-        if name in {"change", "valuewhen"} and source.name in numeric | {"bool"}:
-            return source
-        if name in {"highest", "lowest"} and len(arguments) > 1 and source.name in numeric:
-            # These extrema return float even for an integer source.
-            return TypeSpec.primitive("float")
-    return None
+    """The type of a built-in function's value, as its signatures give it.
+
+    Where an argument decides, ``type_of`` tells its type, and of several forms
+    those count that take it. "number" is a proof for the operators, not a type
+    that stores a value: the value is numeric, an int or a float. None is a
+    type that stays open.
+    """
+    if function is None:
+        return None
+    results = []
+    for form in function.signatures:
+        sources = []
+        for parameter, value in deciding_arguments(function, form, call):
+            actual = None if value is None else type_of(value)
+            if actual == TypeSpec.primitive("na"):
+                actual = None
+            if actual is not None and not _takes(parameter, actual):
+                break
+            sources.append(actual)
+        else:
+            results.append(_form_result(form, sources))
+    if not results:
+        results = [_form_result(form, []) for form in function.signatures]
+    if all(result == results[0] for result in results):
+        return results[0]
+    return NUMBER if all(map(_is_number, results)) else None
 
 
 # Each signature is (operand domains, result domain). "same" is one bound,
 # nominal type variable: collections and objects can be selected, but that
 # does not give them arithmetic or equality operators.
 _NUMERIC_BINARY = ((("number", "number"), "number"),)
+# Bold and italic together are written as a sum.
+_TEXT_FORMAT = constant_value("text", "format_bold").type_spec
 _EQUALITY = tuple(
     ((domain, domain), "bool")
     for domain in ("number", "bool", "string", "color", "line", "label", "enum")
@@ -122,7 +87,8 @@ OPERATOR_OVERLOADS = {
     (1, "+"): ((("number",), "number"),),
     (1, "-"): ((("number",), "number"),),
     (1, "not"): ((("bool",), "bool"),),
-    (2, "+"): _NUMERIC_BINARY + ((("string", "string"), "string"),),
+    (2, "+"): _NUMERIC_BINARY + (
+        (("string", "string"), "string"), ((_TEXT_FORMAT, _TEXT_FORMAT), _TEXT_FORMAT)),
     (2, "-"): _NUMERIC_BINARY,
     (2, "*"): _NUMERIC_BINARY,
     (2, "/"): ((("number", "number"), "float"),),
@@ -179,6 +145,73 @@ def join_value_types(
     return TypeSpec(left.kind, name=left.name or right.name, **arguments)
 
 
+# What TradingView refuses where a script itself declares a type, by the place
+# and that type: values of these types. Each pair is recorded there, and only
+# what is recorded stands here. That a bool is never na has refusals of its own.
+REFUSED_VALUES = {
+    # The first value of a variable, and one that it is given later.
+    ("first value", "int"): frozenset({"float"}),
+    ("first value", "float"): frozenset({"string"}),
+    ("first value", "bool"): frozenset({"int", "float"}),
+    ("later value", "int"): frozenset({"float"}),
+    ("later value", "bool"): frozenset({"float"}),
+    # A field in ``new()``, and one that is written later.
+    ("new", "float"): frozenset({"bool"}),
+    ("new", "bool"): frozenset({"int", "float"}),
+    ("field", "float"): frozenset({"bool"}),
+    ("field", "bool"): frozenset({"float"}),
+    # A parameter of a function or a method.
+    ("parameter", "int"): frozenset({"float"}),
+    ("parameter", "bool"): frozenset({"int", "float"}),
+}
+# What C++ holds a value of a type in. It turns one number into another by
+# itself, and a value of one of these kinds into none of another.
+_HELD_AS = {
+    **dict.fromkeys(("int", "float", "number", "bool", "color"), "number"),
+    **dict.fromkeys(("array", "matrix", "map"), "collection"),
+    **{name: name for name in ("string", "line", "box", "label", "linefill", "polyline")},
+}
+
+
+def is_refused_value(
+    actual: str, declared: str, place: str | None = None, *, assigned: bool = False,
+) -> bool:
+    """Whether a value of the type ``actual`` is refused where ``declared`` is
+    written. Both are named as in a script.
+
+    What TradingView refuses comes first. What is not recorded is taken, except
+    where no C++ can hold the value: a text is no number, a list is neither. A
+    number that is ``assigned`` to a text that is there already compiles.
+
+    The place "element" is that of a value in an array, a matrix or a map and
+    of a map's key. TradingView asks for the type of the elements there
+    (CE10123), and only an int for a float is another one that goes in.
+    """
+    # "number" is an int or a float: which one is open.
+    numbers = {"int", "float", "number"}
+    if place == "element":
+        return actual not in (declared, "na") and (
+            not {actual, declared} <= numbers or (actual, declared) == ("float", "int"))
+    refused = REFUSED_VALUES.get((place, declared), frozenset())
+    if actual in refused or actual == "number" and refused >= {"int", "float"}:
+        return True
+    held, wanted = (_HELD_AS.get(name.partition("<")[0]) for name in (actual, declared))
+    if None in (held, wanted) or held == wanted:
+        return False
+    return not (assigned and (held, wanted) == ("number", "string"))
+
+
+def refuses_elements(declared: TypeSpec, actual: TypeSpec) -> bool:
+    """Whether a collection of one type refuses the elements of another one, as
+    a matrix those of an array that becomes its row."""
+    return any(
+        is_refused_value(public_type_name(given), public_type_name(wanted), "element")
+        for wanted, given in (
+            (declared.element, actual.element), (declared.key, actual.key),
+            (declared.value, actual.value))
+        if None not in (wanted, given))
+
+
 # The operators of one script ask for the same few pairs of types.
 @lru_cache(maxsize=1024)
 def resolve_operator(
@@ -211,13 +244,11 @@ def resolve_operator(
             return None, 0
         if left is None or right is None:
             return None, None
-        # Storage families do not prove an incompatible selection. In
-        # particular, packed colors and legacy float/bool results can share
-        # a valid Pine value family. Leave those joins open.
+        # A packed color can be typed as a number. That does not prove an
+        # incompatible selection, so leave the join open.
         names = {left.name, right.name}
         if (left.kind == right.kind == "primitive"
-                and ("color" in names and names <= {"color", "int", "int64", "float"}
-                     or names == {"float", "bool"})):
+                and "color" in names and names <= {"color", "int", "int64", "float"}):
             return None, None
         if (left.kind == right.kind and left.kind in {"array", "matrix", "map"}
                 and left != right):
@@ -257,6 +288,8 @@ def resolve_operator(
                 }
             elif domain in {"line", "label"}:
                 matches = actual == TypeSpec.udt(domain)
+            elif isinstance(domain, TypeSpec):
+                matches = actual == domain
             else:
                 matches = actual == TypeSpec.primitive(domain)
             if matches:
@@ -269,6 +302,8 @@ def resolve_operator(
     _domains, result, bound, _missing = candidates[0]
     if result == "same":
         return bound, None
+    if isinstance(result, TypeSpec):
+        return result, None
     if result == "number":
         numeric = [
             actual for actual in operands

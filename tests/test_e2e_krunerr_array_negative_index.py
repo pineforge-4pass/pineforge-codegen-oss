@@ -19,14 +19,15 @@ verdicts file records only probes that use the result.
 
 from __future__ import annotations
 
-import csv
 import json
 from pathlib import Path
 
 import pytest
 
 from tests._e2e import Build, closed_trades, derive_chart_feed, execute_all, ok, skip_unless_e2e_env
+from tests._private_fixtures import fixture_path
 from tests._tape_trades import assert_same_trades, tape_trades
+from tests.test_e2e_made_chart import ENTRY_NAMES
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "krunerr_tv"
@@ -54,20 +55,14 @@ def runs(tmp_path_factory):
 def test_negative_indices_read_like_the_tape(runs):
     engine, feed, base, outcomes = runs
     ok(outcomes, "values")
-    with (FIXTURES / "array_negative_index_tv_trades.csv").open(encoding="utf-8-sig") as fh:
-        tape = sorted(r["Signal"] for r in csv.DictReader(fh) if r["Type"].startswith("Entry"))
-    assert tape == sorted([
-        "g1=50|g5=10",
-        "s1=10,20,30,44,45,50",
-        "r=44|s2=10,20,30,45,50",
-        "s3=5,10,20,30,45,50",
-        "s4=yx|s5=3.5,1.5",
-        "s6=99,50,99,5,10,20,30,45",
-    ])
+    recording = tape_trades(fixture_path(FIXTURES / "array_negative_index_tv_trades.csv"))
+    tape = sorted(t["entry_id"] for t in recording)
+    # What the rule gives (tests/test_e2e_made_chart.py).
+    assert tape == sorted(ENTRY_NAMES["krunerr_tv/array_negative_index"])
     trades = closed_trades(engine, base / "values", feed)
     engine_ids = sorted(t["entry_id"] for t in trades)
     assert engine_ids == tape
-    assert_same_trades(tape_trades(FIXTURES / "array_negative_index_tv_trades.csv"), trades)
+    assert_same_trades(recording, trades)
 
 
 @pytest.mark.parametrize("probe", [p["probe"] for p in VERDICTS])
@@ -82,5 +77,6 @@ def test_each_verdict_is_tradingviews(runs, probe):
     else:
         ctx = record["ctx"]
         assert outcome.error is not None, f"{probe} ran; TradingView stopped it"
-        assert (f"Index {ctx['index']} is out of bounds. Array size is {ctx['size']}"
-                in outcome.error), outcome.error
+        # The sentence of the verdicts file, without its "Error on bar" start.
+        words = record["error"].split(": ", 1)[1].format(**ctx)
+        assert words in outcome.error, outcome.error

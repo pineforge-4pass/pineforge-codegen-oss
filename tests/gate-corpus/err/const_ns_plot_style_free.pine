@@ -1,3 +1,4 @@
 //@version=6
 strategy("T")
-p = plot.style_line
+// Pine accepts a plot style as a value, but not as a number.
+p = plot.style_line + 1

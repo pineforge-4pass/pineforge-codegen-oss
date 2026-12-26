@@ -13,9 +13,8 @@ instance now takes the parameter and return types of the written call it
 runs, as that call's own ``_csN`` clone does.
 
 TradingView's tape of ``te_nested_untyped`` (``fixtures/tail_e_tv``) spells
-both paths' EMA / SMA values on every bar; it replays with the verifier's
-``chart_ema_na_warmup`` run flag (TradingView's ta.ema seeds from the SMA of
-its first values).
+both paths' EMA / SMA values on every bar; it replays without any run flag
+(TradingView's ta.ema seeds from the SMA of its first values).
 """
 
 from __future__ import annotations
@@ -47,6 +46,6 @@ def test_the_nested_untyped_tape_replays(tmp_path):
     assert len(tape) == 192
     chart = feed(engine, tmp_path, START_MS + 2 * DAY_MS + BAR_MS)
     workdir = build(tmp_path, NAME, source(NAME))
-    rows, _ = engine_rows(engine, workdir, chart, syminfo_metadata={"chart_ema_na_warmup": 1})
+    rows, _ = engine_rows(engine, workdir, chart)
     missed = mismatches(tape, rows)
     assert not missed, f"{len(missed)} of {len(tape)} rows differ:\n" + "\n".join(missed[:5])

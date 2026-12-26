@@ -31,7 +31,7 @@ HELPERS = (
     "_pf_invariant_at", "_pf_setting_failure_info_",
     "_pf_setting_error_base", "_pf_latched_setting_error",
     "_PFText", "_pf_text_end", "_pf_text_units", "_pf_text_check", "_pf_text_room",
-    "_pf_text_repeat_room", "_pf_text_replace_room", "_pf_text_replace_all_room",
+    "_pf_text_repeat_room", "_pf_text_replace_room", "_pf_text_replace_all_room", "_pf_text_put",
 )
 SHIMS = (
     "_PF_NO_DATA_STOP", "_PF_OTHER_SYMBOL_STOP", "_PF_ARRAY_STOP",
@@ -49,15 +49,11 @@ TEMPORARIES = (
 )
 
 
-def _legacy_branch(cpp):
-    return cpp.replace(RUN_STOP_SHIMS_CPP,
-                       "#undef PINEFORGE_HAS_RUN_FAILURE_CODES_V1\n" + RUN_STOP_SHIMS_CPP)
-
-
+# expectation corrected: runtime.error() stops the run with an empty message -> refused
+# before the run, because it needs its message (tests/test_one_table_of_arguments.py).
 @pytest.mark.parametrize("statement, expected", [
     ('runtime.error("positional")', 'pine_runtime_error(std::string("positional"))'),
     ('runtime.error(message = "named")', 'pine_runtime_error(std::string("named"))'),
-    ('runtime.error()', 'pine_runtime_error("")'),
     ('string text = switch\n    => runtime.error(message = "arm"), ""',
      'pine_runtime_error(std::string("arm"))'),
 ])
@@ -68,7 +64,6 @@ def test_runtime_error_messages(statement, expected):
 
 @pytest.mark.parametrize("statement, expected", [
     ('runtime.error(message = "named")', "named"),
-    ('runtime.error()', ""),
     ('string text = switch\n    => runtime.error(message = "arm"), ""', "arm"),
 ])
 def test_runtime_error_really_throws(statement, expected):
@@ -115,25 +110,9 @@ int main() {
     assert run_emitted_tu(cpp, driver, opt="-O2", label="tonumber stop propagation") == "argument stopped"
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-def test_stop_shims_compile_and_keep_english(legacy):
+def test_stop_shims_compile_and_keep_english():
     cpp, bodies = _render_lambdas("America/Newyork")
     assert cpp.count(TIMEZONE_STOP_SHIM_CPP) == 1
-    if legacy:
-        cpp = _legacy_branch(cpp)
-        cpp = cpp.replace(
-            TIMEZONE_STOP_SHIM_CPP,
-            "#undef PINEFORGE_HAS_TIMEZONE_STOP_V1\n" + TIMEZONE_STOP_SHIM_CPP,
-        )
-    else:
-        # Require the real header's typed API; an unavailable typed arm must
-        # never silently execute the fallback and count as native coverage.
-        cpp = cpp.replace(
-            TIMEZONE_STOP_SHIM_CPP,
-            "#ifndef PINEFORGE_HAS_TIMEZONE_STOP_V1\n"
-            '#error "typed timezone stop requires real engine support"\n'
-            "#endif\n" + TIMEZONE_STOP_SHIM_CPP,
-        )
     driver = r'''
 #include <cassert>
 #include <iostream>
@@ -142,9 +121,7 @@ void stop(Action action, const char* expected_code) {
     try { action(); assert(false); }
     catch (const std::exception& error) {
         assert(std::string(error.what()) == "unchanged");
-#ifdef PINEFORGE_HAS_RUN_FAILURE_CODES_V1
         assert(std::string(run_failure_code_name(classify_run_failure(error).code)) == expected_code);
-#endif
     }
 }
 int main() {
@@ -170,22 +147,18 @@ int main() {
         std::cout << "unexpected timestamp value " << value;
         assert(false);
     } catch (const std::exception& error) {
-#ifdef PINEFORGE_HAS_TIMEZONE_STOP_V1
         assert(std::string(error.what()) == std::string("Error before the first bar: ") + EXPECTED_MESSAGE);
         const auto failure = ::pineforge::classify_run_failure(error);
         assert(failure.code == ::pineforge::RunFailureCode::pine_timezone_error);
         assert(failure.args);
         assert(*failure.args == R"({"bar_index":-1,"function":"timestamp","zone":"America/Newyork"})");
-#else
-        assert(std::string(error.what()) == EXPECTED_MESSAGE);
-#endif
     }
     std::cout << "all stops propagated";
 }
 '''
     driver = driver.replace("TIMESTAMP_LAMBDA", bodies[0])
     driver = driver.replace("EXPECTED_MESSAGE", json.dumps(MISSPELLED_ZONE_MESSAGE))
-    assert run_emitted_tu(cpp, driver, opt="-O2", label="both run-stop branches") == "all stops propagated"
+    assert run_emitted_tu(cpp, driver, opt="-O2", label="run stops") == "all stops propagated"
 
 
 @pytest.mark.parametrize("helper", HELPERS + SHIMS + TEMPORARIES)
@@ -222,13 +195,10 @@ int main() {
     assert run_emitted_tu(cpp, driver, opt="-O2", label="reserved function") == "reserved function ran"
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-def test_tonumber_script_temporary_name_is_not_captured(legacy):
+def test_tonumber_script_temporary_name_is_not_captured():
     cpp = transpile(PRELUDE + '_pf_number_text = "12.5"\n'
                     + 'result = str.tonumber(_pf_number_text)\n')
     assert "_pf_number_text=_pf_number_text" not in cpp
-    if legacy:
-        cpp = _legacy_branch(cpp)
     driver = r'''
 #include <cassert>
 #include <iostream>
@@ -268,7 +238,9 @@ def test_setter_stop_metadata_has_only_literal_entrypoints_and_reasons():
                        "strategy_set_magnifier_volume_weighted"):
         assert f'_PF_SETTING_FAILURE(static_cast<GeneratedStrategy*>(s), "{entrypoint}",' in cpp
     assert '{"reason", reason}' in RUN_STOP_SHIMS_CPP
-    assert '_PF_SETTING_FAILURE(static_cast<GeneratedStrategy*>(s), "strategy_set_override", _pf_error.what(), "unparseable_value")' in cpp
+    # The older override setter refuses what the checked one refuses
+    # (docs/PUBLIC_CONTRACT.md, "Optional generated settings extension").
+    assert '_PF_SETTING_FAILURE(static_cast<GeneratedStrategy*>(s), "strategy_set_override", _pf_error.message, "unparseable_value")' in cpp
     for entrypoint in ("strategy_set_input", "strategy_set_override",
                        "strategy_set_magnifier_volume_weighted"):
         assert f'_PF_SETTING_FAILURE(static_cast<GeneratedStrategy*>(s), "{entrypoint}", _pf_error.what(), nullptr)' in cpp
@@ -290,8 +262,7 @@ def test_empty_array_stops_have_literal_method(method):
     assert f'_PF_ARRAY_STOP("empty_array_access", "{method}", "Cannot use {method}() if array is empty.")' in cpp
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-def test_collection_and_udt_stop_sites_are_coded(legacy):
+def test_collection_and_udt_stop_sites_are_coded():
     cpp = transpile(PRELUDE + '''
 type Record
     float value
@@ -313,8 +284,6 @@ count = array.size(items[1])
         '_PF_INVARIANT_AT(_pf_records_, index)',
     ):
         assert fragment in cpp
-    if legacy:
-        cpp = _legacy_branch(cpp)
     compile_cpp(cpp, label="collection and UDT coded stops")
 
 
@@ -361,8 +330,7 @@ def test_request_call_omits_only_its_top_level_line_suffix(expression, expected)
     assert f"{call} at line {line}: no data is pinned for this request, and its value was read" == english
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-def test_checked_string_and_array_operations(legacy):
+def test_checked_string_and_array_operations():
     cpp = transpile(PRELUDE + '''
 text = str.substring("abcd", 1, 3)
 value = str.tonumber("12.5")
@@ -372,8 +340,6 @@ formatted = str.format("{0} {1}", "text", 7)
 items = array.new_int(2, 3)
 ''')
     assert "[&](const std::string& _pf_substring_text," in cpp
-    if legacy:
-        cpp = _legacy_branch(cpp)
     driver = r'''
 #include <cassert>
 #include <iostream>
@@ -395,6 +361,18 @@ int main() {
         catch (const std::exception& error) { return error.what(); }
         return "no stop";
     };
+    const auto reason = [&](const std::string& pattern) -> std::string {
+        try { pine_str_format_tv(pattern, {_PFTvFormatValue("text")}); }
+        catch (const std::exception& error) {
+            const auto failure = ::pineforge::classify_run_failure(error);
+            return failure.args ? *failure.args : "no arguments";
+        }
+        return "no stop";
+    };
+    assert(reason("{0") == R"({"reason":"format_pattern_invalid"})");
+    assert(reason("{a}") == R"({"reason":"format_pattern_invalid"})");
+    assert(reason("{0,number}") == R"({"reason":"format_argument_type"})");
+    assert(reason("{10000}") == R"({"reason":"format_index_overflow"})");
     // A number without its argument stays as text up to 9999.
     assert(format("1") == "{1}" && format("9999") == "{9999}");
     for (const std::string number : {"10000", "10001", "999999999"})
@@ -407,8 +385,7 @@ int main() {
     assert run_emitted_tu(cpp, driver, opt="-O2", label="checked string operations") == "valid operations unchanged; overflow stopped"
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-def test_a_faulty_format_pattern_or_argument_stops_the_run(legacy):
+def test_a_faulty_format_pattern_or_argument_stops_the_run():
     rows = [
         # Recorded on TradingView, word for word.
         ('text := str.format("a {0", 7)', "stop: Unmatched braces in the pattern."),
@@ -437,22 +414,42 @@ def test_a_faulty_format_pattern_or_argument_stops_the_run(legacy):
         ('text := str.format("{ 0}", 7)', "stop: can't parse argument number:  0"),
         ('text := str.format("{0 }", 7)', "stop: can't parse argument number: 0 "),
         ('text := str.format("{0,unknown}", 7)', "stop: unknown format type: unknown"),
+        # Number patterns that Java refuses (24 December 2026).
+        ('text := str.tostring(1.234, "#.#0")',
+         'stop: Incorrect `format` used in `str.tostring()`: "#.#0".'),
+        ('text := str.tostring(1.234, "0#")',
+         'stop: Incorrect `format` used in `str.tostring()`: "0#".'),
+        ('text := str.tostring(1.234, "#,")',
+         'stop: Incorrect `format` used in `str.tostring()`: "#,".'),
+        ('text := str.format("{0,number,#.#0}", 1.25)', 'stop: Malformed pattern "#.#0"'),
         # Derived from Java's MessageFormat, not recorded.
+        ('text := str.format("{0} {1,number,0#}", 7)', 'stop: Malformed pattern "0#"'),
+        # A missing number is never asked for its places.
+        ('text := str.tostring(float(na), "0#")', "text: NaN"),
         ('text := str.format("{-1}", 7)', "stop: negative argument number: -1"),
         ('text := str.format("{0,number}", true)',
          "stop: Cannot format given Object as a Number"),
         ('text := str.format("{0,time}", "text")',
          "stop: Cannot format given Object as a Date"),
+        ('text := str.format("{0,choice,0#a}", "text")',
+         "stop: Cannot format given Object as a Number"),
+        # A choice without a number in front of its sign, with a word there, with limits
+        # that don't grow and with a sign inside a text.
+        *((f'text := str.format("{{0,choice,{choices}}}", 7)',
+           f"stop: Choice Pattern incorrect: {choices}")
+          for choices in ("#a", "x#a", "1#a|1#b", "0#a#b")),
+        ('text := str.format("{0,choice}", 7)', "stop: Index 0 out of bounds for length 0"),
+        # The text that is taken is a pattern, too.
+        ('text := str.format("{0,choice,0#{x}}", 7)', "stop: can't parse argument number: x"),
         # TradingView's manual: with arguments, log.*() formats as str.format()
         # does. A message alone is no pattern.
         ('log.error("{0} {", 7)', "stop: Unmatched braces in the pattern."),
+        ('log.warning("{0,choice,#a}", 7)', "stop: Choice Pattern incorrect: #a"),
         ('log.error("{0} {")', "text: "),
     ]
     cpp = transpile(PRELUDE + 'string text = ""\n' + "".join(
         f"if close == {row}\n    {statement}\n"
         for row, (statement, _) in enumerate(rows, start=1)))
-    if legacy:
-        cpp = _legacy_branch(cpp)
     driver = r'''
 #include <iostream>
 int main() {
@@ -468,6 +465,55 @@ int main() {
 '''.replace("ROWS", str(len(rows)))
     output = run_emitted_tu(cpp, driver, opt="-O2", label="format patterns")
     assert output.splitlines() == [expected for _, expected in rows]
+
+
+# TradingView printed a number with each of these (recorded on 23 December 2026, the last one
+# a day later).
+READ_PATTERNS = (
+    "", "x", "Price: ", "#", "#.", "0.", ".##", ".00", "#.00", "#.##", "00", "000.0", "00.00",
+    "0,0", "0,000", "00,0000", "0,000.0", "#,###", "#,####", "#,##0.00", "#,##0.0##", "#,##,##0.00",
+    "#,###.00", "#00.##", "#.1", "#.##1", "#.#2", "$#,##0.00", "¤#.##", "x #.## y", "#.## USD",
+    "%#.##", "#.##%", "0.0000%", "‰", "#.##‰", "#.##'%'", "#.## o''clock", "#.##'x''y'",
+    "'a;b' #.##", "#E0", "#.##E0", "0.00E00", "0.##E0 USD", "##0.##E0", "00.#E00",
+    "x#.##;", "x#.##;x#.##", "#.##;neg", "#.00;-0", "#.##;(#.##%)", "+0.0%;-0.0%",
+    "#,##0.00;(#,##0.00)", "up 0.00;down 0.0", "0 0",
+)
+# Java takes these, too: the places behind a text go on counting.
+PLACES_BEHIND_A_TEXT = ("# ##0.00", "0.00 of 100", "#, ##0")
+# What Java's DecimalFormat says of the others. TradingView shows its words in str.format: recorded
+# for the first (24 December 2026), and that the next two, "0 o'clock", "0.00EUR" and "0%%" stop
+# the run.
+REFUSED_PATTERNS = {
+    "#.#0": "Malformed", "0#": "Malformed", "#,": "Malformed",
+    # A place that may stay empty stands on the wrong side.
+    "0#.0": "Unexpected '0' in", "0#0": "Unexpected '0' in", "0.0#0": "Unexpected '0' in",
+    "0#.#": "Malformed", "#.##0": "Malformed",
+    # A comma without a place behind it in front of the point, and a quote that stays open.
+    "#,.00": "Malformed", "0.0,0": "Malformed", "0 o'clock": "Malformed",
+    "0.0.0": "Multiple decimal separators in",
+    # An E behind the places asks for the places of an exponent.
+    "0.00EUR": "Malformed exponential", "#E": "Malformed exponential",
+    "0%%": "Too many percent/per mille characters in",
+    "%0‰": "Too many percent/per mille characters in",
+    ";0": "Unquoted special character ';' in", "0;-0;x": "Unquoted special character ';' in",
+    # The places behind a text count with those in front of it. Recorded for the first, that it
+    # stops the run.
+    "#.## pts.": "Multiple decimal separators in", "#.## of 100": "Malformed", "0 #": "Malformed",
+    "0E0 0E0": "Multiple exponential symbols in",
+}
+
+
+def test_a_number_pattern_is_refused_where_java_refuses_it():
+    cpp = transpile(PRELUDE + 'text = str.tostring(close, "#")\n')
+    read = (*READ_PATTERNS, *PLACES_BEHIND_A_TEXT)
+    patterns = (*read, *REFUSED_PATTERNS)
+    driver = ("#include <iostream>\nint main() {\n    for (const std::string pattern : {"
+              + ", ".join(map(json.dumps, patterns))
+              + '})\n        std::cout << _pf_tv_pattern_fault(pattern) << "\\n";\n}\n')
+    said = run_emitted_tu(cpp, driver, opt="-O0", label="number patterns").split("\n")
+    assert dict(zip(patterns, said)) == {
+        **dict.fromkeys(read, ""),
+        **{pattern: f'{words} pattern "{pattern}"' for pattern, words in REFUSED_PATTERNS.items()}}
 
 
 @pytest.mark.parametrize("body, english", [
@@ -507,8 +553,7 @@ int main() {
     assert run_emitted_tu(cpp, driver, opt="-O2", label="missing array size") == "empty array, run went on"
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-def test_checked_substring_keeps_argument_single_evaluation_order(legacy):
+def test_checked_substring_keeps_argument_single_evaluation_order():
     cpp = transpile(PRELUDE + '''
 type State
     int order
@@ -525,8 +570,6 @@ end() =>
 result = str.substring(text(), begin(), end())
 order_snapshot = state.order
 ''')
-    if legacy:
-        cpp = _legacy_branch(cpp)
     driver = r'''
 #include <cassert>
 #include <iostream>
@@ -542,15 +585,12 @@ int main() {
     assert run_emitted_tu(cpp, driver, opt="-O2", label="checked substring argument order") == "substring arguments retained their order"
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-def test_wrapper_keeps_the_inner_code_not_its_english(legacy):
+def test_wrapper_keeps_the_inner_code_not_its_english():
     cpp = transpile(PRELUDE)
     before = "try { _pf_run_backtest_full_impl(s, bars, n, input_tf, script_tf, bar_magnifier, magnifier_samples, magnifier_dist, out); }"
     after = 'try { _PF_NO_DATA_STOP("request.financial", "request.financial(...)", 3, "copied text"); }'
     assert cpp.count(before) == 1
     cpp = cpp.replace(before, after)
-    if legacy:
-        cpp = _legacy_branch(cpp)
     driver = r'''
 #include <cassert>
 #include <iostream>
@@ -559,63 +599,53 @@ int main() {
     ReportC report{};
     run_backtest_full(&strategy, nullptr, 0, "", "", 0, 4, 0, &report);
     assert(strategy.last_error() == "run_backtest_full: copied text");
-#ifdef PINEFORGE_HAS_RUN_FAILURE_CODES_V1
     assert(std::string(run_failure_code_of(strategy)) == "no_data_request");
     assert(std::string(run_failure_args_of(strategy)) == R"args({"call":"request.financial(...)","function":"request.financial","line":3})args");
-#endif
     std::cout << "wrapper kept failure";
 }
 '''
     assert run_emitted_tu(cpp, driver, opt="-O2", label="wrapper inner code") == "wrapper kept failure"
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-def test_setter_latch_retains_its_first_code_and_native_exception_type(legacy):
+def test_setter_latch_retains_its_first_code_and_native_exception_type():
     cpp = transpile(PRELUDE + 'quantity = input.float(1.0, "Quantity")\n')
-    if legacy:
-        cpp = _legacy_branch(cpp)
     driver = r'''
 #include <cassert>
 #include <iostream>
 int main() {
-    GeneratedStrategy strategy;
+    // The older override setter refuses what the checked one refuses, with the same words
+    // (docs/PUBLIC_CONTRACT.md, "Optional generated settings extension").
+    GeneratedStrategy strategy, other;
+    char refused[256]{};
+    assert(strategy_set_override_checked(&other, "initial_capital", "invalid", refused, sizeof(refused))
+           == PF_SETTINGS_INVALID_ARGUMENT);
+    const std::string failure = std::string("strategy_set_override: ") + refused;
     strategy_set_override(&strategy, "initial_capital", "invalid");
-    assert(strategy.last_error() == "strategy_set_override: stod");
+    assert(refused[0] && strategy.last_error() == failure);
     strategy_set_override(&strategy, "slippage", "invalid");
-    assert(strategy.last_error() == "strategy_set_override: stod");
+    assert(strategy.last_error() == failure);
     try { strategy._pf_require_settings_ok(); assert(false); }
-#ifdef PF_SETTINGS_API_VERSION
     catch (const checked_settings::LatchedSettingsFailure& error) {
-#else
-    catch (const std::runtime_error& error) {
-#endif
-        assert(std::string(error.what()) == "strategy_set_override: stod");
-#ifdef PINEFORGE_HAS_RUN_FAILURE_CODES_V1
+        assert(std::string(error.what()) == failure);
         assert(classify_run_failure(error).code == RunFailureCode::setting_rejected);
-#endif
     }
-#ifdef PINEFORGE_HAS_RUN_FAILURE_CODES_V1
     assert(std::string(run_failure_code_of(strategy)) == "setting_rejected");
     assert(std::string(run_failure_args_of(strategy)) == R"({"entrypoint":"strategy_set_override","reason":"unparseable_value"})");
-#endif
     std::cout << "first setting refusal retained";
 }
 '''
     assert run_emitted_tu(cpp, driver, opt="-O2", label="setter failure code") == "first setting refusal retained"
 
 
-@pytest.mark.parametrize("legacy", [False, True])
 @pytest.mark.parametrize("entrypoint, original, exception", [
     ("strategy_set_input", "set_input(key, value)", 'std::runtime_error("not a parse")'),
     ("strategy_set_magnifier_volume_weighted", "set_magnifier_volume_weighted(on != 0)", "17"),
 ])
-def test_nonparse_setter_failure_omits_the_parse_reason(legacy, entrypoint, original, exception):
+def test_nonparse_setter_failure_omits_the_parse_reason(entrypoint, original, exception):
     cpp = transpile(PRELUDE)
     before = f"try {{ static_cast<GeneratedStrategy*>(s)->{original}; }}"
     assert cpp.count(before) == 1
     cpp = cpp.replace(before, f"try {{ throw {exception}; }}")
-    if legacy:
-        cpp = _legacy_branch(cpp)
     invocation = ('strategy_set_input(&strategy, "value", "text");'
                   if entrypoint == "strategy_set_input" else
                   'strategy_set_magnifier_volume_weighted(&strategy, 1);')
@@ -625,10 +655,8 @@ def test_nonparse_setter_failure_omits_the_parse_reason(legacy, entrypoint, orig
 int main() {
     GeneratedStrategy strategy;
     INVOCATION
-#ifdef PINEFORGE_HAS_RUN_FAILURE_CODES_V1
     assert(std::string(run_failure_code_of(strategy)) == "setting_rejected");
     assert(std::string(run_failure_args_of(strategy)) == R"({"entrypoint":"ENTRYPOINT"})");
-#endif
     assert(!strategy.last_error().empty());
     std::cout << "nonparse setting refusal retained";
 }
@@ -636,35 +664,27 @@ int main() {
     assert run_emitted_tu(cpp, driver, opt="-O2", label="nonparse setter reason") == "nonparse setting refusal retained"
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-def test_checked_construction_exposes_the_original_error(legacy):
+def test_checked_construction_exposes_the_original_error():
     cpp = transpile(PRELUDE)
     assert cpp.count("        this->configure_pine_strategy(cfg);") == 1
     cpp = cpp.replace("        this->configure_pine_strategy(cfg);", '        throw std::runtime_error("constructor stopped");')
-    if legacy:
-        cpp = _legacy_branch(cpp)
     driver = r'''
 #include <cassert>
 #include <iostream>
 int main() {
     assert(strategy_create(nullptr) == nullptr);
-#ifdef PF_SETTINGS_API_VERSION
     void* strategy = nullptr;
     char error[64];
     assert(strategy_create_checked(nullptr, &strategy, error, sizeof(error)) == PF_SETTINGS_EXCEPTION);
     assert(strategy == nullptr && std::string(error) == "constructor stopped");
-#endif
     std::cout << "checked creation kept text";
 }
 '''
     assert run_emitted_tu(cpp, driver, opt="-O2", label="checked creation failure") == "checked creation kept text"
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-def test_legacy_construction_keeps_ignoring_reserved_params_json(legacy):
+def test_legacy_construction_keeps_ignoring_reserved_params_json():
     cpp = transpile(PRELUDE)
-    if legacy:
-        cpp = _legacy_branch(cpp)
     driver = r'''
 #include <cassert>
 #include <iostream>
@@ -675,23 +695,18 @@ int main() {
         assert(strategy != nullptr);
         strategy_free(strategy);
     }
-#ifdef PF_SETTINGS_API_VERSION
     void* strategy = nullptr;
     char error[128];
     assert(strategy_create_checked("{}", &strategy, error, sizeof(error)) == PF_SETTINGS_UNSUPPORTED);
     assert(strategy == nullptr);
-#endif
     std::cout << "legacy creation still ignores reserved parameters";
 }
 '''
     assert run_emitted_tu(cpp, driver, opt="-O2", label="legacy create compatibility") == "legacy creation still ignores reserved parameters"
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-def test_matrix_collection_history_uses_its_literal_collection(legacy):
+def test_matrix_collection_history_uses_its_literal_collection():
     cpp = transpile(PRELUDE + 'var values = matrix.new<float>(1, 1, 2.0)\ncount = matrix.rows(values[1])\n')
     assert '_PF_COLLECTION_STOP("historical_modified", "matrix",' in cpp
     assert '_PF_COLLECTION_STOP("na_reference", "matrix",' in cpp
-    if legacy:
-        cpp = _legacy_branch(cpp)
-    compile_cpp(cpp, label="matrix collection code branches")
+    compile_cpp(cpp, label="matrix collection code")

@@ -232,6 +232,33 @@ def test_a_held_object_stays_and_a_loose_one_goes(body, holder):
     assert (error, checked_total) == ("", total)
 
 
+def test_a_request_frees_what_its_own_lines_made():
+    # The chart and the request run the same lines, each on objects of its own.
+    cpp = transpile(HEAD + '''loose = Zone.new(open)
+var Zone held = na
+if bar_index % 7000 == 0
+    held := Zone.new(close)
+asked = request.security(syminfo.tickerid, "60", loose.top + held.top, lookahead = barmerge.lookahead_on)
+total += asked
+''')
+    own = re.search(r"decltype\(GeneratedStrategy::_pf_udt_Zone\) (_pf_value_\d+);", cpp)[1]
+    run = (_RUN.replace("count", 'count, "60", "60"')
+           + f'\n        std::printf("%zu|", strategy._pf_requested_now_0_->{own}.size());')
+    [(first, total, _)] = _run(cpp, run=run)
+    slots, error = first.split("|")
+    assert error == ""
+    assert int(slots) <= MOST_SLOTS
+    assert float(total) > 0
+
+    from pineforge_codegen.codegen.object_memory import without_object_memory
+    [(first, kept_total, _)] = _run(without_object_memory(cpp), run=run)
+    made, error = first.split("|")
+    assert (error, kept_total) == ("", total)
+    assert int(made) > 10_000
+    [(first, checked_total, _)] = _run(CHECKED + cpp, run=run)
+    assert (first.split("|")[1], checked_total) == ("", total)
+
+
 def test_the_store_does_not_grow_with_the_run():
     # The same bars twice, then ten times as many, all in one handle.
     cpp = transpile(HEAD + '''var zones = array.new<Zone>()
@@ -313,6 +340,19 @@ def test_a_script_that_keeps_nothing_uses_no_more_than_before_the_first_look():
     [(error, _, slots)] = _run(cpp, counts=(2_000,))
     assert error == ""
     assert slots <= 4096 + 300
+
+
+def test_a_look_frees_what_only_calculations_that_were_taken_back_made():
+    # A bar is calculated four times. A varip could hold an object of each of
+    # them, so none goes before the next look.
+    cpp = transpile(
+        HEAD.replace('"objects"', '"objects", calc_on_every_history_tick = true')
+        + LOOSE + HOLDERS["varip"][0])
+    [(error, total, slots)] = _run(cpp)
+    assert error == ""
+    assert slots <= MOST_SLOTS
+    [(error, checked_total, _)] = _run(CHECKED + cpp)
+    assert (error, checked_total) == ("", total)
 
 
 # A fill takes the calculation of its bar back and makes the bar's objects again.

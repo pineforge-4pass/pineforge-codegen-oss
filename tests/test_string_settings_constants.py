@@ -11,20 +11,13 @@ import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
 from pineforge_codegen.ast_nodes import Identifier, MemberAccess, StringLiteral
+from pineforge_codegen.builtin_constants import CONSTANT_GROUPS
 from pineforge_codegen.codegen.checked_settings import _string_setting_arg
-from pineforge_codegen.codegen.tables import (
-    DRAWING_STYLE_NS,
-    NAME_ECHO_STRING_MEMBERS,
-    SKIP_NAMESPACES,
-)
 from pineforge_codegen.codegen.visit_expr import _BUILTIN_NAMESPACE_NAMES
-from pineforge_codegen.support_checker import (
-    UNSUPPORTED_CONST_NAMESPACES,
-    UNSUPPORTED_NAMESPACE_VARS,
-)
 from tests._compile import run_emitted_tu
 
 
+# A constant of each family, and its text. None: it is no text.
 CONSTANT_FAMILIES = {
     "alert": ("freq_all", "all"),
     "currency": ("USD", "USD"),
@@ -36,16 +29,20 @@ CONSTANT_FAMILIES = {
     "line": ("style_solid", "sol"),
     "box": ("style_dashed", None),
     "label": ("style_label_up", "lup"),
-    "extend": ("right", "right"),
-    "font": ("family_monospace", None),
+    # The texts of extend, location, xloc, yloc and of a request's fields are
+    # recorded on TradingView.
+    "extend": ("right", "r"),
+    # Pine's reference lists font families, locations and alignments as
+    # const strings. The other drawing types cannot be string settings.
+    "font": ("family_monospace", "monospace"),
     "hline": ("style_dotted", None),
-    "location": ("abovebar", None),
+    "location": ("abovebar", "AboveBar"),
     "plot": ("style_line", None),
     "scale": ("right", None),
     "shape": ("triangleup", "shape_triangle_up"),
-    "text": ("align_left", None),
-    "xloc": ("bar_index", "bar_index"),
-    "yloc": ("price", "price"),
+    "text": ("align_left", "left"),
+    "xloc": ("bar_index", "bi"),
+    "yloc": ("price", "pr"),
     "barmerge": ("gaps_on", None),
     "display": ("all", None),
     "dayofweek": ("monday", None),
@@ -53,11 +50,17 @@ CONSTANT_FAMILIES = {
     "backadjustment": ("on", None),
     "settlement_as_close": ("off", None),
     # The order group kinds are texts, as docs/codegen-coverage-gaps.md says.
-    "strategy": ("oca.none", "none"),
+    # expectation corrected: "none" -> "NONE", because a text of them has TradingView's words
+    # (tests/test_order_group_kinds.py).
+    "strategy": ("oca.none", "NONE"),
     "color": ("red", None),
-    "earnings": ("actual", None),
-    "dividends": ("gross", None),
-    "splits": ("denominator", None),
+    "earnings": ("actual", "earnings_actual"),
+    "dividends": ("gross", "dividends_gross"),
+    "splits": ("denominator", "splits_denominator"),
+}
+# The families whose constants have a type of their own.
+OWN_TYPES = {
+    "order": "sort_order", "hline": "hline_style", "plot": "plot_style", "scale": "scale_type",
 }
 
 EXPECTED_NAME_ECHO_MEMBERS = {
@@ -111,17 +114,15 @@ def _metadata(cpp, name):
 
 
 def test_constant_family_inventory_tracks_builtin_tables():
-    visual = DRAWING_STYLE_NS | (SKIP_NAMESPACES - {"table", "polyline", "chart"})
-    families = visual | set(UNSUPPORTED_CONST_NAMESPACES) | set(UNSUPPORTED_NAMESPACE_VARS) | {
-        "currency", "format", "order", "session", "dayofweek", "adjustment",
-        "backadjustment", "settlement_as_close", "strategy", "color",
-    }
+    families = {group.partition(".")[0] for group in CONSTANT_GROUPS}
+    families |= {"box", "color"}
     assert set(CONSTANT_FAMILIES) == families
     assert families <= _BUILTIN_NAMESPACE_NAMES
 
 
 def test_name_echo_member_inventory_is_finite_and_complete():
-    assert NAME_ECHO_STRING_MEMBERS == EXPECTED_NAME_ECHO_MEMBERS
+    for group, members in EXPECTED_NAME_ECHO_MEMBERS.items():
+        assert frozenset(CONSTANT_GROUPS[group]) == members
 
 
 @pytest.mark.parametrize("namespace,member", [
@@ -147,17 +148,16 @@ def test_inventoried_name_echo_members_remain_supported(namespace, member, place
 
 @pytest.mark.parametrize("namespace,member", [("format", "foo"), ("currency", "XYZ")])
 @pytest.mark.parametrize("placement", ["default", "options"])
-def test_unknown_name_echo_members_are_unsupported(namespace, member, placement):
+def test_unknown_name_echo_members_are_refused(namespace, member, placement):
     constant = f"{namespace}.{member}"
     arguments = (f'{constant}, "Choice"' if placement == "default" else
                  f'"literal", "Choice", options=["literal", {constant}]')
-    cpp = transpile(f'//@version=6\nstrategy("unknown constants")\n'
-                    f'choice = input.string({arguments})\n', check_support=False)
-    metadata = _metadata(cpp, "Choice")
-    default = 'std::string("")' if placement == "default" else 'std::string("literal")'
-    assert f'"string", {default}, {{}}' in metadata
-    assert ", false, {}," in metadata
-    assert f'std::string("{member}")' not in metadata
+    with pytest.raises(CompileError) as caught:
+        transpile(f'//@version=6\nstrategy("unknown constants")\n'
+                  f'choice = input.string({arguments})\n', check_support=False)
+    diagnostic, = caught.value.diagnostics
+    assert (diagnostic.code, diagnostic.message) == (
+        "PF-E5105", f'Undeclared identifier "{constant}"')
 
 
 @pytest.mark.parametrize("namespace", CONSTANT_FAMILIES)
@@ -167,8 +167,8 @@ def test_each_builtin_constant_family_is_string_or_unsupported(namespace, placem
     constant = f"{namespace}.{member}"
     arguments = (f'{constant}, "Choice"' if placement == "default" else
                  f'"literal", "Choice", options=["literal", {constant}]')
-    if namespace == "order":
-        with pytest.raises(CompileError, match="sort_order"):
+    if namespace in OWN_TYPES:
+        with pytest.raises(CompileError, match=OWN_TYPES[namespace]):
             transpile(f'//@version=6\nstrategy("constants")\n'
                       f'choice = input.string({arguments})\n', check_support=False)
         return
@@ -215,39 +215,6 @@ def test_unknown_builtin_members_do_not_fabricate_pine_strings(namespace):
 def test_nominal_enum_payload_is_not_a_string_setting_literal(member):
     expression = MemberAccess(object=Identifier(name="order"), member=member)
     assert _string_setting_arg(expression, f'std::string("{member}")') is None
-
-
-@pytest.mark.parametrize("optimization", ["-O0", "-O2"])
-def test_unknown_name_echo_receipts_preserve_runtime_values(optimization):
-    source = '''//@version=6
-strategy("unknown name echo")
-formatDefault = input.string(format.foo, "Format default")
-currencyDefault = input.string(currency.XYZ, "Currency default")
-formatOptions = input.string("literal", "Format options", options=["literal", format.foo])
-currencyOptions = input.string("literal", "Currency options", options=["literal", currency.XYZ])
-'''
-    driver = RECEIPT_DRIVER.replace(
-        "    std::cout << receipt.data();",
-        '''    const std::string before(receipt.data());
-    for (const char* name : {"Format default", "Currency default", "Format options", "Currency options"}) {
-        assert(strategy_set_input_checked(strategy, name, "foo", error,
-                                          sizeof(error)) == PF_SETTINGS_UNSUPPORTED);
-    }
-    assert(strategy_get_effective_settings(strategy, receipt.data(), receipt.size(), &required,
-                                           error, sizeof(error)) == PF_SETTINGS_OK);
-    assert(before == receipt.data());
-    std::cout << receipt.data();''',
-    )
-    receipt = json.loads(run_emitted_tu(transpile(source, check_support=False), driver,
-                                       opt=optimization, label="unknown name echo receipt"))
-    inputs = {entry["name"]: entry for entry in receipt["inputs"]}
-    for name, effective in [("Format default", "foo"), ("Currency default", "XYZ"),
-                            ("Format options", "literal"), ("Currency options", "literal")]:
-        entry = inputs[name]
-        assert entry["supported"] is False
-        assert entry["options"] == []
-        assert entry["default"] == ("" if name.endswith("default") else "literal")
-        assert entry["effective_value"] == effective
 
 
 @pytest.mark.parametrize("value", ["", "plain", 'quote"slash\\', "first\nsecond"])

@@ -11,19 +11,20 @@ A pure-Python library that turns a PineScript v6 strategy into a complete C++
 source file you can compile against the [`pineforge-engine`](https://github.com/pineforge-4pass/pineforge-engine)
 runtime.
 
-**Measured <!-- pf:scoreboard.date -->2026-12-09<!-- /pf -->** on main engine <!-- pf:scoreboard.engineCommit|short-code -->`7e9c63a5`<!-- /pf --> with codegen-oss <!-- pf:scoreboard.codegenCommit|short-code -->`fbb0c3dd`<!-- /pf --> (baseline <!-- pf:scoreboard.id|code -->`pineforge-parity-baseline-20261209-codegen-fbb0c3dd`<!-- /pf -->, snapshot <!-- pf:scoreboard.snapshotSha256|short-code -->`0af16b2d`<!-- /pf -->): <!-- pf:scoreboard.excellent|int -->10,922<!-- /pf --> of <!-- pf:scoreboard.graded|int -->10,938<!-- /pf --> TradingView probes
-graded excellent and <!-- pf:scoreboard.strong|int -->10<!-- /pf --> strong, with <!-- pf:scoreboard.belowStrong|int -->6<!-- /pf --> below strong; <!-- pf:scoreboard.anomaliesExcluded|int -->18<!-- /pf --> more probes are held out as TradingView-side anomalies.
+To see a result first, start with our [ready image](https://github.com/pineforge-4pass/pineforge-release#see-a-backtest):
+one block to copy converts a script and runs its backtest. It needs only Docker.
+
+**Measured <!-- pf:scoreboard.date -->2026-12-25<!-- /pf -->** on release 2.0.2, engine <!-- pf:scoreboard.engineCommit|short-code -->`99e74e6d`<!-- /pf --> with codegen-oss <!-- pf:scoreboard.codegenCommit|short-code -->`09e93490`<!-- /pf --> (baseline <!-- pf:scoreboard.id|code -->`pineforge-parity-baseline-20261225-release-tag-5739034d`<!-- /pf -->, snapshot <!-- pf:scoreboard.snapshotSha256|short-code -->`5739034d`<!-- /pf -->): <!-- pf:scoreboard.excellent|int -->11,080<!-- /pf --> of <!-- pf:scoreboard.graded|int -->11,080<!-- /pf --> TradingView probes
+graded excellent. <!-- pf:scoreboard.anomaliesExcluded|int -->18<!-- /pf --> more probes had been set aside before 2.0.0; on 2.0.0 11 of them agree with
+TradingView's list in every trade, 7 do not, and why is being looked at.
+This line is renewed when a release's baseline is recorded.
 A probe is a strategy exported from TradingView with its trade list and replayed
-trade for trade on the same bars.
+trade for trade on the same bars. The engine's
+[validation scoreboard](https://github.com/pineforge-4pass/pineforge-engine#validation-scoreboard)
+describes how a probe is graded. The grades say what was measured, not what any
+other script will do.
 
-Release **1.4.0 grades <!-- pf:releases[1.4.0].scoreboard.excellent|int -->7,983<!-- /pf --> excellent / <!-- pf:releases[1.4.0].scoreboard.strong|int -->6<!-- /pf --> strong**, on <!-- pf:releases[1.4.0].scoreboard.graded|int -->7,989<!-- /pf --> probes (baseline <!-- pf:releases[1.4.0].scoreboard.id|code -->`pineforge-parity-baseline-20261007-engine-b3192bfc`<!-- /pf -->, <!-- pf:releases[1.4.0].scoreboard.date -->2026-10-07<!-- /pf -->). These are the pair's recorded grading outcomes, not a promise about arbitrary scripts. A main scoreboard advance does not change release results.
-
-Release 1.3.0 recorded <!-- pf:releases[1.3.0].scoreboard.excellent|int -->7,982<!-- /pf --> excellent / <!-- pf:releases[1.3.0].scoreboard.strong|int -->7<!-- /pf --> strong on <!-- pf:releases[1.3.0].scoreboard.graded|int -->7,989<!-- /pf --> probes; its historical result remains scoped to that pair.
-
-The quantities above render from the public [facts tokens](https://github.com/pineforge-4pass/pineforge-release/blob/main/facts/facts.json). Maintain them with `lab facts render --repo . --facts <local facts file or pinned raw URL>`; `lab facts check` with the same inputs reports drift. Grades are registry-derived; the authored-script and closed-trade inventory is explicitly sourced to a historical public README for the 1.0.1 population, not to registry row or slug totals.
-
-The engine's [validation scoreboard](https://github.com/pineforge-4pass/pineforge-engine#validation-scoreboard)
-describes how a probe is graded.
+<!-- Maintainers: these numbers come from facts/facts.json in the pineforge-release repository. "lab facts render" fills them in, "lab facts check" reports drift. -->
 
 It is **source-available and free for personal trading** — research, backtest,
 and trade your own account with your own capital at no cost. See
@@ -31,6 +32,10 @@ and trade your own account with your own capital at no cost. See
 
 See the [changelog](https://github.com/pineforge-4pass/pineforge-codegen-oss/blob/main/CHANGELOG.md)
 for the changes in each release from 1.0.0 on and the release-note policy.
+
+Your script is refused? [Every message, what it means and what to do](https://github.com/pineforge-4pass/pineforge-codegen-oss/blob/main/docs/refusals.md).
+A question, or a result you don't expect?
+[Write to us](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/new/choose).
 
 - **Pure Python, zero runtime dependencies** — `transpile()` and
   `transpile_full()` are the Python entry points covered by the 1.0 contract; `transpile_with_request_inventory()` adds a request feed inventory.
@@ -52,11 +57,9 @@ PyPI shows the README as it is at the tag. -->
 
 This README ships with each release as its package description on PyPI
 (`pineforge-codegen`); releases from 0.7.0 on are also on npm as
-`@pineforge/codegen-pyodide`. It describes 1.16.0 (2026-12-10)
-and what changed since 0.10.4. The 1.4.0 release's behavior was validated
-before tagging on codegen `bfc4ddce` with engine `b3192bfc`, excluding engine
-request #356; those validation builds reported `1.3.0`. Historical measurements
-below retain the versions on which they were run. The
+`@pineforge/codegen-pyodide`. It describes 2.0.2 (2026-12-25), which has the
+program of 2.0.0, and what changed since 0.10.4. A measured example names the version it was run
+on. The
 [PyPI release history](https://pypi.org/project/pineforge-codegen/#history)
 lists every release; the
 [changelog](https://github.com/pineforge-4pass/pineforge-codegen-oss/blob/main/CHANGELOG.md)
@@ -64,8 +67,7 @@ covers 1.0.0 on and links the notes of earlier releases. A source install
 reports the version in `VERSION`, which the release workflow sets when it tags
 a release.
 
-Text that says "since 1.5.0" describes the 1.5.0 release and later versions;
-the statements about 1.4.0 keep their historical meaning.
+"Since 1.5.0" in the text means the 1.5.0 release and every later one.
 
 ### Upgrading from 1.3.0
 
@@ -82,17 +84,17 @@ corrected source/enum choices, string values, signed bounds and plain-input type
 Give each input a unique title; different `group=` labels do not separate
 override keys. The paired checked path refuses a shared key and returns a null
 fingerprint for a completed run of such a script even without an override.
-The [1.4.0 migration notes](CHANGELOG.md#140--2026-10-08) cover this change,
+The [1.4.0 migration notes](https://github.com/pineforge-4pass/pineforge-codegen-oss/blob/main/CHANGELOG.md#140--2026-10-08) cover this change,
 new refusals of some previously accepted settings, and that release's color
 metadata mismatch. Current color manifests use `type: "color"` with a packed
 integer default; check stored presets before submitting them.
 Users of `pineforge-hpo` 0.11.0 must preserve the manifest's number type for
-each option at its input boundary; see the [known issue](CHANGELOG.md#known-issues-with-consumers).
+each option at its input boundary; see the [known issue](https://github.com/pineforge-4pass/pineforge-codegen-oss/blob/main/CHANGELOG.md#known-issues-with-consumers).
 
 The paired engine adds coded run failures and typed fingerprint provenance.
 Its run harness returns failure `code` and typed `args` beside `error`; an
 empty message still means failure. Transpile-time diagnostics remain a separate
-Python/JSON surface. Read the [1.4.0 changelog](CHANGELOG.md#140--2026-10-08)
+Python/JSON surface. Read the [1.4.0 changelog](https://github.com/pineforge-4pass/pineforge-codegen-oss/blob/main/CHANGELOG.md#140--2026-10-08)
 for migration details and inherited collection/metadata limitations.
 
 ### Upgrading from 0.10.4
@@ -119,34 +121,48 @@ the complete list. The differences a user meets first:
 This repository owns **Pine → C++ translation only**. It turns a Pine v6 script
 into a `GeneratedStrategy`: the indicator math plus the `strategy.entry` /
 `exit` / `close` / … calls, emitted on the engine's
-`pineforge::source::PineStrategyHost` with code that attaches the engine's Pine
-execution adapter.
+`pineforge::source::PineStrategyHost`.
 
 It does **not** own execution semantics. Order lifecycle, bracket legs,
 fill-price and slippage rules, `process_orders_on_close` / `calc_on_order_fills`,
-margin revival and trail/stop behaviour — everything TradingView parity depends
-on at run time — live in the engine's source-adapter runtime
-([`src/source/`](https://github.com/pineforge-4pass/pineforge-engine/tree/v1.16.0/src/source)
-in engine `v1.16.0`), which maps them onto the engine's Pine-agnostic kernel.
-See
-the engine's [architecture notes](https://github.com/pineforge-4pass/pineforge-engine#architecture-kernel-vs-parity).
+margin calls and trail/stop behaviour — everything TradingView parity depends
+on at run time — live in the engine. Its
+[`src/source/`](https://github.com/pineforge-4pass/pineforge-engine/tree/v2.0.0/src/source)
+hands a script's calls to one
+[order machine](https://github.com/pineforge-4pass/pineforge-engine/blob/v2.0.0/docs/order-machine.md),
+which knows nothing about Pine.
+See [The two layers, and the one rule](https://github.com/pineforge-4pass/pineforge-engine/blob/main/CONTRIBUTING.md#the-two-layers-and-the-one-rule)
+in the engine's guide.
 
 ---
 
 ## Install
 
+On Debian and Ubuntu, Python's own environments are a package of their own:
+
 ```bash
+sudo apt-get update
+sudo apt-get install -y python3-venv
+```
+
+Make an environment, switch to it and install the latest release:
+
+```bash
+python3 -m venv pineforge
+. pineforge/bin/activate
 pip install pineforge-codegen
 ```
 
-This installs the latest release. Requires Python ≥ 3.11. No runtime
-dependencies.
+In a new terminal, the second line switches to it again. Requires Python ≥ 3.11.
+No runtime dependencies.
 
 To get `main`, install from source (this is also the development setup):
 
 ```bash
 git clone https://github.com/pineforge-4pass/pineforge-codegen-oss.git
 cd pineforge-codegen-oss
+python3 -m venv .venv
+. .venv/bin/activate
 pip install -e ".[dev]"
 ```
 
@@ -190,7 +206,8 @@ transpile(
     libraries: Mapping[str, str] | None = None,   # imported Pine libraries (new in 1.0.0)
     history_capacity: int | None = None,
     drawing_capacity: int | None = None,
-    loop_timeout_ms: int | None = None,   # 2000 ms per loop entry
+    loop_timeout_ms: int | None = None,   # 60000 ms per loop entry
+    expansion_limit: int | None = None,   # how far a script may grow while it is converted
 ) -> str
 ```
 
@@ -201,28 +218,38 @@ and has no input limits). It does not return nonfatal diagnostics (warnings and,
 since 1.5.0, notes); use `transpile_full()` to inspect them.
 
 Each generated `for`, `for … in` and `while` has a wall-time limit of
-**2000 ms per entry**. This default is four times TradingView's 500 ms loop
-limit. To change it, pass e.g.
-`transpile(pine, loop_timeout_ms=100)`, then rebuild the strategy. The
+**60000 ms per entry**, one minute. It stops a loop that never ends.
+TradingView stops a loop after 500 ms. The default here is much longer because
+the clock runs on while a slow or busy machine is held up: the 2000 ms of
+1.15.0 and 1.16.0 also stopped loops that would have ended. To change it, pass
+e.g. `transpile(pine, loop_timeout_ms=100)`, then rebuild the strategy. The
 timer restarts each time the loop is reached, even on the same bar. The
 iteration count carries forward on that bar: after each 256 iterations the
 watchdog checks the current entry's deadline. Exits with a partial count add
 no clock read. An overrun detected at a sample stops the run with the chart
-bar index and the loop's Pine line.
+bar index, the loop's Pine line, the limit and the name of this option.
 
 An inner loop can use a full budget each time it runs, so the total time
 of nested loops can exceed a single limit. Lower `loop_timeout_ms` to
 shorten each entry's budget, or enter the inner loop fewer times.
-See the [public contract](docs/PUBLIC_CONTRACT.md#python-functions) for sampling details.
+See the [public contract](https://github.com/pineforge-4pass/pineforge-codegen-oss/blob/main/docs/PUBLIC_CONTRACT.md#python-functions) for sampling details.
+
+A function that keeps values from bar to bar, such as one that calls
+`ta.sma`, is written once for each way a call reaches it. A chain of functions
+that each call the one before twice doubles with every line, so a script that
+grows past `expansion_limit` is refused with the function, its line, the number
+and the limit. The default is far above what ordinary scripts need. Call the
+function once and keep the result in a variable, or pass a higher limit.
 
 `libraries` is new in 1.0.0. It maps an import path to the library's
 source (`{"user/name/version": source_text}`), and each import the script uses
 is inlined from it. With `libraries=None` (the default) the sources are read
 through the script's own requests manifest when the environment names one
 (`$PINEFORGE_PINE_LIBRARIES` with `$PINEFORGE_REQUESTS_ROOT`); otherwise an
-import is refused by name, as in 0.10.4. Since 1.0.0, an import whose alias is
-`ta`, `math` or `str` and that names only that namespace's built-ins needs no
-source.
+import is refused by name, as in 0.10.4. A library can be imported under one of
+Pine's own names, such as `ta` or `array`: Pine's own member of a name comes
+first, then the library's. Such an import needs no source while the script names
+only Pine's own members. Releases 1.0.0 to 1.16.0 took `ta`, `math` and `str` alone.
 
 ### The `transpile_full()` function
 
@@ -236,6 +263,7 @@ transpile_full(
     history_capacity: int | None = None,
     drawing_capacity: int | None = None,
     loop_timeout_ms: int | None = None,
+    expansion_limit: int | None = None,
 ) -> dict
 ```
 
@@ -271,7 +299,7 @@ a literal-foldable `default` encoded as an unsigned `0xAARRGGBB` integer:
 their literal transparency. Preserve that integer and pass its decimal text to
 the native input setter. Releases through 1.7.0 published a `string` type and
 Pine spelling for colors; the generated C++ and other input types are unchanged.
-The [contract](docs/PUBLIC_CONTRACT.md#input-manifest-and-override-keys) lists
+The [contract](https://github.com/pineforge-4pass/pineforge-codegen-oss/blob/main/docs/PUBLIC_CONTRACT.md#input-manifest-and-override-keys) lists
 these retained limits. The PyPI and Pyodide manifests carry the same fields; no key is
 renamed or removed, and the changelog lists the values that changed.
 `requests` lists the other symbols' feeds the script reads (see
@@ -295,13 +323,12 @@ built from — identifiers, types, keywords and numbers, raw.
 An `E` code is an error. A `W` code can be a warning or, since 1.5.0, a note:
 read its declared `level` (`severity` in JSON entries and the catalog).
 A note is a nonfatal, informational diagnostic, and it keeps
-the `PF-W` code it had as a warning. Eleven codes are notes: PF-W1505 (the
-`ta.ema` initial-warmup approximation, reported at every `ta.ema` call as a
-general caveat, not a measured shortfall), PF-W1508 and PF-W1509 (a call such as
-`plot` or `alert` that has no effect in a backtest) and PF-W1525 to PF-W1532 (a
-request for outside data whose value reaches only display and alert sinks,
-lowered to `na`). Every other diagnostic keeps its severity, the other
-visual-only and display-only ones included; the catalog is authoritative.
+the `PF-W` code it had as a warning. PF-W1508 and its alias PF-W1509 describe
+a call such as `plot` or `alert` that has no effect in a backtest. PF-W1525
+to PF-W1532 describe requests for outside data used only for display or
+alerts, which PineForge replaces with `na`. The catalog keeps PF-W1505 for
+older diagnostics, but `ta.ema` no longer gets that note. Other visual and
+display diagnostics can still be warnings.
 
 ```python
 from pineforge_codegen import diagnostics_catalog, transpile_full
@@ -327,7 +354,11 @@ separate short English ICU template (since 1.5.0) over the same `args` (it may b
 the translation source and the fallback for a code an application does not
 know. It is a template, not pre-rendered English, and each `Diagnostic` and
 JSON diagnostic entry carries it as `user_message` too. Codes are never reused.
-See [Diagnostic codes](docs/PUBLIC_CONTRACT.md#diagnostic-codes).
+See [Diagnostic codes](https://github.com/pineforge-4pass/pineforge-codegen-oss/blob/main/docs/PUBLIC_CONTRACT.md#diagnostic-codes).
+
+Two pages list every code that this version gives, with its message, its meaning and what to do:
+[Why a script is refused](https://github.com/pineforge-4pass/pineforge-codegen-oss/blob/main/docs/refusals.md)
+and [Warnings and notes](https://github.com/pineforge-4pass/pineforge-codegen-oss/blob/main/docs/warnings.md).
 
 ### List the other symbols a script requests
 
@@ -351,8 +382,8 @@ for request in full["requests"]:
 The symbol is a `literal` (its `value`), an `input` (its override key `title`
 and its `default`: the run keys the feed on the override, else the default),
 `computed` (its `expr`, the `value` at the inputs' defaults when it can be
-computed, and the `inputs` it reads) or `unresolvable` (a request PineForge
-cannot key before the first bar: the run stops where its value is read). The
+computed, and the `inputs` it reads) or `unresolvable` (a request that no feed
+serves: the run stops where its value is read). The
 timeframe is a `literal` in the engine's spelling (whole minutes such as
 `"240"`, `<n>D|W|M|S` such as `"1D"`, Pine's bare `"D"` as `"1D"`), the
 `chart`'s, an `input` or `computed` (an empty `value` is the chart's). A
@@ -407,11 +438,14 @@ except CompileError as e:
 
 try:
     transpile('//@version=6\nstrategy("x")\n'
-              'x = request.seed("seed_crypto_santiment", "BTC_SENTIMENT_POSITIVE_TOTAL", close)\n')
+              'x = ticker.heikinashi("BINANCE:BTCUSDT")\n')
 except CompileError as e:
     print(e)
-    # <input>:3:17: request.seed(...) is not supported.
+    # <input>:3:22: ticker.heikinashi(...) is supported only for the chart's own symbol.
 ```
+
+[Why a script is refused](https://github.com/pineforge-4pass/pineforge-codegen-oss/blob/main/docs/refusals.md)
+says what each message means and what to do.
 
 Pass `filename=` so the location points back at the user's file:
 
@@ -420,10 +454,12 @@ transpile(src, filename="my_strategy.pine")
 # raises e.g.  my_strategy.pine:12:5: ...
 ```
 
-Not every request for outside data is refused. A
-`request.financial()` whose value reaches only plots, alerts, tables or logs
-transpiles with a note since 1.5.0 (a warning in earlier releases) and reads `na`; 0.10.4
-refuses it. The
+A request for outside data is not refused. `request.financial()`,
+`request.economic()` and the others transpile with a note or a warning. One
+whose value reaches only plots, alerts, tables or logs reads `na`; without the
+data, any other stops the run with an error where its value is read. Releases
+up to 1.16.0 refuse `request.economic()`, `request.quandl()` and
+`request.seed()`, and 0.10.4 refuses all of them. The
 [changelog](https://github.com/pineforge-4pass/pineforge-codegen-oss/blob/main/CHANGELOG.md)
 lists what 1.0.0 reads, warns about or refuses for such requests.
 
@@ -432,8 +468,8 @@ lists what 1.0.0 reads, warns about or refuses for such requests.
 `check_support=False` on either Python function is **experimental**. It
 bypasses the support gate. Existing paths can produce C++ the engine will
 not accept or execute faithfully; those are defects under the
-[emission invariant](AGENTS.md#emission-invariant), which applies even when
-the gate is bypassed. See the [open defects](docs/codegen-coverage-gaps.md).
+[emission invariant](https://github.com/pineforge-4pass/pineforge-codegen-oss/blob/main/AGENTS.md#emission-invariant), which applies even when
+the gate is bypassed. See the [cases that are still open](https://github.com/pineforge-4pass/pineforge-codegen-oss/blob/main/docs/codegen-coverage-gaps.md).
 
 ```python
 from pathlib import Path
@@ -472,6 +508,9 @@ fields, such as `// @pf-trace gap=close - e` or
 the pragma, such as `// @pf-trace delta=ta.change(close)`, has its own
 call site and runs when tracing is enabled. To observe the exact value
 already computed by the script, trace its variable as in the example above.
+Give a request, or a function that makes one, a variable in the script and
+trace that variable: in the comment itself it can be refused or record
+another value.
 
 ### Advanced: run the pipeline stages directly
 
@@ -507,29 +546,28 @@ location. Where TradingView documents a limit, PineForge's is at least as
 large. Exceeding one does not return partial C++, and `check_support=False`
 does not bypass them.
 
-| Limit | Maximum | TradingView's documented limit | Largest in the 325 public corpus sources and 277 gate fixtures |
-| --- | ---: | --- | ---: |
-| Source size | 5,242,880 characters (5 MiB) | Compilation request of at most 5MB | 9,869 characters |
-| Nesting depth | 512 levels | None | 10 levels |
-| Transpilation time | 120 seconds | Two-minute compilation limit | 0.05 seconds |
+| Limit | Maximum | TradingView's documented limit |
+| --- | ---: | --- |
+| Source size | 5,242,880 characters (5 MiB) | Compilation request of at most 5MB |
+| Nesting depth | 512 levels | None |
+| Transpilation time | 120 seconds | Two-minute compilation limit |
 
-The last column was measured on 2026-09-29 with 70c2b4a (the same code as
-1.0.0) on CPython 3.14 on an Apple M4 Max, over the engine corpus that engine
-35db01c8 pins (as `v1.0.0`, `v1.0.1`, `v1.1.0`, `v1.2.0` and `v1.3.0` do)
-and this repository's `tests/gate-corpus`. On 2026-10-06, on CPython 3.14 on
-an Apple M4 Max, 1.3.0 transpiled each of those sources in under 0.1 seconds.
+Real scripts stay far below: the largest of our 312 test strategies has fewer
+than 10,000 characters.
 
 Nesting counts brackets, indented blocks, prefix operators, `?:` and
-`else if` chains, and the depth of the parsed syntax tree, in which an
-operator chain such as `a / b / c` takes one level per operator. A chain of
-`+` and `-`, of `*`, of `and` or of `or` is not nested, however long it is.
+`else if` chains, and the depth of the parsed syntax tree. A chain of
+operators of the same precedence, such as `a + b - c`, `a * b / c` or
+`a and b and c`, takes one level, however long it is.
 The limit stops well before Pyodide's stack does, at about 2,000 levels.
 There is no statement-count or statement-size limit: TradingView measures a
 script in compiled tokens, not source lines. `transpile()` raises Python's
 recursion limit to 20,480 frames when it is lower, and never lowers it. The
-elapsed-time guard checks the lexer, parser, analyzer and code generator
-cooperatively. Numeric literals outside the generated C++ range also raise a
-located error.
+time limit counts the processor's time that the conversion takes, so waiting
+on a busy computer costs nothing; where a platform can't tell that time, the
+clock counts. The lexer, parser, analyzer and code generator check it as they
+go. Numeric literals outside the generated C++ range also raise a located
+error.
 
 ## How it works
 
@@ -555,8 +593,8 @@ loop. 0.10.4 runs passes 1, 2, 4, 6 and 7 once, with only the bounded TA
 length rewrite of pass 5.
 
 The emitted `GeneratedStrategy` does not execute orders itself: its
-`strategy.*` calls go to the engine's Pine execution adapter, which it attaches
-in its constructor.
+`strategy.*` calls go to the engine's `PineStrategyHost`, which hands them to the
+order machine.
 
 ## Engine pairing
 
@@ -576,7 +614,14 @@ Generated C++ is supported only with the matching engine release:
 | 1.6.1 (PyPI, 2026-10-18) | `v1.6.1` | Fixes emitted C++ for calendar built-ins called with `timezone=` and no positional `time`, and for `var` array initializers over unary-signed or mixed numeric constants (#205); the Python, JSON and diagnostic contract are unchanged since 1.6.0. Regenerate and relink. |
 | 1.15.0 | `v1.15.0` | Regenerate and relink. |
 | 1.16.0 | `v1.16.0` | Regenerate and relink. |
+| 2.0.0 | `v2.0.0` | Regenerate and relink. |
+| 2.0.2 | `v2.0.2` | The converter's program is that of 2.0.0: a script gives the same C++. Engine `v2.0.2` mends live runs. Regenerate and relink all the same. |
 | Later `X.Y.Z` releases | `vX.Y.Z` of the same version | See below. |
+
+Five forms of a request give a wrong value or an empty array in 2.0.2, and
+nothing warns of it. They stand first in
+[#867](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/867),
+each with what helps until the next release.
 
 On the 0.x line the engine and codegen versions are independent, and the
 [`pineforge-release`](https://github.com/pineforge-4pass/pineforge-release)
@@ -619,27 +664,40 @@ bash tutorial/run.sh    # needs cmake, a C++17 compiler and python3
 
 `run.sh` configures CMake once, builds `libpineforge.a` and
 `tutorial/macd/strategy.so`, and runs `tutorial/run.py`, which loads the `.so`,
-feeds it the bars and reads back the closed trades. For the quick-start SMA
-cross, the following output was measured on 1.3.0 with engine `v1.3.0`; it
-was not re-measured for the 1.4.0 release notes:
+feeds it the bars and reads back the trades. For the quick-start SMA cross,
+2.0.0 with engine `v2.0.0` prints:
 
 ```
 MACD(12,26,9) on BTCUSDT 15m — 672 bars, 2026-04-29 18:15 → 2026-05-06 18:00 UTC
-  trades:    9  (6W / 3L, 66.7% win)
-  net pnl:   +738.20
-  best/worst:+679.22 / -335.02
-  max dd:    -788.79
-  elapsed:   1.0 ms
+  trades:    13  (7W / 6L, 53.8% win)
+  net pnl:   +1613.73
+  best/worst:+1901.36 / -630.21
+  max dd:    -802.58
+  elapsed:   1.3 ms
 ```
 
 The `MACD(12,26,9)` label on the first line is fixed text in `run.py`,
-whatever strategy the `.so` holds, and `elapsed` varies by machine. 0.10.4
-with engine `v0.13.1` books 13 trades on the same bars. The difference is
-order sizing: 1.0.0 gives an omitted
-`initial_capital`, `default_qty_type` and `default_qty_value` TradingView's
-Pine v6 defaults (100,000, `strategy.percent_of_equity`, 100), where 0.10.4
-leaves the engine's own (1,000,000 and 1 contract). Declaring those in
-`strategy()` books the same 13 trades on 1.3.0.
+whatever strategy the `.so` holds, and `elapsed` varies by machine.
+
+The strategy names no size, so each entry takes the whole account: 100,000 at
+the start, TradingView's default for Pine v6. As on TradingView, its size is
+worked out at a bar's close and cut to the symbol's quantity step. It has to be
+paid at the next opening, and an entry that costs more there than the account
+holds is left out. Here the cut leaves enough for a bar that opens a tick higher.
+This run doesn't know the step, so the engine cuts a size to its first six
+digits. With the pair's own step it makes the same 13 trades. Without a
+step 1.16.0 cut nothing off: for four of these entries the account was a cent
+short, and it made 9 trades.
+
+For a run of your own name the step, `mincontract` in the file with the symbol's
+facts, as our
+[lessons](https://github.com/pineforge-4pass/pineforge-engine/blob/main/docs/pages/lessons.md)
+do. Without it the report has the warning `quantity_step_missing`.
+
+If a strategy takes longer than you expect, see
+[Scripts that run fast](https://github.com/pineforge-4pass/pineforge-codegen-oss/blob/main/docs/faster-scripts.md):
+it shows ways of writing Pine that cost a lot of time, each beside a faster one
+that gives the same trades.
 
 Since 1.0.0, generated strategies reset persistent Pine state before each new
 batch or stream warmup through the engine's script-run preparation hook. Input
@@ -678,7 +736,9 @@ and engine pair; their `engine_info` tool reports the image's version.
 ## Running tests
 
 The full release check needs matching engine headers, a generated
-`pineforge/version.h`, Eigen, the built runtime, and the public engine corpus.
+`pineforge/version.h`, Eigen, the built runtime, and the engine's test corpus.
+The corpus is private: tests that need it are skipped without it, but for one
+that fails and names the missing folder.
 With those paths set, run `python -m pytest -ra` once. The totals include the
 corpus sweep. Check the `-ra` summary for failures and skip reasons in
 `tests/test_compile_corpus.py` and the other compiler and runtime tests.
@@ -737,34 +797,23 @@ quote. The commercial-license store (coming soon) will take orders online.
 
 ## Explicit Pine execution attachment
 
-This section describes the 1.16.0 and engine `v1.16.0` pair. The Pine execution adapter is
-the engine's full Pine execution runtime (`PineExecutionAdapter` and
-`PineStrategyHost` in the engine's `src/source/`): order lifecycle, bracket
-legs, fill-price and slippage rules, POOC / `calc_on_order_fills`, margin
-revival, trail/stop semantics, the intraday caps and the retained-parent
-priority rule. Codegen's job is to emit the strategy that attaches it and the
-`strategy.*` calls it executes, against a matching engine ABI.
+This section describes the 2.0.0 and engine `v2.0.0` pair. Every generated
+strategy is built on `PineStrategyHost` in the engine's `src/source/`. It takes
+the script's `strategy.*` calls and hands them to the engine's order machine,
+which holds the orders and the lots and decides what trades, when and at which
+price. Codegen's job is to emit the strategy and its calls against a matching
+engine ABI.
 
 Generated constructors configure their `PineStrategyConfig` before host
-metadata and select `attach_pine_execution_adapter()` when
-`PINEFORGE_HAS_EXPLICIT_PINE_EXECUTION_ADAPTER_V1` is available, with a
-guarded `enable_pine_intraday_cap()` fallback for
-`PINEFORGE_HAS_EXPLICIT_PINE_CAP_V1` alone. Every engine header the generated
-C++ can compile against (those with `pineforge/source/pine_strategy_host.hpp`)
-defines both macros, so the adapter branch is the one compiled; see
+metadata. They still call `attach_pine_execution_adapter()`, which chose the
+execution up to 1.16.0 and does nothing now; its history stands in
 [`docs/pine-cap-activation.md`](https://github.com/pineforge-4pass/pineforge-codegen-oss/blob/main/docs/pine-cap-activation.md).
-Risk statements remain in source execution order. This bridge requires matching
-engine headers and runtime; it is not cross-version C++ binary compatibility.
+Risk statements remain in source execution order. Generated C++ needs matching
+engine headers and runtime; it is not compatible across versions.
 
-Regenerate old generated C++ before using a new engine for Pine execution. C++
-generated before the source-layer cut
+Regenerate old generated C++ before using a new engine, and rebuild all modules
+with it. C++ generated before the source-layer cut
 ([#129](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/129)),
 0.10.4's included, derives from `BacktestEngine` and does not compile against
-engine `v1.6.1`; old cap-only C++ does not attach the priority rule, and
-metadata cannot silently restore it. Rebuild all modules against the
-new matching C++ layout (`engine_script_run_v19` in engine `v1.6.1`). Retaining
-that epoch does not promise equal fingerprints, state hashes or trades across
-releases. The extraction preserves Pine policy
-under explicit attachment; it does not implement the generic native
-child-activation scheduler or prove campaign neutrality. Compile-only corpus
-checks do not run Pine backtests.
+engine `v2.0.0`. Two releases need not give equal fingerprints, state hashes or
+trades.

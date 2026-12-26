@@ -49,6 +49,26 @@
     }
   },
   "text_changes": {
+    "PF-E2037": {
+      "message": "request.security_lower_tf cannot collect values of the type ''{element_label}''. It collects int, float, bool, string and color values.",
+      "explanation":"request.security_lower_tf collects int, float, bool, string and color values per intrabar; an object or a drawing cannot be collected."
+    },
+    "PF-E3004": {
+      "explanation": "PineForge no longer reports this error. Since 2.0.0 an na arm means the chart's own timeframe, as on TradingView, and request.security_lower_tf takes it: the array has one element, the chart bar."
+    },
+    "PF-E3007": {
+      "explanation": "PineForge no longer reports this error. Since 2.0.0 a switch without a matching arm gives the chart's own timeframe, as on TradingView, and request.security_lower_tf takes it: the array has one element, the chart bar."
+    },
+    "PF-E3016": {
+      "message": "A request runs a function that writes to a field, and PineForge cannot do that on the requested bars from here",
+      "hint": "If the object belongs to the script, make it inside the function, or let the function give the new value back as its value. Or write the request on a line of its own, with the call of the function as its expression.",
+      "explanation": "TradingView works out the expression of a request on the chart as well, so an object of the script that it changes is changed there, too. PineForge does the same for a request that every bar makes, on a line of its own. Elsewhere the chart would keep the old value, so the script is refused."
+    },
+    "PF-E3019": {
+      "message": "A request runs a function with a statement that PineForge cannot run on the requested bars from here",
+      "hint": "If the statement changes an array, a map or a matrix of the script, make it inside the function, or let the function give its content back as its value. Or write the request on a line of its own, with the call of the function as its expression.",
+      "explanation": "TradingView works out a request's expression on the chart as well, so an array, a map or a matrix of the script that it changes is changed there, too. PineForge does so for a request that every bar makes, on a line of its own. Elsewhere the chart would keep the old content, so the script is refused."
+    },
     "PF-E6067": {
       "message": "{label}: history for a {kind} variable declared in a function is not supported in PineForge."
     },
@@ -69,7 +89,7 @@
     },
     "PF-W1500": {
       "message": "{call}: this request can select an alternate symbol, but PineForge always loads the current chart symbol.",
-      "explanation": "The request uses the chart's symbol because PineForge cannot register a feed for the other symbol."
+      "explanation": "PineForge no longer reports this warning. PF-W1523 is reported for a request that can select another symbol."
     },
     "PF-W1505": {
       "message": "ta.ema seeds from the first value of the data PineForge runs, so it can differ from TradingView at the start of a run whose reference started where your range starts.",
@@ -89,9 +109,24 @@
       "explanation": "PineForge always returns na for this field. A condition that checks for a missing value can still be true."
     },
     "PF-W1523": {
-      "message": "{call}: this request can select an alternate symbol, but PineForge always loads the current chart symbol.",
-      "explanation": "The request can select another symbol, but PineForge always loads the chart's symbol; resolve every value to syminfo.tickerid or syminfo.ticker for exact results.",
+      "message": "{call}: this request can select another symbol, and PineForge has no bars of it for this request. With that symbol a value that is only drawn is na, and any other read of it stops the run.",
+      "explanation": "With the chart's symbol the request reads the chart's bars. PineForge has no bars of another symbol for it: a value that is only drawn or sent as an alert is na then, and the run stops where anything else reads the value.",
       "args": {"call": {"kind": "identifier"}}
+    },
+    "PF-W3004": {
+      "explanation": "PineForge no longer reports this warning."
+    },
+    "PF-W3005": {
+      "explanation": "PineForge no longer reports this warning."
+    },
+    "PF-W3007": {
+      "explanation": "PineForge no longer reports this warning."
+    },
+    "PF-W3008": {
+      "explanation": "PineForge no longer reports this warning."
+    },
+    "PF-W3011": {
+      "explanation": "PineForge no longer reports this warning."
     },
     "PF-W5010": {
       "message": "{object_name}[...] reads the current {kind} in PineForge because the parameter has no stored history.",

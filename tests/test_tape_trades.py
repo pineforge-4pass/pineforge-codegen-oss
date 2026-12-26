@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests import _e2e, _security_tapes, _tail_e_tapes, _tv_tapes
+from tests import _e2e, _security_tapes, _tail_e_tapes, _tape_trades, _tv_tapes
 
 
 ENGINE, FEED = Path("engine"), Path("feed.csv")
@@ -50,6 +50,7 @@ def replayed(tmp_path, monkeypatch):
     """``replayed(ours)``: a recording of FIRST and SECOND in the folder it
     returns, and ``ours`` as the trades of every run."""
     _record(tmp_path, [FIRST, SECOND])
+    monkeypatch.setattr(_tape_trades, "symbol_facts", lambda: {"qty_step": 0.1})
     for reader in (_tail_e_tapes, _tv_tapes):
         monkeypatch.setattr(reader, "FIXTURES", tmp_path)
     monkeypatch.setattr(_security_tapes, "execute_all",

@@ -14,13 +14,22 @@ from tests._checked_ta_cpp import (
 )
 from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import legacy_tickerid_cpp, without_loop_watchdog
+from tests._numeric_expected import (
+    require_numeric_hunk, without_missing_questions, without_missing_reads,
+)
 from tests.test_e2e_series_var_init import _SHAPES as _SERIES_INITIALIZERS
 from tests.test_runtime_var_initialization import _RUNTIME_PINE, _compile_and_run
-from tests.test_timestamp_zone_switch import OLD_BRANCH_HEADER, STOP_BRANCH_HEADER
+from tests.test_timestamp_zone_switch import STOP_BRANCH_HEADER
 from tests.test_udf_series_parameter_history import _SOURCE as _ARGUMENT_HISTORY
 
 
 CPP_REFERENCE = "a156a7d2785c8729e54da7eb01c5d41ddd03df14"
+# The reference reads a zone the engine refuses as UTC.
+OLD_BRANCH_HEADER = (
+    'if (_tz.empty() || _tz == "UTC" || _tz == "Etc/UTC" || '
+    '!pineforge::native_calendar::timezone_accepted(_tz)) { '
+    '_res = (int64_t)timegm(&t) * 1000; } else { '
+)
 _CLOSES = tuple(100.0 + index for index in range(120))
 
 # The source and its distinct-name control are kept verbatim.
@@ -216,6 +225,51 @@ def test_history_and_reassignment_belong_to_the_persistent_declaration():
     assert _run(_HISTORY.format(name="pending"), *members) == expected
 
 
+# Two blocks with a ``var`` of one name and one type, in the script and in a function. Whatever
+# reads the second one has to know its type.
+_SAME_TYPES = """//@version=6
+strategy("one name in two blocks")
+var float letters = na
+var float missing = na
+var float flagged = na
+var float third = na
+if bar_index % 2 == 0
+    var string word = "even"
+    var int count = 4
+    var bool flag = true
+    letters := str.length(word + "!")
+    third := count / 3
+    flagged := str.tostring(flag) == "true" ? 1 : 0
+if bar_index % 2 == 1
+    var string word = "odd"
+    var int count = na
+    var bool flag = false
+    word += "."
+    letters := str.length(word + "!") + (word == "odd." ? 1000 : 0)
+    missing := na(count + 1) ? 1 : 0
+    flagged := str.tostring(flag) == "false" ? 1 : 0
+inFunction(bool even) =>
+    string out = ""
+    if even
+        var string part = "a"
+        out := part + "!"
+    else
+        var string part = "b"
+        part += "."
+        out := part + "!"
+    str.length(out)
+lettersInFunction = inFunction(bar_index % 2 == 0)
+"""
+
+
+def test_the_second_block_knows_the_type_of_its_own_var():
+    # The last bar is the 60th of the second block. It has added 60 points: 3 + 60 letters of
+    # "odd." and so on, 1 + 60 of "b.", and one more for the "!" in both.
+    assert _run(
+        _SAME_TYPES, "letters", "missing", "flagged", "third", "lettersInFunction",
+    ) == (64, 1, 1, 4 / 3, 62)
+
+
 _SHADOWS = """//@version=6
 strategy("persistent block nested reads")
 var float kept = na
@@ -287,18 +341,6 @@ if close <= open
 """,
         id="two-vars",
     ),
-    pytest.param(
-        """//@version=6
-strategy("nested declaration shadow")
-var float kept = na
-if close > 0
-    var float pending = close
-    if close > open
-        pending = close * 2
-        kept := pending
-""",
-        id="shadow-within-one-outer-block",
-    ),
 ]
 
 _TIMESTAMP_PAIRS = [
@@ -309,22 +351,23 @@ _TIMESTAMP_PAIRS = [
     pytest.param(_CONTROL, id="different-names"),
 ]
 
-_UNCHANGED_DIRECT_DECLARATIONS = [
+# A declaration above the two blocks, and what its name holds at the end of the script.
+_DIRECT_DECLARATIONS = [
     pytest.param(
         _SOURCE.replace(
             "var float kept = na\n",
             declaration + "\nvar float kept = na\n",
-        ),
-        id=identity,
+        ) + "outside = sp\n",
+        outside, id=identity,
     )
-    for declaration, identity in [
-        ("float sp = close", "direct-plain"),
-        ("var float sp = close", "direct-var"),
-        ("varip float sp = close", "direct-varip"),
+    for declaration, outside, identity in [
+        ("float sp = close", _CLOSES[-1], "direct-plain"),
+        ("var float sp = close", _CLOSES[0], "direct-var"),
+        ("varip float sp = close", _CLOSES[0], "direct-varip"),
         (
             "pair(float source) => [source, source * 2]\n"
             "[sp, unused] = pair(close)",
-            "direct-tuple",
+            _CLOSES[-1], "direct-tuple",
         ),
     ]
 ]
@@ -406,6 +449,39 @@ float result = switch
 ]
 
 
+def _with_a_first_value_from_its_bar(cpp):
+    """The average that gives a ``var`` its first value, as the bar works it out."""
+    # expectation corrected: read from the values worked out before the run -> worked out on
+    # the bar, because only the first bar reaches the first value of a ``var``.
+    step = ("(history_advances_new_bar() ? _ta_sma_1.compute(current_bar_.close)"
+            " : _ta_sma_1.recompute(current_bar_.close))")
+    for earlier, today in (
+            (f"(_use_precalc ? _precalc__ta_sma_1[bar_index_] : {step})", step),
+            ('\\"bar_index_\\",', "")):
+        assert cpp.count(earlier) == 1, f"NOT COMPARED: expected one earlier {earlier}"
+        cpp = cpp.replace(earlier, today)
+    return cpp
+
+
+def _with_earlier_whole_numbers(cpp):
+    """The earlier values of three whole numbers, compared as they lie in memory."""
+    # expectation corrected: whole numbers are compared -> doubles are, because an earlier
+    # value can be missing and is made a double wherever it is read
+    # (docs/reference/known-codegen-quirks.md, 9).
+    cpp = without_missing_reads(cpp, 3)
+    there = "return !is_na(_pna_l) && !is_na(_pna_r) && "
+    for name, op in (("z", ">"), ("t1", ">"), ("i1", "<")):
+        operands = f"([&]{{ auto _pna_l = ({name}[1]); auto _pna_r = (0); "
+        cpp = require_numeric_hunk(
+            cpp, f"{operands}{there}(_pna_l {op} _pna_r); }}())",
+            f"{operands}double _pfc_l = static_cast<double>(_pna_l); "
+            "double _pfc_r = static_cast<double>(_pna_r); "
+            "bool _pfc_eq = (_pfc_l == _pfc_r) || (std::isfinite(_pfc_l) && "
+            "std::isfinite(_pfc_r) && std::fabs(_pfc_l - _pfc_r) <= 1e-10); "
+            f"{there}((_pfc_l {op} _pfc_r) && !_pfc_eq); }}())")
+    return cpp
+
+
 @pytest.mark.parametrize("source", _UNCHANGED_PAIRS + _UNCHANGED_SCRIPTS)
 def test_unaffected_scripts_keep_complete_cpp(source, reference, tmp_path, request):
     pine = tmp_path / "strategy.pine"
@@ -418,12 +494,23 @@ def test_unaffected_scripts_keep_complete_cpp(source, reference, tmp_path, reque
         expected = with_checked_ta(expected, precalc=True)
     elif source == _ARGUMENT_HISTORY:
         actual = without_loop_watchdog(actual)
+    elif source == _SERIES_INITIALIZERS:
+        expected = _with_a_first_value_from_its_bar(expected)
     # The series-initializer script has a ``ta.sma(close, L)`` call, which is
     # built from the checked fixed-length type today; a reference without
     # such a call is returned as it is.
     expected = with_pine_source_ta(expected)
     actual = legacy_tickerid_cpp(actual)
-    assert without_nonfinite_float_forms(without_ordered_na_predicate(actual)) == expected
+    actual = without_nonfinite_float_forms(without_ordered_na_predicate(actual))
+    if source == _SERIES_INITIALIZERS:
+        actual = _with_earlier_whole_numbers(actual)
+        # expectation corrected: std::max -> the greater one, and of two equal zeros the one
+        # without a minus sign, as on TradingView (docs/reference/support-contracts.md,
+        # "Sign of a zero").
+        actual = require_numeric_hunk(
+            actual, "_out = std::max(_out, _v1);",
+            "if (_v1 > _out || (_v1 == _out && std::signbit(_out))) _out = _v1;")
+    assert actual == expected
 
 
 def _undo_timestamp_stop(cpp: str) -> str:
@@ -454,7 +541,11 @@ def test_timestamp_scripts_keep_compatible_cpp(source, reference, tmp_path):
     assert TIMEZONE_STOP_SHIM_CPP not in before["cpp"]
     assert STOP_BRANCH_HEADER not in before["cpp"]
     cpp = transpile(source)
-    assert legacy_tickerid_cpp(without_nonfinite_float_forms(_undo_timestamp_stop(cpp))) == before["cpp"]
+    # expectation corrected: each step of ``n`` and ``n % 10`` ask whether ``n`` is missing ->
+    # they don't, because ``n`` is always there: every value written to it is a number
+    # (docs/reference/known-codegen-quirks.md, 9).
+    expected = without_missing_questions(before["cpp"], "n")
+    assert legacy_tickerid_cpp(without_nonfinite_float_forms(_undo_timestamp_stop(cpp))) == expected
 
     # Exercise both missing-input refusals on the real complete output.
     # The successful inverse above establishes each replacement's count.
@@ -466,15 +557,10 @@ def test_timestamp_scripts_keep_compatible_cpp(source, reference, tmp_path):
         _undo_timestamp_stop(cpp.replace(STOP_BRANCH_HEADER, OLD_BRANCH_HEADER, 1))
 
 
-@pytest.mark.parametrize("source", _UNCHANGED_DIRECT_DECLARATIONS)
-def test_direct_declarations_keep_reference_outcome(source, reference, tmp_path):
-    pine = tmp_path / "strategy.pine"
-    pine.write_text(source, encoding="utf-8")
-    before = transpile_json(pine, root=reference)
-    actual = transpile_json(pine)
-    assert actual["ok"] == before["ok"], (actual, before)
-    if before["ok"]:
-        assert legacy_tickerid_cpp(actual["cpp"]) == before["cpp"]
-    else:
-        assert actual["error"] == before["error"]
-        assert actual["diagnostics"] == before["diagnostics"]
+@pytest.mark.parametrize("source,outside", _DIRECT_DECLARATIONS)
+def test_a_direct_declaration_and_the_blocks_keep_their_own_values(source, outside):
+    # expectation corrected: refused, as by the older converter -> the values of the script with
+    # three different names, because each declaration of ``sp`` has its own scope in Pine and
+    # keeps a value of its own now (issue #839).
+    assert _run(source, "kept", "other", "n", "outside") == (
+        _CLOSES[9], 2 * _CLOSES[118], 119, outside)

@@ -88,3 +88,21 @@ rule held for every period read.
 
 **Not covered:** Lookahead or gaps on, offsets other than `[2]`, other
 timeframes or symbols, or the single-store and no-offset controls.
+
+## R-G: One request for a store and the assigned value
+
+On 2026-12-23, this was recorded on TradingView with an owned synthetic script.
+
+Both arms of a top-level `float chosen = if close > open` store the same
+variable with `:=` and end in a value. One request reads both, the stored
+variable and `chosen`, in a tuple, and the script reads both on the chart as
+well. TradingView compiled and ran it, although R-B refuses such a declaration
+where a request reads the stored variable alone.
+
+With lookahead and gaps off, a 60-minute request on a 15-minute chart gave for
+both of them the values of the last closed 60-minute bar, on every one of 191
+orders: what the same `if`, written as two functions, gave in another request.
+
+**Not covered:** A `:=` in place of the declaration, a declaration without a
+type, a `switch`, a store in one arm only, or two requests that read one of
+them each.

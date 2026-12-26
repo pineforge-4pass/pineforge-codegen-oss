@@ -4,8 +4,8 @@ Keyword arguments of the matrix methods and the checked array methods bind to
 their own parameter slot, the omitted optional parameters taking their
 defaults in place; a keyword the lowering does not consume is refused with the
 diagnostic the namespace already reports for a call that does not bind. An
-array history passed to a function or method preserves its missing ID when
-the parameter is tested with ``na()``. Ordinary reads keep the copy path.
+array history passed to a function or method preserves its missing ID,
+whatever the function reads of it.
 """
 
 from __future__ import annotations
@@ -87,14 +87,8 @@ KEYWORD_CASES = {
     "insert_row": (
         "m1.add_row(row = 0)",
         "m1.rows() == 3 and na(m1.get(0, 0)) and m1.get(1, 0) == 10 and m1.get(2, 0) == 20"),
-    "insert_row_legacy_keyword": (
-        "m1.add_row(row_index = 0)",
-        "m1.rows() == 3 and na(m1.get(0, 0)) and m1.get(1, 0) == 10 and m1.get(2, 0) == 20"),
     "insert_col": (
         "matrix.add_col(m1, column = 0)",
-        "m1.columns() == 3 and na(m1.get(0, 0)) and m1.get(0, 1) == 10"),
-    "insert_col_legacy_keyword": (
-        "matrix.add_col(m1, col_index = 0)",
         "m1.columns() == 3 and na(m1.get(0, 0)) and m1.get(0, 1) == 10"),
     "append_row_array_keyword": (
         "m1.add_row(array_id = array.from(3.0, 4.0))",
@@ -161,7 +155,7 @@ SUCCESS["receiver_once_keyword"] = witness(
     RECEIVER_ONCE + "result = matrix.submatrix(mk(), to_column = 1)\n",
     "calls.get(0) == bar_index + 1 and result.rows() == 3 and result.columns() == 1")
 
-# --- Array history given to a callable that does not observe na stays a copy ---
+# --- Array history given to a callable that does not ask na() of it ------------
 
 CALLEES = {
     "typed": "f(array<float> x) => bar_index > 0 ? x.size() : 0",
@@ -240,8 +234,11 @@ SUCCESS.update({
 def test_review_shape_transpiles(name):
     cpp = transpile(SUCCESS[name])
     if name in CALLABLE:
-        assert "_pf_collection_hist_a.value(1)" in cpp
-        assert "_pf_collection_hist_a.reference(1)" not in cpp
+        # expectation corrected: value(1), a copy that is empty where there is no earlier array ->
+        # reference(1), because the function gets the earlier array itself, as on TradingView
+        # (fixtures/array_history_tv, ahist_param_push), and on the first bar that is na (issue #832).
+        assert "_pf_collection_hist_a.reference(1)" in cpp
+        assert "_pf_collection_hist_a.value(1)" not in cpp
     if name.startswith("receiver_once"):
         assert cpp.count("}(mk())") == 1
         assert "mk().rows()" not in cpp and "mk().columns()" not in cpp
@@ -273,13 +270,13 @@ TWINS = [
     ("r = m1.diff(id2 = m2)", "r = m1.diff(m2)"),
     ("r = matrix.mult(id1 = m1, id2 = m2)", "r = matrix.mult(m1, m2)"),
     ("m1.add_row(row = 1, array_id = array.from(3.0, 4.0))", "m1.add_row(1, array.from(3.0, 4.0))"),
-    ("m1.add_row(row_index = 1, array_id = array.from(3.0, 4.0))", "m1.add_row(1, array.from(3.0, 4.0))"),
     ("matrix.add_col(m1, column = 1, array_id = array.from(3.0, 4.0))",
      "matrix.add_col(m1, 1, array.from(3.0, 4.0))"),
     ("m1.add_row(array_id = array.from(3.0, 4.0))", "m1.add_row(array.from(3.0, 4.0))"),
     ("matrix.add_col(m1, array_id = array.from(5.0, 6.0))", "matrix.add_col(m1, array.from(5.0, 6.0))"),
     ("matrix.fill(m1, 1.0, to_row = 1)", "matrix.fill(m1, 1.0, 0, 1)"),
-    ("m1.fill(to_row = 1, value = 2.0)", "m1.fill(2.0)"),
+    # Recorded on TradingView: the range counts, so this isn't ``m1.fill(2.0)``.
+    ("m1.fill(to_row = 1, value = 2.0)", "m1.fill(2.0, 0, 1)"),
     ("matrix.sort(m1, column = 1, order = order.descending)", "matrix.sort(m1, 1, order.descending)"),
     ("r = m1.submatrix(from_row = 0, to_row = 1, from_column = 1, to_column = 2)", "r = m1.submatrix(0, 1, 1, 2)"),
     ("a.fill(value = 7.0, index_from = 1, index_to = 2)", "a.fill(7.0, 1, 2)"),
@@ -334,15 +331,24 @@ def test_array_template_missing_argument_is_a_located_refusal(call, method):
 @pytest.mark.parametrize("call", [
     "matrix.sort(m1, columm = 1)", "m1.sort(order = order.descending, bogus = 1)",
     "matrix.submatrix(m1, row = 1)", "m1.add_row(index = 0)",
+    # The Pine reference names these parameters row and column.
+    "m1.add_row(row_index = 0)", "matrix.add_col(m1, col_index = 0)",
     "matrix.add_col(m1, row = 0)", "matrix.rows(m1, ignored = 1)",
     "matrix.sort(m1, 1, column = 0)", "matrix.fill(m1, 1.0, rows = 1)",
     "matrix.add_row(m1, row = 0, row_index = 1)", "m1.add_row(0, row = 1)",
     "matrix.sort(column = 1)", "m1.set(row = 0, value = 1.0)",
-    "m1.get(0, column = 0, row = 1)",
+    "m1.get(0, column = 0, row = 1)", "m1.concat(m1, vertical = false)",
 ])
 def test_unconsumed_matrix_keyword_uses_existing_diagnostic(call):
     with pytest.raises(CompileError, match="wrong number of arguments") as error:
         transpile(HEADER + MATRIX + call + "\n")
+    assert all(diagnostic.code for diagnostic in error.value.diagnostics)
+
+
+def test_concat_takes_two_matrices_and_nothing_more():
+    """Pine's manual: ``matrix.concat(id1, id2)``."""
+    with pytest.raises(CompileError, match="wrong number of arguments") as error:
+        transpile(HEADER + MATRIX + "matrix.concat(m1, m1, false)\n")
     assert all(diagnostic.code for diagnostic in error.value.diagnostics)
 
 
@@ -489,11 +495,7 @@ def _concat_bars(source, code):
         void on_source_bar(const Bar& bar) override {
             try { GeneratedStrategy::on_source_bar(bar); }
             catch (const std::exception& error) {
-#ifdef PINEFORGE_HAS_RUN_FAILURE_CODES_V1
                 expected_stop = std::string(run_failure_code_name(classify_run_failure(error).code)) == "EXPECTED_CODE";
-#else
-                expected_stop = true;
-#endif
                 std::cout << error.what();
                 throw;
             }

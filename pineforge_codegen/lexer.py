@@ -1,6 +1,6 @@
 """Lexer for PineScript v6 source code.
 
-Improvements over tokens.py:
+Points to know:
 - Token carries end_col for span tracking
 - Scientific notation support (1.5e-3)
 - Leading-dot float support (.5 -> 0.5)
@@ -156,6 +156,10 @@ KEYWORDS: dict[str, TokenType] = {
     "string": TokenType.TYPE_STRING,
 }
 
+# The words above that Pine does not keep for itself: a script may give one to
+# anything it names, but not to a type or an enum.
+NAME_KEYWORDS = frozenset({"int", "float", "bool", "string", "na"})
+
 
 def _normalize_line_endings(source: str) -> str:
     """Fold CRLF everywhere and lone CR only outside string literals."""
@@ -244,6 +248,11 @@ class Lexer:
         TokenType.STAR_EQUALS, TokenType.SLASH_EQUALS,
         TokenType.PERCENT_EQUALS,
     }
+    # What a logical line begins behind, and the words that have a block below them.
+    _LINE_BOUNDS = frozenset({TokenType.NEWLINE, TokenType.INDENT, TokenType.DEDENT})
+    _BLOCK_WORDS = frozenset({
+        TokenType.IF, TokenType.ELSE, TokenType.FOR, TokenType.WHILE, TokenType.SWITCH,
+    })
 
     def __init__(self, source: str, filename: str = "<input>",
                  budget: TimeBudget | None = None) -> None:
@@ -260,6 +269,8 @@ class Lexer:
         self.line = 1
         self.col = 1
         self.indent_stack: list[int] = [0]
+        # The width in columns of the first line of each open block.
+        self._block_widths: list[int] = [0]
         self.paren_depth = 0  # Track () and [] nesting to suppress NEWLINE/INDENT/DEDENT
         self._in_continuation = False  # True when current line is a continuation
         self._logical_line_has_arrow = False
@@ -407,10 +418,15 @@ class Lexer:
         else:
             indent_level = len(raw) // 4
 
-        # A tab-free nonmultiple of four continues the previous logical line,
+        # A width that is no multiple of four continues the previous logical line,
         # whether it is deeper or shallower than the current block. The stack
-        # stays unchanged until a line with structural indentation arrives.
-        continues_by_indent = "\t" not in raw and len(raw) % 4 != 0
+        # stays unchanged until a line with structural indentation arrives. What
+        # TradingView makes of a block that a tab and one to three spaces open is
+        # not recorded: its first line and those at the same width stay in it.
+        continues_by_indent = columns % 4 != 0 and not (
+            "\t" in raw
+            and (columns in self._block_widths or self._line_above_opens_a_block())
+        )
         if (self._in_continuation
                 and self.tokens[-1].type == TokenType.COMMA
                 and not self._logical_line_has_arrow):
@@ -419,9 +435,7 @@ class Lexer:
             while self.source[end] in (" ", "\t"):
                 end += 1
             comma_raw = self.source[self._comma_line_start:end]
-            comma_indent = comma_raw.count("\t") * 4 if "\t" in comma_raw else len(comma_raw)
-            next_indent = raw.count("\t") * 4 if "\t" in raw else len(raw)
-            if next_indent <= comma_indent:
+            if columns <= comma_raw.count("\t") * 4 + comma_raw.count(" "):
                 # Restore the boundary exactly as without the comma, including
                 # dedents and operator-first joins. Arrow bodies keep their wraps.
                 self.tokens.pop()
@@ -474,6 +488,7 @@ class Lexer:
                         self.line, self.col, self.col + 1,
                     )
                 self.indent_stack.append(indent_level)
+                self._block_widths.append(columns)
                 if len(self.indent_stack) - 1 > MAX_NESTING_DEPTH:
                     raise limit_error(
                         f"Block nesting depth exceeds {MAX_NESTING_DEPTH} levels.",
@@ -483,6 +498,7 @@ class Lexer:
             elif indent_level < current_indent:
                 while len(self.indent_stack) > 1 and self.indent_stack[-1] > indent_level:
                     self.indent_stack.pop()
+                    self._block_widths.pop()
                     self._emit(TokenType.DEDENT, "", self.line, 1)
 
         # Tokens on this line
@@ -519,6 +535,23 @@ class Lexer:
                 self._emit(TokenType.NEWLINE, "\\n", self.line - 1, self.col)
         else:
             self._in_continuation = False
+
+    def _line_above_opens_a_block(self) -> bool:
+        """Whether the logical line that has just ended is the head of a block: it
+        ends in ``=>``, holds an ``if``, an ``else``, a ``switch`` or a loop, or
+        names a type or an enum."""
+        end = len(self.tokens) - 1
+        if end < 1 or self.tokens[end].type != TokenType.NEWLINE:
+            return False
+        begin = end
+        while begin and self.tokens[begin - 1].type not in self._LINE_BOUNDS:
+            begin -= 1
+        line = self.tokens[begin:end]
+        return bool(line) and (
+            line[-1].type == TokenType.FAT_ARROW
+            or any(token.type in self._BLOCK_WORDS for token in line)
+            or (len(line) > 1 and line[-2].value in ("type", "enum")
+                and line[-2].type == line[-1].type == TokenType.IDENT))
 
     def _line_starts_with_continuation_op(self) -> bool:
         """True when the upcoming line content begins with a binary/ternary

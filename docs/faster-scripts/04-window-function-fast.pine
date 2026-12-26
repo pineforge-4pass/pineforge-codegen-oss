@@ -1,0 +1,17 @@
+//@version=6
+strategy("Window function (fast)", overlay = false, default_qty_type = strategy.fixed, default_qty_value = 1)
+
+length = input.int(200, "Length", minval = 2)
+
+// Money flow index, from two sums.
+float move = ta.change(hlc3)
+float rising = math.sum(move > 0 ? volume * hlc3 : 0.0, length)
+float falling = math.sum(move < 0 ? volume * hlc3 : 0.0, length)
+float flow = falling == 0 ? 100.0 : 100 - 100 / (1 + rising / falling)
+
+// Hold while more money flows in than out.
+if bar_index > length + 1
+    if flow > 50
+        strategy.entry("Long", strategy.long)
+    if flow < 50
+        strategy.close("Long")

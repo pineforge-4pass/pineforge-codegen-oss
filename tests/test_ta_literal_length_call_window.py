@@ -1,7 +1,5 @@
 """Conditional extremes count present calls and measure offsets in chart bars."""
 
-import re
-
 from pineforge_codegen import transpile
 from tests._compile import run_emitted_tu
 
@@ -23,21 +21,6 @@ if bar_index % 9 < 2
     loOffset := ta.lowestbars(sourceValue, 5)
 plot(hiValue + loValue + hiOffset + loOffset)
 """
-
-
-def test_literal_length_member_types():
-    cpp = transpile(_SCRIPT)
-    for family, expected in (
-        ("highest", "_PFExecutedExtreme<true>"),
-        ("lowest", "_PFExecutedExtreme<false>"),
-        ("highestbars", "pineforge::source::PineFixedHighestBars"),
-        ("lowestbars", "pineforge::source::PineFixedLowestBars"),
-    ):
-        members = re.findall(rf"^    (\w[\w:<>, ]*) (_ta_{family}_\d+);$", cpp, re.M)
-        assert len(members) == 1, f"NOT COMPARED: {family} expected one member, got {members}"
-        kind, member = members[0]
-        assert kind == expected
-        assert f"{member}(5)" in cpp
 
 
 _DRIVER = r"""

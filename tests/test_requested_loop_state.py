@@ -5,8 +5,8 @@ call has one state. A ``var``, in the loop or in a function that it calls, is
 written by every pass. A built-in indicator is brought forward once for each
 bar, by the last pass that calls it; a few of them count every call, as a
 ``var`` does. A history holds one slot for each bar, with the last pass's value.
-A requested bar that is still open is worked out again on every chart bar, and
-each time it starts from what the bar before it left.
+In a live run, each chart bar updates the open requested bar, starting from
+what the previous requested bar left.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import pytest
 
 from pineforge_codegen import transpile, transpile_full
 from pineforge_codegen.errors import CompileError
-from tests._compile import historical_security_lookahead_projection_setup, run_emitted_tu
+from tests._compile import HISTORY_RUN, LIVE_RUN, run_emitted_tu
 
 HEAD = """//@version=6
 strategy("Loop state on requested bars")
@@ -60,7 +60,7 @@ NA = float("nan")
 # For each function the lines after ``float s = 0.0`` (it returns ``s``) and its
 # value on the hours 0 to 4. ``time / 360000.0`` is 10 on hour 1, 20 on hour 2.
 # TradingView's steps are recorded on requested hours for every shape but the
-# last three.
+# last four.
 SHAPES = {
     # The last pass adds 3 to what the hour before left.
     "an_indicator": ("""
@@ -166,6 +166,17 @@ SHAPES = {
     "names_like_the_parameter": ("""
     for v = 1 to 3
         s := slot_before(v) + 10.0 * passed_on_by_name(v + 1)""", (NA, 43, 43, 43, 43)),
+    # The length changes from pass to pass and from hour to hour. The last pass
+    # counts, with its own length: the mean of 3 closes in an even hour and of
+    # 4 in an odd one. Hour 2 begins at (7 + 3 + 5) / 3, hour 3 at
+    # (7 + 3 + 9 + 11) / 4 and hour 4 at (9 + 4 + 5) / 3.
+    "a_length_that_the_loop_changes": ("""
+    int n = bar_index % 2
+    for i = 1 to 3
+        n += 1
+        s := ta.sma(close, n)""", (
+        NA, NA, (15 / 3, 18 / 3, 20 / 3, 19 / 3), (30 / 4, 24 / 4, 25 / 4, 23 / 4),
+        (18 / 3, 21 / 3, 24 / 3, 23 / 3))),
 }
 
 # No recording covers the slots of these on a chart when a loop runs them.
@@ -219,21 +230,33 @@ struct Observer : GeneratedStrategy {
 int main() {
     const std::vector<Bar> bars = {@BARS@};
     std::cout << std::setprecision(17);
-    for (const bool open_hours : {false, true}) {
-        Observer strategy;
-        strategy.tag = open_hours ? "open" : "closed";
-        if (open_hours) {
-            @OPEN_HOURS@
-        }
-        strategy.run(bars.data(), bars.size(), "15", "15");
-        if (!strategy.last_error().empty()) {
-            std::cerr << strategy.last_error();
-            return 1;
-        }
+    Observer strategy;
+    strategy.tag = "@RUN@";
+    if (!run_bars(strategy, bars.data(), bars.size(), "15", "15")) {
+        std::cerr << strategy.last_error();
+        return 1;
     }
     return 0;
 }
 """
+
+
+def _request_run(source: str, run: str, label: str) -> str:
+    """The evaluations of the script's request over ``HOURS``, tagged ``run``."""
+    driver = {"closed": HISTORY_RUN, "open": LIVE_RUN}[run]
+    return run_emitted_tu(
+        transpile(source),
+        driver + _REQUEST_DRIVER
+        .replace("@BARS@", _bars([close for hour in HOURS for close in hour], 15))
+        .replace("@RUN@", run),
+        opt="-O0", label=label,
+    )
+
+
+def _closed_and_open_runs(source: str, label: str) -> str:
+    """Run the same request over history and live, while each hour is still open."""
+    return _request_run(source, "closed", label) + _request_run(source, "open", label)
+
 
 _CHART_DRIVER = r"""
 #include <iomanip>
@@ -275,13 +298,7 @@ def test_the_function_runs_on_the_requested_bars(name):
 def test_each_hour_starts_from_what_the_hour_before_left(name):
     """The run "closed" works an hour out once, with its last close. The run
     "open" works it out on each of its four chart bars."""
-    output = run_emitted_tu(
-        transpile(_script(name)),
-        _REQUEST_DRIVER
-        .replace("@BARS@", _bars([close for hour in HOURS for close in hour], 15))
-        .replace("@OPEN_HOURS@", historical_security_lookahead_projection_setup(False)[1]),
-        opt="-O0", label=f"{name} on requested bars",
-    )
+    output = _closed_and_open_runs(_script(name), f"{name} on requested bars")
     # Each evaluation: (hour, is it closed, close, value).
     rows = {"closed": [], "open": []}
     for line in output.splitlines():
@@ -320,14 +337,14 @@ def test_a_chart_of_the_hours_gives_the_same_values():
             [_value(name, hour, 3) for hour in range(5)], nan_ok=True), name
 
 
-def test_a_length_that_the_loop_changes_is_refused():
-    # An indicator has one length for the whole run.
+def test_a_length_that_the_loop_changes_is_refused_where_it_must_be_simple():
+    # ``ta.ema`` has one length for the whole run, on TradingView too.
     with pytest.raises(CompileError, match="not a stable per-run scalar"):
         transpile(HEAD + """changing() =>
     int n = 2
     float s = 0.0
     for i = 1 to 3
-        s := ta.sma(close, n)
+        s := ta.ema(close, n)
         n := 3
     s
 row = request.security(syminfo.tickerid, "60", changing())

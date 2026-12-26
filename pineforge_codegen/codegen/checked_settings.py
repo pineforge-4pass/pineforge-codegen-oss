@@ -4,8 +4,8 @@ import re
 
 from ..ast_nodes import Identifier, MemberAccess
 from ..errors import CompileError
-from .constant_values import _STRING_INPUT_CONSTANT_MEMBERS
-from .tables import STRATEGY_DIRECTION_VALUES
+from ..pine_spelling import member_path
+from .constant_values import SCALAR_CONSTANTS
 
 
 _QUOTED_STRING = r'"(?:[^"\\\x00\r\n]|\\(?:["\\nrt]|000))*"'
@@ -17,28 +17,15 @@ _STRING_ESCAPE_VALUES = {
 
 
 def _string_setting_arg(expr, lowered: str) -> str | None:
-    """Use inventoried Pine strings, excluding nominal enum storage payloads.
+    """A setting's text: a literal or a constant that is a text.
 
-    Name-echo strings are accepted only for inventoried currency/format members.
-    Visual constants share their typed value with the body. Unknown constants
-    leave the checked input unsupported.
+    What stands for a constant of a type of its own is no text a script can
+    read. It and a member that is no constant leave the checked input
+    unsupported.
     """
-    if isinstance(expr, MemberAccess):
-        if isinstance(expr.object, Identifier):
-            namespace = expr.object.name
-            known = expr.member in _STRING_INPUT_CONSTANT_MEMBERS.get(namespace, ())
-        else:
-            known = (
-                isinstance(expr.object, MemberAccess)
-                and isinstance(expr.object.object, Identifier)
-                and expr.object.object.name == "strategy"
-                and expr.member in {
-                    "direction": STRATEGY_DIRECTION_VALUES,
-                    "oca": ("none", "cancel", "reduce"),
-                }.get(expr.object.member, ())
-            )
-        if not known:
-            return None
+    if (isinstance(expr, MemberAccess)
+            and not isinstance(SCALAR_CONSTANTS.get(member_path(expr)), str)):
+        return None
     return lowered if _STRING_LITERAL.fullmatch(lowered) else None
 
 
@@ -99,64 +86,37 @@ def emit_settings_members(emitter, lines: list[str], constructor: list[str]) -> 
     lines.extend([
         "    bool _pf_setting_failed_ = false;",
         "    std::string _pf_setting_failure_;",
-        "#ifdef PINEFORGE_HAS_RUN_FAILURE_CODES_V1",
         "    ::pineforge::RunFailureInfo _pf_setting_failure_info_{::pineforge::RunFailureCode::none, {}};",
-        "#ifdef PF_SETTINGS_API_VERSION",
         "    using _pf_setting_error_base = ::pineforge::checked_settings::LatchedSettingsFailure;",
-        "#else",
-        "    using _pf_setting_error_base = std::runtime_error;",
-        "#endif",
         "    struct _pf_latched_setting_error : _pf_setting_error_base, ::pineforge::RunFailureInfo {",
         "        _pf_latched_setting_error(const std::string& text, const ::pineforge::RunFailureInfo& info)",
         "            : _pf_setting_error_base(text), ::pineforge::RunFailureInfo(info) {}",
         "    };",
-        "#endif",
         "    void _pf_record_failure(const char* entrypoint, const char* message) noexcept {",
-        "#ifdef PINEFORGE_HAS_RUN_FAILURE_CODES_V1",
         "        try { ::pineforge::note_run_failure_unknown(*this, entrypoint); } catch (...) {}",
-        "#else",
-        "        try { last_error_ = entrypoint; last_error_ += \": \"; last_error_ += message; } catch (...) {}",
-        "#endif",
         "    }",
         "    void _pf_record_failure(const char* entrypoint, const std::exception& error) noexcept {",
-        "#ifdef PINEFORGE_HAS_RUN_FAILURE_CODES_V1",
         "        try { ::pineforge::note_run_failure(*this, entrypoint, error); } catch (...) {}",
-        "#else",
-        "        _pf_record_failure(entrypoint, error.what());",
-        "#endif",
         "    }",
-        "#ifdef PINEFORGE_HAS_RUN_FAILURE_CODES_V1",
         "    template <typename FailureInfo>",
         "    void _pf_record_setting_failure(const char* entrypoint, const char* message, FailureInfo failure_info) noexcept {",
-        "#else",
-        "    void _pf_record_setting_failure(const char* entrypoint, const char* message) noexcept {",
-        "#endif",
         "        if (!_pf_setting_failed_) {",
         "            _pf_setting_failed_ = true;",
         '            try { _pf_setting_failure_ = entrypoint; _pf_setting_failure_ += ": "; _pf_setting_failure_ += message; } catch (...) {}',
-        "#ifdef PINEFORGE_HAS_RUN_FAILURE_CODES_V1",
         "            try { _pf_setting_failure_info_ = failure_info(); }",
         "            catch (...) { _pf_setting_failure_info_ = ::pineforge::RunFailureInfo(::pineforge::RunFailureCode::out_of_memory, {}); }",
-        "#endif",
         "        }",
         "        _pf_refuse_failed_setting(nullptr);",
+        # As after a refused setter of the engine's own. A run or a stream that
+        # goes on keeps its status.
+        "        if (!pineforge::source::PineStrategyHost::settings_in_use()) pineforge::source::PineStrategyHost::last_run_status_ = 1;",
         "    }",
         "    void _pf_require_settings_ok() const {",
-        "#ifdef PINEFORGE_HAS_RUN_FAILURE_CODES_V1",
         '        if (_pf_setting_failed_) throw _pf_latched_setting_error(_pf_setting_failure_.empty() ? "legacy strategy setter failed" : _pf_setting_failure_, _pf_setting_failure_info_);',
-        "#elif defined(PF_SETTINGS_API_VERSION)",
-        '        if (_pf_setting_failed_) throw ::pineforge::checked_settings::LatchedSettingsFailure(_pf_setting_failure_.empty() ? "legacy strategy setter failed" : _pf_setting_failure_);',
-        "#else",
-        '        if (_pf_setting_failed_) throw std::runtime_error(_pf_setting_failure_.empty() ? "legacy strategy setter failed" : _pf_setting_failure_);',
-        "#endif",
         "    }",
         "    bool _pf_refuse_failed_setting(ReportC* out) noexcept {",
         "        if (!_pf_setting_failed_) return false;",
-        "#ifdef PINEFORGE_HAS_RUN_FAILURE_CODES_V1",
         '        try { ::pineforge::note_run_failure(*this, _pf_setting_failure_.empty() ? "legacy strategy setter failed" : _pf_setting_failure_, _pf_setting_failure_info_.run_failure()); } catch (...) {}',
-        "#else",
-        '        try { last_error_ = _pf_setting_failure_.empty() ? "legacy strategy setter failed" : _pf_setting_failure_; } catch (...) {}',
-        "#endif",
         "        if (out) *out = ReportC{};",
         "        return true;",
         "    }",
@@ -175,8 +135,7 @@ def emit_settings_members(emitter, lines: list[str], constructor: list[str]) -> 
             # As with other settings arguments, preserve body error order.
             emitter._defer_settings_error(error)
             default_lowered, color_default = "0", None
-        default_cpp = default_lowered
-        default_cpp = emitter._coerce_string_input_default(getter, default_cpp)
+        default_cpp = emitter._coerce_string_input_default(getter, default, default_lowered)
         value_type = {
             "get_input_int": "int", "get_input_int64": "int",
             "get_input_double": "float", "get_input_bool": "bool",
@@ -203,7 +162,7 @@ def emit_settings_members(emitter, lines: list[str], constructor: list[str]) -> 
         arguments.update(node.kwargs)
         if emitter._is_source_input(node):
             value_type = "source"
-            source = emitter._source_defval_to_base_series(default)[5:-1]
+            source = emitter._source_base_series(node)[5:-1]
             default_cpp = emitter._input_key_literal(source)
             effective = f'(inputs_.count({key}) ? inputs_.at({key}) : {default_cpp})'
             options = [emitter._input_key_literal(value)
@@ -313,9 +272,9 @@ def emit_settings_members(emitter, lines: list[str], constructor: list[str]) -> 
         ("close_entries_rule", "string", "close_entries_rule_any", "close_entries_rule", "nan"),
         ("default_qty_type", "string", "default_qty_type", "default_qty_type", "nan"),
         ("commission_type", "string", "commission_type", "commission_type", "nan"),
-        # Keep the optional row last so older engines retain every receipt index.
-        ("max_unfilled_orders", "int", "max_unfilled_orders", "max_unfilled_orders", "0.0",
-         "PINEFORGE_HAS_MAX_UNFILLED_ORDERS_V1", 64),
+        ("max_unfilled_orders", "int", "max_unfilled_orders", "max_unfilled_orders", "0.0", 64),
+        ("backtest_fill_limits_assumption", "int", "backtest_fill_limits_assumption",
+         "backtest_fill_limits_assumption", "0.0"),
     ]
     enum_options = {
         "close_entries_rule": ["FIFO", "ANY"],
@@ -323,7 +282,6 @@ def emit_settings_members(emitter, lines: list[str], constructor: list[str]) -> 
         "commission_type": ["percent", "cash_per_order", "cash_per_contract"],
     }
     lines.extend([
-        "#ifdef PF_SETTINGS_API_VERSION",
         "    static pineforge::source::PineStrategyConfig _pf_settings_declared_config() {",
         "        pineforge::source::PineStrategyConfig cfg{};",
     ])
@@ -342,17 +300,9 @@ def emit_settings_members(emitter, lines: list[str], constructor: list[str]) -> 
         "        return {",
     ])
 
-    def emit_override_row(guard: str | None, *body: str) -> None:
-        # Indent nested guards so the outer settings block keeps its own terminator.
-        if guard:
-            lines.append(f"    #ifdef {guard}")
-        lines.extend(body)
-        if guard:
-            lines.append("    #endif")
-
     override_effective = []
     for name, value_type, config_field, override_field, minimum, *extra in overrides:
-        guard, bits = extra or (None, None)
+        bits = extra[0] if extra else None
         raw = f'config_.{config_field}'
         declared_default = f'_pf_defaults.{config_field}'
         overridden = f'override_.{override_field}'
@@ -374,11 +324,9 @@ def emit_settings_members(emitter, lines: list[str], constructor: list[str]) -> 
         option_cpp = ", ".join(emitter._input_key_literal(option) for option in options)
         floor = "_pf_nan" if minimum == "nan" else minimum
         width = f", _pf_nan, _pf_nan, {bits}" if bits else ""
-        emit_override_row(
-            guard, f'            {{"{name}", "{value_type}", {default_value}, '
-                   f'{{{option_cpp}}}, {floor}{width}}},',
-        )
-        override_effective.append((guard, effective))
+        lines.append(f'            {{"{name}", "{value_type}", {default_value}, '
+                     f'{{{option_cpp}}}, {floor}{width}}},')
+        override_effective.append(effective)
     lines.extend(["        };", "    }"])
     for name, options in enum_options.items():
         lines.append(f'    static std::string _pf_{name}_word(int _pf_value) {{')
@@ -410,6 +358,11 @@ def emit_settings_members(emitter, lines: list[str], constructor: list[str]) -> 
         "    void _pf_set_override_checked(const std::string& _pf_key, const std::string& _pf_value) {",
         "        if (_pf_refuse_failed_setting(nullptr)) throw ::pineforge::checked_settings::Error{PF_SETTINGS_RUN_FAILED, last_error_.c_str()};",
         require_idle,
+        "        _pf_apply_override(_pf_key, _pf_value);",
+        "    }",
+        # Both override setters read a key and its value here. The older one may also
+        # be called during a run: what it takes then counts for the next run.
+        "    void _pf_apply_override(const std::string& _pf_key, const std::string& _pf_value) {",
         "        for (const auto& _pf_override : _pf_settings_overrides()) {",
         "            if (_pf_override.name != _pf_key) continue;",
         "            auto _pf_alias = _pf_value;",
@@ -446,23 +399,17 @@ def emit_settings_members(emitter, lines: list[str], constructor: list[str]) -> 
         '        _pf_document += "],\\\"overrides\\\":[";',
         "        const auto _pf_overrides = _pf_settings_overrides();",
     ])
-    for index, (guard, effective) in enumerate(override_effective):
-        separator = ["        _pf_document += ',';"] if index else []
-        emit_override_row(
-            guard, *separator,
-            f"        _pf_document += ::pineforge::checked_settings::describe(_pf_overrides[{index}], {effective});",
-        )
+    for index, effective in enumerate(override_effective):
+        if index:
+            lines.append("        _pf_document += ',';")
+        lines.append(f"        _pf_document += ::pineforge::checked_settings::describe(_pf_overrides[{index}], {effective});")
     # The ends of the script's lists stand first, if one of them isn't the default.
-    emit_override_row(
-        "PINEFORGE_HAS_LIST_LIMITS_V1",
-        "        _pf_document.insert(1, pineforge::source::PineStrategyHost::list_limits_receipt());",
-    )
-    lines.extend(['        return _pf_document + "]}";', "    }", "#endif"])
+    lines.append("        _pf_document.insert(1, pineforge::source::PineStrategyHost::list_limits_receipt());")
+    lines.extend(['        return _pf_document + "]}";', "    }"])
 
 
 def emit_settings_exports(lines: list[str]) -> None:
     lines.extend([
-        "#ifdef PF_SETTINGS_API_VERSION",
         "    uint32_t strategy_settings_api_version(void) { return PF_SETTINGS_API_VERSION; }",
         "    int strategy_create_checked(const char* params_json, void** out, char* error, size_t error_capacity) {",
         "        if (out) *out = nullptr;",
@@ -494,5 +441,5 @@ def emit_settings_exports(lines: list[str]) -> None:
         "            _pf_run_backtest_full_impl(s, bars, n, input_tf, script_tf, bar_magnifier, magnifier_samples, magnifier_dist, out);",
         "            const auto& _pf_error = static_cast<GeneratedStrategy*>(s)->last_error();",
         '            ::pineforge::checked_settings::require(_pf_error.empty(), _pf_error.c_str(), PF_SETTINGS_RUN_FAILED);',
-        "        });", "    }", "#endif",
+        "        });", "    }",
     ])

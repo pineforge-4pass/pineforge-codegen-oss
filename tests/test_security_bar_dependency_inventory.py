@@ -98,7 +98,9 @@ CALL_NAMESPACES = {}
 for _table in CALL_INVENTORIES.values():
     for _function in _table.values():
         _namespace, _separator, _member = _function.name.rpartition(".")
-        if _separator and _call_is_per_bar(_function.name):
+        # A call that gives no value can't stand in a condition.
+        if (_separator and _call_is_per_bar(_function.name)
+                and _function.primary.return_type is not PineType.VOID):
             CALL_NAMESPACES.setdefault(_namespace, {})[_function.name] = _function
 
 
@@ -107,7 +109,7 @@ def _argument(namespace, parameter):
         return "source_map"
     if namespace == "matrix" and parameter.name == "id":
         return "source_matrix"
-    if parameter.default is not None:
+    if parameter.default not in (None, PineType.NA):
         return json.dumps(parameter.default)
     if parameter.pine_type == PineType.BOOL:
         return "true"
@@ -170,29 +172,11 @@ VARIABLE_LOWERING_ROWS = [
     for name, pine_type in sorted(inventory.items())
     if name not in PER_RUN_FIXED_VARIABLES and name not in EXCLUDED
 ]
-# The chart predicates are Pine bools, but their helpers currently have a
-# numeric C++ return type. Pin that family independently of the emitter's
-# bool-conversion helper; bool-returning helpers retain their direct call.
-NUMERIC_FIXED_MEMBERS = {
-    "chart.is_kagi", "chart.is_linebreak", "chart.is_pnf", "chart.is_range",
-    "chart.is_renko", "chart.is_standard", "chart.is_heikinashi",
-}
-NUMERIC_FIXED_CONDITION_CPP = (
-    "[&](){ auto _pf_bool_v = (inventory_condition()); "
-    "using _pf_bool_t = std::decay_t<decltype(_pf_bool_v)>; "
-    "if constexpr (std::is_same_v<_pf_bool_t, bool>) { return _pf_bool_v; } "
-    "else if constexpr (std::is_floating_point_v<_pf_bool_t> || "
-    "std::is_integral_v<_pf_bool_t>) { "
-    "return is_na(_pf_bool_v) ? false : (_pf_bool_v != 0); } "
-    "else { return static_cast<bool>(_pf_bool_v); } }()"
-)
 ACCEPTANCE_ROWS = [
     # Keep the actual member read live in a helper so registration has an exact
     # call spelling without a second, manually maintained constant-value table.
     (name, f"inventory_condition() => {_variable_condition(name, pine_type)}\n",
-     "inventory_condition()",
-     NUMERIC_FIXED_CONDITION_CPP if name in NUMERIC_FIXED_MEMBERS
-     else "inventory_condition()")
+     "inventory_condition()")
     for inventory in VARIABLE_INVENTORIES
     for name, pine_type in sorted(inventory.items())
     if name in PER_RUN_FIXED_VARIABLES and name not in EXCLUDED
@@ -209,9 +193,13 @@ LOWERING_ROWS.append((
     '    chosen_side\n',
     "choose_side()",
 ))
+# One row for a namespace. In one whose calls are pure, each call that is not has its own.
 CALL_LOWERING_ROWS = [
     _namespace_row(namespace, functions)
-    for namespace, functions in sorted(CALL_NAMESPACES.items())
+    for namespace, members in sorted(CALL_NAMESPACES.items())
+    for functions in (
+        [{name: function} for name, function in sorted(members.items())]
+        if namespace in _SECURITY_PURE_CALL_NAMESPACES else [members])
 ]
 LOWERING_ROWS.extend(CALL_LOWERING_ROWS)
 
@@ -226,7 +214,7 @@ def test_bar_dependency_inventory_coverage():
     # A variable and a function can share a spelling (ta.tr); function rows
     # cover call namespaces below and must not double-count variable coverage.
     lowered = Counter(name for name, _setup, _condition in VARIABLE_LOWERING_ROWS)
-    accepted = Counter(name for name, _setup, _condition, _cpp in ACCEPTANCE_ROWS
+    accepted = Counter(name for name, _setup, _condition in ACCEPTANCE_ROWS
                        if name in members)
     assert lowered + accepted == members
     assert lowered.keys().isdisjoint(accepted)
@@ -246,7 +234,7 @@ def test_bar_dependency_inventory_coverage():
 
 
 def test_per_bar_inventory_members_cannot_enter_acceptance():
-    accepted = {name for name, _setup, _condition, _cpp in ACCEPTANCE_ROWS}
+    accepted = {name for name, _setup, _condition in ACCEPTANCE_ROWS}
     lowered = {name for name, _setup, _condition in LOWERING_ROWS}
     # Bare bar reads are unconditionally per-bar in the shared predicate.
     per_bar = set(BAR_BUILTINS) | set(SECURITY_BAR_FIELDS)
@@ -322,22 +310,23 @@ def test_inventory_condition_selects_chart_dependency(name, setup, condition):
     _assert_lowering(_script(setup, condition))
 
 
-@pytest.mark.parametrize("name,setup,condition,expected_condition", ACCEPTANCE_ROWS,
+@pytest.mark.parametrize("name,setup,condition", ACCEPTANCE_ROWS,
                          ids=[row[0] for row in ACCEPTANCE_ROWS])
-def test_fixed_inventory_condition_registration(
-        name, setup, condition, expected_condition, monkeypatch):
+def test_fixed_inventory_condition_registration(name, setup, condition, monkeypatch):
     pine = _script(setup, condition)
     result = transpile_full(pine)
     assert all(diagnostic.code != "PF-E3110"
                for diagnostic in result["diagnostics"])
     # The live helper reads the inventory member; ordinary call emission keeps
     # its name, while scalar-if setup assigns both string arms in slot zero.
+    # expectation corrected: for chart.is_standard and its kind the question for a missing
+    # number -> the call alone, because a helper that gives one now returns a bool in C++.
     registration = result["cpp"].split("register_security_eval(", 1)[1].split(
         ", input_tf_", 1)[0]
     assert registration == (
         '0, ([&]() -> std::string {\n'
         '    std::string __selection_value_0 = na<std::string>();\n'
-        f'    if ({expected_condition}) {{\n'
+        f'    if ({condition}) {{\n'
         '        __selection_value_0 = std::string("60");\n'
         '    } else {\n'
         '        __selection_value_0 = std::string("240");\n'
@@ -464,3 +453,15 @@ def test_nested_local_shadow_of_iterator_stays_fixed():
     assert isinstance(declaration, VarDecl)
     # The inner declaration, rather than the outer loop, binds this read.
     assert not generator._security_tf_expr_is_per_bar(declaration.value)
+
+
+def test_a_call_that_changes_an_array_keeps_a_timeframe_out_of_it_fixed():
+    pine = ('//@version=6\nstrategy("Timeframe out of an array")\n'
+            'var array<string> frames = array.new<string>()\n'
+            'array.push(frames, "60")\n'
+            'frame = array.get(frames, 0)\n')
+    ast = _parse(pine)
+    generator = CodeGen(Analyzer(ast).analyze())
+    # A request of another symbol would be refused with a changing timeframe.
+    assert not generator._security_tf_expr_is_per_bar(
+        ast.body[-1].value, implicit_calls=False)

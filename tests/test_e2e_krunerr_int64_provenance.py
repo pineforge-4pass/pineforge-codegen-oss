@@ -1,38 +1,27 @@
 """A Pine ``int`` holding an epoch keeps all 64 bits wherever it is copied.
 
-The codegen stored a Pine ``int`` in a C++ ``int`` unless the slot's own
-initializer or a reassignment was an epoch builtin (``time``, ``timestamp``,
-...), so the width stopped at the first copy. ``int sel = switch k => E2`` over
-``const int E2 = timestamp(...)``, ``alias = firstT`` and ``copy := firstT``
-over ``firstT := time``, and a declared ``int`` parameter called with ``time``
-all narrowed to 32 bits: 1743468300000 read -288422176, and ``time == sel``
-never held. The oracle probes pf-probe-quant-roc-admission-e2/e4/e5 select
-their event bar exactly that way (``int selectedEventTime = switch ...``) and
-stopped at their own "expected exactly one selected UTC event" check; the
-stateful-roc probes narrowed their saved event times the same way.
+A ``switch`` can select a ``timestamp()`` for comparison with ``time``.
+If ``sel`` holds only 32 bits, ``time == sel`` misses the selected bar.
+The full millisecond value must survive each assignment, function argument
+and return, even when the original timestamp is several copies away.
 
-The width now travels with the value: a name is wide when a declaration or
-reassignment gives it a wide value, a wide name read anywhere is a wide value,
-and an integer parameter a written call feeds a wide value is wide, fixed
-point. TradingView's tape of the probe (``fixtures/krunerr_tv``) is replayed
-end to end: every entry id -- the switch, the ternary, the alias, the copy,
-the parameter and the returned ``t + 1`` -- equals TradingView's Signal.
-
-``str.tostring(chart.is_standard)`` rides along: the chart-type reads are
-Pine bools, and TradingView spells them "true" (the env-facts tape) where the
-codegen printed the numeric "1".
+``fixtures/krunerr_tv/int64_provenance.pine`` records the switch, ternary,
+alias, copy, parameter and returned ``t + 1`` in TradingView's entry signals.
+``fixtures/krunerr_tv/env_facts.pine`` records the spelling of chart flags:
+``str.tostring(chart.is_standard)`` gives "true" on a standard chart.
 """
 
 from __future__ import annotations
 
-import csv
 from pathlib import Path
 
 import pytest
 
 from pineforge_codegen import transpile
 from tests._e2e import Build, closed_trades, derive_chart_feed, execute_all, ok, skip_unless_e2e_env
+from tests._private_fixtures import fixture_path
 from tests._tape_trades import assert_same_trades, tape_trades
+from tests.test_e2e_made_chart import ENTRY_NAMES
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "krunerr_tv"
@@ -41,14 +30,18 @@ FIXTURES = Path(__file__).parent / "fixtures" / "krunerr_tv"
 RANGE_MS = (1743465600000, 1743638400000)
 
 
-def _entry_signals(tape: str) -> list[str]:
-    with (FIXTURES / tape).open(encoding="utf-8-sig") as fh:
-        return sorted(r["Signal"] for r in csv.DictReader(fh) if r["Type"].startswith("Entry"))
+def _recording(name: str) -> list[dict]:
+    return tape_trades(fixture_path(FIXTURES / f"{name}_tv_trades.csv"))
+
+
+def _entry_names(trades: list[dict]) -> list[str]:
+    return sorted(trade["entry_id"] for trade in trades)
 
 
 @pytest.fixture(scope="module")
 def runs(tmp_path_factory):
     engine = skip_unless_e2e_env()
+    _recording("int64_provenance")  # each run is compared with one
     base = tmp_path_factory.mktemp("krunerr_int64")
     full_feed = derive_chart_feed(engine, base / "full_chart.csv")
     feed = base / "chart.csv"
@@ -68,16 +61,13 @@ def runs(tmp_path_factory):
 def test_epoch_ints_read_like_the_tape(runs):
     engine, feed, base, outcomes = runs
     ok(outcomes, "int64")
-    tape = _entry_signals("int64_provenance_tv_trades.csv")
-    assert tape == sorted([
-        "copy=1743465600000|alias=1743465600000",
-        "f=1743468300000|g=1743465600000|p=1743468300001",
-        "sel=1743468300000|tern=1743468300000|hit=true",
-    ])
+    recording = _recording("int64_provenance")
+    tape = _entry_names(recording)
+    # What the rule gives (tests/test_e2e_made_chart.py), on the same bars.
+    assert tape == sorted(ENTRY_NAMES["krunerr_tv/int64_provenance"])
     trades = closed_trades(engine, base / "int64", feed)
-    engine_ids = sorted(t["entry_id"] for t in trades)
-    assert engine_ids == tape
-    assert_same_trades(tape_trades(FIXTURES / "int64_provenance_tv_trades.csv"), trades)
+    assert _entry_names(trades) == tape
+    assert_same_trades(recording, trades)
     print("int64 provenance:", len(tape), "entry ids equal TradingView's Signals")
 
 
@@ -87,39 +77,37 @@ def test_int_cast_of_an_epoch_keeps_it(runs):
     # a 32-bit (int) narrowing.
     engine, feed, base, outcomes = runs
     ok(outcomes, "cast")
-    tape = _entry_signals("int64_cast_tv_trades.csv")
-    assert tape == sorted([
-        "it=1743468300000|first=1743466500000",
-        "ts=1743468300000|fid=1743468300000",
-    ])
+    recording = _recording("int64_cast")
+    tape = _entry_names(recording)
+    assert tape == sorted(ENTRY_NAMES["krunerr_tv/int64_cast"])
     trades = closed_trades(engine, base / "cast", feed)
-    engine_ids = sorted(t["entry_id"] for t in trades)
-    assert engine_ids == tape
-    assert_same_trades(tape_trades(FIXTURES / "int64_cast_tv_trades.csv"), trades)
+    assert _entry_names(trades) == tape
+    assert_same_trades(recording, trades)
 
 
 def test_chart_type_reads_spell_true(runs):
     engine, feed, base, outcomes = runs
     ok(outcomes, "env")
-    # The other two entries spell the lane's syminfo (the harness runs the
-    # engine defaults); the chart-type entry depends on nothing else. The
-    # probe declares its 0.01 size: at the Pine v6 default of 100% of equity
-    # TradingView fills all three entries and margin-calls them, where the
-    # engine refuses the second and third (fixtures/krunerr_tv/README.md).
-    tape = [s for s in _entry_signals("env_facts_tv_trades.csv") if s.startswith("tf=")]
-    assert tape == ["tf=15|m=15|min=true|d=false|std=true"]
+    # Only the chart-type entry is independent of the symbol settings.
+    # The fixture uses a fixed size of 0.01 so all three orders can fill
+    # with the engine defaults (fixtures/krunerr_tv/README.md).
+    recording = _recording("env_facts")
+    tape = [name for name in _entry_names(recording) if name.startswith("tf=")]
+    assert tape == ENTRY_NAMES["krunerr_tv/env_facts"]
     trades = closed_trades(engine, base / "env", feed)
-    engine_ids = [t["entry_id"] for t in trades if t["entry_id"].startswith("tf=")]
-    assert engine_ids == tape
+    assert [name for name in _entry_names(trades) if name.startswith("tf=")] == tape
     # Times, prices and sizes read no syminfo: all three trades are compared.
-    assert_same_trades(tape_trades(FIXTURES / "env_facts_tv_trades.csv"), trades)
+    assert_same_trades(recording, trades)
 
 
 def test_every_wide_slot_is_declared_int64():
     cpp = transpile((FIXTURES / "int64_provenance.pine").read_text())
+    # A double holds an epoch as well, and it keeps those that can be missing: the
+    # switch without a default and what comes from ``firstT``, na at first (quirk 9 in
+    # docs/reference/known-codegen-quirks.md).
     for declaration in (
-        "int64_t sel = 0;", "int64_t tern = 0;", "int64_t alias = 0;",
-        "int64_t copyT;", "std::string f_t(int64_t t)", "int64_t f_plus(int64_t t)",
+        "double sel = 0.0;", "int64_t tern = 0;", "double alias = 0.0;",
+        "double copyT;", "std::string f_t(double t)", "int64_t f_plus(int64_t t)",
     ):
         assert declaration in cpp, declaration
 

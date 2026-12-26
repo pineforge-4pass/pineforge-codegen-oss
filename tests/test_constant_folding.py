@@ -9,7 +9,7 @@ from pineforge_codegen import Analyzer, CodeGen, Lexer, Parser, transpile, trans
 from pineforge_codegen.codegen import constant_fold
 from pineforge_codegen.errors import CompileError
 from tests._compile import compile_cpp
-from tests._numeric_expected import ROUND_WHOLE, integer_store
+from tests._numeric_expected import ROUND_WHOLE, int64_store
 
 
 def _generator(body: str = "") -> CodeGen:
@@ -50,16 +50,21 @@ def test_round_comparison_uses_the_generated_scale():
     assert _fold("math.round(1.25, 1)") == (1.3, True)
 
 
+def test_an_average_adds_one_number_after_the_other():
+    # As the program does. Python's sum() has 0.6 here from 3.12 on, a third of which
+    # is 0.19999999999999998.
+    assert _fold("math.avg(0.1, 0.2, 0.3)") == (0.20000000000000004, True)
+
+
 def test_round_without_precision_converts_the_number_to_double():
     assert _fold("math.round(9007199254740993)") == (9007199254740992, True)
     assert _fold("math.round(0.49999999999999994)") == (0, True)
 
 
 @pytest.mark.parametrize("inner", ["math.round(-0.25)", "math.ceil(-0.25)", "math.floor(-0.0)"])
-def test_nested_rounding_preserves_negative_zero_for_atan2(inner):
-    # A negative zero selects the negative angle on the negative x axis.
-    value, proven = _fold(f"math.round(math.atan2({inner}, -1.0), 0)")
-    assert proven and type(value) is float and value == -3.0
+def test_rounding_inside_an_expression_preserves_negative_zero(inner):
+    # One divided by a negative zero is minus infinity.
+    assert _fold(f"1.0 / {inner} < 0") == (True, True)
 
 
 @pytest.mark.parametrize("name", ["round", "floor", "ceil"])
@@ -81,6 +86,9 @@ _COMPARISONS = (
     ("(1.0 / 0.0 + 1) > 0", "(close / zeroValue + 1) > 0", True),
     ("-(1.0 / 0.0) < 0", "-(close / zeroValue) < 0", True),
     ("int(1e30) != 0", "int(close * 1e30) != 0", True),
+    # int() keeps an infinity, and neither == nor != holds for one.
+    ("int(1.0 / 0.0) > 5", "int(close / zeroValue) > 5", True),
+    ("int(1.0 / 0.0) != 5", "int(close / zeroValue) != 5", False),
     ("bool(0.0 / 0.0) == false", "bool(zeroValue / zeroValue) == false", True),
     ("math.max(1, 0.0 / 0.0) > 0", "math.max(1, zeroValue / zeroValue) > 0", False),
     ("math.min(1, 0.0 / 0.0) > 0", "math.min(1, zeroValue / zeroValue) > 0", False),
@@ -118,16 +126,19 @@ def test_comparison_settings_match_live_bar_expressions():
         assert _fold(constant) == (expected, True), constant
 
 
+# Recorded on TradingView: a whole number has 53 bits there, so 9007199254740993 is equal to
+# 9007199254740992, and that plus one less itself is 0.
 @pytest.mark.parametrize("declaration, condition, expected", [
     ("int n = -math.floor(9223372036854775808.0)\n", "n == n", True),
     ("", "(true ? 9007199254740993 : na) == 9007199254740992", True),
-    ("", "((true ? 9007199254740993 : 1 + 0) - 9007199254740992) == 0", False),
+    ("", "((true ? 9007199254740993 : 1 + 0) - 9007199254740992) == 0", True),
     ("float n = math.floor(9223372036854775808.0)\n", "n == n", True),
     ("int k = math.floor(9223372036854775808.0)\n",
-     "(true ? 9007199254740993 : k) == 9007199254740992", False),
+     "(true ? 9007199254740993 : k) == 9007199254740992", True),
     ("", "(true ? 9007199254740993 : 1 + 0) == 9007199254740992", True),
-    ("int n = 1 + 0\n", "(true ? 9007199254740993 : n) == 9007199254740992", False),
-    ("int n = 1 + 0\n", "(9007199254740993 - n) == 9007199254740992", True),
+    ("int n = 1 + 0\n", "(true ? 9007199254740993 : n) == 9007199254740992", True),
+    # The difference is 9007199254740991.
+    ("int n = 1 + 0\n", "(9007199254740993 - n) == 9007199254740992", False),
     ("int k = math.floor(9223372036854775808.0)\n", "k > 0", True),
     ("", "math.round(9007199254740992.0) == 9007199254740993", True),
 ], ids=["negated-global", "missing-arm", "integer-arithmetic",
@@ -138,7 +149,7 @@ def test_order_timing_uses_the_emitted_comparison(declaration, condition, expect
 
 
 def test_order_timing_ignores_a_parameter_named_like_the_ordered_global():
-    # Only the global is ordered. Its double slot keeps 2**63 positive.
+    # Only the global is ordered. It stops at the largest integer, 2**63 - 1.
     _check_order_timing(
         "int n = math.floor(9223372036854775808.0)\n", "n > 0", True,
         "identity(int n) => n\nplot(identity(1))\n",
@@ -155,13 +166,15 @@ plot(n == n ? 1 : 0)
     assert "cfg.process_orders_on_close = true;" in cpp
 
 
-def test_header_arithmetic_keeps_the_double_used_for_ordering():
+def test_header_arithmetic_reads_the_integer_the_chart_keeps():
     cpp = transpile('''//@version=6
 int n = math.floor(9223372036854775808.0)
 strategy("B", process_orders_on_close=(n + 0) > 0)
 plot(n > 0 ? 1 : 0)
 ''')
-    assert "double n = 0.0;" in cpp
+    # "A number that can never be infinite is an ordinary whole number,
+    # whoever reads it" (docs/reference/known-codegen-quirks.md, 9).
+    assert "int64_t n = 0;" in cpp
     assert "cfg.process_orders_on_close = true;" in cpp
 
 
@@ -169,28 +182,30 @@ _SHADOW_BLOCK = 'if close > open\n    string n = "s"\n'
 _GLOBAL_SELECTION = "(true ? 9007199254740993 : n) == 9007199254740992"
 
 
+# The same recording: 9007199254740993 is read as 9007199254740992.
 @pytest.mark.parametrize("block, condition, expected", [
-    ("", _GLOBAL_SELECTION, False),
+    ("", _GLOBAL_SELECTION, True),
     (_SHADOW_BLOCK, _GLOBAL_SELECTION, True),
-    # The whole subtraction becomes an exact integer before either operand is read.
-    (_SHADOW_BLOCK, "(9007199254740993 - n) == 9007199254740992", True),
-    # The product is the missing integer minimum; the double on the right is finite.
+    # The difference is 9007199254740991.
+    (_SHADOW_BLOCK, "(9007199254740993 - n) == 9007199254740992", False),
+    # -1024 times that is -9223372036854774784.
     (_SHADOW_BLOCK, "((9007199254740993 - n) * -1024) == -9223372036854775808.0", False),
-], ids=["inlined-float", "shadowed-float", "shadowed-subtraction", "missing-product"])
+], ids=["inlined-float", "shadowed-float", "shadowed-subtraction", "shadowed-product"])
 def test_order_timing_follows_the_bound_global_read(block, condition, expected):
     _check_order_timing("float n = 1 + 0\n", condition, expected, block)
 
 
 @pytest.mark.parametrize("condition, expected", [
-    ("(-4611686018427387904 * 2) == -9223372036854775808.0", False),
+    ("(-4611686018427387904 * 2) == -9223372036854775808.0", True),
     ("((-4611686018427387904 * 2) + 0.0) == -9223372036854775808.0", True),
     ("(-4611686018427387904 * 2) / 2 == -4611686018427387904.0", True),
-    ("bool(-4611686018427387904 * 2)", False),
+    ("bool(-4611686018427387904 * 2)", True),
     ("bool(-9223372036854775808.0)", True),
 ], ids=["direct-comparison", "floating-addition", "floating-division",
-        "missing-integer-truth", "finite-double-truth"])
-def test_order_timing_checks_missingness_at_the_consumer(condition, expected):
-    # Direct checks see a missing integer. Floating arithmetic sees a number.
+        "large-product-truth", "finite-double-truth"])
+def test_order_timing_reads_a_product_past_64_bits_as_a_number(condition, expected):
+    # Recorded on TradingView: twice 4611686018427387904 is 9223372036854776000 and four times is
+    # 18446744073709552000. A whole number has no end there, and none of its values is missing.
     _check_order_timing("", condition, expected)
 
 
@@ -210,10 +225,11 @@ def test_missing_arm_uses_a_double_for_an_integer():
     assert _fold("(true ? 9007199254740993 : na) == 9007199254740992") == (True, True)
 
 
-def test_integer_selection_keeps_the_selected_integer_exact():
+def test_a_selected_integer_has_53_bits():
+    # Recorded on TradingView: 9007199254740993 is equal to 9007199254740992.
     condition = "(true ? 9007199254740993 : math.round(0.0)) == 9007199254740992"
-    assert _fold(condition) == (False, True)
-    assert _fold(condition, for_input_default=True) == (False, True)
+    assert _fold(condition) == (True, True)
+    assert _fold(condition, for_input_default=True) == (True, True)
     assert _fold("true ? 9007199254740993 : math.round(0.0, 1)") == (9007199254740992.0, True)
 
 
@@ -249,9 +265,9 @@ strategy("Input default")
 amount = input.int(-math.round(9223372036854775808.0), "Amount")
 plot(amount)
 ''')
-    # Derived from the rule; the old value had no TradingView reading.
-    default = integer_store(f"(-{ROUND_WHOLE}(9.223372036854776e+18))")
-    assert f'amount = get_input_int("Amount", {default});' in cpp
+    # Recorded on TradingView: a whole number has 64 bits, not 32.
+    default = int64_store(f"(-{ROUND_WHOLE}(9.223372036854776e+18))")
+    assert f'amount = get_input_int64("Amount", {default});' in cpp
 
 
 @pytest.mark.parametrize("number, present", [
@@ -319,7 +335,9 @@ def test_declaration_division_uses_the_same_operands_as_comparison():
 ])
 def test_written_persistent_length_does_not_need_a_constructor_setup(prefix):
     gen = _generator(prefix + "sample = ta.sma(close, n)\n")
-    assert list(gen._written_var_setups.values()) == [None]
+    [average] = [site for site in gen.ctx.ta_call_sites if site.class_name == "ta::SMA"]
+    # Neither the constructor nor the set-up of the run works the length out.
+    assert gen._ta_set_up_args(average) == {}
     assert "n" not in gen._stable_var_ctor_literals
 
 
@@ -338,7 +356,8 @@ def test_literal_length_ignores_reads_of_another_declaration(body):
     "n = 5\nn := 5",
 ])
 def test_unconditional_assignment_supplies_the_final_length(setup):
-    gen = _generator(setup + "\nsample = ta.ema(close, n)\n")
+    # TradingView allows a series length for SMA, even when n once held a price.
+    gen = _generator(setup + "\nsample = ta.sma(close, n)\n")
     assert gen._resolve_ta_ctor_arg("n") == "5"
 
 
@@ -355,6 +374,11 @@ def test_literal_declaration_written_later_takes_the_value_at_the_call():
     assert gen._known_vars["n"] == 9 and "n" in gen._derived_input_expr
     site, = gen.ctx.ta_call_sites
     assert gen._ta_ctor_arg_at_line(site.ctor_nodes[0]) == "5"
+
+
+def test_a_copy_keeps_the_value_that_its_source_has_at_that_line():
+    gen = _generator("int n = 5\nint m = 1\nm := n\nn := 9\nx = m\n")
+    assert gen._known_vars["m"] == 5
 
 
 def test_trace_written_before_a_later_write_reads_the_value_after_the_body():
@@ -398,12 +422,31 @@ def test_requested_copy_in_a_wrapped_function_reads_the_length_at_the_outer_call
     _assert_requested_sma_size(cpp, 5)
 
 
-def test_requested_copy_in_a_function_refuses_different_lengths_at_its_calls():
-    source = ('//@version=6\nstrategy("different requested lengths")\n'
-              'int n = 5\nf() => request.security("SYNTH:OTHER", "60", ta.sma(close, n))\n'
-              "first = f()\nn := 9\nx = first + f()\n" + _TRADE_ON_REQUEST)
-    with pytest.raises(CompileError, match=r"length 'n' .*another line writes 'n'"):
-        transpile(source)
+_ASK_SMA = 'request.security("SYNTH:OTHER", "60", ta.sma(close, n))'
+
+
+@pytest.mark.parametrize("body, arguments", [
+    # expectation corrected: refused -> 5 and 9, because each call has a request of its own.
+    (f"f() => {_ASK_SMA}\nfirst = f()\nn := 9\nx = first + f()\n", ["5", "9"]),
+    (f"f() => {_ASK_SMA}\nfirst = f()\nn := 7\nsecond = f()\nn := 9\nx = first + second + f()\n",
+     ["5", "7", "9"]),
+    (f"f() => {_ASK_SMA}\ng() => f()\nfirst = g()\nn := 9\nx = first + g()\n", ["5", "9"]),
+    (f"f() => {_ASK_SMA.replace('sma', 'ema')}\nfirst = f()\nn := 9\nx = first + f()\n",
+     ["5", "9"]),
+    ("bool biased = true\n"
+     f"f() => {_ASK_SMA.replace('sma(close, n)', 'stdev(close, n, biased)')}\n"
+     "first = f()\nn := 9\nbiased := false\nx = first + f()\n", ["5, true", "9, false"]),
+    (f"method above(float price) => {_ASK_SMA} - price\n"
+     "first = close.above()\nn := 9\nx = first + open.above()\n", ["5", "9"]),
+], ids=["two-calls", "a-call-between-the-writes", "through-a-wrapper", "an-ema", "a-flag-as-well",
+        "a-method"])
+def test_requested_copy_in_a_function_has_the_length_of_each_call(body, arguments):
+    cpp = transpile('//@version=6\nstrategy("requested length of each call")\nint n = 5\n'
+                    + body + _TRADE_ON_REQUEST)
+    # Each request with what its indicator is built from, and built from again.
+    built = re.findall(r"\b_sec(\d+)__ta_\w+\(([^()]*)\)", cpp)
+    built += re.findall(r"^\s*_sec(\d+)__ta_\w+ = [\w:<>]+\((.*)\);$", cpp, re.M)
+    assert set(built) == {(str(request), text) for request, text in enumerate(arguments)}, built
 
 
 def test_requested_copy_in_an_uncalled_function_needs_no_length():
@@ -435,14 +478,17 @@ def test_requested_copy_between_writes_reads_the_last_unconditional_length():
     _assert_requested_sma_size(cpp, 7)
 
 
-def test_requested_copy_of_a_length_unknown_at_the_request_is_refused():
+def test_a_length_that_an_if_writes_above_the_request_is_worked_out_on_the_requested_bars():
     source = ('//@version=6\nstrategy("requested length between writes")\n'
               'int n = 5\nif close > open\n    n := 7\n'
               'x = request.security("SYNTH:OTHER", "60", ta.sma(close, n))\n'
               "n := 9\nplot(x)\n" + _TRADE_ON_REQUEST)
-    # Neither the final value nor the chart's storage is the value at the request's line.
-    with pytest.raises(CompileError, match=r"length 'n' .*another line writes 'n'"):
-        transpile(source)
+    # expectation corrected: refused -> a length of 5 or 7, because the request runs the lines
+    # above it on each requested bar. The line below it doesn't count.
+    assert re.search(
+        r"n = 5;\s+if \(.*\) \{\s+n = 7;\s+\}\s+pf_requested1 = \(history_advances_new_bar\(\) \? "
+        r"_ta_sma_1\.compute\(current_bar_\.close, pineforge::source::ta_number\(n\)\)",
+        transpile(source))
 
 
 def test_requested_copy_after_every_write_keeps_the_final_length():
@@ -496,6 +542,30 @@ def test_function_length_called_after_every_write_keeps_the_final_value():
     assert sizes and set(sizes) == {"9"}, sizes
 
 
+# TradingView requires a simple EMA length. A bar number proves that the
+# length is a series; a counter alone still reaches the generator.
+_SERIES_LENGTH = "'ta.ema' with a series argument for simple parameter 'length'"
+
+
+@pytest.mark.parametrize("first, length, message", [
+    ("1", "n + bar_index", _SERIES_LENGTH),
+    ("1", "n + counted()", "Unsupported TA constructor length"),
+    ("bar_index", "n + 1", _SERIES_LENGTH),
+    ("bar_index", "n", _SERIES_LENGTH),
+    ("counted()", "n", "Unsupported TA constructor length"),
+], ids=["a-bar-number", "a-running-count", "the-name-itself", "the-name-alone",
+        "a-name-that-counts"])
+def test_a_length_that_changes_by_bar_is_refused_before_a_later_write(first, length, message):
+    # docs/reference/support-contracts.md, the row on lengths: a call above the
+    # write takes the length of its own line, once if it "is the same on every
+    # bar". These aren't, and ta.ema takes no other: the 5 comes too late.
+    with pytest.raises(CompileError) as caught:
+        transpile('//@version=6\nstrategy("a length that changes")\n'
+                  "counted() =>\n    var int bars = 0\n    bars += 1\n    bars\n"
+                  f"int n = {first}\nx = ta.ema(close, {length})\nn := 5\nplot(x)\n")
+    assert message in str(caught.value)
+
+
 def test_length_read_before_a_selected_write_sizes_and_resets_with_that_value():
     cpp = transpile('//@version=6\nstrategy("length before a selected write")\n'
                     "int n = 5\na = ta.sma(close, n)\nif timeframe.isdaily\n    n := 9\nplot(a)\n")
@@ -514,7 +584,7 @@ def test_offset_read_between_writes_is_checked_when_it_runs():
 
 def test_top_level_width_reads_a_written_name_at_its_line():
     gen = _generator("int n = 5\nbig = n * 1000000000\nn := 1\n")
-    assert gen._literal_wide_global("big")
+    assert gen._is_int64_builtin_init("big")
 
 
 def _bar_store(cpp, name):
@@ -531,6 +601,16 @@ def test_read_before_a_later_write_takes_the_value_of_its_line():
     # c is formed while n holds 300: from the literal, from the member, or folded.
     assert not re.search(r"\b60\b", formed), formed
     assert formed == "true" or re.search(r"\b(300|n)\b", formed), formed
+
+
+def test_numeric_truth_conversion_before_a_fixed_write():
+    # Test the conversion itself: Pine v6 does not allow an implicit
+    # conversion in a bool declaration. A missing number converts to false.
+    gen = _generator("int level = na\nint current = level\nlevel := 3\n")
+    read = gen.ctx.ast.body[-2].value
+    converted = gen._coerce_bool_expr("level", read)
+    assert "auto _pf_bool_v = (level);" in converted
+    assert "is_na(_pf_bool_v) ? false : (_pf_bool_v != 0)" in converted
 
 
 def test_unstable_initializer_reads_the_member_after_its_write():
@@ -725,17 +805,24 @@ def test_new_math_domain_does_not_disagree_with_runtime_rounding() -> None:
     # The old folder did not admit sqrt: its import rewrite failed. Adding it
     # here would newly fold round(sqrt(6.25)) to Python's 2, while runtime C++
     # std::round computes 3. The folder still declines it; the length is a
-    # simple one, so the call builds its SMA from the run-time C++ on its first
-    # execution -- 3, as Pine's math.round rounds a tie
-    # up -- and it used to be refused instead.
+    # simple one, so the run-time C++ works it out when the run is set up --
+    # 3, as Pine's math.round rounds a tie up -- and it used to be refused
+    # instead. (The text moved with the rule, no value did: the C++ used to
+    # stand at the call, for its first execution.)
     source = '''//@version=6
 strategy("keep existing math domain")
 value = ta.sma(close, math.round(math.sqrt(6.25)))
 '''
     cpp = transpile(source)
     assert "PineFixedSma(2)" not in cpp
-    assert "pineforge::source::FirstCallBound<pineforge::source::PineFixedSma>" in cpp
-    assert f"{ROUND_WHOLE}(std::sqrt(6.25))" in cpp
+    # A new run gives every declared member its default back and then sets the
+    # length up, so the member is written twice and the second value holds. The line that
+    # puts a run's state back is no part of that.
+    default, length = re.findall(
+        r"^ +this->_pf_ta_arg0_ta_sma_1 = (?!_pf_script_state_checkpoint_)(.*);$", cpp, re.M)
+    assert default == "1"
+    assert f"{ROUND_WHOLE}(std::sqrt(6.25))" in length
+    assert "_ta_sma_1 = pineforge::source::PineFixedSma(_pf_ta_arg0_ta_sma_1);" in cpp
 
 
 @pytest.mark.parametrize("name", ["round", "math.round"])

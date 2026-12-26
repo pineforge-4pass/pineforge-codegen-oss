@@ -108,6 +108,13 @@ def test_not_rejects_proven_numeric_operands(
             9,  # 1 is the numeric left operand of the equality.
             "==",
         ),
+        (
+            # The change of a bool is a bool (TradingView refuses it: CE10123).
+            _script("value = close > open and ta.change(close > open) != 0\n"),
+            3,
+            53,  # 0 is the numeric right operand.
+            "!=",
+        ),
     ],
 )
 def test_equality_rejects_proven_bool_numeric_pairs(
@@ -379,7 +386,9 @@ def test_imported_v5_operator_definitions_keep_their_lowering(
     compile_cpp(cpp, label="v5 operator definition")
 
 
-def test_imported_v5_bool_numeric_equality_keeps_its_existing_codegen_refusal() -> None:
+def test_imported_v5_bool_numeric_equality_takes_the_number_for_a_bool() -> None:
+    """The migration guide to version 6: before it, int and float values were
+    cast to bool where one was asked for."""
     source = _script(
         "import examples/OperatorChecks/1 as legacy\n"
         "value = legacy.check(close)\n"
@@ -389,15 +398,8 @@ def test_imported_v5_bool_numeric_equality_keeps_its_existing_codegen_refusal() 
         '//@version=5\nlibrary("OperatorChecks")\n'
         "export check(float x) => true == x\n"
     )
-    with pytest.raises(CompileError) as caught:
-        transpile(source, libraries={"examples/OperatorChecks/1": library})
-    (diagnostic,) = caught.value.diagnostics
-    # A bool equality still reaches the existing v5 third-state codegen gate.
-    assert diagnostic.phase is Phase.CODEGEN
-    assert diagnostic.message == (
-        "library 'examples/OperatorChecks/1' is //@version=5: '==' of a bool reads "
-        "v5's third bool state (na), which PineForge's two-state bool does not keep"
-    )
+    cpp = transpile(source, libraries={"examples/OperatorChecks/1": library})
+    compile_cpp(cpp, label="v5 equality of a bool and a number")
 
 
 @pytest.mark.parametrize(

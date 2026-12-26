@@ -1,11 +1,11 @@
 """A string result of a requested helper is read as a string, never converted to a number.
 
-The query that decides whether a requested helper's result can be a missing
-integer (``SecurityEmitter._security_integer_na_operand``) answers for the
-helper's final expression over the helper's own locals. A string local, a
-string state and a string call result are not integers: wrapping their read
-in the integer-na conversion (``(double)_pf_w`` of a ``std::string``) is not
-valid C++, and the script does not build.
+The query that decides whether a requested helper's result can be missing in a
+whole number of C++ (``TypeInferer._missing_in_cpp``) answers for the helper's
+final expression over the helper's own locals. A string local, a string state
+and a string call result are no numbers: wrapping their read in the integer-na
+conversion (``(double)_pf_w`` of a ``std::string``) is not valid C++, and the
+script does not build.
 """
 
 from __future__ import annotations

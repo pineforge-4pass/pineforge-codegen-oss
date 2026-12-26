@@ -23,6 +23,7 @@ from pineforge_codegen import transpile
 from tests._compile import compile_cpp
 from tests._e2e import Build, skip_unless_e2e_env
 from tests._security_tapes import mismatches, replay, source, tape_exits
+from tests.test_e2e_made_chart import assert_the_recording_follows
 
 FIXTURES = Path(__file__).parent / "fixtures" / "silent2_tv"
 NAME = "cgs2_float_time_local"
@@ -30,10 +31,10 @@ NAME = "cgs2_float_time_local"
 
 def test_the_float_time_local_tape_replays(tmp_path):
     engine = skip_unless_e2e_env()
-    exits = replay(engine, tmp_path, {NAME: Build(source(NAME, FIXTURES))})[NAME]
     tape = tape_exits(NAME, FIXTURES)
+    exits = replay(engine, tmp_path, {NAME: Build(source(NAME, FIXTURES))})[NAME]
     assert len(tape) == 336
-    assert all(s.startswith("na|-1|") for s in tape.values())
+    assert_the_recording_follows(f"silent2_tv/{NAME}", tape)
     missed = mismatches(tape, exits)
     assert not missed, f"{len(missed)} of {len(tape)} exits differ:\n" + "\n".join(missed[:5])
     print(f"float time local: {len(tape)} of {len(tape)} exit Signals equal TradingView's")
@@ -59,11 +60,11 @@ def test_a_declared_float_local_keeps_a_float_series():
 
 def test_the_float_time_method_tape_replays(tmp_path):
     name = "cgs2_float_time_method"
-    exits = replay(skip_unless_e2e_env(), tmp_path,
-                   {name: Build(source(name, FIXTURES))})[name]
+    engine = skip_unless_e2e_env()
     tape = tape_exits(name, FIXTURES)
+    exits = replay(engine, tmp_path, {name: Build(source(name, FIXTURES))})[name]
     assert len(tape) == 336
-    assert all(s.startswith("na|-1|") for s in tape.values())
+    assert_the_recording_follows(f"silent2_tv/{name}", tape)
     missed = mismatches(tape, exits)
     assert not missed, f"{len(missed)} of {len(tape)} exits differ:\n" + "\n".join(missed[:5])
 

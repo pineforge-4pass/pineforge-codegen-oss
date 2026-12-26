@@ -72,7 +72,9 @@ REASSIGNED = (
     "x = {name}[1]\n"
 )
 BEFORE_DECLARATION = (
-    "before = {name}[0]\n"
+    "float before = na\n"
+    "if ramp > 0\n"
+    "    before := {name}[0]\n"
     "{name} = ramp * 2\n"
     "after = {name}[1]\n"
 )
@@ -187,7 +189,10 @@ def _follows_the_variable(column) -> bool:
 
 
 @pytest.mark.parametrize("template, offset", [
-    pytest.param(BEFORE_DECLARATION, 0, id="same-scope"),
+    # expectation corrected: a read among the script's own lines -> one in a block, because
+    # TradingView refuses a variable named like a built-in that such a line above it has
+    # read (CE10190), and so does PF-E2116 (tests/test_builtin_name_shadow.py).
+    pytest.param(BEFORE_DECLARATION, 0, id="read-in-a-block"),
     pytest.param(BEFORE_BLOCK_DECLARATION, 1, id="declared-in-a-block"),
 ])
 def test_price_read_before_the_declaration_is_not_the_variable(template, offset):

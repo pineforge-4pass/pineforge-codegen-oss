@@ -26,7 +26,6 @@ if strategy.closedtrades > 0
             namedRows += 1
         if entryId == "Short"
             namedRows += 1
-        // fold-body-end
 
 // @pf-trace rows=rows
 // @pf-trace namedRows=namedRows

@@ -1,20 +1,19 @@
-"""Integer products that leave int32 keep Pine's 64 bits.
+"""Integer products that leave int32 keep all their digits.
 
-Pine's ``int`` is 64-bit. ``days * 86400000`` over ``days = input.int(30)``
+Pine's ``int`` is wider than C++'s. ``days * 86400000`` over ``days = input.int(30)``
 is 2592000000 on TradingView, and ``bar_index * 7200000`` passes int32 at
 bar 299. PineForge emitted both as C++ ``int`` arithmetic, which overflows
 (``time - days * 86400000`` was a window 25 days off). A constant past int32
 held in a tuple element or a method's result was stored in a 32-bit slot.
 
 An integer ``+ - *`` whose operands are both 32-bit C++ ints is computed in
-64 bits when its magnitude can leave int32 (``_int_arith_leaves_int32``:
-literals and constants exactly, an input by its declared range, a counted
-loop's binder and any other runtime integer up to 2**24), and its value is
-wide wherever it is stored; an operand that can be na makes it na. A
-``for ... in`` binder (an element, a map value: often a double) is none of
-those. A ``map<..., int>`` value, ``matrix<int>`` element or element of an
-int array no epoch widens keeps its 32 bits (its type also types the
-handle's parameters and array views) and warns. TradingView's tape of
+64 bits unless its value is known to fit int32 (``_int_range``: literals and
+constants exactly, an input by its declared range, a variable, a parameter
+and a function's result by the values they are given, any other 32-bit
+number with all that 32 bits hold), and its value is wide wherever it is
+stored; an operand that can be na makes it na. One that isn't known to stay
+below 2 to the 53rd is a double, as on TradingView. A whole number in a map
+or a matrix always has 64 bits. TradingView's tape of
 ``fixtures/silent2_tv/cgs2_int64_products`` spells each value on every close.
 """
 
@@ -27,11 +26,12 @@ import pytest
 
 from pineforge_codegen import transpile, transpile_full
 from tests._compile import compile_cpp
-from tests._numeric_expected import INT64_STORE_BRANCHES, ROUND_WHOLE
+from tests._numeric_expected import ROUND_WHOLE, integer_to_double, wide_arithmetic
 from tests._e2e import (
     Build, chart_feed_head, execute_all, ok, skip_unless_e2e_env,
 )
 from tests._security_tapes import mismatches, replay, source, tape_exits
+from tests.test_e2e_made_chart import assert_the_recording_follows
 
 FIXTURES = Path(__file__).parent / "fixtures" / "silent2_tv"
 NAME = "cgs2_int64_products"
@@ -39,10 +39,10 @@ NAME = "cgs2_int64_products"
 
 def test_the_int64_products_tape_replays(tmp_path):
     engine = skip_unless_e2e_env()
-    exits = replay(engine, tmp_path, {NAME: Build(source(NAME, FIXTURES))})[NAME]
     tape = tape_exits(NAME, FIXTURES)
+    exits = replay(engine, tmp_path, {NAME: Build(source(NAME, FIXTURES))})[NAME]
     assert len(tape) == 336
-    assert max(int(s.split("|")[3]) for s in tape.values()) == 4831200000
+    assert_the_recording_follows(f"silent2_tv/{NAME}", tape)
     missed = mismatches(tape, exits)
     assert not missed, f"{len(missed)} of {len(tape)} exits differ:\n" + "\n".join(missed[:5])
     print(f"int64 products: {len(tape)} of {len(tape)} exit Signals equal TradingView's")
@@ -54,12 +54,11 @@ def test_the_int64_followup_tape_replays(tmp_path):
     # global x, a double slot, and g's int64_t span), and a requested product
     # of a global re-evaluated as a double keeps its na.
     followup = "cgs2_int64_followup"
-    exits = replay(skip_unless_e2e_env(), tmp_path,
-                   {followup: Build(source(followup, FIXTURES))})[followup]
+    engine = skip_unless_e2e_env()
     tape = tape_exits(followup, FIXTURES)
+    exits = replay(engine, tmp_path, {followup: Build(source(followup, FIXTURES))})[followup]
     assert len(tape) == 336
-    assert all(s.startswith("4500|63|") for s in tape.values())
-    assert any(s.split("|")[2:5] == ["na", "nonneg", "na"] for s in tape.values())
+    assert_the_recording_follows(f"silent2_tv/{followup}", tape)
     missed = mismatches(tape, exits)
     assert not missed, f"{len(missed)} of {len(tape)} exits differ:\n" + "\n".join(missed[:5])
 
@@ -71,11 +70,11 @@ def test_the_int64_followup2_tape_replays(tmp_path):
     # whose parameter of that name is a float (1.5 over 3e9), and a requested
     # int script variable times 10**9 (the requested hour).
     name = "cgs2_int64_followup2"
-    exits = replay(skip_unless_e2e_env(), tmp_path,
-                   {name: Build(source(name, FIXTURES))})[name]
+    engine = skip_unless_e2e_env()
     tape = tape_exits(name, FIXTURES)
+    exits = replay(engine, tmp_path, {name: Build(source(name, FIXTURES))})[name]
     assert len(tape) == 336
-    assert all(s.startswith("15|4|30|1.5|") for s in tape.values())
+    assert_the_recording_follows(f"silent2_tv/{name}", tape)
     missed = mismatches(tape, exits)
     assert not missed, f"{len(missed)} of {len(tape)} exits differ:\n" + "\n".join(missed[:5])
 
@@ -87,7 +86,7 @@ def _script(body: str) -> str:
 
 def test_a_product_that_can_leave_int32_is_computed_in_64_bits():
     cpp = transpile(_script(
-        'days = input.int(30, "days")\n'
+        'days = input.int(30, "days", minval = 1, maxval = 3650)\n'
         "a = days * 86400000\n"
         "b = bar_index * 7200000\n"
         "g(int n) =>\n"
@@ -98,22 +97,33 @@ def test_a_product_that_can_leave_int32_is_computed_in_64_bits():
     assert "(static_cast<int64_t>(days) * 86400000)" in cpp
     assert "(static_cast<int64_t>(pine_bar_index()) * 7200000)" in cpp
     # The int slot holding such a value is 64-bit, and so is the result.
-    # A parameter can be na, and so is the product then: a double the
-    # 64-bit slot narrows while preserving na and bounding overflow.
-    assert ("int64_t span = [&](){ auto _pf_v = ([&]() -> double { "
-            "auto _pf_wide_l = (n); auto _pf_wide_r = (86400000); "
-            "return (is_na(_pf_wide_l) || is_na(_pf_wide_r)) ? na<double>() : "
-            "static_cast<double>((static_cast<int64_t>(_pf_wide_l) * _pf_wide_r)); "
-            f"}}()); {INT64_STORE_BRANCHES};") in cpp
+    # An input is never na, and neither is the parameter that takes it.
+    assert "int64_t span = (static_cast<int64_t>(n) * 86400000);" in cpp
     assert "int64_t g(int n)" in cpp
     compile_cpp(cpp)
 
 
+def test_a_product_that_can_leave_53_bits_is_computed_in_a_double():
+    # Any number of 32 bits can be typed for this setting. Recorded on
+    # TradingView: a product past 2 to the 53rd is rounded.
+    cpp = transpile(_script('days = input.int(30, "days")\na = days * 86400000\nplot(a)\n'))
+    assert wide_arithmetic("days", "*", "86400000") in cpp
+    compile_cpp(cpp)
+
+
 @pytest.mark.parametrize("body, spelling", [
-    # A product that stays inside int32 keeps its spelling byte for byte.
-    ('len = input.int(14, "len")\nx = len * 2\nplot(x)', "(len * 2)"),
-    ("x = bar_index * 100\nplot(x)", "(pine_bar_index() * 100)"),
-    # An input bounded by maxval stays narrow when its range fits.
+    ('len = input.int(14, "len")\nx = len * 2\nplot(x)', "(static_cast<int64_t>(len) * 2)"),
+    ("x = bar_index * 100\nplot(x)", "(static_cast<int64_t>(pine_bar_index()) * 100)"),
+])
+def test_a_small_factor_of_a_number_without_a_bound_is_computed_in_64_bits(body, spelling):
+    # 1500000000 is a value of that setting too. Pine's int has 64 bits: 100000 *
+    # 100000 and int(5e9) * 3 are exact in TradingView's recording.
+    assert spelling in transpile(_script(body))
+
+
+@pytest.mark.parametrize("body, spelling", [
+    # A product that stays inside int32 keeps its spelling byte for byte:
+    # an input bounded by maxval stays narrow when its range fits.
     ('n = input.int(7, "n", minval = 1, maxval = 3650)\nx = n * 60000\nplot(x)',
      "(n * 60000)"),
     # A double operand already computes in double.
@@ -146,20 +156,17 @@ def test_constants_past_int32_keep_64_bit_slots():
     compile_cpp(cpp)
 
 
-def test_an_int_map_or_matrix_holding_a_wide_value_warns():
-    # A map<..., int> value and a matrix<int> element keep the C++ int they
-    # compile with: that type also types their parameters and values() /
-    # row() arrays. A value past int32 stored in one warns instead.
+def test_an_int_map_or_matrix_holds_a_wide_value():
+    # Recorded on TradingView: a whole number has 64 bits, in a map too.
     full = transpile_full(_script(
         "var m = map.new<string, int>()\n"
         'm.put("k", 3000000000)\n'
         "mx = matrix.new<int>(1, 1, 3000000000)\n"
         "mx.set(0, 0, bar_index * 7200000)\n"
         'plot(m.get("k") + mx.get(0, 0))\n'))
-    messages = [d.message for d in full["diagnostics"]]
-    assert sum("map<..., int> value is stored as a 32-bit int" in m for m in messages) == 1
-    assert sum("matrix<int> element is stored as a 32-bit int" in m for m in messages) == 2
-    assert "PineMap<std::string, int> m" in full["cpp"]
+    assert not [d.message for d in full["diagnostics"] if "32-bit" in d.message]
+    assert "PineMap<std::string, int64_t> m" in full["cpp"]
+    assert "PineGenericMatrix<int64_t> mx" in full["cpp"]
     compile_cpp(full["cpp"])
 
 
@@ -192,24 +199,26 @@ def test_an_untyped_int_parameter_widens_its_result():
     # int, and so does the width rule deciding toMs's result, which read
     # the parameter as unknown and returned int, na past int32.
     cpp = transpile(_script(
-        "toMs(x) => x * 86400000\n"
-        "b = toMs(year(time)) / 86400000\n"
+        "toMs(x) => x * 3600000\n"
+        "b = toMs(year(time)) / 3600000\n"
         "plot(b)\n"))
     assert "int64_t toMs(int x)" in cpp
     compile_cpp(cpp)
 
 
-def test_a_double_product_in_an_epoch_array_initializer_narrows():
-    # time + n * 900000 over an int that can be na is a double: a braced
-    # std::vector<int64_t> initializer does not narrow it implicitly (it did
-    # not compile with AppleClang), so it narrows na-preserving.
+def test_an_epoch_and_a_double_product_share_an_array_initializer():
+    # time + n * 900000 over an int that can be na is a double, and so is every
+    # element of the array. Braces take no int64_t for a double: time is
+    # converted.
     cpp = transpile(_script(
         "var int n = na\n"
         "if bar_index >= 3\n"
         "    n := bar_index\n"
         "exits = array.from(time, time + n * 900000)\n"
         "plot(exits.size())\n"))
-    assert "std::vector<int64_t>{current_bar_.timestamp, [&](){ auto _pf_v" in cpp
+    product = "(current_bar_.timestamp + (n * 900000))"
+    assert (f"std::vector<double>{{{integer_to_double('current_bar_.timestamp')}, "
+            f"{integer_to_double(product)}}}") in cpp
     compile_cpp(cpp)
 
 
@@ -239,8 +248,10 @@ def test_a_payload_over_a_double_global_keeps_its_double():
         "int n = math.round(ta.sma(close, 20))\n"
         'x = request.security(syminfo.tickerid, "60", n * 1000000)\n'
         "plot(x)\n"))
-    assert f"({ROUND_WHOLE}(_secval_0) * 1000000)" in cpp
-    assert f"static_cast<int64_t>({ROUND_WHOLE}" not in cpp
+    products = [line for line in cpp.splitlines() if " * 1000000)" in line]
+    assert products, cpp
+    for line in products:
+        assert f"{ROUND_WHOLE}(_secval_0)" in line and "int64_t" not in line, line
     compile_cpp(cpp)
 
 
@@ -311,8 +322,8 @@ def test_an_na_operand_makes_a_64_bit_product_na(value_runs):
 
 
 def test_an_untyped_parameter_product_keeps_its_value(value_runs):
-    # toMsY(year(time)) is the year in milliseconds (an int64_t result),
-    # which read na past int32 when the result was typed int.
+    # toMsY(year(time)) is the year in milliseconds, which read na past int32
+    # when the result was typed int.
     years = _trace(value_runs, "yr")
     assert years and _trace(value_runs, "ym") == years
 

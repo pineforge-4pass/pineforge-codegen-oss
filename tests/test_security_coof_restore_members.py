@@ -7,6 +7,8 @@ import re
 import pytest
 
 from pineforge_codegen import transpile_full
+from tests._own_lines import no_own_lines
+from tests._saved_state import without_saved_state
 
 
 _CHART = """//@version=6
@@ -130,15 +132,17 @@ _LIFECYCLE_RESETS = {"prepare_script_run", "clear_security"}
 
 def _chart_side_mentions(cpp: str, skipped: set[str]) -> list[str]:
     """Lines outside the evaluators, the rollback hooks, the state struct,
-    plain declarations, constructor initialiser lists and the lifecycle
-    resets that name a member the restore no longer touches. The chart body
-    never reads requested progression directly; it reads result cells.
+    plain declarations, constructor initialiser lists, the lifecycle resets
+    and what a live run saves that name a member the restore no longer
+    touches. The chart body never reads requested progression directly; it
+    reads result cells.
 
     One documented exception (a corpus fixture, not asserted here): a
     requested TA whose length is a var input is re-created by the chart's
     first-bar block, as before. That block writes the object; it touches no
     history or map, and the restore used to hand it back to a fresh object
     the same way."""
+    cpp = without_saved_state(cpp)
     for body in _evaluators(cpp):
         cpp = cpp.replace(body, "")
     for hook in ("snapshot_script_state", "restore_script_state", "commit_script_state"):
@@ -199,10 +203,13 @@ def test_requested_members_are_copied_but_never_restored(matrix, label, helpers,
 
 
 # TradingView reading e2d057c3, recorded 12-14: g[1] alone reads the previous requested bar.
-# A chart-only session-day fact alongside the inlined method forces fallback.
+# ``barstate.isfirst`` alongside the inlined method forces fallback in a request without
+# lines of its own (pineforge_codegen/codegen/requested_run.py).
 _FALLBACK = """float g = close - open
 method m(float x) => x * 2
-fallback = request.security(syminfo.tickerid, "5", g.m() - nz(g[1], session.isfirstbar ? 1.0 : 0.0) + close[1] + ta.ema(close, 2)[1] + bar_index, lookahead=barmerge.lookahead_on)
+fallback = request.security(syminfo.tickerid, "5", g.m() - nz(g[1], barstate.isfirst ? 1.0 : 0.0) + close[1] + ta.ema(close, 2)[1] + bar_index, lookahead=barmerge.lookahead_on)
+if fallback > 0
+    strategy.entry("L", strategy.long)
 """
 
 
@@ -214,7 +221,8 @@ def test_chart_fallback_keeps_its_members_in_restore(matrix, mixed):
         "ta.sma(close, 3)[1] + bar_index, lookahead=barmerge.lookahead_on)\n"
         if mixed else ""
     )
-    result = transpile_full(_CHART + matrix + _FALLBACK + clean)
+    with no_own_lines():
+        result = transpile_full(_CHART + matrix + _FALLBACK + clean)
     cpp = result["cpp"]
     assert any("keeps its user calls under builtin calls and its methods on the chart's bar"
                in d.message for d in result["diagnostics"])
@@ -239,6 +247,21 @@ def test_chart_fallback_keeps_its_members_in_restore(matrix, mixed):
         assert not (clean_progression & fallback_members)
     assert _restored(cpp) == {
         name: index for name, index in inventory.items() if name not in clean_progression
+    }
+
+
+@pytest.mark.parametrize("matrix", ("", _MATRIX), ids=("ordinary", "handles"))
+def test_what_a_request_with_lines_of_its_own_keeps_is_not_rolled_back(matrix):
+    # The state of such a run is no part of the chart's, and all of the chart's is put
+    # back. The store for the locals of requested functions is there in every script
+    # with a request, and it is the requests' own.
+    cpp = transpile_full(_CHART + matrix + _FALLBACK)["cpp"]
+    inventory = _inventory(cpp)
+    assert "std::optional<_PFRequestedState_0> _pf_requested_now_0_;" in cpp
+    assert not any(name.startswith("_pf_requested_") for name in inventory)
+    assert "_req_sec_0" in inventory
+    assert _restored(cpp) == {
+        name: index for name, index in inventory.items() if name not in _helper_maps(cpp)
     }
 
 

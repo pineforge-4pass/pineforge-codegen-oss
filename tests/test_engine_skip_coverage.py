@@ -66,6 +66,16 @@ def test_private_fixture_is_a_separate_prerequisite(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+@pytest.mark.parametrize("reason", [
+    "private fixtures not present: sample",
+    "population sources require PINEFORGE_STRING_SETTINGS_SOURCES",
+])
+def test_private_skips_name_the_exact_case_and_missing_input_once(tmp_path, reason):
+    result = check(tmp_path, overrides={"pytest-3.12-shard": reason, "native-part": reason})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.splitlines().count(f"SKIP: {CASE}: {reason}") == 1
+
+
 def test_exception_expires_when_the_test_runs(tmp_path):
     result = check(tmp_path, reason=None, listed=True)
     assert result.returncode == 1, result.stdout + result.stderr

@@ -32,6 +32,8 @@ def _calls(script: str, function=None) -> int:
                  id="whole_numbers_in_a_function"),
     pytest.param('px = close * 2\nresult = request.security(syminfo.tickerid, "60", ', "px", ")",
                  id="floats_in_a_request"),
+    pytest.param("type Total\n    float value\nmethod wrap(float x) => Total.new(x)\nheld = (",
+                 "close", ").wrap()\nresult = held.value", id="method_receiver"),
 ])
 def test_a_chain_of_twice_the_length_takes_about_twice_the_work(before, operand, after):
     short, long = (

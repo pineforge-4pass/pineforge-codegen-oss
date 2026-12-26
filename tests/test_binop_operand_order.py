@@ -99,7 +99,10 @@ method_text = str.tostring(counter.n) + str.tostring(counter.bump())
 def test_user_calls_methods_and_payloads_bind_their_left_operand():
     cpp = transpile(_ORDER_SOURCE + '''x = close
 plain_text = str.tostring(floats.pop()) + "," + str.tostring(x) + "," + str.tostring(math.round(x * 2))
-payload = request.security(syminfo.tickerid, "60", str.tostring(ints.get(-1)) + str.tostring(ints.remove(-1)))
+ends() =>
+    own = array.from(5, 10, 20)
+    str.tostring(own.get(-1)) + str.tostring(own.remove(-1))
+payload = request.security(syminfo.tickerid, "60", ends())
 ''')
     # A user function that pushes, and a UDT method that assigns a field,
     # are effects: the left operand is bound, the right one read after it.
@@ -120,7 +123,8 @@ payload = request.security(syminfo.tickerid, "60", str.tostring(ints.get(-1)) + 
     # Beside an effect, literals, variables and pure calls over them are
     # order-free: the pop's neighbours keep the plain operator.
     assert "__pf_binop_lhs_" not in _assignment(cpp, "plain_text")
-    # A request.security payload binds its left operand the same way.
+    # A request.security payload binds its left operand the same way, also where
+    # its evaluator writes it: for an array that the request's own function makes.
     payload = _assignment(cpp, "_req_sec_0")
     (token,) = _BINDING.findall(payload)
     assert payload.index(".erase(") > payload.index(f"return ({token} + ")

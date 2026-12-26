@@ -35,7 +35,10 @@ samples = array.from(close)
 result = {receiver}.countPast(samples[1])
 plot(result)
 """, check_support=False)
-        return cpp.count("_pf_collection_hist_samples.value(1)")
+        # expectation corrected: value(1), a copy that is empty where there is no earlier array ->
+        # reference(1), because the method gets the earlier array itself, as on TradingView
+        # (fixtures/array_history_tv, ahist_param_push), and on the first bar that is na (issue #832).
+        return cpp.count("_pf_collection_hist_samples.reference(1)")
 
     assert history("math") == history("price") == 1
 
@@ -53,16 +56,19 @@ def _assert_series_warning(left, right):
     assert "records under" in left
 
 
+# Recorded on TradingView: an own method ``abs`` called on a variable ``math`` is
+# refused, "math.abs() constructs cannot shadow existing built-in functions". The
+# methods with an argument below have names that no namespace has.
 def test_tainted_math_method_argument():
     def diagnostic(receiver):
         return _financial_diagnostic(f"""\
-method abs(float base, float change) =>
+method above(float base, float change) =>
     if change > base
         runtime.error("high")
     base - change
 float {receiver} = close
 other = {FINANCIAL}
-plot({receiver}.abs(other))
+plot({receiver}.above(other))
 """)
 
     _assert_series_warning(diagnostic("math"), diagnostic("price"))
@@ -85,13 +91,13 @@ plot({receiver}.length())
 def test_tainted_str_method_keyword():
     def diagnostic(receiver):
         return _financial_diagnostic(f"""\
-method contains(float limit, float sample) =>
+method holds(float limit, float sample) =>
     if sample > limit
         runtime.error("outside")
     sample <= limit
 float {receiver} = high
 other = {FINANCIAL}
-plot({receiver}.contains(sample = other) ? 1 : 0)
+plot({receiver}.holds(sample = other) ? 1 : 0)
 """)
 
     _assert_series_warning(diagnostic("str"), diagnostic("bound"))
@@ -226,14 +232,16 @@ plot(close, color = shade)
     from pineforge_codegen.codegen.helpers import cpp_code_only
 
     math_cpp, price_cpp = discarded("math"), discarded("price")
-    for cpp, receiver in ((math_cpp, "pf_safe_math"), (price_cpp, "price")):
+    # docs/reference/pipeline.md gives a value a private spelling where a method
+    # of it would read as a call of a namespace.
+    for cpp, receiver in ((math_cpp, "math__pfvar1"), (price_cpp, "price")):
         code = cpp_code_only(cpp)
         # Exclude the method definition with its double parameter.
         calls = re.findall(r"\b(_udt_float_touch\w*)\s*\((?!\s*double\b)", code)
         assert len(calls) == 1, calls
         assert f"_pf_gradient_v = ({calls[0]}({receiver}));" in code
 
-    assert re.sub(r"\bpf_safe_math\b", "price", math_cpp) == price_cpp
+    assert re.sub(r"\bmath__pfvar1\b", "price", math_cpp) == price_cpp
 
 
 def test_mutable_method_read_precedes_writer():
@@ -255,7 +263,7 @@ plot(result)
 
 
 def test_endless_for_collection_read_liveness():
-    def stopped(read):
+    def kept(read):
         cpp = transpile(HEAD + f"""\
 samples = array.from(close)
 int total = 0
@@ -265,6 +273,8 @@ for i = 0 to i
         break
 plot(close)
 """)
-        return '": Loop takes too long to execute (> "' in cpp
+        return "_for_start_" in cpp
 
-    assert stopped("samples.size()") == stopped("array.size(samples)") == True
+    # TradingView leaves out unread loops with a break and with a call
+    # (dead_counter_with_break and moving_end_call_in_update in fixtures/endless_for).
+    assert kept("samples.size()") == kept("array.size(samples)") == False

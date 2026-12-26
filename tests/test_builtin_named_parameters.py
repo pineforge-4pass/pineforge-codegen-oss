@@ -280,42 +280,37 @@ def test_unknown_keywords_keep_their_authored_diagnostic(
 ):
     pine = tmp_path / "parameters.pine"
     if "{parameter}" in body:
-        pine.write_text(_HEADER + body.format(parameter="close"), encoding="utf-8")
-        actual = transpile_json(pine)
-        assert actual["ok"] is False, actual
-        assert actual["diagnostics"], actual
-        assert "__pfhist" not in repr(actual), actual
-        message = (
-            "Cannot infer the per-callsite primitive type of history parameter "
-            "'close' in callable 'f' variant cs0; declare its type explicitly."
-        )
-        for diagnostic in actual["diagnostics"]:
-            assert diagnostic["code"] == "PF-E2016", diagnostic
-            assert diagnostic["message"] == message
-            assert (diagnostic["line"], diagnostic["col"]) == (3, 1)
-
-        control_pine = tmp_path / "control.pine"
-        control_pine.write_text(
-            _HEADER + body.format(parameter="c"), encoding="utf-8",
-        )
-        control = transpile_json(control_pine)
-        assert control["ok"] is False, control
-        assert control["diagnostics"], control
-        assert "__pfhist" not in repr(control), control
-        expected_diagnostics = []
-        for diagnostic in control["diagnostics"]:
-            assert diagnostic["args"]["param"] == "c", diagnostic
-            expected_diagnostics.append({
-                **diagnostic,
-                "message": diagnostic["message"].replace("'c'", "'close'"),
-                "args": {**diagnostic["args"], "param": "close"},
-            })
-        assert actual["diagnostics"] == expected_diagnostics
-        assert actual["error"] == control["error"].replace("'c'", "'close'")
+        # expectation corrected: at the function, that the type of its parameter can't be told
+        # (PF-E2016) -> at the call, that the function has no parameter of this name, because
+        # a call of a script's own function is held to its parameters now
+        # (tests/test_own_call_arguments.py).
+        results = []
+        for parameter in ("close", "c"):
+            source = _HEADER + body.format(parameter=parameter)
+            pine.write_text(source, encoding="utf-8")
+            result = transpile_json(pine)
+            assert result["ok"] is False, result
+            (diagnostic,) = result["diagnostics"]
+            assert diagnostic["code"] == "PF-E2027", diagnostic
+            assert diagnostic["message"] == f"f: unknown keyword argument '{keyword}'"
+            before = source[:source.index(f"f({keyword} ")]
+            assert (diagnostic["line"], diagnostic["col"]) == (
+                before.count("\n") + 1, len(before) - before.rfind("\n"))
+            assert "__pfhist" not in repr(result).replace(keyword, ""), result
+            results.append((result["diagnostics"], result["error"]))
+        assert results[0] == results[1]
         return
 
     pine.write_text(_HEADER + body, encoding="utf-8")
     expected = transpile_json(pine, root=reference)
+    # expectation corrected: "A call to a typed method uses a keyword argument name that the
+    # method does not declare." -> "A call uses a keyword argument name that the function or
+    # method does not declare.", because the code stands for a function's call now, too.
+    (told,) = expected["diagnostics"]
+    assert told["user_message"] == (
+        "A call to a typed method uses a keyword argument name that the method does not declare.")
+    told["user_message"] = (
+        "A call uses a keyword argument name that the function or method does not declare.")
     actual = transpile_json(pine)
     assert actual["ok"] == expected["ok"], (actual, expected)
     assert actual["diagnostics"] == expected["diagnostics"]

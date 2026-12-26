@@ -1,23 +1,17 @@
-"""A Pine ``int`` holding an epoch a ``request.security`` reads keeps 64 bits.
+"""A timestamp from ``request.security`` keeps every bit.
 
-The wide-integer provenance (``types._wide_int_provenance``) followed
-``time``, copies, casts and user-function returns, but not a
-``request.security`` value or the tuple element it binds: ``var int last :=
-request.security(t, "60", time)`` and ``f_ok(int t)`` fed ``t2`` of ``[t0, t1,
-t2] = request.security(t, "60", f_get())`` stayed 32-bit and reached them
-through ``(int)<double>``. That conversion is undefined for an epoch:
-x86-64 (Cloud Run) gives ``INT_MIN``, the ``na`` sentinel, arm64 saturates
-to ``INT_MAX``. job-2868-mithrill35-oink-test's FVG latch read ``na`` after
-its first write and drjproduction's zones were never created: ten probes
-booked no trade on Cloud Run. A floating value outside ``int`` now narrows to
-``na<int>()`` on every platform (x86-64's answer).
+A ``var int`` can save the requested bar's ``time``. A function can also
+take a timestamp from a requested tuple as an ``int`` argument. Neither may
+be a 32-bit ``int``: casting a millisecond timestamp from ``double`` to one
+is undefined in C++ and can turn a valid time into ``na``. A requested time
+can be missing, so both are a ``double``, which holds every time exactly
+("Epoch ints" in docs/reference/support-contracts.md).
 
-TradingView's tapes (``fixtures/security_epoch_tv``, BINANCE:ETHUSDT.P 15):
-``w9sec_epoch_security`` spells the latched epoch, its change count, ``f_ok``
-of a tuple element and an ``int``-parameter age on 265 closes; the draft's
-two witness scripts (``w9sec_epoch_var_int_daily``, a ``var int`` counted per
-UTC day; ``w9sec_epoch_int_param_tuple``, a typed ``int`` parameter fed a
-security-tuple epoch) book 7 and 18 trades.
+The TradingView recordings in ``fixtures/security_epoch_tv`` cover both
+paths. ``w9sec_epoch_security.pine`` reports the saved time, its change
+count, and the presence and age of earlier bars. ``w9sec_epoch_var_int_daily.pine``
+counts hourly changes per UTC day. ``w9sec_epoch_int_param_tuple.pine``
+checks that the previous hour's time is present before allowing an entry.
 """
 
 from __future__ import annotations
@@ -31,7 +25,8 @@ import pytest
 
 from pineforge_codegen import transpile
 from tests._e2e import Build, execute_all, ok, skip_unless_e2e_env
-from tests._private_fixtures import private_fixture
+from tests._made_chart import BARS, bar_of, close, engine_or_skip, made_trades, write_chart
+from tests._private_fixtures import fixture_path, private_fixture
 from tests._security_tapes import (
     TAPE_TZ, engine_exits, mismatches, source, tape_exits, tape_feed,
 )
@@ -45,7 +40,7 @@ REPO = Path(__file__).resolve().parent.parent
 def _tape_trades(name: str) -> list[tuple[int, int | None]]:
     """(entry, exit) instants (UTC ms) of every trade on a tape; the exit is
     None where TradingView closed the trade at its range's end (no Signal)."""
-    with (FIXTURES / f"{name}_tv_trades.csv").open(encoding="utf-8-sig") as fh:
+    with fixture_path(FIXTURES / f"{name}_tv_trades.csv").open(encoding="utf-8-sig") as fh:
         rows = list(csv.DictReader(fh))
 
     def ms(text: str) -> int:
@@ -63,10 +58,12 @@ def _tape_trades(name: str) -> list[tuple[int, int | None]]:
 @pytest.fixture(scope="module")
 def runs(tmp_path_factory):
     engine = skip_unless_e2e_env()
-    base = tmp_path_factory.mktemp("security_epoch")
-    feed = tape_feed(engine, base)
     names = ("w9sec_epoch_security", "w9sec_epoch_var_int_daily",
              "w9sec_epoch_int_param_tuple")
+    for name in names:
+        tape_exits(name, FIXTURES)  # each run is compared with one
+    base = tmp_path_factory.mktemp("security_epoch")
+    feed = tape_feed(engine, base)
     outcomes = execute_all(engine, feed, base,
                            {name: Build(source(name, FIXTURES)) for name in names})
     return engine, feed, base, outcomes
@@ -103,15 +100,38 @@ def test_witness_trades_equal_the_tape(runs, name):
     print(f"{name}: {len(tape)} of {len(tape)} trades equal TradingView's")
 
 
+def test_a_requested_time_passes_the_guard_of_a_typed_parameter(tmp_path):
+    """On made prices, with no tape. The script buys where the average of five closes crosses the
+    one of twenty from below, if the time of the last hour but one is there. It is there from the
+    second hour on. A time that loses its bits on the way is missing, and nothing is bought."""
+    engine = engine_or_skip()
+    name = "w9sec_epoch_int_param_tuple"
+    chart = write_chart(tmp_path / "chart.csv")
+    ok(execute_all(engine, chart, tmp_path, {name: Build(source(name, FIXTURES))}), name)
+
+    def above(bar: int) -> bool:
+        short, long = (sum(map(close, range(bar + 1 - length, bar + 1))) for length in (5, 20))
+        return 4 * short > long
+
+    crossings = [bar for bar in range(20, BARS - 1) if above(bar) != above(bar - 1)]
+    if not above(crossings[0]):
+        del crossings[0]  # there is nothing to sell yet
+    assert [(bar_of(trade["entry_time"]), bar_of(trade["exit_time"]))
+            for trade in made_trades(engine, tmp_path / name, chart)] == [
+        (up + 1, down + 1) for up, down in zip(crossings[::2], crossings[1::2])]
+
+
 def test_every_security_epoch_slot_is_int64():
+    # expectation corrected: int64_t -> double for each, because a requested time can be missing,
+    # and one that can be is a double ("Epoch ints" in docs/reference/support-contracts.md).
     cpp = transpile(source("w9sec_epoch_security", FIXTURES))
-    for declaration in ("int64_t last;", "bool f_ok(int64_t t)", "double f_age(int64_t t)"):
+    for declaration in ("double last;", "bool f_ok(double t)", "double f_age(double t)"):
         assert declaration in cpp, declaration
     assert "int changes;" in cpp  # a counter no epoch reaches stays int
     cpp = transpile(source("w9sec_epoch_var_int_daily", FIXTURES))
-    assert "int64_t last_htf_t;" in cpp and "int n;" in cpp
+    assert "double last_htf_t;" in cpp and "int n;" in cpp
     cpp = transpile(source("w9sec_epoch_int_param_tuple", FIXTURES))
-    assert "bool f_ok(int64_t t)" in cpp
+    assert "bool f_ok(double t)" in cpp
 
 
 # ---------------------------------------------------------------------------
@@ -123,10 +143,10 @@ def test_every_security_epoch_slot_is_int64():
 _INT_NARROWING = re.compile(
     r"auto _pf_v = \((?P<op>.*?)\); "
     r"(?:if constexpr \(std::is_floating_point_v<decltype\(_pf_v\)>\) "
-    r"return _pf_v < -2147483648\.0"
+    r"return !std::isfinite\(_pf_v\) \? na<int>\(\)"
     r"|return is_na\(_pf_v\) \? na<int>\(\) : \(int\)_pf_v;)"
 )
-_EPOCH_CPP = ("bar.timestamp", "current_bar_.timestamp", "_hist_time[")
+_EPOCH_CPP = ("bar.timestamp", "current_bar_.timestamp", "_hist_time[", "time_close()")
 _BATTERY = {
     "var_int_security_time": '''//@version=6
 strategy("s1")
@@ -167,13 +187,17 @@ def _epoch_narrowings(cpp: str) -> list[str]:
     epoch_secs: set[str] = set()
     epoch_elements: set[tuple[str, int]] = set()
     for sec, rhs in re.findall(r"\b(_req_sec_\d+) = (.+);", cpp):
-        if rhs.startswith("std::make_tuple(") and rhs.endswith(")"):
+        # A tuple with a number that may be missing is converted as a whole.
+        rhs = rhs.removeprefix("([&]() { auto _pf_raw = (")
+        if rhs.startswith("std::make_tuple("):
             depth, part, parts = 0, "", []
-            for ch in rhs[len("std::make_tuple("):-1]:
+            for ch in rhs[len("std::make_tuple("):]:
                 if ch in "([{":
                     depth += 1
                 elif ch in ")]}":
                     depth -= 1
+                if depth < 0:
+                    break
                 if ch == "," and depth == 0:
                     parts.append(part)
                     part = ""

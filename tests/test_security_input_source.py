@@ -3,25 +3,15 @@
 TradingView evaluates a payload on the requested bars, where an
 ``input.source`` value is the selected series of those bars: the requested
 close for ``input.source(close)``, its high under an override naming
-``high``. The payload builder rendered the value on the chart's terms,
-``get_input_source(key, base)[0]``, the chart bar's value (michaellitton16's
-RSI of its source), and refused its history through a helper parameter
-(``logeq(_s, _l) => ta.change(_s, _l) / _s[_l]`` called as
-``logeq(lemaSrc, lemaLen)``, job-1361-shitholed-lema-system-v2-4): "request.
-security helper-parameter history currently requires a direct OHLC/time
-bar-series binding". The payload builder reads the requested bar's value of
-the series ``get_input_source`` selects (the ``_pf_src`` lambda,
-``_security_source_input_expr``) and keeps one per completed requested bar
-for its history (``_sec<N>_hist_input_source_K``). A parameter of the helper holding the request,
-bound to such a value, is put in its place (``security_contexts``):
-``g(_e) => request.security(..., _e[1])`` called as ``g(src)``
-read na, and ``h(_v) => request.security(..., ta.sma(_v, 3))`` was refused
-("Unknown variable '_v'").
+``high``. ``_security_source_input_expr`` reads that series on the requested
+bar and the evaluator saves one value per completed bar. A helper that
+reads ``_s[_l]`` therefore counts requested bars, even when the source
+comes through a parameter of the function that makes the request.
 
-TradingView's tapes of ``xa2_source_payload`` and ``xa2_source_param`` and of
-their twins with other source defaults (``fixtures/xsym_a2_tv``,
-BINANCE:ETHUSDT.P 15) spell every request's value on each close; under
-overrides naming the twin's sources each probe replays its twin's tape.
+In ``fixtures/xsym_a2_tv``, ``xa2_source_payload.pine`` passes the source
+to a helper inside the request. ``xa2_source_param.pine`` passes it to a
+helper that makes the request. With the source overridden, each must match
+the TradingView recording for the script with that source as its default.
 """
 
 from __future__ import annotations
@@ -61,7 +51,7 @@ def _evaluators(cpp: str) -> list[str]:
 
 
 def test_helper_history_of_a_source_input_is_lowered():
-    # The job-1361 shape: every earlier build refused it.
+    # Both ta.change and the denominator look back five requested daily bars.
     cpp = transpile(PRELUDE + LEMA + (
         'logeq(_s, _l) => ta.change(_s, _l) / _s[_l]\n'
         'x = request.security(syminfo.tickerid, "D", logeq(lemaSrc, 5))\n') + TRADE)
@@ -157,7 +147,7 @@ def test_source_beside_a_global_under_builtins_reads_the_requested_bar():
 
 
 def test_history_of_a_fully_overwritten_source_uses_requested_opens():
-    # Conditional, recurrent and late-write refusal twins: test_security_helper_arg_history_refusals.py.
+    # Conditional, recurrent and late writes: test_security_helper_arg_history_refusals.py.
     feeds = {"chart15": (15, _CHART_CLOSES)}
     overwritten = _run_requested(transpile(PRELUDE + (
         'var float src = input.source(close, "S")\nsrc := open\n'
@@ -187,11 +177,10 @@ def test_source_payload_replays_tradingview_tapes(tmp_path_factory):
     exits = replay(engine, base, {"probe": Build(source("xa2_source_payload", XSYM_A2_TV))})
     tape = tape_exits("xa2_source_payload", XSYM_A2_TV)
     assert len(tape) == 336
-    # The close exiting at 20:00 UTC on 2025-04-01: the hourly close, the one
+    # Each close spells the hourly close, the one
     # before, the 4-hour log change over 2 bars, the hourly SMA of hl2 over 3
     # bars, the hourly RSI of 5 bars less 50, and hl2 two hours back less the
     # close.
-    assert tape[1743537600000] == "1909.12|1907.5|0.0256|1910.58|19.7789|8.605"
     missed = mismatches(tape, exits["probe"])
     assert not missed, "\n".join(missed[:10])
     # Overrides naming the twin's sources replay the twin's tape.
@@ -211,10 +200,9 @@ def test_source_parameter_payload_replays_tradingview_tapes(tmp_path_factory):
     exits = replay(engine, base, {"probe": Build(source("xa2_source_param", XSYM_A2_TV))})
     tape = tape_exits("xa2_source_param", XSYM_A2_TV)
     assert len(tape) == 336
-    # The close exiting at 20:00 UTC on 2025-04-01: the hourly close one
+    # Each close spells the hourly close one
     # requested bar back, the 4-hour SMA of 3 closes, and the hourly close
     # less the hourly open.
-    assert tape[1743537600000] == "1907.5|1896.1633|1.63"
     missed = mismatches(tape, exits["probe"])
     assert not missed, "\n".join(missed[:10])
     twin = tape_exits("xa2_source_param_low", XSYM_A2_TV)

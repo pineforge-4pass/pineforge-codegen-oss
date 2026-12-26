@@ -7,6 +7,7 @@ import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
 from tests._compile import compile_cpp, skip_if_no_compile_env
+from tests._numeric_expected import integer_to_double
 
 
 PRELUDE = '//@version=6\nstrategy("t")\n'
@@ -76,7 +77,8 @@ def test_security_timeframe_switch_with_local_arm_matches_expression_arm():
     assert _registration_line(source) == _registration_line(twin)
 
 
-def test_closed_trade_entry_id_local_is_string_typed():
+# A name that is only read holds the text that the engine lends (codegen/lent_texts.py).
+def test_closed_trade_entry_id_local_is_a_text():
     source = (
         PRELUDE
         + "longCount = 0\n"
@@ -90,11 +92,11 @@ def test_closed_trade_entry_id_local_is_string_typed():
 
     cpp = transpile(source)
 
-    assert "std::string entryId = closed_trade_entry_id(i);" in cpp
-    assert "double entryId = closed_trade_entry_id(i);" not in cpp
+    assert "const auto entryId = closed_trade_entry_id_text(i);" in cpp
+    assert "double entryId = " not in cpp
 
 
-def test_trade_text_accessors_are_string_typed_without_retyping_numeric_accessors():
+def test_trade_text_accessors_are_texts_without_retyping_numeric_accessors():
     source = (
         PRELUDE
         + "if strategy.closedtrades > 0\n"
@@ -114,22 +116,23 @@ def test_trade_text_accessors_are_string_typed_without_retyping_numeric_accessor
 
     cpp = transpile(source)
 
-    expected_strings = (
-        "std::string closedEntryId = closed_trade_entry_id(i);",
-        "std::string closedExitId = closed_trade_exit_id(i);",
-        "std::string closedEntryComment = closed_trade_entry_comment(i);",
-        "std::string closedExitComment = closed_trade_exit_comment(i);",
-        "std::string openEntryId = open_trade_entry_id(i);",
-        "std::string openEntryComment = open_trade_entry_comment(i);",
+    expected_texts = (
+        "const auto closedEntryId = closed_trade_entry_id_text(i);",
+        "const auto closedExitId = closed_trade_exit_id_text(i);",
+        "const auto closedEntryComment = closed_trade_entry_comment_text(i);",
+        "const auto closedExitComment = closed_trade_exit_comment_text(i);",
+        "const auto openEntryId = open_trade_entry_id_text(i);",
+        "const auto openEntryComment = open_trade_entry_comment_text(i);",
     )
-    for declaration in expected_strings:
+    for declaration in expected_texts:
         assert declaration in cpp
 
-    # Numeric accessors stay numbers. A bar number is an integer: the na of a
-    # trade that doesn't exist is an integer sentinel, which a double would keep
-    # as a finite number ("Preserve `na` at numeric boundaries",
-    # docs/reference/known-codegen-quirks.md).
-    assert "int closedEntryBar = closed_trade_entry_bar_index(i);" in cpp
+    # Numeric accessors stay numbers. expectation corrected: "int closedEntryBar = ..." -> a
+    # double that takes a missing bar over as na, because a trade that doesn't exist has no bar
+    # and a number that can be missing is held as a double
+    # (docs/reference/known-codegen-quirks.md, 9).
+    bar = integer_to_double("closed_trade_entry_bar_index(i)")
+    assert f"double closedEntryBar = ({bar}" in cpp
     assert "double closedProfit = closed_trade_profit(i);" in cpp
 
 

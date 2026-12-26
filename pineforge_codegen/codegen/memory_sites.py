@@ -21,7 +21,7 @@ from .run_stops import LIST_MEMORY_BEGIN, LIST_MEMORY_END
 # whose entry carries its pointers and its share of the buckets.
 _ENTRY_BYTES = {
     "double": 8, "int64_t": 8, "int": 4, "bool": 1, "std::string": 32,
-    "Line": 4, "Box": 4, "Label": 4, "Linefill": 4, "_PFPolyline": 8, "ChartPoint": 24,
+    "Line": 4, "Box": 4, "Label": 4, "Linefill": 4, "_PFPolyline": 4, "ChartPoint": 24,
     "mode": 56,
 }
 _LARGEST_ENTRY = 32
@@ -48,7 +48,7 @@ _COPYING = frozenset({
 # Other calls that return a list, and its length: None when the run decides it.
 _CALL_RESULTS = {
     "split": None, "keys": None, "values": None, "row": None, "col": None,
-    "eigenvalues": None, "security_lower_tf": None, "pivot_point_levels": 11,
+    "eigenvalues": None, "mult": None, "security_lower_tf": None, "pivot_point_levels": 11,
 }
 _LABELS = frozenset({
     "id", "from_entry", "oca_name",
@@ -175,7 +175,7 @@ def _member_rows(emitter) -> list[dict]:
         source = _HISTORY_OF.search(inner)
         if outer == alias:
             lists.append((name, inner[:-1], 0))
-        elif outer in ("std::vector", "std::tuple", "_PFArrayHistoryValue"):
+        elif outer in ("std::vector", "std::tuple", "std::optional", "_PFArrayHistoryValue"):
             lists += [(name, element, 0) for element in elements]
         elif elements or source:
             kept = int(depth.rstrip("}")) if depth else _HISTORY_DEFAULT
@@ -185,7 +185,8 @@ def _member_rows(emitter) -> list[dict]:
     return [
         _row(element, True, kept + past[name])
         for name, element, kept in lists
-        for _ in range(1 + _REQUEST_CONTEXTS * (name in run_time))]
+        for _ in range(1 + _REQUEST_CONTEXTS * (name in run_time)
+                       + emitter._requested_copies[name])]
 
 
 class _Script:
@@ -322,11 +323,14 @@ class _Script:
                 continue
             owner = self.owner.get(id(note.node))
             places = 1 if owner is None else self.places[owner]
-            history = emitter._local_array_histories.get(id(note.node))
+            names = getattr(note.node, "names", None)
+            name = names[note.use[1]] if names else getattr(note.node, "name", None)
+            history = emitter._local_array_histories.get((id(note.node), name))
+            held = 0
             if history is not None and history.capacity != 1:
                 # A copy of the function that keeps the history has its row in the class.
-                places -= len(emitter._inline_history_contexts_for_owner(history.owner))
-            rows += [_row(note.element, False, 0)] * (max(places, 0) * note.count)
+                held = len(emitter._inline_history_contexts_for_owner(history.owner))
+            rows += [_row(note.element, False, 0)] * max(places * note.count - held, 0)
         return rows
 
 

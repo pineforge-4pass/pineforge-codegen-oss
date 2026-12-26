@@ -56,6 +56,12 @@ def test_timeframe_change_uses_symbol_clock_overload():
     cpp = transpile(_pine('nd = timeframe.change("D")\nnw = timeframe.change("W")'))
     calls = _calls(cpp, "tf_change")
     assert len(calls) >= 2, cpp
+    members = set()
     for call in calls:
-        assert call.startswith("tf_change(prev_bar_timestamp_, current_bar_.timestamp, "), call
+        start = re.match(r"tf_change\(_pf_period_from\((\w+), current_bar_\.timestamp\), "
+                         r"current_bar_\.timestamp, ", call)
+        assert start, call
+        members.add(start[1])
         assert call.rstrip().endswith(SYM_TAIL), call
+    # Each of the two calls compares with the bar that it saw last itself.
+    assert members == {"_pf_period_1", "_pf_period_2"}, cpp

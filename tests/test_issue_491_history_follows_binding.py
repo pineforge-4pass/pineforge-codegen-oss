@@ -41,6 +41,7 @@ import pytest
 
 from pineforge_codegen import transpile
 from tests._compile import run_emitted_tu, skip_if_no_engine_lib
+from tests._numeric_expected import integer_to_double
 from tests.test_issue_491_shadowed_builtin_history import (
     ACROSS_THE_HOUR, AFTERNOON, BARS, OVERNIGHT, Feed, _back, _driver,
 )
@@ -124,6 +125,10 @@ def _check(body: str, feed: Feed, clock: list | None, values: list,
 
 # 2025-04-01 is a Tuesday: 3 on every afternoon bar; the overnight feed
 # passes midnight between its second and third bars: 3, 3, 4, 4, 4.
+#
+# The later declaration stands in a block. Among the script's own lines
+# TradingView refuses it below a read of the builtin
+# (tests/test_builtin_name_shadow.py).
 DAY_AFTERNOON = _day_of_week(AFTERNOON)
 DAY_OVERNIGHT = _day_of_week(OVERNIGHT)
 HOUR_AFTERNOON = AFTERNOON.clock("hour")
@@ -135,8 +140,10 @@ BEFORE_ROWS = [
     # 49.
     pytest.param(
         "observed0 = dayofweek[0]\n"
-        "dayofweek = bar_index * 3 + 40\n"
-        "observed1 = dayofweek[1]\n",
+        "observed1 = 0\n"
+        "if bar_index >= 0\n"
+        "    dayofweek = bar_index * 3 + 40\n"
+        "    observed1 := dayofweek[1]\n",
         AFTERNOON, DAY_AFTERNOON, _scaled(3, 40),
         [BuiltinRead(0), _back(_scaled(3, 40), 1)],
         id="dayofweek-afternoon",
@@ -144,8 +151,10 @@ BEFORE_ROWS = [
     # The same script where the clock's day changes under it.
     pytest.param(
         "observed0 = dayofweek[0]\n"
-        "dayofweek = bar_index * 3 + 40\n"
-        "observed1 = dayofweek[1]\n",
+        "observed1 = 0\n"
+        "if bar_index >= 0\n"
+        "    dayofweek = bar_index * 3 + 40\n"
+        "    observed1 := dayofweek[1]\n",
         OVERNIGHT, DAY_OVERNIGHT, _scaled(3, 40),
         [BuiltinRead(0), _back(_scaled(3, 40), 1)],
         id="dayofweek-overnight",
@@ -154,9 +163,12 @@ BEFORE_ROWS = [
     # which the variable's history reads one and two bars back.
     pytest.param(
         "observed0 = dayofweek[1]\n"
-        "dayofweek = bar_index * 5 + 70\n"
-        "observed1 = dayofweek[1]\n"
-        "observed2 = dayofweek[2]\n",
+        "observed1 = 0\n"
+        "observed2 = 0\n"
+        "if bar_index >= 0\n"
+        "    dayofweek = bar_index * 5 + 70\n"
+        "    observed1 := dayofweek[1]\n"
+        "    observed2 := dayofweek[2]\n",
         OVERNIGHT, DAY_OVERNIGHT, _scaled(5, 70),
         [BuiltinRead(1), _back(_scaled(5, 70), 1), _back(_scaled(5, 70), 2)],
         id="dayofweek-one-back-overnight",
@@ -166,14 +178,16 @@ BEFORE_ROWS = [
     pytest.param(
         "observed0 = dayofweek[2]\n"
         "observed1 = dayofweek[0]\n"
-        "dayofweek = bar_index * 5 + 70\n"
-        "observed2 = dayofweek[1]\n",
+        "observed2 = 0\n"
+        "if bar_index >= 0\n"
+        "    dayofweek = bar_index * 5 + 70\n"
+        "    observed2 := dayofweek[1]\n",
         OVERNIGHT, DAY_OVERNIGHT, _scaled(5, 70),
         [BuiltinRead(2), BuiltinRead(0), _back(_scaled(5, 70), 1)],
         id="dayofweek-two-back-overnight",
     ),
-    # The later declaration sits in a block: the read above the block is the
-    # builtin's, the read in the block the variable's.
+    # Both one bar back: the read above the block is the builtin's, the read in
+    # the block the variable's.
     pytest.param(
         "observed0 = dayofweek[1]\n"
         "observed1 = 0\n"
@@ -187,8 +201,10 @@ BEFORE_ROWS = [
     # The same form under a name that is no namespace.
     pytest.param(
         "observed0 = hour[1]\n"
-        "hour = bar_index * 5 + 70\n"
-        "observed1 = hour[1]\n",
+        "observed1 = 0\n"
+        "if bar_index >= 0\n"
+        "    hour = bar_index * 5 + 70\n"
+        "    observed1 := hour[1]\n",
         OVERNIGHT, HOUR_OVERNIGHT, _scaled(5, 70),
         [BuiltinRead(1), _back(_scaled(5, 70), 1)],
         id="hour-one-back-overnight",
@@ -197,18 +213,24 @@ BEFORE_ROWS = [
     # 43, 46, 49, 52) and its previous value.
     pytest.param(
         "observed0 = hour[0]\n"
-        "hour = bar_index * 3 + 40\n"
-        "observed1 = hour\n"
-        "observed2 = hour[1]\n",
+        "observed1 = 0\n"
+        "observed2 = 0\n"
+        "if bar_index >= 0\n"
+        "    hour = bar_index * 3 + 40\n"
+        "    observed1 := hour\n"
+        "    observed2 := hour[1]\n",
         AFTERNOON, HOUR_AFTERNOON, _scaled(3, 40),
         [BuiltinRead(0), _scaled(3, 40), _back(_scaled(3, 40), 1)],
         id="hour-zero-offset-afternoon",
     ),
     pytest.param(
         "observed0 = hour[0]\n"
-        "hour = bar_index * 3 + 40\n"
-        "observed1 = hour\n"
-        "observed2 = hour[1]\n",
+        "observed1 = 0\n"
+        "observed2 = 0\n"
+        "if bar_index >= 0\n"
+        "    hour = bar_index * 3 + 40\n"
+        "    observed1 := hour\n"
+        "    observed2 := hour[1]\n",
         OVERNIGHT, HOUR_OVERNIGHT, _scaled(3, 40),
         [BuiltinRead(0), _scaled(3, 40), _back(_scaled(3, 40), 1)],
         id="hour-zero-offset-overnight",
@@ -239,8 +261,10 @@ def test_calendar_read_before_a_later_declaration_indexes_the_clocks_series(name
     cpp = transpile(
         HEADER
         + f"observed0 = {name}[0]\n"
-        f"{name} = bar_index * 3 + 40\n"
-        f"observed1 = {name}[1]\n"
+        "observed1 = 0\n"
+        "if bar_index >= 0\n"
+        f"    {name} = bar_index * 3 + 40\n"
+        f"    observed1 := {name}[1]\n"
     )
     pushed = re.findall(
         r"(\w+)\.push\(" + re.escape(_clock_cpp(name)) + r"\);", cpp)
@@ -417,8 +441,15 @@ TRACED_BELOW_A_BLOCK = (
     "    observed0 := {name}\n"
     "// @pf-trace traced=hour[1]\n"
 )
-# What the trace is emitted as: it indexes the member named ``hour``.
-TRACE_OF_THE_HOUR = 'trace(std::string("traced"), (double)(hour[1]));'
+# What the trace is emitted as: it indexes the member named ``hour``. One bar
+# back of the first bar that hour is missing, and it is traced as a missing
+# number (``uctor_float`` in fixtures/array_history_tv/README.md: a whole number
+# that is na stays na where a decimal stands).
+# expectation corrected: one pair of parentheses more, because every read of an earlier
+# value makes the double now, not the trace (docs/reference/known-codegen-quirks.md, 9).
+TRACE_OF_THE_HOUR = (
+    f'trace(std::string("traced"), (double)(({integer_to_double("hour[1]")})));'
+)
 TRACE_NAMES = [
     pytest.param("hour", id="block-declares-hour"),
     # The same script with the block's variable under a name no builtin has.

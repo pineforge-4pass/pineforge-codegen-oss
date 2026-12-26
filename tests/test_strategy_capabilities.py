@@ -19,7 +19,6 @@ def emitted_receipt(source):
     receipt = json.loads(document)
     assert json.dumps(receipt, sort_keys=True, separators=(',', ':')) == document
     assert 'strategy_capabilities_api_version(void)' in cpp
-    assert '#ifdef PF_CAPABILITIES_API_VERSION' in cpp
     return receipt
 
 
@@ -31,51 +30,48 @@ def emitted_confirmed_receipt(source):
     return json.loads(json.loads(documents[1]))
 
 
+def test_confirmed_receipt_lists_no_order_forms():
+    receipt = emitted_confirmed_receipt(
+        '//@version=6\nstrategy("forms")\nstrategy.entry("L", strategy.long)\n'
+        'strategy.exit("X", "L", stop=low, limit=high)\nstrategy.order("O", strategy.short)'
+    )
+    assert receipt == {'version': 1, 'requests': [], 'intrabar_persistence': False}
+
+
 @pytest.mark.parametrize(('quantity', 'commission'), [(2, 0), (1, 0.1)])
 def test_bracket_support_is_independent_of_size_and_commission(quantity, commission):
-    def orders(size, fee):
+    def receipt(size, fee):
         return emitted_confirmed_receipt(
             '//@version=6\nstrategy("bracket", process_orders_on_close=true, '
             f'default_qty_type=strategy.fixed, default_qty_value={size}, '
             f'commission_type=strategy.commission.percent, commission_value={fee})\n'
             'strategy.entry("S", strategy.short)\nstrategy.exit("X", "S", stop=high, limit=low)'
-        )['orders']
+        )
 
-    assert orders(quantity, commission) == orders(1, 0) == ['entry:market', 'exit:bracket']
+    assert receipt(quantity, commission) == receipt(1, 0)
 
 
 @pytest.mark.parametrize(('percent', 'ticks'), [(50, 15), (100, 3)])
 def test_entry_support_is_independent_of_equity_share_and_slippage(percent, ticks):
-    def orders(share, slippage):
+    def receipt(share, slippage):
         return emitted_confirmed_receipt(
             '//@version=6\nstrategy("equity", process_orders_on_close=true, '
             f'default_qty_type=strategy.percent_of_equity, default_qty_value={share}, '
             f'slippage={slippage})\nstrategy.entry("S", strategy.short)'
-        )['orders']
+        )
 
-    assert orders(percent, ticks) == orders(100, 15) == ['entry:market']
+    assert receipt(percent, ticks) == receipt(100, 15)
 
 
 @pytest.mark.parametrize('rate', [0, 3])
 def test_on_close_order_support_is_independent_of_risk_free_rate(rate):
-    def orders(setting):
+    def receipt(setting):
         return emitted_confirmed_receipt(
             f'//@version=6\nstrategy("account", process_orders_on_close=true{setting})\n'
             'strategy.entry("L", strategy.long)'
-        )['orders']
+        )
 
-    assert orders(f', risk_free_rate={rate}') == orders('') == ['entry:market']
-
-
-def test_bracket_shape_is_independent_of_entry_direction():
-    def orders(direction):
-        return emitted_confirmed_receipt(
-            '//@version=6\nstrategy("bracket")\n'
-            f'strategy.entry("position", strategy.{direction})\n'
-            'strategy.exit("X", "position", limit=high, stop=low)'
-        )['orders']
-
-    assert orders('long') == orders('short') == ['entry:market', 'exit:bracket']
+    assert receipt(f', risk_free_rate={rate}') == receipt('')
 
 
 def test_request_resolution_is_independent_of_binding_name():
@@ -103,21 +99,27 @@ def test_request_resolves_bound_series_inside_expressions(expression):
 
 @pytest.mark.parametrize('name', ['close', 'open'])
 def test_request_before_series_declaration_is_resolved(name):
+    # expectation corrected: a request among the script's own lines -> one in a function,
+    # because TradingView refuses a variable named like a built-in that such a line above
+    # it has read (CE10190), and so does PF-E2116.
     receipt = emitted_receipt(
-        f'//@version=6\nstrategy("binding")\nh = request.security(syminfo.tickerid, "5", {name})\n'
+        '//@version=6\nstrategy("binding")\n'
+        f'asked() => request.security(syminfo.tickerid, "5", {name})\nh = asked()\n'
         f'{name} = hl2 * volume\nstrategy.entry("L", strategy.long)'
     )
     assert receipt['unresolved'] == []
 
 
 def test_on_close_settings_compose_across_order_shapes():
-    receipt = emitted_confirmed_receipt(
-        '//@version=6\nstrategy("mixed", process_orders_on_close=true, slippage=3, '
-        'default_qty_type=strategy.cash, default_qty_value=500, pyramiding=2)\n'
-        'strategy.entry("A", strategy.long, limit=low)\n'
-        'strategy.entry("B", strategy.long, stop=high)\nstrategy.close_all()'
-    )
-    assert receipt['orders'] == ['close:market', 'entry:limit', 'entry:stop']
+    def receipt(settings):
+        return emitted_confirmed_receipt(
+            f'//@version=6\nstrategy("mixed", process_orders_on_close=true{settings})\n'
+            'strategy.entry("A", strategy.long, limit=low)\n'
+            'strategy.entry("B", strategy.long, stop=high)\nstrategy.close_all()'
+        )
+
+    settings = ', slippage=3, default_qty_type=strategy.cash, default_qty_value=500, pyramiding=2'
+    assert receipt(settings) == receipt('')
 
 
 @pytest.mark.parametrize(('body', 'clock', 'heikinashi', 'feed'), [
@@ -138,83 +140,20 @@ def test_receipts_use_the_registration_lowering(body, clock, heikinashi, feed):
     assert confirmed['requests'] == [{**request, 'expression': 'close'}]
 
 
-@pytest.mark.parametrize(('body', 'shape'), [
-    ('strategy.entry("L", strategy.long)', 'entry:market'),
-    ('strategy.entry("L", close > open)', 'entry:market'),
-    ('strategy.entry("L", strategy.long, stop=high)', 'entry:stop'),
-    ('strategy.entry("L", strategy.long, limit=low)', 'entry:limit'),
-    ('strategy.entry("L", strategy.long, stop=high, limit=low)', 'entry:stop_limit'),
-    ('strategy.close_all()', 'close:market'),
-    ('strategy.close("L", immediately=true)', 'close:market'),
-    ('strategy.close_all(immediately=close > open)', 'close:market'),
-    ('strategy.exit("X", stop=high)', 'exit:stop'),
-    ('strategy.exit("X", limit=low)', 'exit:limit'),
-    ('strategy.entry("S", strategy.short)\nstrategy.exit("X", "S", stop=high, limit=low)', 'exit:bracket'),
-    ('strategy.entry(id="S", direction=strategy.short)\nstrategy.exit(id="X", from_entry="S", stop=high, limit=low)', 'exit:bracket'),
-    ('strategy.entry("S", strategy.short)\nstrategy.entry(id="S", direction=strategy.long)\nstrategy.exit("X", "S", stop=high, limit=low)', 'exit:bracket'),
-    ('strategy.entry("S", strategy.short)\nstrategy.entry("L", strategy.long)\nstrategy.exit("X", "S", stop=high, limit=low)', 'exit:bracket'),
-    ('strategy.entry("L", strategy.long, oca_name="group", oca_type=strategy.oca.cancel)', 'strategy.entry (unproven order shape)'),
-    ('strategy.entry("L", strategy.long)\nstrategy.exit("X", "L", stop=high, limit=low)', 'exit:bracket'),
-    ('strategy.entry("S", strategy.short)\nstrategy.exit("X", "S", trail_points=2, trail_offset=1)', 'strategy.exit (unproven exit terms)'),
-    ('order_id = input.string("S")\nstrategy.entry(order_id, strategy.short)', 'entry:market'),
-    ('order_id = input.string("S")\nstrategy.close(order_id)', 'close:market'),
-    ('order_id = input.string("X")\nstrategy.exit(order_id, "S", stop=high, limit=low)', 'exit:bracket'),
-    ('target = input.string("L")\nstrategy.exit("X", target, stop=low, limit=high)', 'exit:bracket'),
-])
-def test_confirmed_order_shapes_are_explicit(body, shape):
-    receipt = emitted_confirmed_receipt(f'//@version=6\nstrategy("orders", process_orders_on_close=true)\n{body}')
-    assert shape in receipt['orders']
-
-
-@pytest.mark.parametrize('body', [
-    'strategy.risk.max_intraday_filled_orders(2)',
-    'strategy.risk.max_drawdown(5, strategy.percent_of_equity)',
-    'strategy.risk.allow_entry_in(strategy.direction.long)',
-    'strategy.risk.max_intraday_loss(5, strategy.percent_of_equity)',
-    'strategy.risk.max_position_size(2)',
-    'strategy.risk.max_cons_loss_days(2)',
-    'strategy.entry("S", strategy.short, qty=1)',
-    'strategy.entry("S", strategy.short, comment="unmodeled")',
-    'strategy.entry("S", strategy.short, alert_message="unmodeled")',
-    'strategy.entry("S", strategy.short, disable_alert=true)',
-    'strategy.exit("X", "S", stop=high, limit=low, oca_name="g")',
-    'strategy.exit("X", "S", stop=high, limit=low, comment="unmodeled")',
-    'strategy.exit("X", "S", stop=high, limit=low, alert_profit="unmodeled")',
-    'strategy.close("S", comment="unmodeled")',
-    'strategy.close_all(alert_message="unmodeled")',
-    'strategy.cancel_all()',
-])
-def test_unmodeled_strategy_calls_and_arguments_are_named(body):
-    receipt = emitted_confirmed_receipt('//@version=6\nstrategy("orders", process_orders_on_close=true)\n'
-                                       'strategy.entry("S", strategy.short)\n' + body)
-    assert any('unproven' in shape for shape in receipt['orders']), receipt
-
-
 @pytest.mark.parametrize('setting', [
     'default_qty_type=strategy.percent_of_equity, default_qty_value=100', 'slippage=15',
     'pyramiding=2', 'margin_short=50', 'margin_long=50', 'commission_value=1',
     'initial_capital=5000', 'close_entries_rule="ANY"',
+    'default_qty_type=strategy.fixed, default_qty_value=1', 'slippage=0',
 ])
 def test_priced_entry_accepts_each_modeled_account_setting(setting):
-    receipt = emitted_confirmed_receipt(f'//@version=6\nstrategy("orders", process_orders_on_close=true, {setting})\n'
-                                       'strategy.entry("S", strategy.short, stop=low)')
-    assert receipt['orders'] == ['entry:stop']
+    def receipt(settings):
+        return emitted_confirmed_receipt(
+            f'//@version=6\nstrategy("orders", process_orders_on_close=true{settings})\n'
+            'strategy.entry("S", strategy.short, stop=low)'
+        )
 
-
-@pytest.mark.parametrize(('body', 'orders'), [
-    ('strategy.entry("S", strategy.short)', ['entry:market']),
-    ('strategy.entry("S", strategy.short, stop=low)', ['entry:stop']),
-    ('strategy.entry("S", strategy.short, limit=high)', ['entry:limit']),
-    ('strategy.entry("S", strategy.short)\nstrategy.close("S")', ['close:market', 'entry:market']),
-    ('strategy.entry("S", strategy.short)\nstrategy.exit("X", "S", stop=high, limit=low)',
-     ['entry:market', 'exit:bracket']),
-])
-@pytest.mark.parametrize('settings', [
-    '', ', default_qty_type=strategy.fixed, default_qty_value=1', ', slippage=0', ', slippage=15',
-])
-def test_on_close_order_shapes_do_not_require_a_settings_bundle(body, orders, settings):
-    receipt = emitted_confirmed_receipt(f'//@version=6\nstrategy("settings", process_orders_on_close=true{settings})\n{body}')
-    assert receipt['orders'] == orders
+    assert receipt(f', {setting}') == receipt('')
 
 
 @pytest.mark.parametrize('name', ['close', 'open'])
@@ -230,12 +169,12 @@ def test_resolved_request_keeps_the_authored_series_name(name):
 @pytest.mark.parametrize(('context', 'requests', 'intrabar'), [
     ('h = request.security(syminfo.tickerid, "15", ta.sma(close, 4))', 1, False),
     ('varip int count = 0\ncount += 1', 0, True),
+    ('type Counter\n    varip int n = 0\nvar Counter kept = Counter.new()\nkept.n += 1', 0, True),
 ])
 def test_slipped_market_entry_keeps_execution_requirements_separate(context, requests, intrabar):
     receipt = emitted_confirmed_receipt('//@version=6\nstrategy("composed", process_orders_on_close=true, '
                                        'slippage=15, default_qty_type=strategy.percent_of_equity, default_qty_value=100)\n'
                                        f'{context}\nstrategy.entry("S", strategy.short)')
-    assert receipt['orders'] == ['entry:market']
     assert len(receipt['requests']) == requests
     assert receipt['intrabar_persistence'] is intrabar
 
@@ -266,8 +205,6 @@ def test_confirmed_receipt_is_additive_and_metadata_only(monkeypatch):
     ('fill_orders_on_standard_ohlc', 'true', True),
     ('backtest_fill_limits_assumption', '3', 3),
     ('currency', 'currency.EUR', 'currency.EUR'),
-    ('timeframe', '"15"', '15'),
-    ('timeframe_gaps', 'false', False),
     ('dynamic_requests', 'false', False),
     ('calc_on_every_history_tick', 'true', True),
 ])
@@ -276,6 +213,18 @@ def test_strategy_declarations(name, value, expected):
     assert receipt['version'] == 1
     assert receipt['declarations'][name] == expected
     assert receipt['requirements']['fx_curve'] is (name == 'currency')
+    assert not receipt['unresolved']
+
+
+@pytest.mark.parametrize('value', [
+    'request.security(syminfo.tickerid, "D", close, currency=currency.EUR)',
+    'request.currency_rate("USD", "EUR")',
+])
+def test_a_price_in_another_currency_needs_rates(value):
+    receipt = emitted_receipt(
+        f'//@version=6\nstrategy("rates")\nprice = {value}\n'
+        'if price > close\n    strategy.entry("entry", strategy.long)')
+    assert receipt['requirements']['fx_curve'] is True
     assert not receipt['unresolved']
 
 
@@ -387,11 +336,58 @@ def test_forward_declaration_arguments_are_located_errors(declaration, name, mes
     assert diagnostic.location.file == "declaration.pine"
 
 
+def test_computed_merge_settings_keep_their_expression_in_the_receipt():
+    receipt = emitted_receipt(
+        '//@version=6\nstrategy("Merge settings")\npick = input.bool(true, "Choose on")\n'
+        'var holes = pick ? barmerge.gaps_on : barmerge.gaps_off\n'
+        'method read(float v, simple bool x) => v * 0 + request.security('
+        'syminfo.tickerid, "D", close, gaps = holes, '
+        'lookahead = x ? barmerge.lookahead_on : barmerge.lookahead_off)\n'
+        'value = close.read(pick)\nif value > close\n    strategy.entry("entry", strategy.long)')
+    request, = receipt['requests']
+    assert request['lookahead'] == 'x ? barmerge.lookahead_on : barmerge.lookahead_off'
+    assert request['gaps'] == 'holes'
+    assert {'request.security[0].lookahead', 'request.security[0].gaps'} <= set(receipt['unresolved'])
+
+
+@pytest.mark.parametrize('body, unresolved', [
+    pytest.param('float value = na\nif true\n    symbol = "NASDAQ:MSFT"\n    value := request.security(symbol, "D", close)',
+                 None, id='block'),
+    pytest.param('var string symbol = syminfo.tickerid\nif bar_index == 5\n    symbol := "NASDAQ:MSFT"\nvalue = request.security(symbol, "D", close)',
+                 'request.security[0].symbol', id='reassigned'),
+    pytest.param('value = request.security(str.format("{0}:{1}", syminfo.prefix, syminfo.ticker), "D", close)',
+                 'request.security[0].symbol', id='made'),
+])
+def test_a_request_opened_while_the_bars_run_reads_a_feed(body, unresolved):
+    receipt = emitted_receipt(f'//@version=6\nstrategy("opened")\n{body}\nif not na(value)\n    strategy.entry("entry", strategy.long)')
+    request, = receipt['requests']
+    assert (request['feed'], request['timeframe']) == ('auxiliary', 'D')
+    assert receipt['requirements']['auxiliary_security_feeds']
+    # The run alone knows a symbol that the script does not write as one text.
+    assert unresolved is None or unresolved in receipt['unresolved']
+
+
+def test_the_receipt_names_the_symbol_that_a_block_gives_its_own_name():
+    receipt = emitted_receipt(
+        '//@version=6\nstrategy("own name")\nsymbol = "PF:A"\nfloat value = na\n'
+        'if true\n    symbol = "PF:B"\n    value := request.security(symbol, "D", close)\n'
+        'if not na(value)\n    strategy.entry("entry", strategy.long)')
+    assert [request['symbol'] for request in receipt['requests']] == ['PF:B']
+
+
+def test_a_request_of_another_symbol_inside_another_one_reads_a_feed():
+    receipt = emitted_receipt(
+        '//@version=6\nstrategy("inside")\ninner() => request.security("NASDAQ:MSFT", "W", close)\n'
+        'value = request.security(syminfo.tickerid, "D", inner())\n'
+        'if value > close\n    strategy.entry("entry", strategy.long)')
+    assert {(request['symbol'], request['timeframe'], request['feed']) for request in receipt['requests']} == {
+        ('NASDAQ:MSFT', 'W', 'auxiliary'), ('syminfo.tickerid', 'D', 'chart')}
+    assert receipt['requirements']['auxiliary_security_feeds']
+
+
 @pytest.mark.parametrize('body', [
-    'float value = na\nif true\n    symbol = "NASDAQ:MSFT"\n    value := request.security(symbol, "D", close)',
-    'var string symbol = syminfo.tickerid\nif bar_index == 5\n    symbol := "NASDAQ:MSFT"\nvalue = request.security(symbol, "D", close)',
-    'value = request.security(str.format("{0}:{1}", syminfo.prefix, syminfo.ticker), "D", close)',
-    'inner() => request.security("NASDAQ:MSFT", "W", close)\nvalue = request.security(syminfo.tickerid, "D", inner())',
+    # No feed serves a request whose expression asks for earnings.
+    'value = request.security("NASDAQ:MSFT", "W", close + request.earnings("NASDAQ:MSFT"))',
     'value = request.footprint(syminfo.tickerid, 100)',
 ])
 def test_runtime_unpinned_requests_survive_lowering(body):
@@ -407,12 +403,66 @@ def test_lower_tf_records_foreign_symbol():
     assert all(request['symbol'] == 'NASDAQ:MSFT' for request in receipt['requests'])
 
 
-@pytest.mark.parametrize('expression', ['barstate.isrealtime', 'timenow > time',
+@pytest.mark.parametrize('expression', ['barstate.isrealtime', 'barstate.ishistory', 'timenow > time',
                                        'barstate.islast', 'barstate.islastconfirmedhistory',
                                        'last_bar_index == bar_index', 'last_bar_time == time'])
 def test_realtime_approximations_are_named(expression):
     receipt = emitted_receipt(f'//@version=6\nstrategy("phase")\nif {expression}\n    strategy.entry("entry", strategy.long)')
     assert any(expression.split()[0] in name for name in receipt['unresolved'])
+
+
+def _last_bar_entries(body):
+    return emitted_receipt(
+        f'//@version=6\nstrategy("last bar")\n{body}\n'
+        'if x > close\n    strategy.entry("L", strategy.long)')['unresolved']
+
+
+@pytest.mark.parametrize('body', [
+    'x = barstate.islast ? high : low',
+    # A table shows on the last bar what a request reads on every bar.
+    'x = ta.ema(close, 20)\nhigher = request.security(syminfo.tickerid, "60", x)\n'
+    'var table board = table.new(position.top_right, 1, 1)\n'
+    'if barstate.islast\n    table.cell(board, 0, 0, str.tostring(x))',
+    # The call leaves the argument out, so the default value reads the flag.
+    'wide(bool last = barstate.islast) => last ? high : low\nx = wide()',
+])
+def test_last_bar_read_on_the_chart_only(body):
+    assert _last_bar_entries(body) == ['barstate.islast (read on the chart only)']
+
+
+@pytest.mark.parametrize('body', [
+    'x = request.security(syminfo.tickerid, "60", close[barstate.islast ? 1 : 0])',
+    # Through a variable, a function and a parameter.
+    'wide = barstate.islast ? high : low\nx = request.security(syminfo.tickerid, "60", wide)',
+    'wide() => barstate.islast ? high : low\nx = request.security(syminfo.tickerid, "60", wide())',
+    'wide = math.abs(barstate.islast ? high : low)\n'
+    'previous(_e) => request.security(syminfo.tickerid, "D", _e[1])\nx = previous(wide)',
+    # The flag isn't the value, but it decides whether a value is stored.
+    'float level = 0.0\nif barstate.islast\n    level := high - low\n'
+    'x = request.security(syminfo.tickerid, "240", level)',
+    # The generated request reads the chart's array and names no flag.
+    'array<float> samples = array.from(close - open, open - close)\n'
+    'if barstate.islast\n    samples.set(0, high)\n'
+    'x = request.security(syminfo.tickerid, "60", samples.get(0))',
+])
+def test_last_bar_read_inside_a_request(body):
+    assert _last_bar_entries(body) == ['barstate.islast (read inside a request)']
+
+
+@pytest.mark.parametrize('body, behind_the_request', [
+    ('x = request.security(syminfo.tickerid, "60", close[barstate.isrealtime ? 1 : 0])', {'isrealtime'}),
+    # What an array holds isn't followed, so every flag of the script counts.
+    ('array<float> samples = array.from(close - open, open - close)\n'
+     'x = request.security(syminfo.tickerid, "60", samples.get(0))',
+     {'ishistory', 'islast', 'islastconfirmedhistory', 'isrealtime'}),
+])
+def test_each_flag_says_where_it_is_read(body, behind_the_request):
+    entries = _last_bar_entries(
+        f'{body}\nif barstate.ishistory or barstate.islast or barstate.islastconfirmedhistory or barstate.isrealtime\n'
+        '    strategy.close("L")')
+    assert entries == [
+        f'barstate.{flag} (read {"inside a request" if flag in behind_the_request else "on the chart only"})'
+        for flag in ('ishistory', 'islast', 'islastconfirmedhistory', 'isrealtime')]
 
 
 def test_capabilities_collect_facts_in_one_walk(monkeypatch):
@@ -484,8 +534,7 @@ int main() {
         name = declaration.split('=')[0]
         assert receipt['declarations'][name] is True
     elif receipt_kind == 'confirmed_bar':
-        assert receipt == {'version': 1, 'requests': [], 'orders': ['entry:market'],
-                           'intrabar_persistence': False}
+        assert receipt == {'version': 1, 'requests': [], 'intrabar_persistence': False}
     elif receipt_kind == 'memory_sites':
         # The script has no list, and its longest text is the id "entry".
         assert receipt == {'version': 1, 'recalculates': False, 'lists_in_objects': False,
@@ -497,8 +546,8 @@ int main() {
         assert receipt['calls'][0]['call'] == 'entry'
 
 
-# A request inside a function nothing calls is registered inert but never evaluated, so it is
-# not an execution requirement: the receipts must describe only the requests that can run.
+# A request inside a function or a method nothing calls is registered inert but never evaluated, so
+# it is not an execution requirement: the receipts must describe only the requests that can run.
 REQUEST_HEADER = '//@version=6\nstrategy("dead request receipt")\n'
 LIVE_REQUEST = 'h = request.security(syminfo.tickerid, "60", close)\n'
 ENTRY = 'if h > close\n    strategy.entry("L", strategy.long)'
@@ -506,6 +555,7 @@ UNCALLED_WRAPPERS = {
     'formals': 'wrapper(sym, tf, expr) =>\n    request.security(sym, tf, expr)\n',
     'timeframe-formal': 'unused(tf) =>\n    request.security(syminfo.tickerid, tf, close)\n',
     'literal': 'unused() =>\n    request.security(syminfo.tickerid, "15", close)\n',
+    'method': 'method unused(float this) =>\n    this + request.security(syminfo.tickerid, "15", close)\n',
 }
 
 
@@ -547,3 +597,85 @@ def test_live_dynamic_request_still_reports_its_requirement_beside_an_uncalled_w
     assert len(receipt['requests']) == 1
     assert len(receipt['unresolved']) == 1
     assert re.fullmatch(r'request\.security\[\d+\]\.timeframe', receipt['unresolved'][0])
+
+
+# Only a run knows a period that comes from an input. A receipt of its own hands over
+# the periods, one for each request of the confirmed-bar receipt and in its order.
+OPEN_PERIODS = '''//@version=6
+strategy("periods of the run")
+higher = input.timeframe("240", "Higher")
+own = input.timeframe("", "Own")
+a = request.security(syminfo.tickerid, "60", close)
+b = request.security(syminfo.tickerid, higher, close)
+c = request.security(syminfo.tickerid, own, close)
+if a > b and b > c
+    strategy.entry("L", strategy.long)
+'''
+WRITTEN_PERIODS = OPEN_PERIODS.replace('input.timeframe("240", "Higher")', '"240"').replace(
+    'input.timeframe("", "Own")', '"45"')
+# The first request asks for another period on every bar that reaches it.
+BAR_BY_BAR = '''//@version=6
+strategy("periods of a bar")
+own = input.timeframe("60", "Own")
+a = 0.0
+if bar_index > 1000
+    a := request.security(syminfo.tickerid, str.tostring(bar_index), close)
+b = request.security(syminfo.tickerid, own, close)
+if a > b
+    strategy.entry("L", strategy.long)
+'''
+
+
+def test_only_a_period_left_to_the_run_has_a_receipt_of_its_own():
+    receipt = emitted_receipt(OPEN_PERIODS)
+    assert receipt['unresolved'] == ['request.security[1].timeframe', 'request.security[2].timeframe']
+    cpp = transpile(OPEN_PERIODS)
+    assert 'uint32_t strategy_requested_periods_api_version(void) { return 1u; }' in cpp
+    assert cpp.count('int strategy_requested_periods_receipt(void* s, ') == 1
+    assert emitted_receipt(WRITTEN_PERIODS)['unresolved'] == []
+    assert 'requested_periods' not in transpile(WRITTEN_PERIODS)
+    # A request that nothing calls leaves no period open.
+    assert 'requested_periods' not in transpile(
+        REQUEST_HEADER + UNCALLED_WRAPPERS['timeframe-formal'] + LIVE_REQUEST + ENTRY)
+
+
+@pytest.mark.parametrize(('source', 'settings', 'periods'), [
+    # An empty text is the chart's own period.
+    (OPEN_PERIODS, {}, ['60', '240', '']),
+    (OPEN_PERIODS, {'Higher': '120', 'Own': '45'}, ['60', '120', '45']),
+    # No run registers a period that each bar works out, so a reader can refuse it.
+    (BAR_BY_BAR, {}, [None, '60']),
+], ids=['the defaults', 'other settings', 'worked out bar by bar'])
+def test_a_live_run_hands_over_the_periods_of_its_requests(source, settings, periods):
+    changes = ''.join(
+        f'    assert(strategy_set_input_checked(strategy, {json.dumps(name)}, {json.dumps(value)}, '
+        'error, sizeof(error)) == PF_SETTINGS_OK);\n' for name, value in settings.items())
+    driver = r'''
+#include <cassert>
+#include <iostream>
+#include <vector>
+std::string periods(void* strategy) {
+    size_t required = 0;
+    char error[64]{};
+    assert(strategy_requested_periods_receipt(strategy, nullptr, 0, &required, error, sizeof(error)) == PF_SETTINGS_BUFFER_TOO_SMALL);
+    std::vector<char> text(required);
+    assert(strategy_requested_periods_receipt(strategy, text.data(), text.size(), &required, error, sizeof(error)) == PF_SETTINGS_OK);
+    return text.data();
+}
+int main() {
+    assert(strategy_requested_periods_api_version() == 1);
+    void* strategy = strategy_create(nullptr);
+    char error[256]{};
+CHANGES    std::cout << periods(strategy) << '\n';
+    std::vector<pf_bar_t> bars;
+    for (int index = 0; index < 40; ++index)
+        bars.push_back({100, 101, 99, 100, 5, 1577836800000LL + index * 900000LL});
+    assert(strategy_stream_begin(strategy, bars.data(), 40, "15", "15") == 0);
+    std::cout << periods(strategy) << '\n';
+    strategy_free(strategy);
+}
+'''.replace('CHANGES', changes)
+    before, live = map(json.loads, run_emitted_tu(
+        transpile(source), driver, opt='-O0', label='periods of a live run').splitlines())
+    assert before == {'version': 1, 'periods': [None] * len(periods)}
+    assert live == {'version': 1, 'periods': periods}

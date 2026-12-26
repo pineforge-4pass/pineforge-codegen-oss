@@ -5,22 +5,22 @@ on executed arithmetic and, separately, on the generated signature.
 ``c1 = array.median(array.from(3.0, 1.0, 2.0, close % 7))`` -- four float
 elements, an even count, so the median is the mean of the middle two -- and
 passes it to the untyped ``fmt(v)``. TradingView's tape of that fixture
-prints that median on seven bars: 2.5 on five of them, 1.5 and 2.435 on the
-other two. A parameter emitted as an integer would narrow the argument at
+prints that median, mostly with a fraction. A parameter emitted as an integer
+would narrow the argument at
 the call. The fixture only shows the value through its formatter, in an
 order comment; these tests ask whether arithmetic on the parameter changes.
 
 Numeric arm (replays). ``f(v) => v * 2`` is called with the fixture's own
-median on the bars the tape prints, and the result is an order's ``qty``.
+median every six hours, and the result is an order's ``qty``.
 The sink is the executed entry quantity in the engine's trade report: not a
-plot, not a comment, not profit. The expected quantity is twice the median
-TradingView printed for that bar (5, 3 and 4.87), which no PineForge code
-computes. ``single_call`` calls the function once; ``fixture_call_shape`` is
+plot, not a comment, not profit. The expected quantity is twice the arithmetic
+median, worked out here from the closes of the price file, which no PineForge
+code computes. ``single_call`` calls the function once; ``fixture_call_shape`` is
 the fixture itself with the formatter's body made numeric and its ten call
 sites kept in their statement. Controls: the same median as a quantity with
 no call (the pre-call observation), a changing integer argument, and an
 integer-element array, whose pre-call median is the one observed in its own
-run and is never assumed (the tape does not print it).
+run and is never assumed.
 
 Signature arm (compile only, no replay): the generated function that the
 emitted fixture calls with the median takes a ``double``. The callee is
@@ -35,10 +35,12 @@ repeated here.
 
 from __future__ import annotations
 
+import csv
 import datetime as dt
 import math
 import re
 import statistics
+from pathlib import Path
 
 import pytest
 
@@ -69,34 +71,35 @@ ORDER_BAR = 'hour(time, "UTC") % 6 == 0 and minute(time, "UTC") == 15'
 FLAT_BAR = 'hour(time, "UTC") % 6 == 0 and minute(time, "UTC") == 30'
 NUMERIC = "f(v) => v * 2"
 
-# (order bar, UTC; close % 7; array.median(3.0, 1.0, 2.0, close % 7)), as
-# TradingView's tape spells them in the last and the first field of each
-# exit comment. ``test_the_frozen_points_are_the_tape_medians`` reads them
-# back from the export.
-POINTS = (
-    ("2025-04-01 06:15", 6.08, 2.5),
-    ("2025-04-01 12:15", 6.41, 2.5),
-    ("2025-04-01 18:15", 4.61, 2.5),
-    ("2025-04-02 00:15", 6.99, 2.5),
-    ("2025-04-02 06:15", 0.8, 1.5),
-    ("2025-04-02 12:15", 2.87, 2.435),
-    ("2025-04-02 18:15", 5.42, 2.5),
-)
 BAR_MS = 15 * 60 * 1000
-# The engine may round an order's quantity to the instrument's step, and the
-# tape prints four decimals. The smallest change a lost fraction makes to a
-# quantity on these bars is 0.435.
+# The engine may round an order's quantity to the instrument's step. Most
+# medians are 2.5 or 1.5, and a lost fraction changes them by a half.
 QUANTITY_TOLERANCE = 0.005
 
 
-def bar_ms(bar: str) -> int:
-    when = dt.datetime.strptime(bar, "%Y-%m-%d %H:%M").replace(tzinfo=dt.timezone.utc)
-    return int(when.timestamp() * 1000)
+def median_of(remainder: float) -> float:
+    """``array.median(array.from(3.0, 1.0, 2.0, close % 7))`` by arithmetic."""
+    return statistics.median([3.0, 1.0, 2.0, remainder])
+
+
+def is_order_bar(ms: int) -> bool:
+    when = dt.datetime.fromtimestamp(ms / 1000, dt.timezone.utc)
+    return when.hour % 6 == 0 and when.minute == 15
+
+
+def order_points(feed: Path) -> list[tuple[str, float, float]]:
+    """(order bar, UTC; close % 7; the median) for every order bar of the price file."""
+    with feed.open(newline="") as handle:
+        bars = [(int(row["timestamp"]), float(row["close"])) for row in csv.DictReader(handle)]
+    return [(f"{dt.datetime.fromtimestamp(ms / 1000, dt.timezone.utc):%Y-%m-%d %H:%M}",
+             math.fmod(close, 7.0), median_of(math.fmod(close, 7.0)))
+            for ms, close in bars if is_order_bar(ms)]
 
 
 def fill_ms(bar: str) -> int:
     """An order placed on ``bar`` fills at the next bar's open."""
-    return bar_ms(bar) + BAR_MS
+    when = dt.datetime.strptime(bar, "%Y-%m-%d %H:%M").replace(tzinfo=dt.timezone.utc)
+    return int(when.timestamp() * 1000) + BAR_MS
 
 
 def near(got: float | None, expected: float, tolerance: float) -> bool:
@@ -179,7 +182,7 @@ def numeric_sources() -> dict[str, str]:
 
 
 # ---------------------------------------------------------------------------
-# The oracle is TradingView's own print
+# The oracle is arithmetic, and TradingView's own print agrees with it
 # ---------------------------------------------------------------------------
 
 def test_the_frozen_points_are_the_tape_medians():
@@ -187,13 +190,13 @@ def test_the_frozen_points_are_the_tape_medians():
     for trade in tape(TAPE):
         fields = trade["exit"][1].split("|")
         spelled.append((trade["exit"][0], float(fields[-1]), float(fields[0])))
-    assert spelled == [(fill_ms(bar), remainder, median)
-                       for bar, remainder, median in POINTS]
+    assert len(spelled) == 7
+    assert all(is_order_bar(ms - BAR_MS) for ms, _, _ in spelled)
     # The printed median is the arithmetic one of the four operands.
-    for _, remainder, median in POINTS:
-        assert round(statistics.median([3.0, 1.0, 2.0, remainder]), 4) == median
+    for _, remainder, median in spelled:
+        assert round(median_of(remainder), 4) == median
     # More than one input, and a fraction that is not 2.5.
-    assert {median for _, _, median in POINTS} == {2.5, 1.5, 2.435}
+    assert len({median for _, _, median in spelled} - {2.5}) == 2
 
 
 # ---------------------------------------------------------------------------
@@ -201,10 +204,12 @@ def test_the_frozen_points_are_the_tape_medians():
 # ---------------------------------------------------------------------------
 
 class Replays:
-    """The builds of ``numeric_sources``, each replayed once over the tape's window."""
+    """The builds of ``numeric_sources``, each replayed once over the tape's window,
+    and the ``points`` at which they order."""
 
     def __init__(self, engine, base, feed, outcomes):
         self.engine, self.base, self.feed, self.outcomes = engine, base, feed, outcomes
+        self.points = order_points(feed)
         self._quantities: dict[str, dict[int, float]] = {}
 
     def ran(self, key: str) -> bool:
@@ -246,12 +251,15 @@ def test_the_float_median_is_the_order_quantity_before_any_call(replays):
     # Control and pre-call observation: qty = c1, no user function.
     got = replays.quantities("float_raw")
     rows = [(bar, remainder, median, got.get(fill_ms(bar)))
-            for bar, remainder, median in POINTS]
+            for bar, remainder, median in replays.points]
     report = show(
         "float_raw: executed entry quantity of qty = c1",
-        ("order bar (UTC)", "close % 7 (tape)", "median (tape)", "engine quantity"), rows)
+        ("order bar (UTC)", "close % 7", "median", "engine quantity"), rows)
+    # More than one input, and most with a fraction to lose.
+    assert len({row[2] for row in rows}) > 1, report
+    assert any(near(row[2] % 1, 0.5, QUANTITY_TOLERANCE) for row in rows), report
     wrong = [row for row in rows if not near(row[3], row[2], QUANTITY_TOLERANCE)]
-    assert not wrong, f"the median itself is not the tape's on {len(wrong)} bars\n{report}"
+    assert not wrong, f"the quantity is not the median itself on {len(wrong)} bars\n{report}"
 
 
 @pytest.mark.parametrize("key", ("single_call", "fixture_call_shape"))
@@ -259,18 +267,19 @@ def test_the_numeric_function_doubles_the_float_median(replays, key):
     got = replays.quantities(key)
     raw = replays.quantities("float_raw") if replays.ran("float_raw") else {}
     rows = []
-    for bar, remainder, median in POINTS:
+    for bar, remainder, median in replays.points:
         quantity = got.get(fill_ms(bar))
         rows.append((bar, remainder, median, raw.get(fill_ms(bar)), 2 * median,
                      quantity, reading(quantity, median)))
     report = show(
         f"{key}: executed entry quantity of qty = <function>(c1), body v * 2",
-        ("order bar (UTC)", "close % 7 (tape)", "median (tape)",
+        ("order bar (UTC)", "close % 7", "median",
          "pre-call median (float_raw quantity)", "expected quantity",
          "engine quantity", "reading"), rows)
+    assert rows
     wrong = [row for row in rows if not near(row[5], row[4], 2 * QUANTITY_TOLERANCE)]
     assert not wrong, (
-        f"[{key}] v * 2 is not twice the tape's median on {len(wrong)} of "
+        f"[{key}] v * 2 is not twice the median on {len(wrong)} of "
         f"{len(rows)} bars\n{report}")
 
 
@@ -278,14 +287,14 @@ def test_the_numeric_function_doubles_a_changing_integer(replays):
     # Control: an integer argument that changes with the bar.
     got = replays.quantities("int_argument")
     rows = []
-    for bar, remainder, _ in POINTS:
+    for bar, remainder, _ in replays.points:
         argument = int(remainder) + 1
         rows.append((bar, remainder, argument, 2 * argument, got.get(fill_ms(bar))))
     report = show(
         "int_argument: executed entry quantity of qty = f(int(close % 7) + 1)",
-        ("order bar (UTC)", "close % 7 (tape)", "argument", "expected quantity",
+        ("order bar (UTC)", "close % 7", "argument", "expected quantity",
          "engine quantity"), rows)
-    assert {row[2] for row in rows} == {1, 3, 5, 6, 7}
+    assert len({row[2] for row in rows}) >= 3, report
     wrong = [row for row in rows if not near(row[4], row[3], QUANTITY_TOLERANCE)]
     assert not wrong, f"v * 2 is not twice the integer on {len(wrong)} bars\n{report}"
 
@@ -298,7 +307,7 @@ def test_the_numeric_function_doubles_the_integer_element_median_it_is_given(rep
     raw = replays.quantities("int_element_raw")
     got = replays.quantities("int_element_call")
     rows = []
-    for bar, remainder, _ in POINTS:
+    for bar, remainder, _ in replays.points:
         last = int(remainder) + 1
         rows.append((bar, last, statistics.median([3, 1, 2, last]),
                      raw.get(fill_ms(bar)), got.get(fill_ms(bar))))

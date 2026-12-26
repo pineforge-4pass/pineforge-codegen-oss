@@ -198,9 +198,11 @@ class TimeframeValues:
             merged[key] = value
         return tuple(merged.items())
 
-    def _correlated_values(self, node, env, conditions=(), seen=frozenset()):
+    def _correlated_values(self, node, env, conditions=(), seen=frozenset(), memo=None):
         """Evaluate supported expressions while retaining repeated conditions."""
         self._tick()
+        if memo is None:
+            memo = {}
         sources = (node.annotations or {}).get(TIMEFRAME_SOURCES_ANNOTATION)
         if sources is not None:
             return [(value, conditions) for value in self._values(node, env)]
@@ -215,30 +217,37 @@ class TimeframeValues:
                 raise OpenTimeframeSet
             if binding in self.unstable:
                 return [(value, conditions) for value in self._values(node, env)]
-            return self._correlated_values(
-                decl.value, {}, conditions, seen | {binding})
+            # Declarations start with an empty environment but inherit
+            # the choices that led to this read. A cycle raises above.
+            key = binding, conditions
+            if key not in memo:
+                paths = self._correlated_values(decl.value, {}, conditions, seen | {binding}, memo)
+                if any(isinstance(v, str) and len(v) > MAX_SOURCE_CHARS for v, _ in paths):
+                    raise OpenTimeframeSet
+                memo[key] = paths
+            return memo[key]
         if isinstance(node, Ternary):
             self._condition(node.condition)
             chosen = self._constant_bool(node.condition)
             if chosen is not None:
                 branch = node.true_val if chosen else node.false_val
-                return self._correlated_values(branch, env, conditions, seen)
+                return self._correlated_values(branch, env, conditions, seen, memo)
             key = self._condition_key(node.condition)
             paths = []
             for selected, branch in ((True, node.true_val), (False, node.false_val)):
                 merged = self._merge_conditions(conditions, ((key, selected),))
                 if merged is not None:
-                    paths.extend(self._correlated_values(branch, env, merged, seen))
+                    paths.extend(self._correlated_values(branch, env, merged, seen, memo))
             return paths
         if isinstance(node, UnaryOp):
-            paths = self._correlated_values(node.operand, env, conditions, seen)
+            paths = self._correlated_values(node.operand, env, conditions, seen, memo)
             return [
                 (self._fold(UnaryOp(op=node.op, operand=self._literal(value))), branch)
                 for value, branch in paths
             ]
         if isinstance(node, BinOp):
-            left = self._correlated_values(node.left, env, conditions, seen)
-            right = self._correlated_values(node.right, env, conditions, seen)
+            left = self._correlated_values(node.left, env, conditions, seen, memo)
+            right = self._correlated_values(node.right, env, conditions, seen, memo)
             paths = []
             for left_value, left_conditions in left:
                 for right_value, right_conditions in right:
@@ -259,7 +268,7 @@ class TimeframeValues:
                 return [(value, conditions) for value in self._values(node, env)]
             arguments = _constant_arguments(node) if node.kwargs else node.args
             argument_paths = [
-                self._correlated_values(argument, env, conditions, seen)
+                self._correlated_values(argument, env, conditions, seen, memo)
                 for argument in arguments
             ]
             paths = []
@@ -591,7 +600,7 @@ class TimeframeValues:
     def _builtin(self, namespace, name, args):
         self._tick()
         if (namespace == "timeframe" and name == "from_seconds"
-                and len(args) == 1 and type(args[0]) is int):
+                and len(args) == 1 and type(args[0]) in (int, float)):
             return timeframe_from_seconds(args[0])
         if namespace == "str" and name == "tostring" and len(args) == 1:
             return self._text(args[0])

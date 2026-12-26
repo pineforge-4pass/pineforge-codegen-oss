@@ -10,9 +10,8 @@ import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.codegen.helpers import NamingHelper
 from pineforge_codegen.codegen.security import SecurityEmitter
-from pineforge_codegen.codegen.tables import tz_time_field_lambda
 from pineforge_codegen.codegen.visit_call import _timestamp_calendar_lambda
-from tests._numeric_expected import integer_arithmetic, integer_to_double
+from tests._numeric_expected import integer_store, integer_to_double, wide_arithmetic
 
 
 HEADER = '//@version=6\nstrategy("calendar locals")\n'
@@ -50,23 +49,6 @@ CALENDAR_BODY = (
     "_last_res = _res; return _res; }()"
 )
 
-# The hour suffix uses the decomposed tm's hour, with the original TZ restore.
-FIELD_BODY = (
-    "struct tm tm_buf; "
-    'if (_tz.empty() || _tz == "UTC" || _tz == "Etc/UTC" || '
-    '!pineforge::native_calendar::timezone_accepted(_tz)) { '
-    "gmtime_r(&_secs, &tm_buf); } else { "
-    "static std::mutex _pf_tz_mu; "
-    "std::lock_guard<std::mutex> _pf_tz_lock(_pf_tz_mu); "
-    'const char* _old = std::getenv("TZ"); '
-    'std::string _old_tz = _old ? _old : ""; bool _had_old = (_old != nullptr); '
-    '::setenv("TZ", _tz.c_str(), 1); ::tzset(); '
-    "localtime_r(&_secs, &tm_buf); "
-    'if (_had_old) { ::setenv("TZ", _old_tz.c_str(), 1); } '
-    'else { ::unsetenv("TZ"); } ::tzset(); } '
-    "return tm_buf.tm_hour; }()"
-)
-
 
 def _source(name: str, read: str, calendar: str) -> str:
     return (
@@ -77,6 +59,12 @@ def _source(name: str, read: str, calendar: str) -> str:
     )
 
 
+def _earlier_int64(series: str) -> str:
+    """An earlier whole number of 64 bits in a sum of a request. The series is read as a
+    double, and the sum reads what it is given as one, too."""
+    return integer_to_double(f"({integer_to_double(series)})")
+
+
 def _evaluator(cpp: str) -> str:
     start = cpp.index("void _eval_security_0(")
     return cpp[start:cpp.index("void evaluate_security(", start)]
@@ -85,8 +73,7 @@ def _evaluator(cpp: str) -> str:
 def _assert_intact_lambda_bodies(cpp: str) -> None:
     # Match the suffix boundaries so a substituted member or type is still inspected.
     bodies = re.findall(
-        r"(?:static thread_local std::string _last_tz; |struct tm tm_buf; )"
-        r".*?\}\(\)", cpp, re.DOTALL,
+        r"static thread_local std::string _last_tz; .*?\}\(\)", cpp, re.DOTALL,
     )
     assert bodies  # Every caller supplies at least one timezone lambda.
     for body in bodies:
@@ -166,13 +153,15 @@ def _assert_calendar_locals(cpp: str) -> None:
     # Offset one indexes the requested tm_isdst series, leaving the DST member intact.
     ("tm_isdst", "tm_isdst[1]", "(_sec0_tm_isdst[1] + [&]()"),
     # The scalar timegm is rebound in the sum, separate from the UTC conversion call.
-    ("timegm", "timegm", "(_sec0_timegm + [&]()"),
+    # expectation corrected: _sec0_timegm -> _sec0_pf_safe_timegm, and mktime likewise,
+    # because a member with the function's own name hides it from the calendar.
+    ("timegm", "timegm", "(_sec0_pf_safe_timegm + [&]()"),
     # Offset one reads the requested timegm series, leaving the conversion call intact.
-    ("timegm", "timegm[1]", "(_sec0_timegm[1] + [&]()"),
+    ("timegm", "timegm[1]", "(_sec0_pf_safe_timegm[1] + [&]()"),
     # The scalar mktime is rebound in the sum, separate from the local conversion call.
-    ("mktime", "mktime", "(_sec0_mktime + [&]()"),
+    ("mktime", "mktime", "(_sec0_pf_safe_mktime + [&]()"),
     # Offset one reads the requested mktime series, leaving the conversion call intact.
-    ("mktime", "mktime[1]", "(_sec0_mktime[1] + [&]()"),
+    ("mktime", "mktime[1]", "(_sec0_pf_safe_mktime[1] + [&]()"),
     # The scalar c_str is rebound in the sum, separate from the timezone's member call.
     ("c_str", "c_str", "(_sec0_c_str + [&]()"),
     # Offset one indexes the requested c_str series, leaving the member calls intact.
@@ -185,10 +174,8 @@ def _assert_calendar_locals(cpp: str) -> None:
 def test_calendar_locals_survive_mutable_request_names(calendar, name, read, sum_prefix):
     body = _evaluator(transpile(_source(name, read, calendar)))
     _assert_calendar_locals(body)
-    # The potentially missing integer is staged before the unchanged calendar lambda.
     left, calendar_prefix = sum_prefix[1:].split(" + ", 1)
-    operands = f"auto _pna_l = ({left}); auto _pna_r = ({calendar_prefix}"
-    assert operands in body
+    assert calendar_prefix in body
     timezone = (
         'std::string("Asia/Taipei")' if '"Asia/Taipei"' in calendar
         else "syminfo_.timezone"
@@ -203,9 +190,13 @@ def test_calendar_locals_survive_mutable_request_names(calendar, name, read, sum
         + CALENDAR_BODY
     )
     # Pin the entire store: ordered captures, unchanged calendar bytes, both
-    # original-type guards, conditional int64 result, pre-operation casts and
-    # the final na-preserving conversion to the request's double result.
-    expected = integer_to_double(integer_arithmetic(left, "+", calendar_value))
+    # original-type guards and the sum of two doubles. Recorded on TradingView:
+    # a whole number has 53 bits, and nothing bounds int(close).
+    # expectation corrected: the same sum for an earlier value -> a plain one, because an
+    # earlier value can be missing and is a double already
+    # (docs/reference/known-codegen-quirks.md, 9).
+    expected = (wide_arithmetic(left, "+", calendar_value) if read == name
+                else f"({_earlier_int64(left)} + {calendar_value})")
     assert body.count(f"_req_sec_0 = {expected};") == 1
     assert "pine_year(bar.timestamp, syminfo_.timezone)" in body  # Fields use the requested bar.
 
@@ -289,9 +280,11 @@ out = request.security(syminfo.tickerid, "60", calendar())
     assert re.search(
         r"auto _sec0_calendar_\d+_t = std::get<0>\(_sec0_calendar_\d+_tuple\);", body,
     )
-    # The explicit seconds cast reads the requested tuple element once.
+    # The explicit seconds cast reads the requested tuple element once. It holds
+    # int(close), a 64-bit int (recorded on TradingView: test_int_cast_wide.py),
+    # so a second cast fits it into the calendar's int.
     assert re.search(
-        r"int _sc = \(\[&\]\(\)\{ auto _pf_v = \(_sec0_calendar_\d+_t\); ", body,
+        r"int _sc = \((?:\[&\]\(\)\{ auto _pf_v = \(){2}_sec0_calendar_\d+_t\); ", body,
     )
 
 
@@ -309,19 +302,15 @@ out = request.security(syminfo.tickerid, "60", timestamp(1970, 1, 2, t[1], _pf_t
     # Hour, minute and second evaluate their distinct requested series before the local tm exists.
     # The three series hold int(float) values, which are int64_t, so each int argument reads its
     # series through the na-preserving narrowing into the calendar's 32-bit int.
+    # expectation corrected: the series as it lies in memory -> made a double first, because
+    # an earlier value can be missing (docs/reference/known-codegen-quirks.md, 9).
     def read(series: str) -> str:
-        series = re.escape(series)
-        return (
-            rf"\((?:{series}"
-            rf"|\[&\]\(\)\{{ auto _pf_v = \({series}\); .*?\}}\(\))\)"
-        )
+        return f"({integer_store(f'({integer_to_double(series)})')})"
 
-    assert re.search(
-        "int _hr = " + read("_sec0_t[1]") + "; "
-        "int _min = " + read("_sec0__pf_ts_mu[1]") + "; "
-        "int _sc = " + read("_sec0__pf_ts_mu_lock[1]") + "; ",
-        body,
-    ), body
+    assert (
+        f"int _hr = {read('_sec0_t[1]')}; int _min = {read('_sec0__pf_ts_mu[1]')}; "
+        f"int _sc = {read('_sec0__pf_ts_mu_lock[1]')}; "
+    ) in body, body
 
 
 class _RewriteHost(SecurityEmitter, NamingHelper):
@@ -331,6 +320,9 @@ class _RewriteHost(SecurityEmitter, NamingHelper):
         }
         self._security_series_types = {}
         self._security_color_series = set()
+
+    def _resolved_history_capacity(self):
+        return None
 
 
 @pytest.mark.parametrize("return_type", [
@@ -455,27 +447,6 @@ def test_nested_calendar_arguments_rewrite_without_capturing_either_lambda():
     _assert_intact_lambda_bodies(repeated)
     assert repeated.count(CALENDAR_BODY) == 2  # Neither pass changes either local scope.
     assert "int _sc = (_sec0_t[1]); " in repeated  # Rebinding does not add another request prefix.
-
-
-@pytest.mark.parametrize("name, seconds", [
-    # The decomposed tm and the requested history named tm_buf occupy different scopes.
-    ("tm_buf", "time_t _secs = (time_t)((_sec0_tm_buf[1] + bar.timestamp) / 1000); "),
-    # Only the timestamp argument reads the requested mutex-shaped user name.
-    ("_pf_tz_mu", "time_t _secs = (time_t)((_sec0__pf_tz_mu[1] + bar.timestamp) / 1000); "),
-    # The lock name likewise remains local while its user namesake is rebound.
-    ("_pf_tz_lock", "time_t _secs = (time_t)((_sec0__pf_tz_lock[1] + bar.timestamp) / 1000); "),
-])
-def test_time_field_template_locals_survive_request_rewriting(name, seconds):
-    # This retained template has no live time-field call sites.
-    host = _RewriteHost(name)
-    rendered = host._rewrite_security_cpp(
-        tz_time_field_lambda("tm_buf.tm_hour", f"{name}[1] + current_bar_.timestamp",
-                             'std::string("Asia/Taipei")'),
-        0, {name},
-    )
-    _assert_intact_lambda_bodies(rendered)
-    assert FIELD_BODY in rendered
-    assert seconds in rendered
 
 
 @pytest.mark.parametrize("calendar, expected", [
@@ -685,17 +656,20 @@ def test_native_type_names_preserve_distinct_authored_bindings(opt):
         # history reads and requested copies must use the deterministic third.
         safe = f"pf_safe_{name}_3"
         state = f"_sec{2 * index}_{safe}"
-        for member in (safe, f"pf_safe_{name}", f"pf_safe_{name}_2", state):
-            # Every one of them holds int(<float series>), which is a 64-bit int.
+        for member in (f"pf_safe_{name}", f"pf_safe_{name}_2"):
+            # Both hold int(<float series>), which is a 64-bit int.
             assert f"Series<int64_t> {member};" in cpp
-        expected = integer_to_double(integer_arithmetic(f"{state}[1]", "+", calendar))
+        # expectation corrected: 64 bits and a sum that asks both sides for na -> doubles and
+        # a plain sum, because the name is given na, and an earlier value can be missing
+        # (docs/reference/known-codegen-quirks.md, 9).
+        for member in (safe, state):
+            assert f"Series<double> {member};" in cpp
+        expected = f"({integer_to_double(f'{state}[1]')} + {calendar})"
         assert cpp.count(f"_req_sec_{2 * index} = {expected};") == 1
         other = 2 * index + 1
-        expected_escapes = integer_to_double(integer_arithmetic(
-            f"_sec{other}_pf_safe_{name}[1]", "+",
-            f"_sec{other}_pf_safe_{name}_2[1]",
-        ))
-        assert cpp.count(f"_req_sec_{other} = {expected_escapes};") == 1
+        escapes = " + ".join(
+            _earlier_int64(f"_sec{other}_pf_safe_{name}{suffix}[1]") for suffix in ("", "_2"))
+        assert cpp.count(f"_req_sec_{other} = ({escapes});") == 1
 
     driver = r"""
 #include <cmath>

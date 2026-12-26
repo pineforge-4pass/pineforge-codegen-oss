@@ -1,4 +1,4 @@
-"""Plain Pine v6 declarations need a type for a bare na initializer."""
+"""A Pine v6 name without a type cannot start as na: na has no type to give it."""
 
 import pytest
 
@@ -45,6 +45,23 @@ if bar_index % 20 == 15 and strategy.position_size != 0
             3, 1,  # Changing the later source to low leaves the declaration at 3:1.
             id="low-source",
         ),
+        # TradingView refuses each of these with the same words (recorded on
+        # 23 December 2026). It names the start of the declaration.
+        # expectation corrected: var, varip, (na) and a part of a tuple taken -> refused,
+        # because na gives a name no type, however it is written. The other rows are new.
+        pytest.param("var x = na\nfloat signal = nz(x)\n", 3, 1, id="persistent"),
+        pytest.param("varip x = na\nfloat signal = nz(x)\n", 3, 1, id="intrabar"),
+        pytest.param("x = (na)\nfloat signal = nz(x)\n", 3, 1, id="parenthesized-value"),
+        # The line with c moves the declaration to line 4.
+        pytest.param("c = close > open\nx = if c\n    na\nelse\n    na\nfloat signal = nz(x)\n",
+                     4, 1, id="if"),
+        pytest.param("c = close > open\nx = if c\n    na\nfloat signal = nz(x)\n",
+                     4, 1, id="if-without-else"),
+        pytest.param("c = close > open\nx = switch\n    c => na\n    => na\nfloat signal = nz(x)\n",
+                     4, 1, id="switch"),
+        # Here it names the tuple that has the na: it begins behind "pair() => ".
+        pytest.param("pair() => [na, 1.0]\n[x, y] = pair()\nfloat signal = nz(x) + y\n",
+                     3, 11, id="tuple-binding"),
     ],
 )
 def test_plain_na_declaration_is_located(body: str, line: int, col: int) -> None:
@@ -61,6 +78,22 @@ def test_plain_na_declaration_is_located(body: str, line: int, col: int) -> None
     )
     assert diagnostic.location.file == "missing_value.pine"
     assert (diagnostic.location.line, diagnostic.location.col) == (line, col)
+
+
+def test_a_parameter_without_a_type_takes_no_na() -> None:
+    # It would get its type from the value. The words and the place, the start
+    # of the call, are TradingView's (recorded on 23 December 2026).
+    body = "same(v) => v\nx = same(na)\nfloat signal = nz(x)\n"
+    with pytest.raises(CompileError) as caught:
+        transpile(HEADER + body + TAIL, filename="missing_value.pine")
+    (diagnostic,) = caught.value.diagnostics
+    assert diagnostic.code == "PF-E2112"
+    assert diagnostic.args == {"name": "same", "parameter": "v"}
+    assert diagnostic.message == (
+        'Cannot call "same" with "na" as a value for a non-typified argument. '
+        'The argument "v" should be explicitly typified.'
+    )
+    assert (diagnostic.location.line, diagnostic.location.col) == (4, 5)
 
 
 @pytest.mark.parametrize(
@@ -91,12 +124,9 @@ def test_plain_na_declaration_is_located(body: str, line: int, col: int) -> None
             id="reassignment",  # Reassignment uses an existing float binding.
         ),
         pytest.param(
-            "var x = na\nplot(nz(x + open, -1.0))\n",
-            id="untyped-persistent",  # Untyped persistent declarations retain their lowering.
-        ),
-        pytest.param(
-            "varip x = na\nplot(nz(x + open, -1.0))\n",
-            id="untyped-intrabar",  # Untyped intrabar declarations retain their lowering.
+            # TradingView takes it as an int (recorded on 23 December 2026).
+            "c = close > open\nx = c ? na : na\nplot(nz(x))\n",
+            id="choice-between-two-missing-values",
         ),
         pytest.param(
             "x = 1.0\nplot(x)\n",
@@ -107,12 +137,8 @@ def test_plain_na_declaration_is_located(body: str, line: int, col: int) -> None
             id="explicit-cast",  # A cast is an expression rather than a bare na initializer.
         ),
         pytest.param(
-            "x = (na)\nplot(nz(x + open, -1.0))\n",
-            id="parenthesized-value",  # Parentheses remain outside the bare-token rule.
-        ),
-        pytest.param(
-            "pair() => [na, 1.0]\n[x, y] = pair()\nplot(nz(x) + y)\n",
-            id="tuple-binding",  # Tuple bindings do not become plain na declarations.
+            "pair() => [float(na), 1.0]\n[x, y] = pair()\nplot(nz(x) + y)\n",
+            id="tuple-binding-with-a-cast",  # The cast gives the member its type.
         ),
         pytest.param(
             "const x = na\nplot(nz(x + open, -1.0))\n",

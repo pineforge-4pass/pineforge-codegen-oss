@@ -11,7 +11,9 @@ from pineforge_codegen.codegen import CodeGen
 from pineforge_codegen.errors import CompileError
 from pineforge_codegen.intrinsic_binding import intrinsic_keyword_diagnostics
 from pineforge_codegen.lexer import Lexer
-from pineforge_codegen.library_inline import inline_libraries, require_main_script
+from pineforge_codegen.library_inline import (
+    definition_dialect, inline_libraries, require_main_script,
+)
 from pineforge_codegen.loop_types import (
     BoundEvaluation, LoopTypeSources, StepRule, counted_loop, counted_loops,
     for_counter_type,
@@ -53,7 +55,10 @@ export walk() =>
 
 
 @pytest.mark.parametrize("expr,validate,code", [
-    ("color.new(color.blue)", validate_v6_forms, "PF-E2088"),
+    # expectation corrected: color.new(color.blue), PF-E2088 -> input.time(), PF-E2090,
+    # because this check no longer asks for the transparency: a call that lacks an argument
+    # is refused with PF-E1088, whatever it calls.
+    ('input.time(timestamp("UTC", 2023, 1, 1, 0, 0))', validate_v6_forms, "PF-E2090"),
     ("ta.sma(length=3, close)", validate_call_argument_order, "PF-E2074"),
 ])
 def test_program_validators_use_entry_dialect(expr, validate, code):
@@ -66,22 +71,21 @@ def test_program_validators_use_entry_dialect(expr, validate, code):
 
 def test_visitor_keeps_the_defining_dialect():
     program, owner = _linked()
-    visitor = Analyzer(program)
-    entry = visitor._pine_version
-    visitor._current_top_level_stmt = owner
-    imported = visitor._pine_version
+    entry = definition_dialect(program, None)
+    imported = definition_dialect(program, owner)
     assert imported is not entry
     _edit_directive(program, "//@version=4")
     owner.annotations["pine_version"] = 6
-    assert visitor._pine_version is imported
-    visitor._current_top_level_stmt = None
-    assert visitor._pine_version is entry
+    assert definition_dialect(program, owner) is imported
+    assert definition_dialect(program, None) is entry
 
 
+# TradingView's "To Pine Script version 6", Introduction: the original
+# directive determines whether the editor can convert directly to v6.
 @pytest.mark.parametrize("directive,replacement,code", [
-    ("", "//@version=5", "PF-E2001"),
-    ("//@version=4", "", "PF-E2002"),
-    ("//@version=5", "//@version=6", "PF-E2002"),
+    ("", "//@version=5", "PF-E2104"),
+    ("//@version=4", "", "PF-E2103"),
+    ("//@version=5", "//@version=6", "PF-E2102"),
 ])
 def test_main_refusal_preserves_original_directive(directive, replacement, code):
     program = _parse(directive + '\nstrategy("Entry")\n')

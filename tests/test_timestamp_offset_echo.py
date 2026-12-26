@@ -45,16 +45,15 @@ def test_rejected_offset_echo_observes_current_behavior(raw_zone, echoed_zone):
     )
     print(output, end="")
     lines = output.splitlines()
-    assert lines[:2] == ["ARM typed", f"HEADER_ENGINE {_paired_engine_sha()}"], output
-    assert "ARM fallback" not in output, output
+    assert lines[0] == f"HEADER_ENGINE {_paired_engine_sha()}", output
 
     keys = (
         "STATUS", "CODE", "NAME", "ARGS", "TEXT",
         "ENTERED", "COMPLETED", "LAST", "EFFECT", "STAMP",
     )
-    assert len(lines) == len(keys) + 2, output
+    assert len(lines) == len(keys) + 1, output
     row = {}
-    for expected, line in zip(keys, lines[2:]):
+    for expected, line in zip(keys, lines[1:]):
         key, separator, value = line.partition(" ")
         assert separator and key == expected, output
         row[key] = value

@@ -64,9 +64,10 @@ int main() {
     strategy.alias.set(0, 0, 9.0);
     strategy.root = PineMatrix::new_(1, 1, 7.0);
     strategy.intsAlias.set(0, 0, 8);
-    strategy.ints = PineGenericMatrix<int>::new_(1, 1, 6);
+    // Recorded on TradingView: a whole number has 64 bits, in a map too.
+    strategy.ints = PineGenericMatrix<int64_t>::new_(1, 1, 6);
     strategy._pf_udt_Holder.get(strategy.holder).grid =
-        PineGenericMatrix<int>::new_(1, 1, 5);
+        PineGenericMatrix<int64_t>::new_(1, 1, 5);
     ::pfudt::pf_safe_Holder nested = strategy.holders.get(0, 0);
     strategy._pf_udt_Holder.get(nested).grid.set(0, 0, 4);
 

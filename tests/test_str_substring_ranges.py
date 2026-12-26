@@ -211,17 +211,21 @@ def test_substring_evaluates_arguments_once_in_source_order():
     cpp = transpile(
         HEADER
         + """
-var int calls = 0
-var string order = ""
+type Count
+    int calls = 0
+    string order = ""
+var seen = Count.new()
 source_text() =>
-    calls += 1
-    order += "s"
+    seen.calls += 1
+    seen.order += "s"
     "abcd"
 position(int value, string marker) =>
-    calls += 1
-    order += marker
+    seen.calls += 1
+    seen.order += marker
     value
 result = str.substring(source_text(), position(1, "b"), position(3, "e"))
+calls = seen.calls
+order = seen.order
 """
     )
     driver = r'''
@@ -230,8 +234,8 @@ result = str.substring(source_text(), position(1, "b"), position(3, "e"))
 int main() {
     GeneratedStrategy strategy;
     Bar bars[] = {
-        {1, 1, 1, 1, 1, 0}, {1, 1, 1, 1, 1, 1},
-        {1, 1, 1, 1, 1, 2},
+        {1, 1, 1, 1, 1, 0}, {1, 1, 1, 1, 1, 60000},
+        {1, 1, 1, 1, 1, 120000},
     };
     strategy.run(bars, 3);
     assert(strategy.result == "bc");

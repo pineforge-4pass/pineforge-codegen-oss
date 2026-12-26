@@ -1,12 +1,12 @@
 """Pin the confirmed-bar receipt of a request made inside the function that declares
 a local spelled like a built-in variable.
 
-The receipt renders each request payload from the analyzed syntax tree, where such a
-local already carries its private spelling. Each row reads the whole receipt document
-back out of the emitted C++ and compares it with the document of the same script written
-with a neutral local name: the two documents must be equal except for the expression
-text of the request, and the private spelling may occur only in that text. These checks
-do not run the emitted code.
+The analysis gives such a local a private spelling. The receipt renders each request's
+expression as the script wrote it. Each row reads the whole receipt document back out of
+the emitted C++ and compares it with the document of the same script written with a
+neutral local name: the two documents must be equal except for the expression text of
+the request, and the private spelling occurs nowhere. These checks do not run the
+emitted code.
 """
 
 import copy
@@ -47,26 +47,22 @@ def _without_expressions(receipt):
     return stripped
 
 
-# The confirmed-bar receipt carries the private spelling of a function local that is
-# spelled like a built-in variable. This is pinned on purpose: restoring the authored
-# spelling is a contract decision that needs its own change.
+# The request works the expression out with names of its own. The receipt names what the
+# script asks for, as it does for a script's own variable of a built-in's name
+# (tests/test_strategy_capabilities.py).
 @pytest.mark.parametrize("payload", _PAYLOADS)
 @pytest.mark.parametrize("name", _LOCAL_NAMES)
-def test_confirmed_bar_receipt_keeps_private_spelling_of_builtin_named_local(name, payload):
+def test_confirmed_bar_receipt_keeps_authored_spelling_of_builtin_named_local(name, payload):
     control = _receipt("aa", payload)
     subject = _receipt(name, payload)
     assert len(control["requests"]) == len(subject["requests"]) == 1, (control, subject)
     control_entry, subject_entry = control["requests"][0], subject["requests"][0]
-    # One declaration in the script: the allocator's counter is at its first value.
     assert control_entry["expression"] == payload.format(name="aa")
-    assert subject_entry["expression"] == payload.format(name=f"{name}__pfhist1")
+    assert subject_entry["expression"] == payload.format(name=name)
     assert _ENTRY_FIELDS <= set(control_entry)
-    # Everything else the document holds is the control's, and the private spelling
-    # occurs nowhere but in the expression text. The originals are left untouched.
-    control_rest = _without_expressions(control)
-    subject_rest = _without_expressions(subject)
-    assert subject_rest == control_rest
-    subject_text = json.dumps(subject_rest, sort_keys=True)
-    control_text = json.dumps(control, sort_keys=True)
-    assert "__pfhist" not in subject_text, subject_text
-    assert "__pfhist" not in control_text, control_text
+    # Everything else the document holds is the control's. The originals are left
+    # untouched.
+    assert _without_expressions(subject) == _without_expressions(control)
+    for receipt in (control, subject):
+        text = json.dumps(receipt, sort_keys=True)
+        assert "__pf" not in text, text

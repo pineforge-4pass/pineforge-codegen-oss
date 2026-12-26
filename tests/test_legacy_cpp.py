@@ -5,24 +5,25 @@ from pathlib import Path
 
 import pytest
 
-from pineforge_codegen.codegen.helpers_syminfo import _MAIN_TICKERID_CPP
+from pineforge_codegen.codegen.helpers_syminfo import _PREFIX_CPP
 from pineforge_codegen.codegen.tv_string_units import TV_STRING_UNITS_CPP
 from tests._legacy_cpp import without_source_rename
 
 
 def test_legacy_tickerid_preserves_other_bytes() -> None:
-    from tests._legacy_cpp import legacy_tickerid_cpp
+    from tests._legacy_cpp import legacy_tickerid_cpp, without_text_views
 
     fixture = Path(__file__).parent / "fixtures/diagnostic_notes/product.before.json"
     frozen = json.loads(json.loads(fixture.read_text())["wire"]["chart_ema"])["cpp"]
     start = frozen.index("static inline std::string _pf_derive_prefix(")
     stop = frozen.index("\n// --- end syminfo derivation helpers ---", start)
     other = "#include <regex>\nint n = 1;\n"
-    current = other + _MAIN_TICKERID_CPP + "\n#include <regex>\n" + TV_STRING_UNITS_CPP
-    expected = other + frozen[start:stop] + "\n" + TV_STRING_UNITS_CPP
+    current = other + _PREFIX_CPP + "\n#include <regex>\n" + TV_STRING_UNITS_CPP
+    # The helpers that only read a text took it by reference then.
+    expected = other + frozen[start:stop] + "\n" + without_text_views(TV_STRING_UNITS_CPP)
     assert legacy_tickerid_cpp(current) == expected
     assert legacy_tickerid_cpp(current.replace("n = 1", "n = 2")) != expected
-    partial = other + _MAIN_TICKERID_CPP[:-1] + "\n#include <regex>\n"
+    partial = other + _PREFIX_CPP[:-1] + "\n#include <regex>\n"
     assert legacy_tickerid_cpp(partial) == partial
     assert legacy_tickerid_cpp(expected) == expected
 
@@ -114,6 +115,7 @@ def test_without_source_rename_leaves_unrenamed_text_unchanged(cpp: str) -> None
         "#include <pineforge/source/pine_ta_series_stats.hpp>",
         "#include <pineforge/source/pine_ta_series_osc.hpp>",
         "pineforge::source::PineStrategyHost",
+        "pineforge::source::ExitAlertTexts",
         "pineforge::source::PineStrategyConfig",
         "pineforge::source::StrategyOverrides",
         "pineforge::source::SeriesHighest",
@@ -146,6 +148,17 @@ def test_without_source_rename_leaves_unrenamed_text_unchanged(cpp: str) -> None
         "pineforge::source::PineFixedHighestBars",
         "pineforge::source::PineFixedLowestBars",
         "pineforge::source::PineFixedDmi",
+        "pineforge::source::PineFixedRange",
+        "pineforge::source::PineFixedStoch",
+        "pineforge::source::PineFixedWpr",
+        "pineforge::source::PineFixedLinreg",
+        "pineforge::source::PineFixedPercentrank",
+        "pineforge::source::PineFixedMathSum",
+        "pineforge::source::PineFixedAlma",
+        "pineforge::source::PineFixedStdev",
+        "pineforge::source::PineFixedVariance",
+        "pineforge::source::PineFixedPercentileNearest",
+        "pineforge::source::PineFixedPercentileLinear",
         "pineforge::source::SeriesWma",
         "pineforge::source::SeriesVwma",
         "pineforge::source::SeriesAlma",
@@ -160,6 +173,7 @@ def test_without_source_rename_leaves_unrenamed_text_unchanged(cpp: str) -> None
         "pineforge::source::SeriesMedian",
         "pineforge::source::SeriesMode",
         "pineforge::source::SeriesPercentrank",
+        "pineforge::source::SeriesPercentileNearest",
         "pineforge::source::SeriesPercentileLinear",
         "pineforge::source::SeriesCorrelation",
         "pineforge::source::SeriesMathSum",
@@ -167,12 +181,15 @@ def test_without_source_rename_leaves_unrenamed_text_unchanged(cpp: str) -> None
         "pineforge::source::SeriesCci",
         "pineforge::source::SeriesMfi",
         "pineforge::source::SeriesMom",
+        "pineforge::source::SeriesChange",
         "pineforge::source::SeriesRoc",
         "pineforge::source::SeriesCmo",
         "pineforge::source::SeriesWpr",
         "pineforge::source::SeriesCog",
         "pineforge::source::SeriesRising",
         "pineforge::source::SeriesFalling",
+        "pineforge::source::SeriesPivotHigh",
+        "pineforge::source::SeriesPivotLow",
         "pineforge::source::FirstCallBound",
         "pineforge::source::ta_number",
         "pineforge::source::simple_ta_length",

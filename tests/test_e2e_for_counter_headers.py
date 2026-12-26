@@ -24,7 +24,7 @@ from tests._e2e import (
     skip_unless_e2e_env,
 )
 from tests._for_counter_header_cases import STOP_SOURCES
-from tests._for_fractional_carriers import CARRIER_SOURCES, KNOWN_CARRIER_GAPS
+from tests._for_fractional_carriers import CARRIER_SOURCES
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "for_counter_headers"
@@ -41,7 +41,14 @@ REASSIGNMENT_TAPES = (
 CALLABLE_QUANTITY_TAPES = ("callable_var_qty", "callable_local_qty")
 # Each twin is an engine-vs-engine control, not TradingView evidence.
 REASSIGNMENT_TAPE_TWINS = {
-    name: ("s := s / 2", "s := s * 0.5") for name in REASSIGNMENT_TAPES
+    # An int variable takes no float (TradingView refuses `s := s * 0.5` there), so the twin of
+    # one is the same script with the variable declared float: it holds the same 2.5.
+    "reassign_int_hint": ("int s = n\n", "float s = n\n"),
+    "reassign_plain_qty": ("\ns = n\n", "\nfloat s = n\n"),
+    "reassign_literal_qty": ("\ns = 5\n", "\nfloat s = 5\n"),
+    "reassign_series_qty": ("\ns = n\n", "\nfloat s = n\n"),
+    "reassign_untyped": ("\ns = n\n", "\nfloat s = n\n"),
+    "reassign_typed": ("s := s / 2", "s := s * 0.5"),
 }
 # These twins change authored Pine expressions, never emitted C++ or a tape.
 # Each twin is an engine-vs-engine control, not TradingView evidence.
@@ -57,14 +64,6 @@ DIVISION_TAPE_TWINS = {
     "fractional_array_index": ("for i = n / 2 to", "for i = n * 0.5 to"),
     "counter_string": ("for i = n / 2 to", "for i = n * 0.5 to"),
 }
-# Shared parameter inference still truncates this float counter. Run it as
-# a documented discrepancy, retaining TradingView's measured 5 in the quantities file.
-HELPER_VALUE_GAP = "float_counter_helper_value"
-HELPER_PARAMETER_GAP = "helper_param"
-MATCHING_MEASURED = tuple(
-    name for name in MEASURED
-    if name not in (HELPER_VALUE_GAP, HELPER_PARAMETER_GAP)
-)
 # These measured rows distinguish accumulated rounding near 0.3 from an
 # end shortfall at a larger scale. Both use TradingView's recorded quantities.
 END_DIFFERENCE_PROBES = (
@@ -305,7 +304,7 @@ def test_tradingview_evidence_has_complete_sha256():
 
 @pytest.mark.parametrize("name", (
     *REASSIGNMENT_TAPES, *CALLABLE_QUANTITY_TAPES,
-    HELPER_PARAMETER_GAP, *DIVISION_TAPE_TWINS,
+    "helper_param", *DIVISION_TAPE_TWINS,
 ))
 def test_division_fixture_is_the_measured_source(name):
     evidence = TV["evidence"][name]
@@ -326,7 +325,7 @@ def test_fractional_counter_tape_translates_with_a_double_counter(name):
 
 
 @pytest.mark.parametrize("name", tuple(
-    name for name in MATCHING_MEASURED
+    name for name in MEASURED
     if name not in END_DIFFERENCE_PROBES
 ))
 def test_tradingview_entry_quantities(runs, name):
@@ -342,17 +341,10 @@ def test_tradingview_end_differences(runs, name):
     )
 
 
-@pytest.mark.parametrize("name", MATCHING_MEASURED)
+@pytest.mark.parametrize("name", MEASURED)
 def test_counter_spelling_does_not_change_values(runs, name):
     _assert_quantities(ok(runs, f"{name}_renamed"), "default",
                        TV["entry_quantities"][name], probe=name)
-
-
-@pytest.mark.parametrize("suffix", ["", "_renamed"])
-def test_documented_untyped_helper_fraction_gap(runs, suffix):
-    # This asserts the remaining discrepancy, not TradingView parity.
-    assert TV["entry_quantities"][HELPER_VALUE_GAP] == 5
-    _assert_quantities(ok(runs, f"{HELPER_VALUE_GAP}{suffix}"), "default", 2)
 
 
 @pytest.mark.parametrize("name", FLOAT_CONTINUATION_PROBES)
@@ -424,8 +416,10 @@ def test_division_tape_fixture_keeps_its_counter_family_and_twin(runs, name):
     cpp = transpile(pine)
     family = "int" if name == "division_end_only" else "double"
     assert re.search(rf"\bfor \({family} i = ", cpp), cpp
-    for slot in ("start", "end", "step"):
-        assert re.search(rf"\b{family} _for_{slot}_\d+ = ", cpp), cpp
+    # An end with a fraction keeps it whatever the counter holds. Recorded on
+    # TradingView: 4 / 2 to 0.5 counts 2 and 1.
+    for slot, held in (("start", family), ("end", "double"), ("step", family)):
+        assert re.search(rf"\b{held} _for_{slot}_\d+ = ", cpp), cpp
     # Scalar tape quantities are checked by test_tradingview_entry_quantities;
     # the series tape's ordered quantities are checked separately below.
     assert_same_runs(ok(runs, name), ok(runs, name + "_twin"))
@@ -476,23 +470,13 @@ def test_tradingview_counter_tostring_ids(runs, run_environment, suffix):
     assert actual == recorded, (evidence, actual, recorded)
 
 
-@pytest.mark.parametrize("name", sorted(CARRIER_SOURCES.keys() - KNOWN_CARRIER_GAPS))
+@pytest.mark.parametrize("name", sorted(CARRIER_SOURCES))
 def test_fractional_start_carrier_matches_the_measured_loop_shape(runs, name):
     """Derived from fractional_input's tape for the same default-step sum."""
     _assert_quantities(
         ok(runs, f"carrier_{name}"), "default",
         TV["entry_quantities"]["fractional_input"], probe="fractional_input",
     )
-
-
-@pytest.mark.parametrize("name", (
-    "carrier_helper_parameter", HELPER_PARAMETER_GAP, HELPER_PARAMETER_GAP + "_renamed",
-))
-def test_known_gap_helper_parameter_fraction(runs, name):
-    """TradingView gives 10.5 and we give 9; flips when a helper parameter keeps the fraction."""
-    gap = TV["known_gaps"]["helper_parameter_fraction"]
-    assert TV["entry_quantities"][HELPER_PARAMETER_GAP] == gap["tradingview_entry_quantity"]
-    _assert_quantities(ok(runs, name), "default", gap["current_entry_quantity"])
 
 
 STOP_DRIVER = r'''
@@ -718,6 +702,9 @@ def test_baseline_nonpositive_steps_now_stop(name):
         sum(range(0, 4 + 1)),
         id="variable_step_read_once_engine_only",
     ),
+    # 10 / 4 holds 2.5, and a counter of whole numbers begins at 2.
+    pytest.param("half to 4", "    half = int(close) / 4\n", "", sum(range(10 // 4, 4 + 1)),
+                 id="start_with_a_fraction"),
 ])
 def test_v5_library_steps_retain_their_existing_handling(header, setup, body, expected):
     """Derived engine checks of valid v5 sources; no TradingView value claim."""

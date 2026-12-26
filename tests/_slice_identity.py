@@ -43,6 +43,12 @@ def assert_slice_cpp(previous: str, current: str, *, book: bool) -> None:
         assert a < b < c < d, f"NOT COMPARED: {label} offsets {(a, b, c, d)}, expected increasing"
         return cpp[:a], cpp[a:b], cpp[b:c], cpp[c:d], cpp[d:]
 
+    # Not in the reference: in a script that makes a window an index can name a place that
+    # the window's array has lost.
+    current = current.replace("_pf_slice_length(__pf_array)", "(int64_t)__pf_array.size()")
+    current = current.replace(
+        "_pf_slice_outside(__pf_array,__pf_raw_index,__pf_array_index,__pf_array_size)",
+        "__pf_array_index<0||__pf_array_index>=__pf_array_size")
     old = parts(previous, "reference")
     # Derived, not measured: both range endpoints use the new index checks.
     new = parts(prior_array_index_checks(legacy_tickerid_cpp(current)), "current")

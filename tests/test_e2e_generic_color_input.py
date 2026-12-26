@@ -10,10 +10,10 @@ import re
 import subprocess
 import sys
 from decimal import Decimal, InvalidOperation
-from pathlib import Path
 
 from tests import _compile as native
 from tests._e2e import REPO_ROOT, _GLUE_MAIN
+from tests._made_chart import write_chart
 
 
 GENERIC = """//@version=6
@@ -31,9 +31,7 @@ TYPED = GENERIC.replace('lineCol = input(', 'lineCol = input.color(', 1)
 TITLE = "Line color"
 DEFAULT = 4278249078
 OVERRIDE = 4278255360
-FEED = Path(__file__).parent / "fixtures" / "binance_btcusdt_1h_2024_jan_feb.csv"
-FEED_SHA256 = "46306ea9a90a6df0f1d2e18f29d929a1e36caaacc8536310503136e8cfdababf"
-FIRST_MS, LAST_MS, HOUR_MS = 1704067200000, 1709251200000, 3600000
+BARS, HOUR_MS = 1441, 3_600_000
 GETTER = re.compile(r'\blineCol\s*=\s*(get_input_\w+)\("Line color",')
 DRIVER_SOURCE = r"""// Compile each unmodified generated translation unit with the same driver.
 #include "generated.cpp"
@@ -72,7 +70,9 @@ static std::vector<Bar> read_bars(const char* path) {
     return bars;
 }
 
-static void save(const std::string& path, const char* text) {
+// Not "save": the generated C++ opens namespace pineforge, where save is a
+// namespace (pineforge/save/strategy.hpp).
+static void write_evidence(const std::string& path, const char* text) {
     std::ofstream out(path, std::ios::binary);
     out.exceptions(std::ios::failbit | std::ios::badbit);
     out << (text ? text : "");
@@ -87,14 +87,14 @@ static void receipt(void* handle, const std::string& path, std::ostream& status,
                                                         error, sizeof(error));
     status << phase << "_size_rc\t" << size_rc << '\n'
            << phase << "_size\t" << required << '\n';
-    save(path + ".size.error", error);
+    write_evidence(path + ".size.error", error);
     if (size_rc != PF_SETTINGS_BUFFER_TOO_SMALL || !required) return;
     std::vector<char> json(required);
     const int rc = strategy_get_effective_settings(handle, json.data(), json.size(),
                                                    &required, error, sizeof(error));
     status << phase << "_rc\t" << rc << '\n';
-    save(path + ".error", error);
-    if (rc == PF_SETTINGS_OK) save(path + ".json", json.data());
+    write_evidence(path + ".error", error);
+    if (rc == PF_SETTINGS_OK) write_evidence(path + ".json", json.data());
 }
 
 // Read the engine's ledger on the handle that made the checked batch call.
@@ -147,14 +147,14 @@ int main(int argc, char** argv) {
         const std::unique_ptr<void, decltype(&strategy_free)> owned(handle, strategy_free);
         status << "create_rc\t" << create_rc << '\n'
                << "create_ok\t" << (create_rc == PF_SETTINGS_OK && handle) << '\n';
-        save(dir + "create.error", error);
+        write_evidence(dir + "create.error", error);
         if (create_rc != PF_SETTINGS_OK || !handle) return 3;
 
         receipt(handle, dir + "before", status, "before");
         const int set_rc = strategy_set_input_checked(handle, argv[3], argv[4], error, sizeof(error));
         status << "set_rc\t" << set_rc << '\n' << "set_ok\t" << (set_rc == PF_SETTINGS_OK) << '\n'
                << "set_invalid\t" << (set_rc == PF_SETTINGS_INVALID_ARGUMENT) << '\n';
-        save(dir + "set.error", error);
+        write_evidence(dir + "set.error", error);
         receipt(handle, dir + "after", status, "after");
         // Checked refusal is an observation. Pytest judges it after all cases.
         if (set_rc != PF_SETTINGS_OK) return 0;
@@ -170,9 +170,9 @@ int main(int argc, char** argv) {
                << "bars_processed\t" << s.script_bars_processed() << '\n'
                << "report_total_trades\t" << report.total_trades << '\n'
                << "script_color\t" << s.lineCol << '\n';
-        save(dir + "run.error", error);
-        save(dir + "last_run.error", strategy_get_last_error(handle));
-        save(dir + "last_run_code.error", strategy_get_last_error_code(handle));
+        write_evidence(dir + "run.error", error);
+        write_evidence(dir + "last_run.error", strategy_get_last_error(handle));
+        write_evidence(dir + "last_run_code.error", strategy_get_last_error_code(handle));
         receipt(handle, dir + "post_run", status, "post_run");
         if (run_rc != PF_SETTINGS_OK) return 4;
         Ledger::write(s, status, dir + "trades.csv");
@@ -196,21 +196,6 @@ def _command(directory, name, argv, **kwargs):
         result = subprocess.run(argv, stdout=out, stderr=err, check=False, **kwargs)
     (directory / f"{name}.exit").write_text(f"{result.returncode}\n", encoding="ascii")
     return result.returncode
-
-
-def _feed(out):
-    data = FEED.read_bytes()
-    digest = hashlib.sha256(data).hexdigest()
-    reader = csv.DictReader(io.StringIO(data.decode("ascii")))
-    assert reader.fieldnames == ["timestamp", "open", "high", "low", "close", "volume"]
-    stamps = [int(row["timestamp"]) for row in reader]
-    _json(out / "feed.json", {
-        "path": str(FEED), "sha256": digest, "bars": len(stamps),
-        "first_ms": stamps[0] if stamps else None, "last_ms": stamps[-1] if stamps else None,
-    })
-    assert digest == FEED_SHA256
-    assert stamps == list(range(FIRST_MS, LAST_MS + HOUR_MS, HOUR_MS))
-    return FEED, len(stamps)
 
 
 def _run_arm(root, label, source, feed):
@@ -289,15 +274,9 @@ def _run_arm(root, label, source, feed):
             data = tape.read_bytes()
             rows = list(csv.DictReader(io.StringIO(data.decode("ascii"))))
             count = len(rows)
-            net = Decimal(observed["net"])
             observed.update(
                 trade_count=count, trade_csv_sha256=hashlib.sha256(data).hexdigest(),
                 open_trades=sum(row["state"] == "open" for row in rows),
-                difference_from_reporter={
-                    "trades": count - 26,
-                    "net": (str(net.quantize(Decimal("0.01")) - Decimal("29.93"))
-                            if net.is_finite() else None),
-                },
             )
     return evidence
 
@@ -388,7 +367,7 @@ def _check_arm(label, arm, bars, unexpected, defect):
 def test_generic_color_input_checked_round_trip(tmp_path):
     output = tmp_path / "issue-416"
     output.mkdir()
-    feed, bars = _feed(output)
+    feed, bars = write_chart(output / "feed.csv", BARS, HOUR_MS), BARS
     native.skip_if_no_engine_lib()
     arms = {label: _run_arm(output, label, source, feed)
             for label, source in (("typed", TYPED), ("generic", GENERIC))}

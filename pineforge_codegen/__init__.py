@@ -9,22 +9,26 @@ from .analyzer.callable_history_names import (
     restore_callable_diagnostics as _restore_authored_names,
     separate_builtin_script_declarations as _separate_builtin_script_declarations,
 )
+from .analyzer.qualifiers import write_requested_constants
 from .analyzer.value_bindings import ValueBindings
-from .array_binding import bind_array_namespace_calls
+from .array_binding import PresentReads, bind_array_namespace_calls, name_present_reads
 from .codegen import CodeGen
 from .codegen.capacities import validate_codegen_options as _validate_codegen_options
+from .codegen.requested_run import NoRequestedRun
+from .codegen.types import selection_queries as _selection_queries
+from .constant_places import ConstantPlaces
 from .cpp_allowlist import REASONS, check_generated_cpp
 from .diagnostic_codes import diagnostics_catalog, render_diagnostic
 from .errors import (
     CodegenInvariantError, CompileError, Diagnostic, Level, Phase, SourceLocation,
 )
-from .external_requests import lower_no_data_requests
+from .external_requests import OpenedRequests, lower_no_data_requests
 from .builtin_keywords import bind_builtin_keywords
-from .finite_ta_length import expand_finite_choice_extrema_lengths
 from .function_overloads import bind_scalar_overloads, bind_table_methods
 from .input_keys import assign_input_keys
 from .left_grouping import LeftGrouping
-from .library_inline import inline_libraries
+from .library_inline import inline_libraries, require_main_script
+from .library_v5 import carry_missing_bools
 from .limits import (
     TimeBudget, check_ast_depth, check_source_size, ensure_recursion_headroom,
 )
@@ -32,8 +36,13 @@ from .method_binding import validate_call_argument_order
 from .pragmas import extract_pf_trace_pragmas
 from .request_discovery import discover_requests, request_sites
 from .request_feed_inventory import build_request_feed_inventory
+from .request_objects import lower_requested_objects
+from .requested_lines import (
+    give_charts_values, loop_names_in_requests, requests_without_lines, write_chart_turns,
+    write_requested_lines,
+)
 from .security_contexts import (
-    specialize_method_security_payloads, specialize_security_contexts,
+    PayloadNames, specialize_method_security_payloads, specialize_security_contexts,
 )
 from .block_locals import rename_block_locals
 from .support_checker import check_support as _support_diagnostics
@@ -46,6 +55,8 @@ def _parse_bounded(pine_source: str, filename: str, budget: TimeBudget | None = 
     budget = budget or TimeBudget(filename)
     # Normalize once before the pre-pass; all stages use the lexer's text.
     lexer = Lexer(pine_source, filename=filename, budget=budget)
+    # The directive is already bound, even if the body cannot be tokenized.
+    require_main_script(lexer.tokens, filename)
     pine_source = lexer.source
     pragmas = extract_pf_trace_pragmas(
         pine_source, filename=filename, budget=budget,
@@ -64,31 +75,149 @@ def _generate(pine_source: str, check_support: bool, filename: str,
               libraries: Mapping[str, str] | None = None, *,
               history_capacity: int | None = None,
               drawing_capacity: int | None = None,
-              loop_timeout_ms: int | None = None):
-    """Run the pipeline (``_generate_tree``) with sums and products grouped
-    from the left (``left_grouping``).
-
-    A refusal quotes the script as it is written: if the grouping changed the
-    tree, the written tree gives the refusal, or the result if it has none."""
-    budget = TimeBudget(filename)
-    grouping = LeftGrouping()
+              loop_timeout_ms: int | None = None,
+              expansion_limit: int | None = None):
+    """Translate the script (``_generate_named``). A request it opens while it
+    runs, and whose expression no pass can lower for bars chosen then, is no
+    reason to refuse it: the translation starts over with that request given
+    up (``OpenedRequests``)."""
+    opened = OpenedRequests()
+    script = (pine_source, check_support, filename, libraries,
+              TimeBudget(filename, expansion_limit), opened)
     options = {"history_capacity": history_capacity, "drawing_capacity": drawing_capacity,
                "loop_timeout_ms": loop_timeout_ms}
+    while True:
+        try:
+            return _generate_named(script, options)
+        except CompileError as error:
+            if not opened.refused(error):
+                raise
+
+
+def _generate_named(script: tuple, options: dict):
+    """Run the pipeline (``_generate_tree``), and once more where a request
+    needs lines of the script on the requested bars, or refuses the script
+    (``_generate_requested_lines``). Failing that, once more with functions
+    made for the requests (``security_contexts._RequestFunctions``) where a
+    payload takes a name of the function around its request and the first
+    translation refuses the script or gives every call one value. What the
+    script gets first stands if none of them can translate it. A refusal that
+    waits for the C++ knows the requests that need such lines
+    (``_settle_unread_names``); any other one leaves each of them in question.
+    If a script is refused all the same, or a request is left without the lines
+    that it needs, a request inside another one gets lines too
+    (``PayloadNames.nested``).
+    The translation that stands says what its requests change without the chart
+    (``settle_chart_turns``), and which of them give an object that the chart
+    can't get (``settle_requested_objects``)."""
+    payloads = PayloadNames()
+    result = refusal = None
     try:
-        return _generate_tree(pine_source, check_support, filename, libraries,
-                              grouping, budget, **options)
-    except CompileError:
-        if not grouping.used:
+        result = _generate_tree(*script, payloads=payloads, **options)
+    except CompileError as error:
+        if getattr(error, "limit", False) or not payloads.requests:
             raise
-    return _generate_tree(pine_source, check_support, filename, libraries,
-                          None, budget, **options)
+        refusal = error
+    wanted = (result[0].requests_to_run if refusal is None
+              else getattr(refusal, "requests_to_run", payloads.requests))
+    answer = _generate_requested_lines(
+        script, options, wanted | payloads.hiding, made=payloads.left)
+    if answer is None and (payloads.wrong or refusal is not None and payloads.left):
+        try:
+            answer = _generate_tree(*script, payloads=PayloadNames(made=True), **options)
+        except Exception as error:  # noqa: BLE001 -- the first answer stands unless out of budget
+            if getattr(error, "limit", False):
+                raise
+    first = answer or result
+    if payloads.asks_inside and (first is None or first[0].requests_to_run):
+        nested = _generate_requested_lines(
+            script, options, payloads.requests, made=payloads.left, nested=True)
+        # No line of the chart changes what an inner request changes (``turnless``).
+        if nested is not None and not nested[0].turnless and (
+                first is None or not nested[0].requests_to_run):
+            answer = nested
+    if answer is None:
+        if refusal is not None:
+            raise refusal
+        answer = result
+    answer[0].settle_chart_turns()
+    answer[0].settle_requested_objects()
+    return answer
 
 
-def _generate_tree(pine_source: str, check_support: bool, filename: str,
-                   libraries: Mapping[str, str] | None,
-                   grouping: LeftGrouping | None, budget: TimeBudget, *,
-                   history_capacity: int | None, drawing_capacity: int | None,
-                   loop_timeout_ms: int | None):
+def _generate_requested_lines(script: tuple, options: dict, wanted, *, made: bool,
+                              nested: bool = False):
+    """The translation in which lines of the script work out what the requests
+    ``wanted`` ask for (``requested_lines``), None where there is none. A
+    request whose lines can't run on the requested bars is left out, and the
+    others are tried again. ``made``: a payload can need a function made for it;
+    ``nested``: a request inside another one gets lines, too.
+
+    What the chart works out in a line that a bar can pass by can take the lines
+    from a request below it. Then the chart leaves that out, and a warning says so
+    (``settle_chart_turns``)."""
+    runs, left_out, every_bar_alone = set(wanted), set(), False
+    while runs:
+        payloads = PayloadNames(made=made, runs=frozenset(runs), nested=nested,
+                                every_bar_alone=every_bar_alone)
+        try:
+            answer = _generate_tree(*script, payloads=payloads, **options)
+        except NoRequestedRun as error:
+            stopped = runs & error.requests
+        except Exception as error:  # noqa: BLE001 -- the first answer stands
+            if getattr(error, "grown", False) and not nested:
+                raise
+            if getattr(error, "limit", False):
+                return None
+            lines = {(at.file, at.line) for finding in getattr(error, "diagnostics", ())
+                     if finding.level == Level.ERROR and (at := finding.location) is not None}
+            # A refusal inside a function names the request that needs it, too.
+            place = getattr(error, "request_place", None)
+            stopped = {request for request in runs if request[:2] in lines or request == place}
+        else:
+            if more := answer[0].requests_to_run - runs - left_out:
+                runs |= more
+                continue
+            if not payloads.turns_passed_by or runs.isdisjoint(answer[0].requests_to_run):
+                return answer
+        if payloads.turns_passed_by:
+            every_bar_alone = True
+            continue
+        if not stopped:
+            return None
+        left_out |= stopped
+        runs -= stopped
+    return None
+
+
+def _generate_tree(*script, **options):
+    """Run the pipeline (``_run_pipeline``) with constants rounded
+    (``constant_places``).
+
+    A refusal quotes the script as it is written: if the rounding changed the
+    tree, the written tree gives the refusal, or the result if it has none.
+    A script that has grown past its limit grows the same way again.
+
+    It runs again with ``a`` for each ``a[0]`` that has to be the array itself
+    (``array_binding.name_present_reads``)."""
+    places, present = ConstantPlaces(), frozenset()
+    while True:
+        try:
+            return _run_pipeline(*script, places=places, present=present, **options)
+        except PresentReads as found:
+            present |= found.reads
+        except CompileError as error:
+            if places is None or not places.used or getattr(error, "grown", False):
+                raise
+            places = None
+
+
+def _run_pipeline(pine_source: str, check_support: bool, filename: str,
+                  libraries: Mapping[str, str] | None, budget: TimeBudget,
+                  opened: OpenedRequests, *, places: ConstantPlaces | None,
+                  present: frozenset, payloads: PayloadNames,
+                  history_capacity: int | None, drawing_capacity: int | None,
+                  loop_timeout_ms: int | None):
     """The pipeline, first without the per-call clones of functions that read
     a ``session.<flag>[k]``, as scripts compiled before such reads were
     supported; then again with the functions whose reads that C++ holds
@@ -99,40 +228,74 @@ def _generate_tree(pine_source: str, check_support: bool, filename: str,
     call tree grow with every path to it).
 
     Each pass inlines the libraries the script imports before the support
-    check (``library_inline``). A declaration in a top-level block whose type
+    check (``library_inline``), and groups sums and products from the left
+    after it (``left_grouping``). A declaration in a top-level block whose type
     the member of its name cannot hold gets a name of its own, and the
     pipeline runs again (``block_locals``). It also runs again when the script
     copies objects whose array fields were stored apart: their types take the
     storage an object shares with its copy (``codegen/retained_alias.py``).
+    And once more when a field write or array search needs point identity: then
+    everything that holds a point holds it by its name (``codegen/drawing.py``).
+    Where it would refuse a parameter that a request's evaluator cannot read,
+    it runs once more, and each history offset a payload reads from a
+    parameter takes the caller's value (``security_contexts``). Where it would
+    refuse a script whose request takes a timeframe that only a call such as
+    ``time("60")`` moves, it starts again with that timeframe worked out once,
+    before the first bar. And it runs again without the requests ``opened``
+    gives up, and with 64 bits for an array of 32 that a number is written to
+    which may not fit.
 
     Returns ``(codegen, ctx, cpp, support_diagnostics, sites)``: ``sites``
     are the requests of another symbol's data the support checker lowered
     (``request_discovery.request_sites``)."""
-    _validate_codegen_options(history_capacity, drawing_capacity, loop_timeout_ms, filename)
+    _validate_codegen_options(history_capacity, drawing_capacity, loop_timeout_ms, filename,
+                              budget.expansion_limit)
     clones: frozenset[str] = frozenset()
     renamed: frozenset = frozenset()
     excluded_string_replays: frozenset[int] = frozenset()
     copied_types: frozenset[str] = frozenset()
+    wide_stores: frozenset = frozenset()
+    points_have_names = False
+    offsets_by_value = False
+    timeframes_move = True
     while True:
+        budget.forget_sizes()
         ast, pragmas, budget = _parse_bounded(pine_source, filename, budget)
+        payloads.clear(pragma.expr_node for pragma in pragmas)
         ast = inline_libraries(ast, pine_source, libraries=libraries,
                                filename=filename, budget=budget)
+        name_present_reads(ast, present)
         ast = bind_scalar_overloads(ast, budget=budget)
+        carry_missing_bools(ast, budget)
         rename_block_locals(ast, renamed)
+        write_requested_constants(ast, filename, budget)
         support_diagnostics = []
         if check_support:
-            support_diagnostics = _support_diagnostics(ast, filename=filename)
+            support_diagnostics = _support_diagnostics(
+                ast, filename=filename, given_up=opened.given_up)
+            _restore_authored_names(ast, support_diagnostics)
             if any(d.level == Level.ERROR for d in support_diagnostics):
                 raise CompileError(support_diagnostics)
         budget.check(phase=Phase.ANALYZER)
-        if grouping is not None:
-            grouping.apply(ast, pragmas, filename, budget)
         bindings = ValueBindings(ast, filename, budget)
         bindings.resolve()
+        if places is not None:
+            places.apply(ast, bindings, budget)
+        # After the constants: it puts some side by side that the script keeps apart.
+        grouping = LeftGrouping()
+        grouping.apply(ast, pragmas, filename, budget)
+        if grouping.used:
+            bindings = ValueBindings(ast, filename, budget)
+            bindings.resolve()
         # Freeze declaration keys before request copies and TA argument text
         # lose the original input call's identity.
         assign_input_keys(ast, budget)
-        sites = request_sites(ast)
+        sites = request_sites(ast, payloads.traced)
+        # No later pass has another way for them.
+        if refused := loop_names_in_requests(ast, payloads.traced):
+            _restore_authored_names(ast, refused)
+            raise CompileError(refused)
+        give_charts_values(ast)
         # Name a script-scope declaration apart from the built-in variable it
         # is spelled like while every read is still where the script wrote
         # it: the lowerings below copy reads into other scopes.
@@ -142,37 +305,53 @@ def _generate_tree(pine_source: str, check_support: bool, filename: str,
         bind_table_methods(ast, budget)
         try:
             ast = lower_no_data_requests(ast, bindings)
+            lower_requested_objects(ast, payloads)
+            write_chart_turns(ast, payloads)
             del bindings
-            ast = specialize_security_contexts(ast, filename=filename)
-            ast = expand_finite_choice_extrema_lengths(bind_builtin_keywords(ast))
+            ast = specialize_security_contexts(
+                ast, filename=filename, offsets_by_value=offsets_by_value, budget=budget,
+                payloads=payloads)
+            ast = bind_builtin_keywords(ast)
+            write_requested_lines(ast, payloads)
         except CompileError as error:
+            opened.read(ast)
             # A refusal names the variable as the script wrote it.
             if _restore_authored_names(authored_ast, error.diagnostics):
                 error.args = CompileError(error.diagnostics).args
             raise
+        opened.read(ast)
         del authored_ast
         check_ast_depth(ast, filename)
         budget.check(phase=Phase.ANALYZER)
         ctx = Analyzer(
             ast, filename=filename, budget=budget, session_clones=clones,
-            excluded_string_replays=excluded_string_replays,
+            excluded_string_replays=excluded_string_replays, present_reads=present,
         ).analyze(trace_pragmas=pragmas)
-        # Typed receiver dispatch is known only after analysis. Resolve method
-        # payload arguments with those bindings, then type the rewritten bodies.
+        # Typed receiver dispatch is known only after analysis. Resolve request
+        # contexts and payloads with those bindings, then type the rewritten bodies.
         try:
             specialized = specialize_method_security_payloads(
-                ast, ctx.method_call_bindings, filename=filename)
+                ast, ctx.method_call_bindings, filename=filename,
+                offsets_by_value=offsets_by_value, budget=budget, payloads=payloads)
         except CompileError as error:
+            opened.read(ast)
             if _restore_authored_names(ast, error.diagnostics):
                 error.args = CompileError(error.diagnostics).args
             raise
         if specialized:
+            # Only now can a method argument turn out to vary from bar to bar.
+            opened.read(ast)
+        # The requests that methods lead to can have lines of their own now.
+        specialized |= write_requested_lines(ast, payloads, ctx.method_call_bindings)
+        if left := requests_without_lines(ast, payloads):
+            raise NoRequestedRun(left)
+        if specialized:
             del ctx
-            ast = expand_finite_choice_extrema_lengths(bind_builtin_keywords(ast))
+            ast = bind_builtin_keywords(ast)
             check_ast_depth(ast, filename)
             ctx = Analyzer(
                 ast, filename=filename, budget=budget, session_clones=clones,
-                excluded_string_replays=excluded_string_replays,
+                excluded_string_replays=excluded_string_replays, present_reads=present,
             ).analyze(trace_pragmas=pragmas)
         budget.check(phase=Phase.ANALYZER)
         try:
@@ -185,14 +364,35 @@ def _generate_tree(pine_source: str, check_support: bool, filename: str,
                 options["loop_timeout_ms"] = loop_timeout_ms
             if copied_types:
                 options["copied_types"] = copied_types
-            gen = CodeGen(ctx, budget=budget, **options)
-            cpp = gen.generate()
+            if wide_stores:
+                options["wide_stores"] = wide_stores
+            if points_have_names:
+                options["points_have_names"] = True
+            if not timeframes_move:
+                ctx.moving_timeframe_calls = None
+            with _selection_queries():
+                gen = CodeGen(ctx, budget=budget, **options)
+                try:
+                    cpp = gen.generate()
+                except (CompileError, CodegenInvariantError) as error:
+                    # What is refused can be a read that has the type of another
+                    # block's variable. With names of their own it has its own.
+                    if (getattr(error, "limit", False)
+                            or not gen.block_locals_needing_names - renamed):
+                        raise
+                    cpp = None
         except CompileError as error:
             if getattr(error, "limit", False):
+                if _restore_authored_names(ast, error.diagnostics):
+                    error.args = CompileError(error.diagnostics).args
                 raise
             copied = getattr(error, "copied_types", frozenset()) - copied_types
             if copied:
                 copied_types |= copied
+                continue
+            wide = getattr(error, "wide_stores", frozenset()) - wide_stores
+            if wide:
+                wide_stores |= wide
                 continue
             # Some refusals need more than a statement (e.g. a helper's
             # bindings or a TA constructor). Ask the actual evaluator. If
@@ -205,7 +405,16 @@ def _generate_tree(pine_source: str, check_support: bool, filename: str,
                 if call.string_replay_origin is not None
             })
             if refused <= excluded_string_replays:
-                raise
+                if offsets_by_value or not getattr(error, "unread_in_payload", False):
+                    if not ctx.moving_timeframe_calls:
+                        raise
+                    timeframes_move = offsets_by_value = False
+                    copied_types = excluded_string_replays = frozenset()
+                    continue
+                offsets_by_value = True
+                # A function copied for its values numbers the requests anew.
+                excluded_string_replays = frozenset()
+                continue
             excluded_string_replays = excluded_string_replays.union(refused)
             continue
         except CodegenInvariantError as error:
@@ -227,6 +436,10 @@ def _generate_tree(pine_source: str, check_support: bool, filename: str,
             renamed |= apart
             del ast, ctx, gen, cpp, sites
             continue
+        if gen.needs_point_names:
+            points_have_names = True
+            del ast, ctx, gen, cpp, sites
+            continue
         needed = gen.session_functions_needing_clones
         if not needed:
             findings = check_generated_cpp(cpp)
@@ -241,6 +454,7 @@ def _generate_tree(pine_source: str, check_support: bool, filename: str,
                     )
                     for finding in findings[:20]
                 ])
+            gen.turnless, gen.unseen = payloads.turnless, payloads.unseen
             return gen, ctx, cpp, support_diagnostics, sites
         # Only uncloned functions ask, so the set grows each time and the
         # loop ends by the time every function that reads a flag at an
@@ -255,7 +469,8 @@ def transpile(pine_source: str, *, check_support: bool = True, filename: str = "
               libraries: Mapping[str, str] | None = None,
               history_capacity: int | None = None,
               drawing_capacity: int | None = None,
-              loop_timeout_ms: int | None = None) -> str:
+              loop_timeout_ms: int | None = None,
+              expansion_limit: int | None = None) -> str:
     """Transpile PineScript v6 source code to C++ code.
 
     Semantic rules enforced in :class:`Analyzer` (before codegen), including:
@@ -263,7 +478,7 @@ def transpile(pine_source: str, *, check_support: bool = True, filename: str = "
 
     Before analysis, :func:`support_checker.check_support_or_raise` rejects
     scripts that use language constructs PineForge cannot faithfully execute
-    (e.g. ``indicator()`` declarations, ``request.seed``, disallowed
+    (e.g. ``indicator()`` declarations, a function Pine does not have, disallowed
     ``request.security`` parameters) and warns about approximated ones (e.g.
     ``bar_index``). Pass ``check_support=False`` to bypass this gate
     (experimental; intended for tests of legacy fixtures only).
@@ -298,7 +513,12 @@ def transpile(pine_source: str, *, check_support: bool = True, filename: str = "
             collection. Typed stops require the paired engine catalog value.
         loop_timeout_ms: Wall time available to each entry of a loop. Its deadline
             is checked every 256 iterations across entries to that loop on a chart bar.
-            In milliseconds (1 to 2147483647; None selects 2000).
+            In milliseconds (1 to 2147483647; None selects 60000).
+        expansion_limit: How far the script may grow while it is converted (at
+            least 1; None selects ``limits.DEFAULT_EXPANSION_LIMIT``): the parts
+            of its syntax tree that are copied or written again, as those of a
+            function that keeps state are for each way that leads to it. A
+            script that grows further is refused; see PUBLIC_CONTRACT.md.
 
     Returns:
         Generated C++ source string.
@@ -306,7 +526,7 @@ def transpile(pine_source: str, *, check_support: bool = True, filename: str = "
     _gen, _ctx, cpp, _support, _sites = _generate(
         pine_source, check_support, filename, libraries,
         history_capacity=history_capacity, drawing_capacity=drawing_capacity,
-        loop_timeout_ms=loop_timeout_ms,
+        loop_timeout_ms=loop_timeout_ms, expansion_limit=expansion_limit,
     )
     return cpp
 
@@ -316,7 +536,8 @@ def transpile_full(pine_source: str, *, check_support: bool = True,
                    libraries: Mapping[str, str] | None = None,
                    history_capacity: int | None = None,
                    drawing_capacity: int | None = None,
-                   loop_timeout_ms: int | None = None) -> dict:
+                   loop_timeout_ms: int | None = None,
+                   expansion_limit: int | None = None) -> dict:
     """Transpile like :func:`transpile`, plus the host-UI input manifest.
 
     Runs the pipeline (Lexer -> Parser -> support check -> Analyzer ->
@@ -360,7 +581,7 @@ def transpile_full(pine_source: str, *, check_support: bool = True,
     gen, ctx, cpp, support_diagnostics, sites = _generate(
         pine_source, check_support, filename, libraries,
         history_capacity=history_capacity, drawing_capacity=drawing_capacity,
-        loop_timeout_ms=loop_timeout_ms,
+        loop_timeout_ms=loop_timeout_ms, expansion_limit=expansion_limit,
     )
     return {
         "cpp": cpp,
@@ -378,7 +599,8 @@ def transpile_with_request_inventory(pine_source: str, *, check_support: bool = 
                                      primary_chart_timeframe: str | None = None,
                                      history_capacity: int | None = None,
                                      drawing_capacity: int | None = None,
-                                     loop_timeout_ms: int | None = None) -> dict:
+                                     loop_timeout_ms: int | None = None,
+                                     expansion_limit: int | None = None) -> dict:
     """Transpile like :func:`transpile_full`, plus the request-feed inventory
     bound to the C++ it returns (``pineforge_codegen.request_feed_inventory``).
 
@@ -419,7 +641,7 @@ def transpile_with_request_inventory(pine_source: str, *, check_support: bool = 
     gen, ctx, cpp, support_diagnostics, sites = _generate(
         pine_source, check_support, filename, libraries,
         history_capacity=history_capacity, drawing_capacity=drawing_capacity,
-        loop_timeout_ms=loop_timeout_ms,
+        loop_timeout_ms=loop_timeout_ms, expansion_limit=expansion_limit,
     )
     return {
         "cpp": cpp,

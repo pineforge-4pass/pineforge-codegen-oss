@@ -7,6 +7,8 @@ import pytest
 
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError, Level, Phase
+from tests._compile import run_emitted_tu
+from tests._series_sma_oracle import per_bar_driver
 
 
 COLOR_SCRIPT = """//@version=6
@@ -108,16 +110,6 @@ if ta.crossunder(ta.ema(close, 10), ta.ema(close, 30))
 """
 
 MESSAGES = {
-    "PF-E2088": (
-        "color.new() needs its transparency argument in Pine v6: "
-        "write color.new(<color>, <transparency>), "
-        "for example color.new(color.red, 0)."
-    ),
-    "PF-E2089": (
-        'fill() has no argument named "transp" in Pine v6: '
-        "put the transparency into the color, "
-        "for example color = color.new(color.blue, 90)."
-    ),
     "PF-E2090": (
         "input.time() needs a constant default in Pine v6: "
         "timestamp() with a time zone and calendar numbers is not a constant. "
@@ -132,6 +124,28 @@ MESSAGES = {
         "use another name."
     ),
 }
+
+# A call that doesn't fit the function's own signature.
+# expectation corrected: PF-E2088 and PF-E2089 -> PF-E1088 with these texts, because a call
+# that only shows something is held to its arguments like every other call. An unknown name
+# is located at its value now, so the columns moved from the name to the value. bgcolor()
+# with transp was taken and is refused for the same reason.
+NO_TRANSPARENCY = (
+    'color.new is missing its argument \'transp\': No value assigned to the "transp" parameter '
+    "in color.new() (TradingView: color.new(color, transp))."
+)
+NO_TRANSP_IN_FILL = (
+    "fill has no parameter 'transp' (TradingView: "
+    "fill(hline1, hline2, color, title, editable, fillgaps, display) or "
+    "fill(plot1, plot2, color, title, editable, show_last, fillgaps, display) or "
+    "fill(plot1, plot2, top_value, bottom_value, top_color, bottom_color, title, display, "
+    "fillgaps, editable))."
+)
+NO_TRANSP_IN_BGCOLOR = (
+    "bgcolor has no parameter 'transp': The \"bgcolor\" function does not have an argument with "
+    'the name "transp" (TradingView: bgcolor(color, offset, editable, show_last, title, display, '
+    "force_overlay))."
+)
 
 
 def _source(body):
@@ -155,6 +169,18 @@ def _assert_refused(source, code, line, col):
     assert (diagnostic.location.line, diagnostic.location.col) == (line, col)
 
 
+def _assert_unbound(source, message, line, col):
+    """The table of all built-in functions refuses the call. Its notes and
+    warnings stand beside the one error."""
+    with pytest.raises(CompileError) as caught:
+        transpile(source, filename="forms.pine")
+    (diagnostic,) = (each for each in caught.value.diagnostics if each.level is Level.ERROR)
+    assert diagnostic.code == "PF-E1088"
+    assert diagnostic.message == message
+    assert diagnostic.location.file == "forms.pine"
+    assert (diagnostic.location.line, diagnostic.location.col) == (line, col)
+
+
 def _older_library(body):
     """Translate a v5 definition through a v6 caller without native inputs."""
     library = '//@version=5\nlibrary("Older forms")\nexport value(float x) =>\n' + body
@@ -164,7 +190,7 @@ def _older_library(body):
 
 def test_color_reported_call():
     """A color-only call inside a plot points to the color namespace token."""
-    _assert_refused(COLOR_SCRIPT, "PF-E2088", 3, 21)
+    _assert_unbound(COLOR_SCRIPT, NO_TRANSPARENCY, 3, 21)
 
 
 def test_color_reported_control():
@@ -174,39 +200,39 @@ def test_color_reported_control():
 
 def test_color_in_background():
     """A nested background color call cannot omit transparency."""
-    _assert_refused(_source("bgcolor(color.new(color.blue))"), "PF-E2088", 3, 9)
+    _assert_unbound(_source("bgcolor(color.new(color.blue))"), NO_TRANSPARENCY, 3, 9)
 
 
 def test_color_in_assignment():
     """An ordinary color assignment cannot omit transparency."""
-    _assert_refused(_source("shade = color.new(color.green)"), "PF-E2088", 3, 9)
+    _assert_unbound(_source("shade = color.new(color.green)"), NO_TRANSPARENCY, 3, 9)
 
 
 def test_color_in_function():
     """An uncalled helper body still checks color transparency."""
-    _assert_refused(_source("shade() =>\n    color.new(color.orange)"), "PF-E2088", 4, 5)
+    _assert_unbound(_source("shade() =>\n    color.new(color.orange)"), NO_TRANSPARENCY, 4, 5)
 
 
 def test_color_in_branch():
     """A color declaration inside a conditional retains the call position."""
-    _assert_refused(
+    _assert_unbound(
         _source("if close > open\n    tint = color.new(color.yellow)"),
-        "PF-E2088", 4, 12,
+        NO_TRANSPARENCY, 4, 12,
     )
 
 
 def test_color_with_named_color_only():
     """Naming the sole color argument does not supply transparency."""
-    _assert_refused(
-        _source("tint = color.new(color = color.blue)"), "PF-E2088", 3, 8,
+    _assert_unbound(
+        _source("tint = color.new(color = color.blue)"), NO_TRANSPARENCY, 3, 8,
     )
 
 
 def test_color_in_parameter_default():
     """A call stored in a parameter default still requires transparency."""
-    _assert_refused(
+    _assert_unbound(
         _source("shade(color tint = color.new(color.blue)) => tint"),
-        "PF-E2088", 3, 20,
+        NO_TRANSPARENCY, 3, 20,
     )
 
 
@@ -236,8 +262,8 @@ def test_color_in_older_library():
 
 
 def test_fill_reported_call():
-    """A fill transp argument points to its keyword rather than its value."""
-    _assert_refused(FILL_SCRIPT, "PF-E2089", 5, 14)
+    """A name that fill doesn't have points to the value given with it."""
+    _assert_unbound(FILL_SCRIPT, NO_TRANSP_IN_FILL, 5, 23)
 
 
 def test_fill_reported_control():
@@ -255,49 +281,49 @@ def test_user_function_named_fill_is_not_the_builtin():
 
 def test_fill_transparency_not_last():
     """The removed fill keyword is refused even before the color argument."""
-    _assert_refused(
+    _assert_unbound(
         _source(
             "upper = plot(high)\nlower = plot(low)\n"
             "fill(upper, lower, transp = 50, color = color.green)"
         ),
-        "PF-E2089", 5, 20,
+        NO_TRANSP_IN_FILL, 5, 29,
     )
 
 
 def test_fill_transparency_first():
     """A fill call with only named arguments still locates transp."""
-    _assert_refused(
+    _assert_unbound(
         _source(
             "top = plot(high)\nbottom = plot(low)\n"
             "fill(transp = 20, plot1 = top, plot2 = bottom)"
         ),
-        "PF-E2089", 5, 6,
+        NO_TRANSP_IN_FILL, 5, 15,
     )
 
 
 def test_fill_in_branch():
     """A conditional visual call still validates its transp keyword."""
-    _assert_refused(
+    _assert_unbound(
         _source(
             "a = plot(high)\nb = plot(low)\n"
             "if close > open\n    fill(a, b, transp = 35)"
         ),
-        "PF-E2089", 6, 16,
+        NO_TRANSP_IN_FILL, 6, 25,
     )
 
 
 def test_fill_in_function():
     """An uncalled helper still checks a removed fill argument."""
-    _assert_refused(
+    _assert_unbound(
         _source("shade() =>\n    fill(1, 2, transp = 65)\n    0"),
-        "PF-E2089", 4, 16,
+        NO_TRANSP_IN_FILL, 4, 25,
     )
 
 
 def test_fill_as_argument():
     """A fill call nested under another skipped visual call is inspected."""
-    _assert_refused(
-        _source("plot(fill(1, 2, transp = 45))"), "PF-E2089", 3, 17,
+    _assert_unbound(
+        _source("plot(fill(1, 2, transp = 45))"), NO_TRANSP_IN_FILL, 3, 26,
     )
 
 
@@ -307,8 +333,10 @@ def test_fill_without_transparency():
 
 
 def test_other_visual_transparency():
-    """The fill refusal does not reject transp on another visual function."""
-    transpile(_source("bgcolor(color.blue, transp = 50)"))
+    """TradingView's list of the arguments of bgcolor has no transp either."""
+    _assert_unbound(
+        _source("bgcolor(color.blue, transp = 50)"), NO_TRANSP_IN_BGCOLOR, 3, 30,
+    )
 
 
 def test_other_color_transparency():
@@ -518,6 +546,35 @@ def test_width_in_older_library():
     _older_library("    plot(x, linewidth = 0)\n    x\n")
 
 
+# What TradingView's compiler says to a line with 6[1] (CE10167).
+NO_HISTORY = ("The history-referencing operator can not be used on literals or "
+              "built-in constants.")
+
+
+@pytest.mark.parametrize("value", [
+    "strategy.long", "strategy.short", "strategy.cash", "color.red", "math.pi", "size.small",
+    "6", "1.5", '"word"', "true", "#ff0000",
+])
+def test_history_of_a_constant(value):
+    """A literal and a built-in constant have no history."""
+    with pytest.raises(CompileError) as caught:
+        transpile(_source(f"before = {value}[1]"), filename="forms.pine")
+    (diagnostic,) = (each for each in caught.value.diagnostics if each.level is Level.ERROR)
+    assert diagnostic.message == NO_HISTORY
+    assert (diagnostic.location.line, diagnostic.location.col) == (3, 10 + len(value))
+
+
+def test_history_of_a_side_in_an_order():
+    """An order can't take its side from the bar before by the constant itself."""
+    with pytest.raises(CompileError, match=re.escape(NO_HISTORY)):
+        transpile(_source('strategy.entry("Up", strategy.long[1])'))
+
+
+def test_history_of_a_constant_in_older_library():
+    """A v5 library may read the past of a side; the numbers and the colors run elsewhere."""
+    _older_library("    side = strategy.long[1]\n    x\n")
+
+
 def test_name_reported_declaration():
     """A plain declaration of range points to its identifier."""
     _assert_refused(NAME_SCRIPT, "PF-E2092", 3, 1)
@@ -548,27 +605,27 @@ def test_name_method_declaration():
     _assert_refused(_source("method range(float x) => x + 2"), "PF-E2092", 3, 8)
 
 
+def _assert_tuple_value(body, expected):
+    cpp = transpile(_source("pair() => [3, 5]\n" + body))
+    driver = per_bar_driver(("answer",), closes=(10,))
+    assert run_emitted_tu(cpp, driver, opt="-O0", label="tuple binding").strip() == str(expected)
+
+
 def test_name_first_tuple_binding():
-    """The first tuple binding is checked as a variable declaration."""
-    _assert_refused(
-        _source("pair() => [high, low]\n[range, other] = pair()"),
-        "PF-E2092", 4, 2,
-    )
+    """TradingView runs it: range gets 3 and other gets 5."""
+    _assert_tuple_value("[range, other] = pair()\nanswer = range * 10 + other", 35)
 
 
 def test_name_second_tuple_binding():
-    """A later tuple binding points to that identifier rather than the bracket."""
-    _assert_refused(
-        _source("pair() => [open, close]\n[other, range] = pair()"),
-        "PF-E2092", 4, 9,
-    )
+    """TradingView runs it: discarding the first value leaves 5 in range."""
+    _assert_tuple_value("[_, range] = pair()\nanswer = range", 5)
 
 
 def test_name_tuple_in_function_body():
-    """A tuple name inside an uncalled function retains its token position."""
-    _assert_refused(
-        _source("pair() => [high, low]\nspan() =>\n    [other, range] = pair()\n    other"),
-        "PF-E2092", 5, 13,
+    """TradingView runs it at top level; the same tuple rule gives 3 * 10 + 5 here."""
+    _assert_tuple_value(
+        "span() =>\n    [other, range] = pair()\n    other * 10 + range\nanswer = span()",
+        35,
     )
 
 

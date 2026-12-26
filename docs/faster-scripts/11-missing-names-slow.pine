@@ -1,0 +1,18 @@
+//@version=6
+strategy("Missing names (slow)", overlay = true, default_qty_type = strategy.fixed, default_qty_value = 1)
+
+// The last hour is the quietest one for ten hours.
+float top = ta.highest(high, 60)
+float bottom = ta.lowest(low, 60)
+bool quiet = top - bottom == ta.lowest(top - bottom, 600)
+bool setup = quiet and strategy.position_size == 0
+
+// Wait on both sides of a quiet hour. Cancel and protect on every bar.
+if setup
+    strategy.entry("Long", strategy.long, stop = top)
+    strategy.entry("Short", strategy.short, stop = bottom)
+else
+    strategy.cancel("Long")
+    strategy.cancel("Short")
+strategy.exit("Long exit", "Long", profit = 2000, loss = 1000)
+strategy.exit("Short exit", "Short", profit = 2000, loss = 1000)

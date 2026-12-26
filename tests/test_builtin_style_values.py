@@ -12,7 +12,7 @@ import pytest
 from pineforge_codegen import transpile, transpile_full
 from pineforge_codegen.analyzer import Analyzer
 from pineforge_codegen.ast_nodes import Identifier, MemberAccess
-from pineforge_codegen.builtin_constants import STRING_CONSTANT_VALUES
+from pineforge_codegen.builtin_constants import CONSTANT_GROUPS, constant_value
 from pineforge_codegen.codegen import CodeGen
 from pineforge_codegen.errors import CompileError
 from pineforge_codegen.lexer import Lexer
@@ -50,7 +50,7 @@ def test_constant_member_has_one_string_type_and_value(namespace, member, value)
 @pytest.mark.parametrize("name,value", [
     (f"{namespace}.{member}", value)
     for namespace in ("line", "label")
-    for member, value in STRING_CONSTANT_VALUES[namespace].items()
+    for member, value in CONSTANT_GROUPS[namespace].items()
 ])
 def test_drawing_style_keeps_its_value_through_a_call_and_comparison(name, value):
     body = (
@@ -59,9 +59,9 @@ def test_drawing_style_keeps_its_value_through_a_call_and_comparison(name, value
         f"sameStyle = held == {name}\n"
     )
     cpp = transpile(HEADER + body)
-    literal = f'std::string("{value}")'
-    assert f"held = echoStyle({literal});" in cpp
-    assert f"(held == {literal})" in cpp
+    assert f'held = echoStyle(std::string("{value}"));' in cpp
+    # A text that is only compared is a view of the same bytes.
+    assert f'(held == std::string_view("{value}"))' in cpp
 
 
 STRING_DRIVER = r'''
@@ -231,6 +231,35 @@ def test_sort_order_reaches_matrix_sort_in_each_binding(call):
     )
     assert run_emitted_tu(transpile(HEADER + body), STRING_DRIVER, opt="-O0",
                           label="matrix sort order bindings") == "5:3:2:1\n" * 3
+
+
+def test_chosen_plot_style_keeps_its_type_in_comparisons():
+    # Pine's plot_style type supports equality with another plot_style.
+    body = """pick = input.bool(true)
+style = pick ? plot.style_line : plot.style_histogram
+lineChosen = style == plot.style_line
+otherChosen = style != plot.style_line
+"""
+    context = analyze(body)
+    assert (context.symbols.resolve("style").type_spec
+            == constant_value("plot", "style_line").type_spec)
+    cpp = transpile(HEADER + body)
+    # The spelling moved, no value did: a text that is only compared is a view.
+    assert 'style == std::string_view("style_line")' in cpp
+    assert 'style != std::string_view("style_line")' in cpp
+
+
+@pytest.mark.parametrize("expression,kind", [
+    ("plot.style_line == plot.linestyle_solid", "plot_style"),
+    ("plot.linestyle_dashed == hline.style_dashed", "plot_line_style"),
+    ("switch\n    close > open => plot.style_line\n    => hline.style_dashed", "plot_style"),
+    ("str.length(text.format_bold)", "text_format"),
+    ("hline.style_dotted < hline.style_solid", "hline_style"),
+])
+def test_drawing_types_are_distinct_from_each_other_and_strings(expression, kind):
+    # Pine's reference gives each family its own type, not the storage type.
+    with pytest.raises(CompileError, match=kind):
+        transpile(HEADER + f"x = {expression}\n")
 
 
 def test_sort_order_preserves_nominal_identity_and_native_selection():

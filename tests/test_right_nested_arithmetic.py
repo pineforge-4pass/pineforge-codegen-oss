@@ -52,7 +52,10 @@ i = input.int(3)
 inner = one + one
 add(float x, float y) => x + y
 float changed = 0.0
-changed := 1.0
+if close > 0
+    changed := 1.0
+float again = 0.0
+again := 1.0
 """
 
 # (name, expression, wanted value)
@@ -70,6 +73,8 @@ SUMS = [
     ("one_constant_first", "(p + (1.0 + one)) - p", 0.0),
     ("one_constant_last", "(p + (one + 1)) - p", 0.0),
     ("name_that_changes", "(p + (changed + changed)) - p", 0.0),
+    # nz() waits for the bar, also for a number of the script (recorded 2026-12-23).
+    ("nz_of_a_constant", "(p + (nz(1.0) + 1.0)) - p", 0.0),
     ("inside_max", "math.max(p + (one + one), 0) - p", 0.0),
     ("inside_an_arm", "close > 0 ? (p + (one + one)) - p : 9.0", 0.0),
     ("inside_ta", "ta.sma(p + (one + one), 2) - p", 0.0),
@@ -90,6 +95,9 @@ KEPT_SUMS = [
     ("two_whole_constants", "(p + (1 + 1)) - p", 2.0),
     ("a_signed_constant", "(p + (-1 + 3)) - p", 2.0),
     ("two_constant_names", "(p + (CI + CI)) - p", 2.0),
+    # A name that is set again is a constant where the script shows its value, but not where
+    # a block of the bar sets it (name_that_changes). Recorded on TradingView (2026-12-23).
+    ("a_name_set_again", "(p + (again + again)) - p", 2.0),
 ]
 
 PRODUCTS = [
@@ -208,6 +216,20 @@ def test_cpp_of_an_update(update, cpp):
     assert cpp in transpile(PARTS + f"float result = px\n{update}\n")
 
 
+def test_cpp_of_an_update_in_an_arm_beside_a_request():
+    """The value of the ``if`` is used, and the request reads what an arm updates."""
+    cpp = transpile(PARTS + """float held = px
+chosen = if close > open
+    held += py + pz
+    1
+else
+    0
+asked = request.security(syminfo.tickerid, timeframe.period, held)
+plot(chosen + asked)
+""")
+    assert "held = ((held + py) + pz);" in cpp
+
+
 @pytest.mark.parametrize("expression", [
     # A whole number is the same either way, and so is a text.
     "whole + (whole - 1)",
@@ -229,3 +251,24 @@ def test_refusal_quotes_the_script_as_written():
     with pytest.raises(CompileError) as caught:
         transpile(PARTS + "result = math.sqrt(px + (py + pz)) + (close > open)\n")
     assert "math.sqrt(px + (py + pz))" in caught.value.diagnostics[0].message
+
+
+@pytest.mark.parametrize("statements,message", [
+    pytest.param("result = px + ((close > open) + py)",
+                 "Operator '+' cannot combine bool and float.", id="sum"),
+    pytest.param("float result = px\nresult += (close > open) + py",
+                 "Operator '+' cannot combine bool and float.", id="update"),
+    # These strategy values have no known qualifier, so the generator still
+    # quotes the operation. The parentheses keep the subtraction on the right.
+    pytest.param("result = ta.ema(close, int(strategy.equity + "
+                 "(strategy.netprofit - strategy.openprofit)))",
+                 "length 'int(strategy.equity + (strategy.netprofit - strategy.openprofit))' "
+                 "for ta::EMA", id="length"),
+    pytest.param('result = ta.linreg(close, 5, timeframe.change("D") ? '
+                 "int(strategy.equity + (strategy.netprofit - strategy.openprofit)) : 1)",
+                 "int(strategy.equity + (strategy.netprofit - strategy.openprofit))", id="offset"),
+])
+def test_refusal_names_the_operation_the_script_wrote(statements, message):
+    with pytest.raises(CompileError) as caught:
+        transpile(PARTS + statements + "\n")
+    assert message in caught.value.diagnostics[0].message

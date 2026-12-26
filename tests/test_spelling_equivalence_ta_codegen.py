@@ -62,28 +62,21 @@ def test_precalc_keyword_dependency():
     assert steps("text") == steps("string = text") == []
 
 
-@pytest.mark.parametrize(("function", "source", "executed"), [
-    # Both spellings are one call (the one-argument form is high- / low-sourced); differs from earlier main.
-    ("highest", "high", "_PFExecutedExtreme<true>"),
-    # Both spellings are one call (the one-argument form is high- / low-sourced); differs from earlier main.
-    ("lowest", "low", "_PFExecutedExtreme<false>"),
-])
-def test_conditional_extreme_default_source(function, source, executed):
+@pytest.mark.parametrize(("function", "source"), [("highest", "high"), ("lowest", "low")])
+def test_conditional_extreme_default_source(function, source):
     def window(args):
         cpp = transpile(
             HEADER + "float result = na\n"
             "if close > open\n"
             f"    result := ta.{function}({args})\n"
         )
-        # Both spellings are one call (the one-argument form is high- / low-sourced); differs from earlier main.
-        assert re.search(
-            rf"_ta_{function}_\d+\.compute\(bar_index_, current_bar_\.{source}\b", cpp
-        )
+        assert re.search(rf"_ta_{function}_\d+\.compute\(current_bar_\.{source}\b", cpp)
         return _member_type(cpp)
 
-    # Both spellings are one call (the one-argument form is high- / low-sourced); differs from earlier main.
+    # Every spelling is one call: the one-argument form reads high or low.
     assert (window(f"{source}, 3") == window(f"length = 3, source = {source}")
-            == window("3") == window("length = 3") == executed)
+            == window("3") == window("length = 3")
+            == f"pineforge::source::PineFixed{function.capitalize()}")
 
 
 @pytest.mark.parametrize(("function", "source"), [("highest", "high"), ("lowest", "low")])
@@ -93,7 +86,8 @@ def test_extreme_default_source_with_finite_length(function, source):
                         f"result = ta.{function}({args})\n")
         return re.findall(rf"^    (\w[\w:<>, ]*) _ta_{function}_\d+;$", cpp, re.M)
 
-    expected = [f"pineforge::source::PineFixed{function.capitalize()}"] * 2
+    # One object that takes its length with every call, not one for each length.
+    expected = [f"pineforge::source::Series{function.capitalize()}"]
     assert (windows(f"{source}, n") == windows(f"length = n, source = {source}")
             == windows("n") == windows("length = n") == expected)
 
@@ -176,8 +170,8 @@ def test_lazy_helper_extreme_family():
 
     maximum = window("-ta.highest(-close, 3)")
     minimum = window("ta.lowest(close, 3)")
-    assert maximum == "_PFExecutedExtreme<true>"
-    assert minimum == maximum.replace("<true>", "<false>")
+    assert maximum == "pineforge::source::PineFixedHighest"
+    assert minimum == maximum.replace("Highest", "Lowest")
 
 
 def test_rollback_excludes_only_generated_precalc_members():

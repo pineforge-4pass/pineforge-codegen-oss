@@ -1,5 +1,6 @@
 """The function overload reads its supplied symbol; the variable reads the chart."""
 
+import json
 import re
 import subprocess
 
@@ -7,7 +8,7 @@ import pytest
 
 from pineforge_codegen import transpile
 from pineforge_codegen.pine_spelling import pine_string_literal
-from tests._compile import _COMPILER, compile_cpp
+from tests._compile import _COMPILER, _ENGINE_INC, compile_cpp
 from tests._cpp_tokens import string_values
 
 PRELUDE = '//@version=6\nstrategy("prefix probe")\n'
@@ -33,8 +34,8 @@ def test_symbol_function_emits_its_symbol_argument(function, symbol, expected_pr
     cpp = transpile(PRELUDE + f"prefixValue = syminfo.{function}({argument})\nplot(str.length(prefixValue))\n")
     (expression,) = re.findall(r"^\s+prefixValue = ([^\n]+);", cpp, re.MULTILINE)
     assert cpp.isascii()
-    assert expression.startswith("([](const auto& _pf_symbol)")
-    assert re.search(r'\)\(std::string\("(?:\\.|[^"\\])*"\)\)$', expression)
+    assert expression.startswith(f"_pf_derive_{function}(")
+    assert re.search(r'\(std::string\("(?:\\.|[^"\\])*"\)\)$', expression)
     assert string_values(expression) == [symbol]
 
 
@@ -47,54 +48,74 @@ def test_symbol_function_emits_its_symbol_argument(function, symbol, expected_pr
 def test_symbol_function_keeps_runtime_symbol_expressions(function, argument, emitted):
     cpp = transpile(PRELUDE + f"prefixValue = syminfo.{function}({argument})\nplot(str.length(prefixValue))\n")
     (expression,) = re.findall(r"^\s+prefixValue = ([^\n]+);", cpp, re.MULTILINE)
-    if argument == "syminfo.tickerid" and function == "ticker":
-        assert expression == "syminfo_.ticker"
-    else:
-        assert emitted in expression
+    assert emitted in expression
     if argument != "syminfo.tickerid":
-        assert expression not in {"_pf_derive_prefix(syminfo_.tickerid)", "syminfo_.ticker"}
+        assert expression not in {f"_pf_derive_{function}(syminfo_.tickerid)", "syminfo_.ticker"}
         if argument.startswith("input.symbol"):
             assert expression.count('get_input_string("Symbol"') == 1
 
 
-@pytest.mark.parametrize("function", ["prefix", "ticker"])
-def test_symbol_variable_and_chart_symbol_function_are_identical(function):
-    variable = transpile(PRELUDE + f"prefixValue = syminfo.{function}\n")
-    chart = transpile(PRELUDE + f"prefixValue = syminfo.{function}(syminfo.tickerid)\n")
-    legacy = transpile(PRELUDE + f"prefixValue = syminfo.{function}()\n")
-    assert variable == chart == legacy
+def test_prefix_variable_and_chart_symbol_function_are_identical():
+    variable = transpile(PRELUDE + "prefixValue = syminfo.prefix\n")
+    chart = transpile(PRELUDE + "prefixValue = syminfo.prefix(syminfo.tickerid)\n")
+    assert variable == chart
+
+
+def _printed(cpp, expressions, chart, tmp_path, opt="-O0"):
+    """What ``expressions`` of ``cpp`` give on a chart with the ID ``chart``:
+    the program's helpers and the engine's reader, without the rest of both."""
+    if _COMPILER is None or _ENGINE_INC is None:
+        pytest.skip("a C++ compiler and the engine's headers are needed")
+    helpers = [re.search(rf"static inline std::string {name}\(.*?\n\}}", cpp, re.DOTALL).group()
+               for name in sorted(set(re.findall(r"_pf_derive_\w+", " ".join(expressions))))]
+    source = tmp_path / "parts.cpp"
+    executable = tmp_path / "parts"
+    source.write_text(
+        "#include <iostream>\n#include <pineforge/source/pine_ticker_id.hpp>\n" + "\n".join(helpers)
+        + f"\nstruct {{ std::string tickerid; }} syminfo_{{{json.dumps(chart)}}};\nint main() {{\n"
+        + "".join(f"std::cout << {expression} << '\\n';\n" for expression in expressions) + "}\n",
+        encoding="utf-8")
+    build = subprocess.run([_COMPILER, "-std=c++17", "-Wall", "-Werror", opt, "-I", str(_ENGINE_INC),
+                            str(source), "-o", str(executable)], capture_output=True, text=True)
+    assert build.returncode == 0, build.stderr
+    run = subprocess.run([str(executable)], capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr
+    return run.stdout.splitlines()
 
 
 @pytest.mark.parametrize("function", ["prefix", "ticker"])
 @pytest.mark.parametrize("opt", ["-O0", "-O2"])
 def test_symbol_literal_expressions_return_the_expected_parts(function, opt, tmp_path):
-    if _COMPILER is None:
-        pytest.skip("C++ compiler unavailable")
     body = "".join(f"prefixValue{index} = syminfo.{function}({pine_string_literal(symbol)})\n"
                    for index, (symbol, _prefix, _ticker) in enumerate(SYMBOLS))
     body += f"prefixValue{len(SYMBOLS)} = syminfo.{function}(syminfo.tickerid)\n"
     cpp = transpile(PRELUDE + body)
     expressions = re.findall(r"^\s+prefixValue\d+ = ([^\n]+);", cpp, re.MULTILINE)
     assert len(expressions) == len(SYMBOLS) + 1
-    helper = re.search(r"static inline std::string _pf_derive_prefix\(.*?\n\}", cpp, re.DOTALL)
-    assert helper is not None
-    helper_text = helper.group() if function == "prefix" else ""
-    driver = ('#include <iostream>\n#include <string>\n#include <type_traits>\n' + helper_text
-              + '\nstruct { std::string tickerid; std::string ticker; } syminfo_{"CHART:SYMBOL", "SYMBOL"};\nint main() {\n') + "".join(
-        f"std::cout << {expression} << '\\n';\n" for expression in expressions) + "}\n"
-    source = tmp_path / "prefix.cpp"
-    executable = tmp_path / "prefix"
-    source.write_text(driver, encoding="utf-8")
-    build = subprocess.run([_COMPILER, "-std=c++17", "-Wall", "-Werror", opt,
-                            str(source), "-o", str(executable)],
-                           capture_output=True, text=True)
-    assert build.returncode == 0, build.stderr
-    run = subprocess.run([str(executable)], capture_output=True, text=True)
-    assert run.returncode == 0, run.stderr
     expected = ([prefix for _symbol, prefix, _ticker in SYMBOLS] + ["CHART"]
                 if function == "prefix" else
                 [ticker for _symbol, _prefix, ticker in SYMBOLS] + ["SYMBOL"])
-    assert run.stdout.splitlines() == expected
+    assert _printed(cpp, expressions, "CHART:SYMBOL", tmp_path, opt) == expected
+
+
+# docs/reference/conventions.md: the symbol inside data settings comes first; its
+# prefix is empty without a colon.
+@pytest.mark.parametrize("chart, prefix, ticker", [
+    ("XEX:ABC", "XEX", "ABC"),
+    ("ABC", "", "ABC"),
+    ('={"session":"extended","symbol":"XEX:ABC"}', "XEX", "ABC"),
+])
+def test_the_chart_id_has_the_parts_of_the_same_text(chart, prefix, ticker, tmp_path):
+    text = pine_string_literal(chart)
+    cpp = transpile(PRELUDE + (
+        "ofChart = syminfo.prefix\n"
+        "ofId = syminfo.prefix(syminfo.tickerid)\n"
+        f"ofText = syminfo.prefix({text})\n"
+        "tickerOfId = syminfo.ticker(syminfo.tickerid)\n"
+        f"tickerOfText = syminfo.ticker({text})\n"
+    ))
+    reads = re.findall(r"^\s+(?:tickerOf|of)(?:Chart|Id|Text) = ([^\n]+);", cpp, re.MULTILINE)
+    assert _printed(cpp, reads, chart, tmp_path) == [prefix] * 3 + [ticker] * 2
 
 
 def _requested_main_ids(tmp_path, contexts):
@@ -109,13 +130,10 @@ def _requested_main_ids(tmp_path, contexts):
     evaluator = cpp.split("void _eval_security_0(")[1].split("\n    }")[0]
     (member,) = re.findall(r"this->(\w+) = syminfo_\.tickerid;", setup)
     (expression,) = re.findall(r"_req_sec_0 = (.*);", evaluator)
-    helpers = re.findall(r"static inline std::string _pf_derive_main_tickerid\(.*?\n\}", cpp, re.DOTALL)
-    assert helpers
     source = tmp_path / "main_id.cpp"
     executable = tmp_path / "main_id"
     source.write_text(
-        "#include <cctype>\n#include <iostream>\n#include <string>\n"
-        + "\n".join(helpers) + "\n"
+        "#include <iostream>\n#include <string>\n"
         "struct Request {\n"
         "    struct { std::string tickerid; } syminfo_;\n"
         f"    std::string {member};\n"
@@ -141,9 +159,8 @@ def test_main_tickerid_preserves_numbered_suffixes(tmp_path):
     modified = '={"symbol":"XEX:ABC12!","session":"extended"}'
     plain = [(ticker, ticker) for ticker in ids]
     requested = [(modified, ticker) for ticker in ids]
-    assert _requested_main_ids(tmp_path, plain + requested) == ids + [
-        "XEX:4321", "ABC9", "XEX:ABC", "ABC!", "XEX:12!",
-    ]
+    # The chart's own ID, whichever symbol is asked for.
+    assert _requested_main_ids(tmp_path, plain + requested) == ids + [modified] * len(ids)
 
 
 @pytest.mark.parametrize("function", ["prefix", "ticker"])

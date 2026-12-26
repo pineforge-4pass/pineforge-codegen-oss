@@ -9,9 +9,7 @@ from tests._checked_ta_cpp import with_pine_source_ta
 from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import legacy_tickerid_cpp, without_loop_watchdog
 from tests._list_memory import without_list_memory
-from tests._numeric_expected import (
-    integer_arithmetic, integer_store, integer_to_double, require_numeric_hunk,
-)
+from tests._numeric_expected import integer_store, integer_to_double, require_numeric_hunk
 
 
 def _previous_codegen() -> Path:
@@ -23,9 +21,37 @@ def _previous_codegen() -> Path:
     return tree
 
 
+# The value of these operations may not fit in 32 bits, so the C++ gives their
+# first operand 64. Recorded on TradingView: a whole number has 64 bits, 100000 *
+# 100000 is exact. By a piece of the source: the C++ of that operand.
+_FIRST_OPERANDS_OF_64_BITS = {
+    '"Window") * 3': 'get_input_int("Window", 7)',
+    "input(7)": "period",
+    "(anchor + 3) * 7": "(anchor + 3)",
+    "year(time)": (
+        "([&](){ int64_t _pf_calendar_ts = (current_bar_.timestamp); "
+        "return pine_year(is_na(_pf_calendar_ts) ? int64_t(0) : _pf_calendar_ts, "
+        "syminfo_.timezone); }())"
+    ),
+    "timeframe.multiplier": "multiplier",
+}
+
+
+def _in_32_bits(cpp: str, source: str) -> str:
+    """Require 64 bits where they are due, then write the older 32 for the comparison."""
+    for piece, operand in _FIRST_OPERANDS_OF_64_BITS.items():
+        if piece in source:
+            cpp = require_numeric_hunk(
+                cpp, f"({operand} ", f"(static_cast<int64_t>({operand}) ")
+    if "choose() =>\n    int anchor" in source:
+        # The function that ends with such a value returns 64 bits, too.
+        cpp = require_numeric_hunk(cpp, "int choose() {", "int64_t choose() {")
+    return cpp
+
+
 def test_proven_non_na_emission_unchanged(tmp_path):
     tree = _previous_codegen()
-    fixture = Path(__file__).parent / "fixtures" / "reuse_sma152.pine"
+    fixture = Path(__file__).parent / "fixtures" / "plain_average_128.pine"
     old = transpile_json(fixture, tree)
     current = transpile_json(fixture)
     assert old.get("ok"), old
@@ -61,7 +87,9 @@ def test_proven_non_na_emission_unchanged(tmp_path):
     "float observed = choose()\n",
 ])
 def test_integer_source_controls_keep_their_existing_emission(tmp_path, body):
-    """Compare these controls byte for byte outside the loop watchdog.
+    """Compare these controls byte for byte outside the loop watchdog, the
+    64 bits of an operation that 32 may not hold and the double of a whole
+    number that can be missing.
 
     The input proof covers input.int and generic integer input; input.time
     retains conservative guards. A declared float initialized by an integer
@@ -76,7 +104,10 @@ def test_integer_source_controls_keep_their_existing_emission(tmp_path, body):
     current = transpile_json(pine)
     assert previous.get("ok"), previous
     assert current.get("ok"), current
-    cpp = current["cpp"]
+    cpp = _in_32_bits(current["cpp"], body)
+    if "observed = choose()\n" in body and "float" not in body:
+        # A variable without a type has that of the function's result.
+        cpp = require_numeric_hunk(cpp, "    int observed = 0;", "    int64_t observed = 0;")
     if body == "items = array.new<int>(3, 0)\nfloat observed = array.size(items) * 2\n":
         # 7f2cdbd1: a missing array size returns an empty array. The present
         # size and fill, including all other invalid-size stops, stay frozen.
@@ -88,6 +119,15 @@ def test_integer_source_controls_keep_their_existing_emission(tmp_path, body):
         )
     elif "for step = 0 to 1" in body:
         cpp = without_loop_watchdog(cpp)
+    elif "int cached = int(na)" in body:
+        # A whole number that is given na is kept in a double (quirk 9 in
+        # docs/reference/known-codegen-quirks.md). Its reader is the same.
+        cpp = require_numeric_hunk(cpp, "    int cached = 0;", "    double cached = 0.0;")
+        cpp = require_numeric_hunk(cpp, "this->cached = 0;", "this->cached = 0.0;")
+        cpp = require_numeric_hunk(
+            cpp, f"cached = {integer_store('na<double>()')};",
+            "cached = std::trunc(na<double>());",
+        )
     assert legacy_tickerid_cpp(cpp) == previous["cpp"]
 
 
@@ -139,29 +179,24 @@ def test_declared_float_preserves_storage_after_an_integer_function_result(tmp_p
         assert previous["cpp"].count(assignment) == 1
         assert current["cpp"].count(assignment) == 1
 
-    cpp = current["cpp"]
+    cpp = _in_32_bits(current["cpp"], source)
     if not float_writes:
         cpp = require_numeric_hunk(cpp, previous_declaration, current_declaration)
         # prepare_script_run copies the member declaration's default.
         cpp = require_numeric_hunk(cpp, previous_reset, current_reset)
-    cpp = require_numeric_hunk(
-        cpp, "observed = choose();",
-        f"observed = {integer_to_double('choose()')};",
-    )
+    # What the function gives back is never missing: it is stored as it is.
     assert legacy_tickerid_cpp(cpp) == previous["cpp"]
 
 
 @pytest.mark.parametrize("payload,element_type,value", [
-    ("int(na)", "int", integer_store("na<double>()")),
+    ("int(na)", "double", integer_to_double("std::trunc(na<double>())")),
     ("close", "double", "bar.close"),
     ("false", "bool", "false"),
-    (
-        "int(na) + 0", "double",
-        integer_to_double(integer_arithmetic(integer_store("na<double>()"), "+", "0")),
-    ),
+    ("int(na) + 0", "double", "(std::trunc(na<double>()) + 0)"),
 ])
 def test_lower_timeframe_elements_convert_to_their_declared_type(payload, element_type, value):
-    # An integer vector keeps the integer encoding; a double vector receives NaN.
+    # Whole numbers that can be missing fill a vector of doubles, which receives
+    # NaN (quirk 9 in docs/reference/known-codegen-quirks.md).
     cpp = transpile(
         '//@version=6\nstrategy("Requested element types")\n'
         f'values = request.security_lower_tf(syminfo.tickerid, "1", {payload})\n'
@@ -171,10 +206,12 @@ def test_lower_timeframe_elements_convert_to_their_declared_type(payload, elemen
     assert f"_req_sec_lower_tf_0.push_back({value});" in without_list_memory(cpp)
 
 
-@pytest.mark.parametrize("coordinate,converted", [
-    ("value()", integer_to_double("value()")),
-    ("time[1]", integer_to_double("time[1]")),
-])
+# A function that can give back na returns a double, and an earlier time becomes one
+# where it is read (quirk 9 in docs/reference/known-codegen-quirks.md).
+_MISSING_PRICES = [("value()", "value()"), ("time[1]", f"({integer_to_double('time[1]')})")]
+
+
+@pytest.mark.parametrize("coordinate,converted", _MISSING_PRICES)
 @pytest.mark.parametrize("kind,call", [
     ("line", "pf_line_new(_pf_lines_, (int64_t)(0), (double)({v}), "
              "(int64_t)(1), (double)({v}), XLoc::bar_index, false, false)"),
@@ -193,10 +230,7 @@ def test_drawing_constructors_preserve_missing_integer_prices(coordinate, conver
     assert call.format(v=converted) in cpp
 
 
-@pytest.mark.parametrize("coordinate,converted", [
-    ("value()", integer_to_double("value()")),
-    ("time[1]", integer_to_double("time[1]")),
-])
+@pytest.mark.parametrize("coordinate,converted", _MISSING_PRICES)
 @pytest.mark.parametrize("functional", [False, True])
 @pytest.mark.parametrize("kind,method,has_x", [
     ("line", "set_y1", False),
@@ -230,10 +264,7 @@ def test_drawing_setters_preserve_missing_integer_prices(
     ) in cpp
 
 
-@pytest.mark.parametrize("coordinate,converted", [
-    ("value()", integer_to_double("value()")),
-    ("time[1]", integer_to_double("time[1]")),
-])
+@pytest.mark.parametrize("coordinate,converted", _MISSING_PRICES)
 @pytest.mark.parametrize("method,args,fields", [
     ("now", "{v}", ".index=(int64_t)(pine_bar_index()), .time=(int64_t)current_bar_.timestamp"),
     ("from_index", "0, {v}", ".index=(int64_t)(0), .time=na<int64_t>()"),
@@ -255,15 +286,16 @@ _MUTABLE_INPUT_INTEGER_SOURCE = (
 _PERSISTENT_INTEGER_SOURCE = (
     "var int retained = 0\nretained := int(na)\nobserved = retained\n"
 )
-_UNPROVED_TIME_INPUT_SOURCE = "observed = input.time(0)\n"
 
 
+# An input that nobody sets is its default, so it is such a source only when that is.
 @pytest.mark.parametrize("body", [
     "observed = ta.change(bar_index)\n",
     "values = array.new<int>(1)\nobserved = values.get(0)\n",
+    "observed = input.int(na)\n",
+    'observed = input.time(title = "Start", defval = na)\n',
     _MUTABLE_INPUT_INTEGER_SOURCE,
     'observed = request.security(syminfo.tickerid, "60", int(na))\n',
-    _UNPROVED_TIME_INPUT_SOURCE,
     _PERSISTENT_INTEGER_SOURCE,
 ])
 def test_nullable_integer_sources_do_not_gain_a_non_missing_proof(body):
@@ -281,22 +313,53 @@ def test_nullable_integer_sources_do_not_gain_a_non_missing_proof(body):
     )
     # Unknown integer values require the proof to stay conservative even when
     # a particular emitter already produces a floating NaN for that source.
-    assert generator._int_operand_may_be_na(declaration.value) is True
+    assert generator._can_be(generator._MISSING, declaration.value, None) is True
 
 
-@pytest.mark.parametrize("body", [
-    _MUTABLE_INPUT_INTEGER_SOURCE,
-    _PERSISTENT_INTEGER_SOURCE,
-    _UNPROVED_TIME_INPUT_SOURCE,
-])
-def test_unproved_integer_sources_keep_the_emitted_arithmetic_guard(body):
+@pytest.mark.parametrize("body", [_MUTABLE_INPUT_INTEGER_SOURCE, _PERSISTENT_INTEGER_SOURCE])
+def test_a_division_takes_a_nullable_integer_as_a_double(body):
     cpp = transpile(
-        '//@version=6\nstrategy("Guarded integer division")\n'
+        '//@version=6\nstrategy("Missing integer in a division")\n'
         + body + "float quotient = observed / 2\n",
     )
-    # Division consumes the original int or int64_t before converting to double.
-    # A missing operand must select na before the division, evaluated once.
-    assert f"quotient = {integer_arithmetic('observed', '/', '2')};" in cpp
+    # A double has the na of its own, so the division needs no check
+    # (docs/reference/known-codegen-quirks.md, 9).
+    assert "double observed = 0.0;" in cpp
+    assert "quotient = ((double)(observed) / (double)(2));" in cpp
+
+
+_EMPTY_INPUTS_DRIVER = r"""
+#include <iostream>
+int main() {
+    for (const std::string setting : {"", "40"}) {
+        GeneratedStrategy strategy;
+        if (!setting.empty())
+            for (const char* title : {"int", "float", "price", "time"})
+                strategy.set_input(title, setting);
+        Bar bar{100.0, 101.0, 99.0, 100.0, 1.0, 1704067200000LL};
+        strategy.run(&bar, 1);
+        std::cout << strategy.last_error() << strategy.seen << "\n";
+    }
+}
+"""
+
+
+@pytest.mark.parametrize("declared", ["", "var "])
+def test_an_input_that_begins_as_na_is_missing_until_it_is_set(declared):
+    """na + 1 is na, na > 5 is false, and nz() puts 5 in its place."""
+    from tests._compile import run_emitted_tu
+
+    kinds = "int", "float", "price", "time"
+    reads = ('str.tostring({0}) + " " + str.tostring({0} + 1) + " " + str.tostring({0} > 5)'
+             ' + " " + str.tostring(na({0})) + " " + str.tostring(nz({0}, 5) + 1)')
+    cpp = transpile(
+        '//@version=6\nstrategy("Empty inputs")\n'
+        + "".join(f'{declared}{kind}_in = input.{kind}(na, "{kind}")\n' for kind in kinds)
+        + "seen = " + ' + "|" + '.join(reads.format(f"{kind}_in") for kind in kinds) + "\n")
+    assert run_emitted_tu(
+        cpp, _EMPTY_INPUTS_DRIVER, opt="-O0", label="empty-inputs",
+    ).splitlines() == ["|".join(4 * ["NaN NaN false true 6"]),
+                       "|".join(4 * ["40 41 true false 41"])]
 
 
 _NATIVE_FLOAT_WRITES = (
@@ -406,13 +469,14 @@ int main() {
 
 @pytest.mark.parametrize("opt", ["-O0", "-O2"])
 @pytest.mark.parametrize("declaration,source_type,source_cpp_type,missing,expected", [
+    # Both whole numbers are given na on some bar, so a double keeps them (quirk 9 in
+    # docs/reference/known-codegen-quirks.md).
     pytest.param(
-        # int(<float series>) is a 64-bit int (the row was "int32" while it was 32-bit).
-        "int sourceValue = int(close)", "int", "int64_t", "int(na)", "bar.close",
+        "int sourceValue = int(close)", "int", "double", "int(na)", "bar.close",
         id="int-of-close",
     ),
     pytest.param(
-        "int sourceValue = time", "int", "int64_t", "int(na)",
+        "int sourceValue = time", "int", "double", "int(na)",
         "static_cast<double>(bar.timestamp)", id="int64",
     ),
     pytest.param(
@@ -439,7 +503,7 @@ def test_native_float_write_controls_consume_finite_and_missing_inputs(
         # Float values equal to either integer sentinel must stay finite.
         # Fractional input also detects accidental integer storage.
         "-7.0, 0.0, 13.0, 0.375, -2147483648.0, -9223372036854775808.0, 101.0"
-        if source_cpp_type == "double" else "-7.0, 0.0, 13.0, 101.0",
+        if source_type == "float" else "-7.0, 0.0, 13.0, 101.0",
     )
     assert run_emitted_tu(
         transpile(source), driver, opt=opt, label="input-sensitive-float-writes",
@@ -521,13 +585,12 @@ int main() {
 
 
 @pytest.mark.parametrize("opt", ["-O0", "-O2"])
-@pytest.mark.parametrize("declaration,cpp_type,source_input", [
-    # int(<float series>) is a 64-bit int, like the epoch below it.
-    ("int sourceValue = int(close)", "int64_t", "static_cast<int64_t>(bar.close)"),
-    ("int sourceValue = time", "int64_t", "bar.timestamp"),
+@pytest.mark.parametrize("declaration,source_input", [
+    ("int sourceValue = int(close)", "static_cast<int64_t>(bar.close)"),
+    ("int sourceValue = time", "bar.timestamp"),
 ])
 def test_native_nullable_arithmetic_keeps_semantic_width_and_single_evaluation(
-    declaration, cpp_type, source_input, opt,
+    declaration, source_input, opt,
 ):
     """Native expectations only; TradingView evidence for these sources: NONE."""
     from tests._compile import run_emitted_tu
@@ -584,17 +647,19 @@ int main() {
     };
     for (unsigned index = 0; index < sizeof(closes) / sizeof(closes[0]); ++index) {
         GeneratedStrategy strategy;
-        static_assert(std::is_same_v<decltype(strategy.sourceValue), SOURCE_CPP_TYPE>);
+        // A whole number that is given na is kept in a double (quirk 9 in
+        // docs/reference/known-codegen-quirks.md).
+        static_assert(std::is_same_v<decltype(strategy.sourceValue), double>);
         pineforge::Bar bar{
             100.0, 102.0, closes[index] - 1.0, closes[index], 10.0, stamps[index],
         };
         strategy.run(&bar, 1);
         if (!strategy.last_error().empty()) return 1;
         const bool missing = bar.close > bar.open;
-        const int64_t source = SOURCE_INPUT;
-        // Compute the oracle in integers before converting to double. In
-        // particular, (source + 2) - source must retain its low bits.
-        const int64_t difference = source - 1;
+        // Recorded on TradingView: whole numbers are added, subtracted and
+        // multiplied in 53 bits (9007199254741009 - 9007199254740992 is 16).
+        const double source = static_cast<double>(SOURCE_INPUT);
+        const double difference = source - 1.0;
         const double values[] = {
             strategy.subtractionValue, strategy.additionValue,
             strategy.productValue, strategy.nestedValue, strategy.negatedValue,
@@ -603,12 +668,9 @@ int main() {
             strategy.loopValue, strategy.onceValue,
         };
         const double expected[] = {
-            static_cast<double>(difference), static_cast<double>(difference),
-            static_cast<double>(source * 2), static_cast<double>(source),
-            static_cast<double>(-difference), static_cast<double>(difference) / 2.0,
-            2.0, static_cast<double>(difference), static_cast<double>(difference),
-            static_cast<double>(difference), static_cast<double>(difference),
-            static_cast<double>(difference), static_cast<double>(difference),
+            difference, difference, source * 2.0, difference + 1.0,
+            -difference, difference / 2.0, (source + 2.0) - source,
+            difference, difference, difference, difference, difference, difference,
         };
         for (unsigned slot = 0; slot < sizeof(values) / sizeof(values[0]); ++slot) {
             if (missing ? !std::isnan(values[slot]) : values[slot] != expected[slot]) {
@@ -623,9 +685,7 @@ int main() {
     std::puts("ok");
 }
 """
-    driver = driver.replace("SOURCE_CPP_TYPE", cpp_type).replace(
-        "SOURCE_INPUT", source_input,
-    )
+    driver = driver.replace("SOURCE_INPUT", source_input)
     assert run_emitted_tu(
         transpile(source), driver, opt=opt, label="nullable-arithmetic-result-family",
     ) == "ok\n"
@@ -633,7 +693,8 @@ int main() {
 
 @pytest.mark.parametrize("opt", ["-O0", "-O2"])
 def test_native_lower_timeframe_arithmetic_converts_the_result_after_operand_checks(opt):
-    """Exercise the vector consumer; TradingView evidence for this source: NONE."""
+    """Exercise the vector consumer. Recorded on TradingView: a whole number has 53 bits,
+    and a sum is rounded to them, so doubles hold this one: nothing bounds a price."""
     from tests._compile import run_emitted_tu
 
     source = (
@@ -673,8 +734,7 @@ int main() {
         const bool missing = requested.close > requested.open;
         const double expected = requested.close - 1.0;
         const double actual = strategy._req_sec_lower_tf_1[0];
-        if (missing ? !std::isnan(actual)
-                    : !std::isfinite(actual) || actual != expected) {
+        if (is_na(actual) != missing || (!missing && actual != expected)) {
             std::printf("input=%u missing=%d expected=%.17g actual=%.17g\n",
                         index, missing, expected, actual);
             return 4;

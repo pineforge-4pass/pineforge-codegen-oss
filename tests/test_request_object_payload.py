@@ -1,0 +1,498 @@
+"""An object of the script's own type that ``request.security`` gives.
+
+Its fields are worked out on the requested bars, and the chart reads them as
+it reads the parts of a tuple (``pineforge_codegen/request_objects.py``). The
+rows print what a script reads on each of eight 15-minute bars. The hourly
+values come with the fourth and the eighth bar: open 10, high 17, low 9,
+close 16, then open 20, high 22, low 13, close 14.
+"""
+
+from __future__ import annotations
+
+import re
+
+import pytest
+
+import pineforge_codegen
+from pineforge_codegen import transpile
+from pineforge_codegen.errors import CompileError
+from tests._compile import run_emitted_tu
+
+
+HEADER = '//@version=6\nstrategy("Requested objects")\n'
+RANGE = "type R\n    float hi\n    float lo\n"
+MARK = "type Mark\n    int n\n    bool up\n    string side\n    float level\n"
+MARK_REQUEST = (
+    'request.security(syminfo.tickerid, "60", Mark.new(int(high), close > open, '
+    'close > open ? "up" : "down", int(low)))\n')
+COUNT = "type Count\n    int n\n"
+COUNT_REQUEST = (
+    'request.security(syminfo.tickerid, "60", Count.new(close > 15 ? int(high) : na))\n')
+
+_DRIVER = r"""
+#include <iostream>
+
+struct ObjectObserver : GeneratedStrategy {
+    void on_source_bar(const Bar& bar) override {
+        GeneratedStrategy::on_source_bar(bar);
+        if (is_na(actual)) std::cout << "na ";
+        else std::cout << actual << ' ';
+    }
+};
+
+int main() {
+    Bar bars[] = {
+        {10, 12, 9, 11, 1, 0},
+        {11, 14, 10, 13, 1, 900000},
+        {13, 14, 11, 12, 1, 1800000},
+        {12, 17, 11, 16, 1, 2700000},
+        {20, 22, 19, 21, 1, 3600000},
+        {21, 22, 17, 18, 1, 4500000},
+        {18, 20, 16, 19, 1, 5400000},
+        {19, 20, 13, 14, 1, 6300000},
+    };
+    ObjectObserver strategy;
+    strategy.run(bars, 8, "15", "15");
+    std::cout << strategy.last_error();
+}
+"""
+
+
+def _observe(body: str, chart: str = "15") -> str:
+    return run_emitted_tu(
+        transpile(HEADER + body), _DRIVER.replace('"15", "15"', f'"15", "{chart}"'), opt="-O0",
+        label="requested object",
+    ).strip()
+
+
+@pytest.mark.parametrize("body, expected", [
+    pytest.param(
+        RANGE + 'b = request.security(syminfo.tickerid, "60", R.new(high, low))\n'
+        "actual = b.hi + b.lo\n",
+        # 17 + 9, then 22 + 13. A field reads na until the first hour is over.
+        "na na na 26 26 26 26 35", id="two-fields",
+    ),
+    pytest.param(
+        RANGE + 'b = request.security(syminfo.tickerid, "60", '
+        "R.new(ta.highest(high, 2), ta.sma(close, 2)))\n"
+        "actual = b.hi + b.lo\n",
+        # The average of two closes needs the second hour: 22 + (16 + 14) / 2.
+        "na na na na na na na 37", id="indicators-on-the-requested-bars",
+    ),
+    pytest.param(
+        RANGE + 'b = request.security(syminfo.tickerid, "60", R.new(high[1], low))\n'
+        "actual = na(b) ? -1.0 : na(b.hi) ? -2.0 : b.hi\n",
+        # No object, then one whose field is na, then the first hour's high.
+        "-1 -1 -1 -2 -2 -2 -2 17", id="no-object-is-not-an-na-field",
+    ),
+    pytest.param(
+        "type Candle\n    int t = time\n    float o = open\n    float c = close\n"
+        'b = request.security(syminfo.tickerid, "60", Candle.new())\n'
+        "actual = b.t / 60000 + b.c - b.o\n",
+        # Minutes and the hour's body: 0 + 16 - 10, then 60 + 14 - 20.
+        "na na na 6 6 6 6 54", id="defaults-of-the-requested-bar",
+    ),
+    pytest.param(
+        "type Inner\n    float v\ntype Outer\n    Inner top\n    float bottom\n"
+        'b = request.security(syminfo.tickerid, "60", Outer.new(Inner.new(high), low))\n'
+        "actual = b.top.v - b.bottom\n",
+        # 17 - 9, then 22 - 13.
+        "na na na 8 8 8 8 9", id="an-object-in-an-object",
+    ),
+    pytest.param(
+        RANGE + 'b = request.security(syminfo.tickerid, "60", R.new(high, low), '
+        "gaps = barmerge.gaps_on)\n"
+        "actual = na(b) ? -1.0 : b.hi\n",
+        # An object only on the bars that end an hour.
+        "-1 -1 -1 17 -1 -1 -1 22", id="gaps",
+    ),
+    pytest.param(
+        RANGE + "R b = na\nif close > 0\n"
+        '    b := request.security(syminfo.tickerid, "60", R.new(high, low))\n'
+        "actual = na(b) ? -1.0 : b.hi\n",
+        "-1 -1 -1 17 17 17 17 22", id="assigned-in-a-block",
+    ),
+    pytest.param(
+        RANGE + 'actual = request.security(syminfo.tickerid, "60", R.new(high, low)).hi\n',
+        "na na na 17 17 17 17 22", id="a-field-of-the-request-itself",
+    ),
+])
+def test_the_chart_reads_the_fields_of_a_requested_object(body, expected):
+    assert _observe(body) == expected
+
+
+# For each row lines of a script, what the request asks for, what the chart reads of that
+# object ``b``, and its value on each bar. The first hour rises and the second one falls.
+OBJECTS = {
+    # The high and the low of each hour.
+    "of_a_function": (
+        "make() =>\n    R.new(high, low)\n", "make()", "b.hi * 100 + b.lo",
+        "na na na 1709 1709 1709 1709 2213"),
+    "of_a_variable": (
+        "v = R.new(high, low)\n", "v", "b.hi * 100 + b.lo", "na na na 1709 1709 1709 1709 2213"),
+    # In the second hour the two are the other way round.
+    "of_a_choice": (
+        "", "close > open ? R.new(high, low) : R.new(low, high)", "b.hi * 100 + b.lo",
+        "na na na 1709 1709 1709 1709 1322"),
+    "of_an_if": (
+        "v = if close > open\n    R.new(high, low)\nelse\n    R.new(low, high)\n", "v",
+        "b.hi * 100 + b.lo", "na na na 1709 1709 1709 1709 1322"),
+    # One object for all hours: the sum of the highs, 17 and then 39, and the last low.
+    "that_the_script_keeps": (
+        "var v = R.new(0.0, 0.0)\nv.hi := v.hi + high\nv.lo := low\n", "v", "b.hi * 100 + b.lo",
+        "na na na 1709 1709 1709 1709 3913"),
+    # That of the hour before, which the first hour doesn't have.
+    "of_the_bar_before": (
+        "v = R.new(high, low)\n", "v[1]", "na(b) ? -1.0 : b.hi", "-1 -1 -1 -1 -1 -1 -1 17"),
+    # Where the requested bar has no object, the chart has none, as on TradingView (recorded on
+    # 24 December 2026).
+    "that_only_a_rising_hour_has": (
+        "R v = na\nif close > open\n    v := R.new(high, low)\n", "v", "na(b) ? -1.0 : b.hi",
+        "-1 -1 -1 17 17 17 17 -1"),
+    "of_every_kind_of_field": (
+        MARK + 'v = Mark.new(int(high), close > open, close > open ? "up" : "down", int(low))\n',
+        "v", 'b.n * 100 + b.level + (b.up ? 0.5 : 0) + (b.side == "up" ? 0.25 : 0)',
+        "na na na 1709.75 1709.75 1709.75 1709.75 2213"),
+    # 3600 for the second hour is a number of more than 32 bits; its other number is na.
+    "with_a_large_and_a_missing_whole_number": (
+        "type Stamp\n    int t\n    int n\n"
+        "v = Stamp.new(time * 1000, close > 15 ? int(high) : na)\n", "v",
+        "na(b) ? -1.0 : b.t / 1000000 + nz(b.n, -2)", "-1 -1 -1 17 17 17 17 3598"),
+    # The middles of the hours are 13 and 17.5: 1709 + 13, then 2213 + 17.5.
+    "with_an_object_in_it": (
+        "type Pair\n    R both\n    float mid\nv = Pair.new(R.new(high, low), hl2)\n", "v",
+        "b.both.hi * 100 + b.both.lo + b.mid", "na na na 1722 1722 1722 1722 2230.5"),
+    "with_a_field_whose_object_can_be_na": (
+        "type Pair\n    R both\n    float mid\n"
+        "v = Pair.new(close > open ? R.new(high, low) : na, hl2)\n", "v",
+        "na(b) ? -1.0 : na(b.both) ? -2.0 : b.both.hi", "-1 -1 -1 17 17 17 17 -2"),
+}
+
+
+@pytest.mark.parametrize("name", list(OBJECTS))
+def test_an_object_is_made_and_kept_on_the_requested_bars(name):
+    lines, asked, reading, expected = OBJECTS[name]
+    assert _observe(
+        RANGE + lines + f'b = request.security(syminfo.tickerid, "60", {asked})\n'
+        f"actual = {reading}\n") == expected
+
+
+# Fields that hold collections: for each row the lines of a script, what the request asks for,
+# what the chart reads of the object ``b``, and its value on each bar.
+BOOK = "type Book\n    array<float> values\n    float mid\n"
+COLLECTIONS = {
+    # 1700 + 9 and the middle, 13, then 2200 + 13 and 17.5.
+    "a_list_by_the_constructor": (
+        BOOK, "Book.new(array.from(high, low), hl2)",
+        "b.values.get(0) * 100 + b.values.get(1) + b.mid", "-1 -1 -1 1722 1722 1722 1722 2230.5"),
+    "a_list_by_a_variable": (
+        BOOK + "v = Book.new(array.from(high, low), hl2)\n", "v",
+        "b.values.get(0) * 100 + b.values.get(1) + b.mid", "-1 -1 -1 1722 1722 1722 1722 2230.5"),
+    # A list for all hours: the sum of the highs, 17 and then 39, and how many there are.
+    "a_list_that_the_script_keeps": (
+        BOOK + "var v = Book.new(array.new<float>(), 0.0)\nv.values.push(high)\n", "v",
+        "b.values.sum() * 100 + b.values.size()", "-1 -1 -1 1701 1701 1701 1701 3902"),
+    "a_matrix_and_a_map": (
+        "type Grid\n    matrix<float> cells\n    map<string, float> names\n"
+        "v = Grid.new(matrix.new<float>(1, 1, high), map.new<string, float>())\n"
+        'v.names.put("low", low)\n', "v",
+        'b.cells.get(0, 0) * 100 + b.names.get("low")', "-1 -1 -1 1709 1709 1709 1709 2213"),
+    # The close, the high in the list, and a half for the text of a rising hour.
+    "a_number_a_text_and_a_list": (
+        "type Row\n    float level\n    string side\n    array<float> values\n",
+        'Row.new(close, close > open ? "up" : "down", array.from(high, low))',
+        'b.level * 100 + b.values.get(0) + (b.side == "up" ? 0.5 : 0)',
+        "-1 -1 -1 1617.5 1617.5 1617.5 1617.5 1422"),
+}
+
+
+@pytest.mark.parametrize("name", list(COLLECTIONS))
+def test_a_field_of_a_requested_object_can_hold_a_collection(name):
+    lines, asked, reading, expected = COLLECTIONS[name]
+    assert _observe(
+        lines + f'b = request.security(syminfo.tickerid, "60", {asked})\n'
+        f"actual = na(b) ? -1.0 : {reading}\n") == expected
+
+
+# An object as a part of a tuple: for each row lines of a script, what the request asks for,
+# what the chart reads of the object ``b`` and of ``c`` beside it, and its value on each bar.
+TUPLES = {
+    # The close, 16 and then 14, stands beside the object with the high, 17 and then 22.
+    "a_constructor": (
+        "", "[R.new(high, low), close]", "b.hi * 100 + c", "na na na 1716 1716 1716 1716 2214"),
+    "a_variable": (
+        "v = R.new(high, low)\n", "[v, close]", "b.hi * 100 + c",
+        "na na na 1716 1716 1716 1716 2214"),
+    "a_function_that_gives_both": (
+        "pair() =>\n    [R.new(high, low), close]\n", "pair()", "b.hi * 100 + c",
+        "na na na 1716 1716 1716 1716 2214"),
+    "a_function_with_arguments": (
+        "pair(source, other) =>\n    [R.new(source, low), other]\n",
+        "pair(other = close, source = high)", "b.hi * 100 + c",
+        "na na na 1716 1716 1716 1716 2214"),
+    # The second hour has a close and no object.
+    "an_object_that_only_a_rising_hour_has": (
+        "", "[close > open ? R.new(high, low) : na, close]", "na(b) ? -c : b.hi",
+        "na na na 17 17 17 17 -14"),
+    # The open, 10 and then 20, in the second object.
+    "two_objects": (
+        "", "[R.new(high, low), R.new(open, close)]", "b.hi * 100 + c.hi",
+        "na na na 1710 1710 1710 1710 2220"),
+    # The hours are 0 and 1: a whole number out of a tuple has room for a half.
+    "a_whole_number_beside_it": (
+        "", "[R.new(high, low), bar_index]", "b.hi + c / 2", "na na na 17 17 17 17 22.5"),
+    "a_text_beside_it": (
+        "v = R.new(high, low)\n", '[v, close > open ? "up" : "down"]',
+        'b.hi + (c == "up" ? 0.5 : 0.25)', "na na na 17.5 17.5 17.5 17.5 22.25"),
+}
+
+
+@pytest.mark.parametrize("name", list(TUPLES))
+def test_an_object_can_be_a_part_of_a_requested_tuple(name):
+    lines, asked, reading, expected = TUPLES[name]
+    assert _observe(
+        RANGE + lines + f'[b, c] = request.security(syminfo.tickerid, "60", {asked})\n'
+        f"actual = {reading}\n") == expected
+
+
+def test_an_object_of_a_tuple_is_a_variable_like_any_other():
+    # A function reads it, and the bar before has one from the fifth bar on: 17 + 17, 17 + 22.
+    assert _observe(
+        RANGE + '[b, c] = request.security(syminfo.tickerid, "60", [R.new(high, low), close])\n'
+        "top() => b.hi\nbefore = b[1]\n"
+        "actual = na(before) ? -1.0 : before.hi + top()\n") == "-1 -1 -1 -1 34 34 34 39"
+
+
+# The objects of the four quarters of each hour: for each row lines of a script, what the
+# request asks for, lines that read the list ``b`` into ``seen``, and that on both hours. The
+# highs of the quarters are 12, 14, 14 and 17, then 22, 22, 20 and 20, and their lows 9, 10,
+# 11 and 11, then 19, 17, 16 and 13. The third one falls, then the second and the fourth.
+FINER = {
+    "a_constructor": (
+        "", "R.new(high, low)", "seen = b.size() * 1000 + b.last().hi * 10 + b.first().lo\n",
+        "4179 4219"),
+    # The low stands first in a falling quarter: 12 + 14 + 11 + 17 and 22 + 17 + 20 + 13.
+    "a_choice": (
+        "", "close > open ? R.new(high, low) : R.new(low, high)",
+        "seen = 0.0\nfor one in b\n    seen += one.hi\n", "54 72"),
+    "a_variable": (
+        "v = R.new(high, low)\n", "v", "seen = b.get(1).hi * 100 + b.get(1).lo\n", "1410 2217"),
+    # A quarter without an object has none in the list, which keeps its length, as on TradingView
+    # (recorded on 24 December 2026).
+    "an_object_that_only_a_rising_quarter_has": (
+        "", "close > open ? R.new(high, low) : na",
+        "seen = 0.0\nfor one in b\n    seen += na(one) ? 100.0 : one.hi\n", "143 242"),
+    # Ten times the sum of the highs, and 2 for each rising quarter: 3 and 2 of them.
+    "every_kind_of_field": (
+        MARK, 'Mark.new(int(high), close > open, close > open ? "up" : "down", low)',
+        "seen = 0.0\nfor one in b\n"
+        '    seen += one.n * 10 + (one.up ? 1 : 0) + (one.side == "up" ? 1 : 0)\n', "576 844"),
+    # The last quarters begin 45 and 105 minutes after the start: more than 32 bits hold.
+    "a_large_whole_number": (
+        "type Stamp\n    int t\n", "Stamp.new(time * 1000)", "seen = b.last().t / 1000000\n",
+        "2700 6300"),
+    # The middle of the last quarter is 14, and then 16.5.
+    "an_object_in_an_object": (
+        "type Pair\n    R both\n    float mid\n", "Pair.new(R.new(high, low), hl2)",
+        "seen = b.last().both.hi + b.last().mid\n", "31 36.5"),
+}
+
+
+@pytest.mark.parametrize("name", list(FINER))
+def test_finer_bars_give_a_list_of_objects(name):
+    lines, asked, reading, expected = FINER[name]
+    assert _observe(
+        RANGE + lines + f'b = request.security_lower_tf(syminfo.tickerid, "15", {asked})\n'
+        + reading + "actual = seen\n", chart="60") == expected
+
+
+def test_finer_bars_give_a_list_for_each_part_of_a_tuple_with_an_object():
+    # The last high, 17 and then 20, and the last close, 16 and then 14.
+    assert _observe(
+        RANGE + "[b, c] = request.security_lower_tf(\n"
+        '     syminfo.tickerid, "15", [R.new(high, low), close])\n'
+        "actual = b.last().hi * 100 + c.last()\n", chart="60") == "1716 2014"
+
+
+@pytest.mark.parametrize("last_line", ["{}", "[one, two] = {}"], ids=["a_request", "a_declaration"])
+def test_a_function_hands_on_the_tuple_of_its_request(last_line):
+    request = 'request.security(syminfo.tickerid, "60", [R.new(high, low), close])'
+    assert _observe(
+        RANGE + f"pull() =>\n    {last_line.format(request)}\n[b, c] = pull()\n"
+        "actual = b.hi * 100 + c\n") == "na na na 1716 1716 1716 1716 2214"
+
+
+@pytest.mark.parametrize("definitions, request_line", [
+    pytest.param("", "b = {}", id="top-level"),
+    pytest.param("pull() => {}", "b = pull()\n", id="function"),
+])
+@pytest.mark.parametrize("requested, reading, expected", [
+    pytest.param(
+        (MARK, MARK_REQUEST),
+        "b.n * 100 + b.level + (b.up ? 0.5 : 0) + (b.side == \"up\" ? 0.25 : 0)",
+        # 1700 + 9 + 0.5 + 0.25 in the rising hour, 2200 + 13 in the falling one.
+        "na na na 1709.75 1709.75 1709.75 1709.75 2213", id="kinds-of-fields",
+    ),
+    pytest.param(
+        (COUNT, COUNT_REQUEST),
+        "na(b) ? -1.0 : na(b.n) ? -2.0 : b.n",
+        # The second hour closes at 14, not above 15: its number is na.
+        "-1 -1 -1 17 17 17 17 -2", id="a-missing-whole-number",
+    ),
+])
+def test_a_field_keeps_its_type_and_its_missing_value(
+    definitions, request_line, requested, reading, expected,
+):
+    declaration, request = requested
+    assert _observe(
+        declaration + definitions.format(request) + request_line.format(request)
+        + f"actual = {reading}\n") == expected
+
+
+@pytest.mark.parametrize("body, expected", [
+    pytest.param(
+        'pull(string tf) => request.security(syminfo.tickerid, tf, R.new(high, low))\n'
+        'a = pull("60")\nb = pull("30")\n',
+        # Hourly highs 17 and 22; half-hourly ones 14, 17, 22 and 20.
+        "na na na 1717 1717 1722 1722 2220", id="timeframe",
+    ),
+    pytest.param(
+        "pull(float source) => "
+        'request.security(syminfo.tickerid, "60", R.new(source, low))\n'
+        "a = pull(high)\nb = pull(close - open)\n",
+        # 1700 + 16 - 10, then 2200 + 14 - 20.
+        "na na na 1706 1706 1706 1706 2194", id="field",
+    ),
+    pytest.param(
+        "method pull(float source) => "
+        'request.security(syminfo.tickerid, "60", R.new(source, low))\n'
+        "a = high.pull()\nb = (close - open).pull()\n",
+        "na na na 1706 1706 1706 1706 2194", id="field-of-a-method",
+    ),
+    # The body of an hour, 6 and -6, is below its low, 9 and 13: the low is ``b.hi``.
+    pytest.param(
+        "pull(float source) =>\n"
+        "    v = source > low ? R.new(source, low) : R.new(low, source)\n"
+        '    request.security(syminfo.tickerid, "60", v)\n'
+        "a = pull(high)\nb = pull(close - open)\n",
+        "na na na 1709 1709 1709 1709 2213", id="object-of-the-function",
+    ),
+    pytest.param(
+        "method pull(float source) => request.security(syminfo.tickerid, "
+        '"60", source > low ? R.new(source, low) : R.new(low, source))\n'
+        "a = high.pull()\nb = (close - open).pull()\n",
+        "na na na 1709 1709 1709 1709 2213", id="object-of-the-method",
+    ),
+])
+def test_each_call_of_a_function_requests_its_own_object(body, expected):
+    assert _observe(RANGE + body + "actual = a.hi * 100 + b.hi\n") == expected
+
+
+def test_any_other_na_object_stops_the_run():
+    # TradingView stops a run that reads a field of an na object.
+    assert _observe(
+        RANGE + 'b = request.security(syminfo.tickerid, "60", R.new(high, low))\n'
+        "R missing = na\n"
+        "actual = na(b) ? missing.hi : b.hi\n"
+    ) == "UDT access on na or invalid object ID"
+
+
+def test_the_requested_bars_evaluate_a_tuple_of_the_fields():
+    def evaluator(body: str) -> str:
+        found = re.findall(
+            r"void _eval_security_0\(const Bar& bar, bool is_complete\) \{\n(.*?)\n    \}",
+            transpile(HEADER + body), re.S)
+        assert len(found) == 1
+        return found[0]
+
+    request = 'request.security(syminfo.tickerid, "60", {})\n'
+    assert evaluator(
+        RANGE + "b = " + request.format("R.new(high, close - open)") + "plot(b.hi + b.lo)\n"
+    ) == evaluator(
+        "[hi, lo, given] = " + request.format("[high, close - open, true]") + "plot(hi + lo)\n")
+
+
+def test_a_request_nothing_reaches_keeps_its_cpp(monkeypatch):
+    # Nothing calls ``wrap``, and the body of ``pull`` is written all the same.
+    source = (
+        HEADER + RANGE
+        + 'pull() => request.security(syminfo.tickerid, "60", R.new(high, low))\n'
+        + "wrap() => pull()\nplot(close)\n")
+    cpp = transpile(source)
+    monkeypatch.setattr(
+        pineforge_codegen, "lower_requested_objects", lambda program, payloads: None,
+        raising=False)
+    assert transpile(source) == cpp
+
+
+# Objects of the type ``Row`` that a request can't hand to the chart: for each row lines of a
+# script, the line with the request, and the reason that the refusal gives.
+SIDE = "enum Side\n    up\n    down\n"
+SIDE_ROW = SIDE + "type Row\n    Side side\n    float level\n"
+SIDE_REQUEST = (
+    'request.security(syminfo.tickerid, "60", '
+    "Row.new(close > open ? Side.up : Side.down, close))\n")
+KEPT_BACK = {
+    "an_enum": (SIDE_ROW, "Row b = " + SIDE_REQUEST, "its field 'side' has the type Side"),
+    "a_list_of_objects": (
+        "type Leaf\n    float level\ntype Row\n    array<Leaf> leaves\n",
+        'Row b = request.security(syminfo.tickerid, "60", '
+        "Row.new(array.from(Leaf.new(close), Leaf.new(open))))\n",
+        "its field 'leaves' has the type array<Leaf>"),
+    "a_point": (
+        "type Row\n    chart.point at\n",
+        'Row b = request.security(syminfo.tickerid, "60", Row.new(chart.point.now(close)))\n',
+        "its field 'at' has the type chart.point"),
+    "a_drawing": (
+        "type Row\n    label mark\n    float level\n",
+        'Row b = request.security(syminfo.tickerid, "60", '
+        "Row.new(label.new(bar_index, close), close))\n",
+        "its field 'mark' has the type label"),
+    "an_enum_in_an_object_in_it": (
+        SIDE + "type Top\n    Side side\ntype Row\n    Top top\n",
+        'Row b = request.security(syminfo.tickerid, "60", '
+        "Row.new(Top.new(close > open ? Side.up : Side.down)))\n",
+        "its field 'top.side' has the type Side"),
+    "one_of_its_own_type_in_it": (
+        "type Row\n    float level\n    Row next\nmake() =>\n    Row.new(close, Row.new(open))\n",
+        'Row b = request.security(syminfo.tickerid, "60", make())\n',
+        "its field 'next' has the type Row"),
+    "a_list_that_the_script_leaves_na": (
+        "type Row\n    array<float> values\nmake() =>\n    Row.new(array.from(high, low))\n"
+        "Row empty = Row.new(na)\n",
+        'Row b = request.security(syminfo.tickerid, "60", make())\n',
+        "its field 'values' has the type array<float> and can be na"),
+}
+
+
+@pytest.mark.parametrize("name", list(KEPT_BACK))
+def test_an_object_that_a_request_cannot_hand_over_is_refused_with_the_reason(name):
+    lines, request, reason = KEPT_BACK[name]
+    with pytest.raises(CompileError) as refused:
+        transpile(HEADER + lines + request + "plot(close)\n")
+    [found] = refused.value.diagnostics
+    assert (found.code, found.args["type_name"], found.args["reason"], found.location.line) == (
+        "PF-E3131", "Row", reason, (HEADER + lines).count("\n") + 1)
+
+
+@pytest.mark.parametrize("name, above, reading", [
+    pytest.param("an_enum", "", "b.level", id="its field"),
+    pytest.param("a_list_of_objects", "", "b.leaves.size()", id="a list in it"),
+    pytest.param("an_enum", "method twice(Row this) => this.level * 2\n", "b.twice()",
+                 id="a method of the script"),
+])
+def test_a_name_without_a_type_for_such_an_object_is_refused_in_the_same_words(
+        name, above, reading):
+    # What the field or the method alone can tell would mislead: the object has both.
+    # A plot is not written into the C++, so a line of the script reads it here.
+    lines, request, reason = KEPT_BACK[name]
+    with pytest.raises(CompileError) as refused:
+        transpile(HEADER + lines + above + request.removeprefix("Row ") + f"actual = {reading}\n")
+    [found] = refused.value.diagnostics
+    assert (found.code, found.args["reason"]) == ("PF-E3131", reason)
+
+
+def test_such_a_request_that_nothing_reaches_refuses_no_script():
+    # Nothing calls ``pull``.
+    assert "GeneratedStrategy" in transpile(
+        HEADER + SIDE_ROW + "pull() => " + SIDE_REQUEST + "plot(close)\n")

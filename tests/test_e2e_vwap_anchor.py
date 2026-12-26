@@ -1,12 +1,11 @@
 """E2E: omitted-anchor VWAP keeps the historical session-day class while every
 explicit anchor, including timeframe.change("1D"/"D"), uses the TA1 anchored
 class. The tests compare traced values and trades with a spelled-out running
-sum and assert the first-value bars witnessed by the public TradingView probe
-on the public engine feed. Its crypto tape stays in
-``tests/fixtures/c7_tv_evidence``; its forex tape is kept in a private
-repository and overlaid onto the paired engine's
-``tests/codegen-fixtures/c7_tv_evidence/`` for the private source battery in
-``tests/test_host_member_names.py``.
+sum and assert the first-value bars that TradingView shows for the script in
+``tests/fixtures/c7_tv_evidence`` (its README says them). Its lists of trades
+are kept in a private repository; the forex one is overlaid onto the paired
+engine's ``tests/codegen-fixtures/c7_tv_evidence/`` for the private source
+battery in ``tests/test_host_member_names.py``.
 
 The old-engine compatibility branch is compiled separately against the
 pre-TA1 engine headers; it retains the former session-day lowering there.

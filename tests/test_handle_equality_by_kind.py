@@ -8,8 +8,8 @@ a global, a function parameter or a loop variable. The rows pin both halves:
 line and label compile in every one of those shapes, box and linefill stay
 refused with the analyzer's operator code.
 
-Only the four kinds TradingView has been read on are pinned: table, polyline
-and chart.point handles are not.
+The four kinds above are pinned in every shape. A table is refused like a box,
+also where a field holds it. Polyline and chart.point handles are not pinned.
 """
 
 from __future__ import annotations
@@ -27,9 +27,11 @@ CONSTRUCTORS = {
     "label": "label.new(bar_index, close)",
     "line": "line.new(bar_index, close, bar_index + 1, close)",
     "box": "box.new(bar_index, high, bar_index + 1, low)",
+    # expectation corrected: no color -> a color, because linefill.new needs one: without it
+    # the script is refused for that (PF-E1088).
     "linefill": (
         "linefill.new(line.new(bar_index, close, bar_index + 1, close), "
-        "line.new(bar_index, open, bar_index + 1, open))"
+        "line.new(bar_index, open, bar_index + 1, open), color.red)"
     ),
 }
 
@@ -97,3 +99,21 @@ def test_box_and_linefill_handles_stay_refused(kind, operator, shape):
     diagnostics = caught.value.diagnostics
     assert [diagnostic.code for diagnostic in diagnostics] == ["PF-E2066"], diagnostics
     assert kind in diagnostics[0].message
+
+
+@pytest.mark.parametrize("operator", ["==", "!="])
+def test_a_table_in_a_field_is_refused_like_a_table(operator):
+    # TradingView refuses == of two tables (CE10123, recorded in
+    # fixtures/operator_typing_followups.json). A field holds the same kind.
+    source = HEADER + (
+        "type Board\n"
+        "    table grid\n"
+        "var Board a = Board.new(table.new(position.top_left, 1, 1))\n"
+        "var Board b = Board.new(table.new(position.top_right, 1, 1))\n"
+        f"bool compared = a.grid {operator} b.grid\n"
+    )
+    with pytest.raises(CompileError) as caught:
+        transpile(source)
+    diagnostics = caught.value.diagnostics
+    assert [diagnostic.code for diagnostic in diagnostics] == ["PF-E2066"], diagnostics
+    assert "table" in diagnostics[0].message

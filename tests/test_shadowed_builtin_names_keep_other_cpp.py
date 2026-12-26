@@ -22,6 +22,9 @@ from pineforge_codegen import transpile
 from tests._checked_ta_cpp import without_nonfinite_float_forms, without_ordered_na_predicate
 from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import legacy_tickerid_cpp
+from tests._numeric_expected import (
+    integer_to_double, require_numeric_hunk, without_missing_questions, without_missing_reads,
+)
 
 
 # Base commit before the shadowed-builtin separation change.
@@ -29,6 +32,8 @@ BASE = "af22f4b7d4db86ffc0d1a78e13ef15167c95552e"
 
 HEADER = '//@version=6\nstrategy("unchanged")\n'
 
+# The block's variable is read without history: the C++ of that history has
+# changed since the base (tests/test_variable_history_by_bars.py).
 NO_SHADOW = HEADER + (
     "length = input.int(5)\n"
     "plain = close * 2\n"
@@ -40,7 +45,7 @@ NO_SHADOW = HEADER + (
     "float seen = na\n"
     "if close > open\n"
     "    inner = close - open\n"
-    "    seen := inner[1]\n"
+    "    seen := inner\n"
     "plot(ta.sma(close, length) + previous + clock + prices + nz(seen) + reader())\n"
 )
 
@@ -107,5 +112,22 @@ def test_cpp_is_the_base_commits(source, base, tmp_path):
     before = transpile_json(pine, root=base)
     assert before["ok"], before
     assert before["cpp"].strip()
-    actual = without_ordered_na_predicate(legacy_tickerid_cpp(transpile(source)))
-    assert without_nonfinite_float_forms(actual) == before["cpp"]
+    cpp = transpile(source)
+    # expectation corrected: 64 bits -> a double for clock, because a sum with earlier
+    # values can be missing. The base has a double there, too.
+    if source == TRACED_HISTORY:
+        # expectation corrected: the earlier value as it lies in memory -> as a number that
+        # can be missing, because a trace recorded a missing one as -2147483648. Every read
+        # of an earlier value makes it a double (docs/reference/known-codegen-quirks.md, 9).
+        cpp = require_numeric_hunk(
+            cpp, "(double)(hour[1])", f"(double)(({integer_to_double('hour[1]')}))")
+    expected = before["cpp"]
+    if source == NO_SHADOW:
+        # expectation corrected: 64 bits -> a double for stamp, because the time of an earlier
+        # bar can be missing; and a sum with such a value no longer asks for it (the same page).
+        cpp = without_missing_reads(cpp, 3)  # hour[1], bar_index[1] and time[1]
+        cpp = require_numeric_hunk(cpp, "int64_t stamp = 0;", "double stamp = 0.0;")
+        cpp = require_numeric_hunk(cpp, "this->stamp = 0;", "this->stamp = 0.0;")
+        expected = without_missing_questions(expected)
+    actual = without_ordered_na_predicate(legacy_tickerid_cpp(cpp))
+    assert without_nonfinite_float_forms(actual) == expected

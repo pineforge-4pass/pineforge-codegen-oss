@@ -22,7 +22,8 @@ var b = Book.new(array.new<int>())
     ("b.stamps.push(0)\nb.stamps.fill(time)", "b.stamps.get(0)"),
     ("alias = b.stamps\nalias.push(time)", "alias.get(0)"),
     ("alias = b.stamps.copy()\nalias.push(time)", "alias.get(0)"),
-    ("alias = b.stamps.slice(0, 0)\nalias.push(time)", "alias.get(0)"),
+    # Recorded on TradingView: slice(0, 0) of an array without elements stops the script.
+    ("b.stamps.push(0)\nalias = b.stamps.slice(0, 0)\nalias.push(time)", "alias.get(0)"),
     ("b.stamps := array.from(time)", "b.stamps.get(0)"),
     ("b.stamps := array.new<int>(1, time)", "b.stamps.get(0)"),
 ])

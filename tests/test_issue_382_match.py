@@ -116,8 +116,8 @@ def test_match_whitespace_classes():
 # One translation unit per row, so each row has its own outcome. The ASCII
 # rows hold on the base lowering too (bytes and characters agree there); the
 # pattern-sensitive rows give one text several patterns whose answers differ
-# (a proper substring, a capture group, no match), so an answer that ignores
-# the pattern, or returns the whole source, cannot satisfy them.
+# (a proper substring, no match), so an answer that ignores the pattern, or
+# returns the whole source, cannot satisfy them.
 SINGLE_ROWS = [
     # One letter fits the dot.
     pytest.param("aeb", "a.b", "aeb", id="ascii-dot"),
@@ -127,14 +127,14 @@ SINGLE_ROWS = [
     pytest.param("aeb", "a[a-z]b", "aeb", id="ascii-range"),
     # Neither the leading x nor trailing z belongs to the match.
     pytest.param("xaebz", "a.b", "aeb", id="ascii-proper-substring"),
-    # Only the middle letter is inside the group.
-    pytest.param("xaebz", "a(.)b", "e", id="ascii-capture-group"),
+    # expectation corrected: "e" -> "aeb"; TradingView gives the whole match.
+    pytest.param("xaebz", "a(.)b", "aeb", id="ascii-capture-group"),
     # The middle letter is not a digit.
     pytest.param("xaebz", r"a\db", "", id="ascii-no-match"),
     # The accent fills the dot and the outer letters stay outside.
     pytest.param("xaébz", "a.b", "aéb", id="unicode-proper-substring"),
-    # The group spans one accent, excluding a and b.
-    pytest.param("xaébz", "a(.)b", "é", id="unicode-capture-group"),
+    # expectation corrected: "é" -> "aéb"; the letters around the group belong to it.
+    pytest.param("xaébz", "a(.)b", "aéb", id="unicode-capture-group"),
     # One accent cannot fill two dots.
     pytest.param("xaébz", "a.{2}b", "", id="unicode-no-match"),
     # The accent lies between the two range endpoints.
@@ -143,8 +143,8 @@ SINGLE_ROWS = [
     pytest.param("aéb", "a[é]b", "aéb", id="unicode-class"),
     # The supplementary character occupies two units, one per dot.
     pytest.param("a\U0001f600b", "a..b", "a\U0001f600b", id="two-units-per-astral-character"),
-    # Only the two units between a and b belong to the capture.
-    pytest.param(LARGE_ALPHABET + "aéøbz", "a(.{2})b", "éø", id="large-capture"),
+    # expectation corrected: "éø" -> "aéøb"; neither the prefix nor z belongs to the match.
+    pytest.param(LARGE_ALPHABET + "aéøbz", "a(.{2})b", "aéøb", id="large-capture"),
     # One accent is still only one unit even after a long distinct prefix.
     pytest.param(LARGE_ALPHABET + "aébz", "a..b", "", id="large-no-match"),
 ]

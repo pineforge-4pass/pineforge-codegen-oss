@@ -44,43 +44,32 @@ INPUT_TIMEFRAME_CHOICES: frozenset[str] = (
     | _INPUT_TF_MONTH
 )
 
-# Loose pattern for valid Pine timeframe literals beyond the canonical set above
-# (e.g. custom minute counts).
-_TIMEFRAME_RE = re.compile(
-    r"^(?:"
-    r"\s*|"  # chart
-    r"[0-9]+S?|"  # minutes or N-second bars
-    r"[0-9]+[DWM]|"  # e.g. 2D, 3W
-    r"[DWM]"  # bare D / W / M
-    r")$"
-)
-
 
 def is_valid_timeframe_string(s: str) -> bool:
-    """Return True if *s* is a plausible Pine timeframe literal."""
-    if s in INPUT_TIMEFRAME_CHOICES:
-        return True
-    return bool(_TIMEFRAME_RE.match(s))
+    """Whether *s* is a timeframe, or empty for the chart's own."""
+    from .support_checker import names_timeframe
+    return not s or names_timeframe(s)
 
 
-# Typical session presets (informational; many custom strings are valid).
+# Usual sessions for an editor to offer. What is a session text is asked in
+# `is_plausible_session_string`.
 INPUT_SESSION_PRESETS: frozenset[str] = frozenset({
     "",
     "24x7",
     "0000-2359",
 })
 
-# HHMM-HHMM Mon-Fri style (same idea as TV session strings).
-_SESSION_RANGE_RE = re.compile(r"^\d{4}-\d{4}$")
+# The words of syminfo.session. They stand for the hours the symbol gives for them.
+_SESSION_WORDS = frozenset({"regular", "extended"})
+
+# The whole day or windows joined by commas, then the days from 1 (Sunday) to
+# 7 (Saturday). The engine reads a session argument by the same rule.
+_CLOCK = "(?:[01][0-9]|2[0-3])[0-5][0-9]"
+_WINDOW = rf"\s*{_CLOCK}-(?:{_CLOCK}|2400)\s*"
+_SESSION_TEXT = re.compile(
+    rf"(?:\s*(?:24x7)?\s*|{_WINDOW}(?:,{_WINDOW})*)(?::[1-7]+\s*)?", re.ASCII)
 
 
 def is_plausible_session_string(s: str) -> bool:
-    """Return True if *s* looks like a valid `input.session` defval."""
-    if s in INPUT_SESSION_PRESETS:
-        return True
-    if _SESSION_RANGE_RE.match(s):
-        return True
-    # e.g. "0930-1600:23456" with weekday flags
-    if re.match(r"^\d{4}-\d{4}(:[0-9]{7})?$", s):
-        return True
-    return False
+    """Return True if *s* is a session text: hours, days, or a word for them."""
+    return s in _SESSION_WORDS or _SESSION_TEXT.fullmatch(s) is not None

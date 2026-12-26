@@ -12,14 +12,14 @@ what it missed:
   (``_fold_int32_overflow_cpp``: a payload expands a global into its
   declaration); main's quirk 19 binds a binary operator's left operand first
   when the other can observe its effect (``_left_operand_first``), and v5 library
-  lowering refuses ``==`` / ``!=`` of a v5 library's bool. One expression that needs
+  lowering compares the bools of a v5 library as numbers. One expression that needs
   the order and holds such a product keeps both, on the chart and in a
   payload; a payload builtin's argument, which the chart's visitor renders
   (``nz(400 * MS)``), folds in ``_lower_binop``; and a v5 library body folds
-  its constant's product while its bool comparison stays refused.
+  its constant's product and compares its bools.
 * A top-level constant's 64-bit slot and an if without else: wide constant
   typing declares the slot a top-level constant past int32 initializes
-  ``int64_t`` (``_literal_wide_global``), and selection-value lowering gives an
+  ``int64_t`` (``_is_int64_builtin_init``), and selection-value lowering gives an
   if that runs no arm the na of its target's C++ type
   (``_visit_selection_value``): ``na<int64_t>()``, and the arm's value keeps
   64 bits.
@@ -44,9 +44,7 @@ from pathlib import Path
 import pytest
 
 from pineforge_codegen import transpile
-from pineforge_codegen.errors import CompileError, Level
 from tests._compile import compile_cpp
-from tests._numeric_expected import integer_arithmetic
 from tests._e2e import (
     Build, chart_feed_head, execute_all, ok, reference_codegen, same,
     skip_unless_e2e_env, transpile_json,
@@ -100,24 +98,30 @@ def test_an_ordered_operand_and_a_wide_product_share_one_expression():
     line = next(row for row in cpp.splitlines() if row.strip().startswith("mixed ="))
     (token,) = _BINDING.findall(line)
     # The remove is bound before the size reads the array, and the product
-    # is the 64-bit literal, not the C++ int product (400 * 7200000).
-    after = line.index(f"auto _pna_l = ({token}); auto _pna_r = (")
-    assert ".erase(" in line[:after] and "ints.size()" in line[after:]
-    assert integer_arithmetic(token, "+", "(double)ints.size()") in line
+    # is the 64-bit literal, not the C++ int product (400 * 7200000). No
+    # element is missing, so the sum has its plain text
+    # (docs/reference/known-codegen-quirks.md, 9).
+    after = line.index(f"return ({token} + (double)ints.size());")
+    assert ".erase(" in line[:after]
     assert WIDE in line and "(400 * 7200000)" not in line
 
 
 def test_a_payload_orders_its_operands_and_folds_the_global_it_expands():
+    # On an array that the function makes: an expression that changes one of the script's is
+    # a line of the script, which reads the global by its name.
     cpp = transpile(HEAD + '''int step = 2 * 60 * 60 * 1000
-ints = array.from(5, 10, 20)
-p = request.security(syminfo.tickerid, "60", ints.remove(-1) * 0 + ints.size() + 400 * step)
+wide() =>
+    ints = array.from(5, 10, 20)
+    ints.remove(-1) * 0 + ints.size() + 400 * step
+p = request.security(syminfo.tickerid, "60", wide())
 if p > 0
     strategy.entry("L", strategy.long)
 ''')
     payload = next(row for row in cpp.splitlines() if row.strip().startswith("_req_sec_0 ="))
     (token,) = _BINDING.findall(payload)
-    assert payload.index(".erase(") < payload.index(f"auto _pna_l = ({token}); auto _pna_r = (")
-    assert integer_arithmetic(token, "+", "(double)ints.size()") in payload
+    # No element is missing: the plain sum (docs/reference/known-codegen-quirks.md, 9).
+    after = re.search(rf"return \({token} \+ \(double\)\w+\.size\(\)\);", payload)
+    assert after and payload.index(".erase(") < after.start(), payload
     assert WIDE in payload
     assert "(400 * (((2 * 60) * 60) * 1000))" not in payload
     compile_cpp(cpp)
@@ -137,7 +141,7 @@ if p > 0
     compile_cpp(cpp)
 
 
-def test_a_v5_library_folds_its_products_and_refuses_its_bool_comparison():
+def test_a_v5_library_folds_its_products_and_compares_its_bools():
     head = '//@version=6\nstrategy("T")\nimport pftest/Five/1 as F\n'
     tail = 'if x > 0\n    strategy.entry("L", strategy.long)\n'
     lib = '//@version=5\nlibrary("Five")\n'
@@ -147,15 +151,14 @@ def test_a_v5_library_folds_its_products_and_refuses_its_bool_comparison():
                                'export wide() => 400 * MS\n'})
     assert WIDE in cpp and "(400 * 7200000)" not in cpp
     compile_cpp(cpp)
-    with pytest.raises(CompileError) as err:
-        transpile(head + 'x = F.eq(close > open, true)\n' + tail,
-                  libraries={"pftest/Five/1": lib + 'export eq(bool a, bool b) => a == b ? 1 : 0\n'})
-    (diag,) = [d for d in err.value.diagnostics if d.level == Level.ERROR]
-    assert diag.message.startswith("library 'pftest/Five/1' is //@version=5: '=='"), diag.message
+    # A comparison of bools is one of version 5's (tests/test_library_v5_values.py).
+    compile_cpp(transpile(
+        head + 'x = F.eq(close > open, true)\n' + tail,
+        libraries={"pftest/Five/1": lib + 'export eq(bool a, bool b) => a == b ? 1 : 0\n'}))
 
 
 # ---------------------------------------------------------------------------
-# A top-level constant's 64-bit slot takes the 64-bit na of an if without else
+# A variable that begins with a constant of 64 bits takes the na of an if without else
 # (64-bit constant folding and unmatched selection na lowering, originally commit 9ad5694)
 # ---------------------------------------------------------------------------
 
@@ -174,11 +177,13 @@ ek = na(e) ? 0.0 : e / 1000.0
 '''
 
 
-def test_the_wide_slot_is_int64_and_takes_its_own_na():
+def test_the_wide_slot_is_a_double_and_takes_its_own_na():
+    # expectation corrected: 64 bits and their na -> a double and its na, because e is missing
+    # where no arm is taken (docs/reference/known-codegen-quirks.md, 9).
     cpp = transpile(WIDE_IF_NA)
-    assert re.search(r"^\s*int64_t e\b", cpp, re.M)
-    assert re.search(r"^\s*e = na<int64_t>\(\);$", cpp, re.M)
-    assert not re.search(r"^\s*e = na<int>\(\);$", cpp, re.M)
+    assert re.search(r"^\s*double e\b", cpp, re.M)
+    assert re.search(r"^\s*e = na<double>\(\);$", cpp, re.M)
+    assert not re.search(r"^\s*e = na<int(64_t)?>\(\);$", cpp, re.M)
 
 
 # ---------------------------------------------------------------------------

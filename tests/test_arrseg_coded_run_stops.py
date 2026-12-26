@@ -36,17 +36,13 @@ STOPS = {
 }
 
 
-def generated(source, legacy):
+def generated(source):
     cpp = transpile(source)
     assert cpp.count(RUN_STOP_SHIMS_CPP) == 1
-    if legacy:
-        cpp = cpp.replace(RUN_STOP_SHIMS_CPP,
-                          "#undef PINEFORGE_HAS_RUN_FAILURE_CODES_V1\n" + RUN_STOP_SHIMS_CPP)
-        return cpp + "\n#ifdef PINEFORGE_HAS_RUN_FAILURE_CODES_V1\n#error legacy stops required\n#endif\n"
     header = compile_env._ENGINE_INC / "pineforge" / "run_failure.hpp" if compile_env._ENGINE_INC else None
     if header is None or not header.is_file():
         pytest.skip("engine has no coded run-stop interface")
-    return cpp + "\n#ifndef PINEFORGE_HAS_RUN_FAILURE_CODES_V1\n#error coded stops required\n#endif\n"
+    return cpp
 
 
 def test_history_stop_english_constants_keep_their_legacy_bytes():
@@ -54,32 +50,29 @@ def test_history_stop_english_constants_keep_their_legacy_bytes():
     assert NA_MATRIX_MESSAGE == STOPS["bound_matrix"][1]
 
 
-@pytest.mark.parametrize("legacy", [False, True], ids=["coded", "legacy"])
-def test_bound_array_history_read_compiles_in_both_branches(legacy):
+def test_bound_array_history_read_compiles():
     source = HEADER + """a = array.from(close)
 b = a[1]
 float result = 0.0
 if bar_index > 1
     result := na(b[1]) ? 0.0 : (b[1]).size()
 """
-    compile_cpp(generated(source, legacy), label="bound array history read")
+    compile_cpp(generated(source), label="bound array history read")
 
 
-@pytest.mark.parametrize("legacy", [False, True], ids=["coded", "legacy"])
 @pytest.mark.parametrize("name", STOPS)
-def test_history_stop_compiles_in_both_branches(name, legacy):
+def test_history_stop_compiles(name):
     source, english, _, _, shim = STOPS[name]
-    cpp = generated(source, legacy)
+    cpp = generated(source)
     assert shim in cpp
     assert english in cpp
-    compile_cpp(cpp, label=f"{name} {'legacy' if legacy else 'coded'} stop")
+    compile_cpp(cpp, label=f"{name} stop")
 
 
-@pytest.mark.parametrize("legacy", [False, True], ids=["coded", "legacy"])
 @pytest.mark.parametrize("name", STOPS)
-def test_history_stop_keeps_english_and_code(name, legacy):
+def test_history_stop_keeps_english_and_code(name):
     source, english, code, arguments, _ = STOPS[name]
-    cpp = generated(source, legacy)
+    cpp = generated(source)
     driver = r'''
 #include <cassert>
 #include <iostream>
@@ -88,11 +81,9 @@ int main() {
     Bar bar{1.0, 1.0, 1.0, 1.0, 1.0, 0};
     try { strategy.on_source_bar(bar); assert(false); }
     catch (const std::exception& error) {
-#ifdef PINEFORGE_HAS_RUN_FAILURE_CODES_V1
         auto failure = classify_run_failure(error);
         assert(std::string(run_failure_code_name(failure.code)) == EXPECTED_CODE);
         assert(failure.args && *failure.args == EXPECTED_ARGS);
-#endif
         std::cout << error.what();
     }
 }
@@ -101,9 +92,8 @@ int main() {
     assert run_emitted_tu(cpp, driver, opt="-O2", label=name) == english
 
 
-@pytest.mark.parametrize("legacy", [False, True], ids=["coded", "legacy"])
-def test_nullable_array_traits_cover_every_history_operation(legacy):
-    cpp = generated(STOPS["bound_array"][0], legacy)
+def test_nullable_array_traits_cover_every_history_operation():
+    cpp = generated(STOPS["bound_array"][0])
     driver = r'''
 #include <cassert>
 #include <iostream>
@@ -112,11 +102,9 @@ void stopped(Action action, const char* english, const char* code, const char* a
     try { action(); assert(false); }
     catch (const std::exception& error) {
         assert(std::string(error.what()) == english);
-#ifdef PINEFORGE_HAS_RUN_FAILURE_CODES_V1
         auto failure = classify_run_failure(error);
         assert(std::string(run_failure_code_name(failure.code)) == code);
         assert(failure.args && *failure.args == args);
-#endif
     }
 }
 int main() {
@@ -171,7 +159,7 @@ int main() {
 def test_history_stop_run_json_reports_code_and_args(name, tmp_path):
     engine = skip_unless_e2e_env()
     source, english, code, arguments, _ = STOPS[name]
-    cpp = generated(source, False)
+    cpp = generated(source)
     build_strategy_library(cpp, tmp_path)
     feed = chart_feed_head(engine, tmp_path, 4)
     result = subprocess.run(

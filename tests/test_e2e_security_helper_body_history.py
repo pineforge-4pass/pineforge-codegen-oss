@@ -11,20 +11,16 @@ for a chart history member the evaluator has none of and raised an
 AssertionError (a pre-existing defect). The prepass now
 walks the user functions the payload calls too, and keeps a helper body's
 history where the payload reaches it once; one it reaches twice (``h() +
-h()``) would need a series per inline and is refused where it is lowered, a
-located refusal where the visitor used to crash.
+h()``) has a history for each call, as on the chart
+(``tests/test_requested_statements.py``).
 
 TradingView's tape of ``fixtures/open_items_tv/sec_helper_body_hist`` (lab
-tv --no-note, BINANCE:ETHUSDT.P 15, 265 closes) spells ``h()``, ``k()`` and
-``close[1]`` requested on "60" on every close; the replay compares all 265.
+tv --no-note, BINANCE:ETHUSDT.P 15) spells ``h()``, ``k()`` and
+``close[1]`` requested on "60" on every close; the replay compares them all.
 """
 
 from __future__ import annotations
 
-import pytest
-
-from pineforge_codegen import transpile
-from pineforge_codegen.errors import CompileError
 from tests._e2e import Build, skip_unless_e2e_env
 from tests._security_tapes import mismatches, replay
 from tests._tv_tapes import FIXTURES, exits_by_time
@@ -39,16 +35,3 @@ def test_the_helper_body_history_tape_replays(tmp_path):
     assert len(tape) == 265
     missed = mismatches(tape, engine_exits)
     assert not missed, f"{len(missed)} of {len(tape)}: {missed[:3]}"
-
-
-HEAD = '//@version=6\nstrategy("helper body history", overlay = true)\ng() => close\n'
-
-
-@pytest.mark.parametrize("helper", ["h() => nz(g()[1])", "h() => g()[1]"])
-def test_a_helper_inlined_twice_is_refused_where_its_history_is_lowered(helper):
-    with pytest.raises(CompileError) as info:
-        transpile(HEAD + helper + '\nv = request.security(syminfo.tickerid, "60", h() + h())\n'
-                  "if v > 0\n    strategy.entry(\"L\", strategy.long)\n")
-    errors = [d for d in info.value.diagnostics
-              if "helper call history is only supported in the payload itself" in d.message]
-    assert errors and errors[0].location.line == 4

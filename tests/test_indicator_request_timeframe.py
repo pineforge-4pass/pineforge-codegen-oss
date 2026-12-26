@@ -15,6 +15,7 @@ import math
 from pineforge_codegen import transpile
 from tests import _series_sma_oracle as oracle
 from tests._compile import compile_cpp, run_emitted_tu
+from tests._numeric_expected import integer_store
 
 HEADER = '//@version=6\nstrategy("A timeframe from an indicator")\n'
 
@@ -66,6 +67,9 @@ got = request.security(syminfo.tickerid, str.tostring(picked), close)
 if got > close
     strategy.entry("L", strategy.long)
 """)
-    assert "pine_enum_str_at(Frame_str_values, 2, picked)" in cpp
+    # expectation corrected: picked -> picked as a whole number, because the variable is
+    # a double and the lookup takes an int (pine_policy_support.hpp).
+    assert f"const int _pf_place = {integer_store('picked')};" in cpp
+    assert "pine_enum_str_at(Frame_str_values, 2, _pf_place)" in cpp
     assert cpp.startswith("#include <pineforge/source/pine_policy_support.hpp>\n")
     compile_cpp(cpp, label="timeframe from the text of an enum")

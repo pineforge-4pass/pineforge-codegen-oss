@@ -13,7 +13,7 @@ out of those scans: both indicators are built from the override-aware
 ``get_input_string`` comparison, the requested one included.
 
 TradingView's tape of ``sec2_ta_len_choice`` (``fixtures/security2_tv``,
-default "B" -> SMA 10) matches on all 265 exits; an override picking "C"
+default "B" -> SMA 10) matches on every exit; an override picking "C"
 runs exactly like the same script with the literal 20.
 """
 
@@ -50,7 +50,8 @@ def test_input_chosen_length_matches_the_tape_and_its_override(tmp_path_factory)
 
 def test_both_indicators_are_reset_from_the_input_comparison():
     cpp = transpile(source("sec2_ta_len_choice"))
-    choice = ('get_input_string("Mode", std::string("B")) == std::string("A")')
+    # A text that is only compared is a view (codegen/helpers.py, compared_text).
+    choice = ('get_input_string("Mode", std::string("B")) == std::string_view("A")')
     resets = [line for line in cpp.splitlines() if "PineFixedSma(" in line and choice in line]
     # The chart helper's site and the requested one, each reset from the input.
     assert any(line.strip().startswith("_ta_sma_") for line in resets), resets

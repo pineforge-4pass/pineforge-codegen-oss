@@ -1,0 +1,21 @@
+//@version=6
+strategy("Window loop (slow)", overlay = true, default_qty_type = strategy.fixed, default_qty_value = 1)
+
+length = input.int(200, "Length", minval = 2)
+
+// Highest high, lowest low and average volume of the last `length` bars.
+float top = high
+float bottom = low
+float total = 0.0
+for i = 0 to length - 1
+    top := math.max(top, high[i])
+    bottom := math.min(bottom, low[i])
+    total += volume[i]
+float average = total / length
+
+// Buy above the channel of the bar before, on more volume than usual.
+if bar_index > length
+    if close > top[1] and volume > average
+        strategy.entry("Long", strategy.long)
+    if close < bottom[1]
+        strategy.close("Long")

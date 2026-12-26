@@ -1,4 +1,4 @@
-"""String inputs carry immutable global literals and refuse unproven variables."""
+"""String inputs carry the constant text of a variable and refuse unproven ones."""
 
 import re
 
@@ -6,6 +6,7 @@ import pytest
 
 from pineforge_codegen import transpile, transpile_full
 from pineforge_codegen.errors import CompileError
+from tests._compile import run_emitted_tu
 from tests._e2e import (
     Build, assert_same_runs, chart_feed_head, execute_all, ok, skip_unless_e2e_env,
 )
@@ -283,6 +284,187 @@ def test_other_names_and_literal_expressions_are_carried(declaration):
     }]
 
 
+@pytest.mark.parametrize("declarations", [
+    'const string seed = "up"\nconst string word = seed + "ward"',
+    'seed = "up"\nword = seed + "ward"',
+    'seed = "up"\nmiddle = "wa"\nendPart = "rd"\nword = seed + middle + endPart',
+], ids=["const", "inferred", "three-parts"])
+def test_joined_string_default_reaches_value_and_settings(declarations):
+    """TradingView joins the pieces into "upward" before reading the input."""
+    full = transpile_full(
+        HEAD + declarations + '\nvalue = input.string(word, title = "Probe value")\n'
+        'plot(str.length(value))\n')
+    assert 'get_input_string("Probe value", std::string("upward"))' in full["cpp"]
+    assert full["inputs"] == [{
+        "title": "Probe value", "type": "string", "default": "upward", "supported": True,
+    }]
+    output = run_emitted_tu(full["cpp"], r'''
+#include <iostream>
+int main() {
+    GeneratedStrategy strategy;
+    Bar bar{10, 11, 9, 10, 1, 1704067200000LL};
+    strategy.run(&bar, 1);
+    if (!strategy.last_error().empty()) return 1;
+    std::cout << strategy.value;
+}
+''', opt="-O0", label="joined string default")
+    assert output == "upward"
+
+
+def test_joined_string_options_reach_settings():
+    """Each direction joins its own prefix to the same ending."""
+    full = transpile_full(
+        HEAD + 'ending = "ward"\nword = "up" + ending\nother = "down" + ending\n'
+        'value = input.string(word, "Direction", options = [word, other])\n')
+    assert ('{"Direction", "string", std::string("upward"), '
+            '{std::string("upward"), std::string("downward")}') in full["cpp"]
+    assert full["inputs"] == [{
+        "title": "Direction", "type": "string", "default": "upward",
+        "options": ["upward", "downward"], "supported": True,
+    }]
+
+
+def test_joined_option_preserves_existing_literal_default_descriptor():
+    """The constant option joins "up" and "ward" without changing the literal default."""
+    full = transpile_full(
+        HEAD + 'seed = "up"\nword = seed + "ward"\n'
+        'value = input.string("down", "Direction", options = ["down", word])\n')
+    # expectation corrected: no choices, and not supported -> both choices, because a choice
+    # that is joined from constants is worked out before the run, as a default is.
+    assert ('{"Direction", "string", std::string("down"), '
+            '{std::string("down"), std::string("upward")}') in full["cpp"]
+    assert full["inputs"] == [{
+        "title": "Direction", "type": "string", "default": "down",
+        "options": ["down", "upward"], "supported": True,
+    }]
+
+
+@pytest.mark.parametrize("seed", [
+    'close > open ? "up" : "down"',
+    'input.string("up", "Prefix")',
+], ids=["bar", "input"])
+def test_joined_string_default_requires_constant_parts(seed):
+    """Neither a bar's direction nor an input setting is a constant."""
+    with pytest.raises(CompileError) as refused:
+        transpile(HEAD + f'seed = {seed}\nword = seed + "ward"\n'
+                  'value = input.string(word, "Direction")\n')
+    diagnostic, = refused.value.diagnostics
+    assert diagnostic.code == "PF-E5096"
+    assert diagnostic.message == MESSAGE
+
+
+@pytest.mark.parametrize("call", [
+    'input.string(close > open ? "up" : "down", "Word")',
+    'input.string(strategy.position_entry_name, "Word")',
+    'input.text_area("Bar " + str.tostring(bar_index), "Word")',
+    'input.timeframe(bar_index < 5 ? "60" : "240", "Word")',
+    'input.session(hour < 12 ? "0930-1200" : "1300-1600", "Word")',
+    'input.symbol(close > open ? "PF:A" : "PF:B", "Word")',
+    'input(close > open ? "up" : "down", "Word")',
+    'input.int(close > open ? 1 : 2, "Length")',
+    'input.int(bar_index, "Length")',
+    'input.float(ta.sma(close, 5), "Level")',
+    'input.price(close, "Level")',
+    'input.bool(close > open, "Flag")',
+    'input.time(time, "From")',
+    'input(close * 2, "Level")',
+])
+def test_a_default_that_can_change_from_bar_to_bar_is_refused(call):
+    """An input is read once: every bar would have the value of the first one."""
+    with pytest.raises(CompileError) as refused:
+        transpile(HEAD + f"value = {call}\n")
+    assert [(found.code, found.location.line) for found in refused.value.diagnostics] == [
+        ("PF-E5117", 3)]
+
+
+@pytest.mark.parametrize("call, code, name", [
+    ('input.string(box.style_solid, "Choice")', "PF-E5105", "box.style_solid"),
+    ('input.string(line.style_nothing, "Choice")', "PF-E5105", "line.style_nothing"),
+    ('input.string(nothing.at_all, "Choice")', "PF-E5036", "nothing"),
+    ('input.string(nothing.at_all + "x", "Choice")', "PF-E5036", "nothing"),
+    ('input.int(box.style_solid, "Length")', "PF-E5105", "box.style_solid"),
+    ('input.float(line.style_nothing, "Level")', "PF-E5105", "line.style_nothing"),
+])
+def test_a_default_that_nothing_has_is_an_unknown_name(call, code, name):
+    """Neither the group nor the script has such a name, so it isn't a default that changes."""
+    with pytest.raises(CompileError) as refused:
+        transpile(HEAD + f"value = {call}\n")
+    [found] = refused.value.diagnostics
+    assert (found.code, found.location.line) == (code, 3)
+    assert name in found.message
+
+
+@pytest.mark.parametrize("default", [
+    "syminfo.ticker", 'syminfo.ticker + "!"', "str.tostring(syminfo.mintick)",
+    'timeframe.isintraday ? "day" : "swing"', "label.style_label_up",
+])
+def test_a_default_that_holds_for_the_whole_run_is_taken(default):
+    """Such a text is the same on every bar, though no constant of the script."""
+    assert 'get_input_string("Word", ' in transpile(
+        HEAD + f'value = input.string({default}, "Word")\n')
+
+
+@pytest.mark.parametrize("above, call, getter", [
+    pytest.param("", 'input.int(2 * 7, "Length")', "get_input_int", id="a sum of constants"),
+    # expectation corrected: get_input_int -> get_input_int64, because the base can be set to any
+    # whole number, and twice that number can need more than 32 bits.
+    pytest.param('base = input.int(5, "Base")\n', 'input.int(base * 2, "Length")',
+                 "get_input_int64", id="another input"),
+    pytest.param("", 'input.int(timeframe.isintraday ? 10 : 20, "Length")', "get_input_int",
+                 id="the timeframe of the chart"),
+    pytest.param("", 'input.float(syminfo.mintick * 10, "Length")', "get_input_double",
+                 id="a fact of the symbol"),
+    pytest.param("", 'input.bool(timeframe.isdaily, "Length")', "get_input_bool",
+                 id="a yes or no of the chart"),
+    pytest.param('sized(int bars) =>\n    size = 2\n    input.int(bars * size, "Length")\n',
+                 "sized(8)", "get_input_int", id="what a call gives its function"),
+])
+def test_a_number_that_holds_for_the_whole_run_is_taken(above, call, getter):
+    """Neither the first bar nor any other one has a part in such a default."""
+    assert f'{getter}("Length", ' in transpile(HEAD + above + f"value = {call}\n")
+
+
+def test_a_default_that_a_branch_writes_is_refused():
+    """The variable has another value on the first bar than behind it."""
+    with pytest.raises(CompileError) as refused:
+        transpile(HEAD + 'size = 10\nif barstate.isfirst\n    size := 20\n'
+                  'length = input.int(size, "Length")\n')
+    assert [(found.code, found.location.line) for found in refused.value.diagnostics] == [
+        ("PF-E5117", 6)]
+
+
+def test_a_default_out_of_a_variable_is_what_its_line_gives_it():
+    """The inputs are read ahead of the script's lines, where a variable has no value yet. A
+    default had 0 for it. TradingView gives an input what the variable holds where the call
+    stands, as recorded for a color, and a timestamp() of a text is a constant there."""
+    cpp = transpile(HEAD + '''size = syminfo.mintick > 0 ? 10 : 20
+base = input.int(6, "Base")
+twice = base * 2
+words = str.tostring(size)
+begins = timestamp("2024-01-01 00:00 +0000")
+written = 3
+written := written + 4
+bySize = input.int(size, "By size")
+byInput = input.int(twice, "By input")
+byPart = input.float(size / 4, "By part")
+byText = input.string(words + " bars", "By text")
+byTime = input.time(begins, "By time")
+byWrite = input.int(written, "By write")
+''')
+    output = run_emitted_tu(cpp, r'''
+#include <iostream>
+int main() {
+    GeneratedStrategy strategy;
+    Bar bar{10, 11, 9, 10, 1, 1704067200000LL};
+    strategy.run(&bar, 1);
+    if (!strategy.last_error().empty()) return 1;
+    std::cout << strategy.bySize << '|' << strategy.byInput << '|' << strategy.byPart << '|'
+              << strategy.byText << '|' << strategy.byTime << '|' << strategy.byWrite;
+}
+''', opt="-O0", label="defaults out of variables")
+    assert output == "10|12|2.5|10 bars|1704067200000|7"
+
+
 def test_carried_text_uses_string_literal_escaping():
     """Carried defaults and options preserve quotes, backslashes and Unicode."""
     full = transpile_full(
@@ -295,11 +477,25 @@ def test_carried_text_uses_string_literal_escaping():
     }]
 
 
-@pytest.mark.parametrize("body,line,col,control", [
+# TradingView recording of input.color: the default is what the variable holds
+# where the call stands, also for a var and after a write before the call.
+@pytest.mark.parametrize("body", [
+    pytest.param('varip D = "a"\nvalue = input.string(D, "Choice")\n', id="varip"),
     pytest.param(
-        'varip D = "a"\nvalue = input.string(D, "Choice")\n',
-        4, 22, 'var D = "a"\nvalue = input.string(D, "Choice")\n',
-        id="varip"),
+        'choose() =>\n    var D = "a"\n    input.string(D, "Choice")\n'
+        'value = choose()\n', id="function-local"),
+    pytest.param('D = "b"\nD := "a"\nvalue = input.string(D, "Choice")\n',
+                 id="earlier-write"),
+    pytest.param('D = "a"\nvalue = input.string(D, "Choice")\nD := "b"\n',
+                 id="later-write-of-a-plain-name"),
+])
+def test_a_variable_gives_the_text_it_holds_at_the_call(body):
+    """The text of the last statement before the call becomes the default."""
+    defaults = re.findall(r'get_input_string\("Choice", (.*?\))\)', transpile(HEAD + body))
+    assert set(defaults) == {'std::string("a")'}
+
+
+@pytest.mark.parametrize("body,line,col,control", [
     pytest.param(
         'var D = "a"\nvalue = input.string(D, "Choice")\nD := "b"\n',
         4, 22, 'var D = "a"\nvalue = input.string(D, "Choice")\n',
@@ -315,11 +511,6 @@ def test_carried_text_uses_string_literal_escaping():
         4, 22, 'var D = "a"\nvalue = input.string(D, "Choice")\n',
         id="loop-write"),
     pytest.param(
-        'var D = "a"\nvalue = input.string(D, "Choice")\n'
-        'change() =>\n    D := "b"\n    D\n',
-        4, 22, 'var D = "a"\nvalue = input.string(D, "Choice")\n',
-        id="function-write"),
-    pytest.param(
         'var D = str.tostring(1)\nvalue = input.string(D, "Choice")\n',
         4, 22, 'var D = "1"\nvalue = input.string(D, "Choice")\n',
         id="call-initializer"),
@@ -327,12 +518,6 @@ def test_carried_text_uses_string_literal_escaping():
         'var D = syminfo.ticker\nvalue = input.string(D, "Choice")\n',
         4, 22, 'var D = "a"\nvalue = input.string(D, "Choice")\n',
         id="runtime-member"),
-    pytest.param(
-        'choose() =>\n    var D = "a"\n    input.string(D, "Choice")\n'
-        'value = choose()\n',
-        5, 18, 'var D = "a"\nchoose() =>\n    input.string(D, "Choice")\n'
-        'value = choose()\n',
-        id="function-local"),
     pytest.param(
         'choose(string D) =>\n    input.string(D, "Choice")\n'
         'value = choose("a")\n',
@@ -363,12 +548,9 @@ def test_unproven_variables_are_located_refusals(body, line, col, control):
 
 
 def test_duplicate_persistent_declaration_stops_before_the_default():
-    """The existing declaration check already stops this shape before the default."""
-    expected = (
-        "choice.pine:4:1: Persistent bindings named 'D' still share generated "
-        "storage across distinct lexical declarations; this declaration shape "
-        "is not supported yet."
-    )
+    """TradingView refuses the second declaration of a name (CE10095)."""
+    expected = ('choice.pine:4:1: "D" is already defined in this scope. Use another name, '
+                "or write := to change the value of an existing variable.")
     with pytest.raises(CompileError, match="^" + re.escape(expected) + "$"):
         transpile(
             HEAD + 'var D = "a"\nvar D = "b"\n'

@@ -2,10 +2,10 @@
 
 Preservation rows compare complete C++, including embedded manifests;
 sibling readers also retain their reference definitions. Local variants
-compare complete C++ after renaming, or compare tuple-history refusal text
-with the control. Compile rows using these same source builders live in
-test_builtin_named_locals_compile.py. These checks do not run the emitted
-code or supply hosted-engine evidence.
+compare diagnostics and complete C++ after renaming the local.
+Compile rows using these same source builders live in
+test_builtin_named_locals_compile.py. Only two checks run the emitted code:
+objects that read their own fields, and a request of a local named close.
 """
 
 import re
@@ -15,23 +15,28 @@ import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.analyzer.tables import BUILTIN_VARS
 from pineforge_codegen.codegen.tables import BAR_BUILTINS, BAR_FIELDS, TIME_FIELD_EXPRS
-from pineforge_codegen.codegen.visit_expr import _REALTIME_ONLY_VARS
 from pineforge_codegen.errors import CompileError
 from pineforge_codegen.lexer import KEYWORDS
 from pineforge_codegen.signatures import BUILTIN_VARIABLES
+from tests import _series_sma_oracle as oracle
+from tests._compile import run_emitted_tu
 from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import (
     legacy_request_clears,
     legacy_tickerid_cpp,
     without_max_unfilled_orders,
 )
+from tests._numeric_expected import (
+    integer_to_double, require_numeric_hunk, without_missing_questions, without_missing_reads,
+)
 from tests.test_helper_builtin_named_locals import CPP_REFERENCE
 from tests.test_helper_series_words import _REFERENCE
+from tests.test_variables_named_like_namespaces import rows
 
 
 _BARE_BUILTINS = (
     set(BUILTIN_VARS) | set(BAR_BUILTINS) | set(BAR_FIELDS)
-    | set(TIME_FIELD_EXPRS) | set(_REALTIME_ONLY_VARS)
+    | set(TIME_FIELD_EXPRS)
     | {name for name in BUILTIN_VARIABLES if "." not in name}
 )
 # Literal tokens cannot declare identifiers; dotted members are not bare names.
@@ -161,13 +166,15 @@ def _normalize_local(cpp, name, control):
         rf"(?P<prefix>(?:_sec[0-9]+_[A-Za-z_][A-Za-z_0-9]*?_[0-9]+_"
         rf"|_pf_var_init_)?)"
         rf"(?:pf_safe_{spelling}|_{spelling}_|{spelling})"
-        rf"(?:__pfhist[0-9]+)?(?P<suffix>(?:_cs[0-9]+)?)"
+        rf"(?:__pfhist[0-9]+)?(?P<suffix>(?:__pf(?:ctx|req)[0-9]+)?(?:_cs[0-9]+)?)"
     )
     identifiers = re.compile(
         r"(?P<qualified>(?:->|\.|::)\s*(?P<member>[A-Za-z_][A-Za-z_0-9]*))"
         r"|[A-Za-z_][A-Za-z_0-9]*"
     )
-    storage_owner = re.compile(r"\b(?:this|GeneratedStrategy)\s*$")
+    # A calculation of a request reaches the members through _pf_script, and the
+    # line that a saved run goes by through self (pineforge/save/strategy.hpp).
+    storage_owner = re.compile(r"\b(?:this|self|GeneratedStrategy|_pf_script)\s*$")
 
     def rename(match):
         member = match["member"]
@@ -225,8 +232,10 @@ def test_normalizer_renames_only_qualified_local_storage(name, form):
         "auto iterator = this->it->second;\n"
         f"auto other = object.{name} + Scope::{name} + current_bar_.{name};\n"
         f"auto unrelated = not_this->{spelling} + OtherGeneratedStrategy::{spelling};\n"
+        f"visit(not_self.{spelling});\n"
     )
     cpp = (
+        f"visit(self.{spelling});\n"
         f"auto &value = this->{spelling};\n"
         f"using Local = decltype(this -> {spelling});\n"
         f"using Storage = decltype(GeneratedStrategy :: {spelling});\n"
@@ -234,6 +243,7 @@ def test_normalizer_renames_only_qualified_local_storage(name, form):
         + shared
     )
     control = (
+        "visit(self.aa);\n"
         "auto &value = this->aa;\n"
         "using Local = decltype(this -> aa);\n"
         "using Storage = decltype(GeneratedStrategy :: aa);\n"
@@ -270,6 +280,16 @@ def test_normalizer_accepts_escaped_local_spellings(spelling):
     cpp = f"double {spelling};\nauto value = _sec0_h_1_{spelling}_cs1;\n"
     control = "double aa;\nauto value = _sec0_h_1_aa_cs1;\n"
     assert _normalize_local(cpp, "time_close", control) == control
+
+
+def test_normalizer_renames_the_copies_that_a_request_has():
+    # The copy of a function and the function made for its request add a mark
+    # of their own to the names of the locals.
+    cpp = ("Series<double> second__pfctx1;\nSeries<double> second__pfreq1;\n"
+           "swap(_pf_value_0, _pf_script.second__pfreq1_cs1);\n")
+    control = ("Series<double> aa__pfctx1;\nSeries<double> aa__pfreq1;\n"
+               "swap(_pf_value_0, _pf_script.aa__pfreq1_cs1);\n")
+    assert _normalize_local(cpp, "second", control) == control
 
 
 @pytest.mark.parametrize("cpp,control", [
@@ -313,6 +333,19 @@ def _reference_cpp(source, reference, tmp_path):
     return before["cpp"]
 
 
+def _earlier_numbers_as_they_lie(cpp, source):
+    """Today's ``cpp`` with every earlier whole number of ``source`` as it lies in memory."""
+    # expectation corrected: as it lies there -> made a double where it is read, because an
+    # earlier value can be missing (docs/reference/known-codegen-quirks.md, 9).
+    if "bar_index[1]" not in source:
+        return cpp
+    cpp = without_missing_reads(cpp, source.count("bar_index[1]") + source.count("time[1]"))
+    requested = "_sec0_hist_time[0]"
+    if requested in cpp:  # The sum of a request reads it without parentheses of its own.
+        cpp = require_numeric_hunk(cpp, requested, integer_to_double(requested))
+    return cpp
+
+
 @pytest.mark.parametrize("source", [
     pytest.param(_outer_binding_source(parameter=False), id="global-second-requested"),
     pytest.param(_outer_binding_source(parameter=True).replace("second", "aa"),
@@ -333,8 +366,10 @@ def _reference_cpp(source, reference, tmp_path):
     # against the renamed control by test_callable_local_diagnostics_match_renamed_control.
 ])
 def test_outer_bindings_and_builtin_reads_keep_complete_cpp(source, reference, tmp_path):
-    before = _reference_cpp(source, reference, tmp_path)
-    cpp = transpile(source)
+    # expectation corrected: a sum that asks whether its numbers are missing -> the plain sum,
+    # because one that can be missing is a double already (the same page).
+    before = without_missing_questions(_reference_cpp(source, reference, tmp_path))
+    cpp = _earlier_numbers_as_they_lie(transpile(source), source)
     assert legacy_request_clears(legacy_tickerid_cpp(cpp), before) == before
     expected_reads = _HISTORY_READ.findall(before)
     reads = _HISTORY_READ.findall(without_max_unfilled_orders(cpp))
@@ -434,17 +469,19 @@ def test_object_local_namespace_rows_cover_the_builtin_intersection():
     assert "second" not in _BUILTIN_NAMESPACE_NAMES
 
 
-@pytest.mark.parametrize("name", _OBJECT_NAMESPACE_LOCAL_NAMES)
-def test_builtin_named_object_local_preserves_namespace_refusal(name):
-    with pytest.raises(CompileError) as caught:
-        transpile(_object_local_source(name))
-    assert len(caught.value.diagnostics) == 1
-    diagnostic = caught.value.diagnostics[0]
-    assert diagnostic.message == (
-        f"Invalid object name: {name}. Namespaces of built-ins cannot be used."
+def test_builtin_named_object_locals_read_their_own_fields():
+    # Recorded on TradingView: each function reads its own object, even
+    # when its name is also a built-in time or date.
+    source = _program(
+        "first() =>\n    Holder dayofweek = Holder.new(1.5)\n    dayofweek.value\n"
+        "secondValue() =>\n    Holder time = Holder.new(2.5)\n    time.value\n"
+        "third() =>\n    Holder timenow = Holder.new(3.5)\n    timenow.value\n",
+        "float a = first()\nfloat b = secondValue()\nfloat c = third()\n"
+        'strategy.entry("L", strategy.long, comment = str.tostring(a) + "/" + '
+        'str.tostring(b) + "/" + str.tostring(c))\n',
+        prelude="type Holder\n    float value\n",
     )
-    assert "__pfhist" not in diagnostic.message
-    assert "__pfhist" not in str(caught.value)
+    assert rows(source, "a", "b", "c") == [(1.5, 2.5, 3.5)] * oracle.BARS
 
 
 def test_non_namespace_builtin_named_object_local_matches_renamed_control():
@@ -624,9 +661,12 @@ def test_generator_refusal_restores_builtin_named_local(name):
 
 
 def _matrix_local_history_source(name):
+    # expectation corrected: matrix.det() of the matrix one bar back is refused -> taken,
+    # because a function's own matrix keeps its earlier bars. math.abs() still refuses it,
+    # because it needs a number.
     return _program(
         f"h() =>\n    matrix<float> {name} = matrix.new<float>(2, 2, 1.0)\n"
-        f"    x = {name}[1]\n    matrix.det(x)\n",
+        f"    math.abs({name}[1])\n",
         "plot(h())\n",
     )
 
@@ -640,7 +680,7 @@ def test_matrix_local_history_refusal_retains_authored_receiver():
     expected = control.value.diagnostics[0]
     actual = subject.value.diagnostics[0]
     assert expected.phase.value == actual.phase.value == "ANALYZER"
-    assert "aa[1]" in expected.message
+    assert "aa[1]" in expected.message and "math.abs" in expected.message
     assert actual.message == expected.message.replace("aa[1]", "second[1]")
     assert "__pfhist" not in actual.message
     assert "__pfhist" not in str(subject.value)
@@ -673,12 +713,27 @@ def _capabilities_manifest_literal(cpp):
     return literals[0]
 
 
+def _requested_values(cpp):
+    """What the first request gives on each of the oracle's bars, half an hour long here."""
+    return run_emitted_tu(cpp, oracle.per_bar_driver(("_req_sec_0",), minutes=30),
+                          opt="-O0", label="captured local in a request").split()
+
+
 def _assert_captured_local_request(name, control, subject):
     import json
 
-    from pineforge_codegen.support_checker import DIVERGENT_VARS, DIVERGENT_VARS_ERROR
+    from pineforge_codegen.support_checker import DIVERGENT_VARS
 
-    assert _normalize_local(subject["cpp"], name, control["cpp"]) == control["cpp"]
+    if name == "close":
+        # expectation corrected: the same C++ -> the same values, because this local's value is
+        # the bar's close, and where the request stands that name means the local. The request
+        # runs the function's lines on its own bars for it.
+        values = _requested_values(subject["cpp"])
+        assert values == _requested_values(control["cpp"])
+        # The last bar completes an hour that closes at 27, after one that closed at 28.
+        assert values[-1] == "55"
+    else:
+        assert _normalize_local(subject["cpp"], name, control["cpp"]) == control["cpp"]
     expected_messages = [diagnostic.message for diagnostic in control["diagnostics"]]
     messages = [diagnostic.message for diagnostic in subject["diagnostics"]]
     assert expected_messages
@@ -687,7 +742,6 @@ def _assert_captured_local_request(name, control, subject):
     # to (a global or a parameter of that name gets the same warning). Those
     # warnings are the only difference allowed, and only for those names.
     divergence = f"{name} diverges from TradingView semantics in PineForge."
-    assert not DIVERGENT_VARS_ERROR
     assert (divergence in messages) == (name in DIVERGENT_VARS)
     messages = [message for message in messages if message != divergence]
     assert messages == _replace_neutral_name(expected_messages, name)
@@ -878,9 +932,8 @@ def _drop_divergence_warnings(name, source, status, diagnostics):
     silent. A script refused after the support check reports only its own
     error, so the warning can only be required of an accepted script.
     """
-    from pineforge_codegen.support_checker import DIVERGENT_VARS, DIVERGENT_VARS_ERROR
+    from pineforge_codegen.support_checker import DIVERGENT_VARS
 
-    assert not DIVERGENT_VARS_ERROR
     divergence = name + _DIVERGENCE_SUFFIX
     warned = any(message == divergence for message, _hint in diagnostics)
     if name not in DIVERGENT_VARS:
@@ -902,14 +955,9 @@ def test_callable_local_diagnostics_match_renamed_control(name, build_source):
     source = build_source(name)
     control_source = build_source("aa")
     chart = getattr(build_source, "func", None) is _chart_local_source
-    if variant == "tuple" and string:
-        with pytest.raises(CompileError) as control:
-            transpile_full(control_source)
-        with pytest.raises(CompileError) as subject:
-            transpile_full(source)
-        assert str(subject.value) == str(control.value)
-        original, renamed = control.value, subject.value
-    elif chart and (name, string) not in (("second", True), ("high", False)):
+    # expectation corrected: the tuple with texts is refused -> its whole C++ is compared,
+    # because a request reads a tuple of texts from its own bars.
+    if chart and (name, string) not in (("second", True), ("high", False)):
         # Only the two original chart controls require successful translation.
         def outcome(text):
             try:
@@ -1046,15 +1094,12 @@ def _object_history_source(name, shape):
     )
 
 
-# An object-typed local (a drawing or a user-defined-type instance) spelled like
-# a built-in namespace is refused by name (see the object-local namespace rows)
-# while its neutral control is accepted, so those names have nothing to compare
-# in these rows.
+# A local object's history belongs to the declaration, including when
+# its name also starts a built-in namespace.
 _OBJECT_HISTORY_CASES = [
     pytest.param(name, shape, id=f"{shape}-{name}")
     for shape in ("drawing", "udt")
     for name in _LOCAL_NAMES
-    if name not in _OBJECT_NAMESPACE_LOCAL_NAMES
 ]
 
 

@@ -1,4 +1,4 @@
-"""Live drawing reads borrow arena order; structural mutations stay refused."""
+"""Live drawing reads borrow arena order; a write changes a list of its own."""
 
 import re
 
@@ -6,7 +6,6 @@ import pytest
 
 from pineforge_codegen import transpile
 from pineforge_codegen.codegen.helpers import cpp_code_only
-from pineforge_codegen.errors import CompileError
 
 
 KINDS = [
@@ -14,7 +13,14 @@ KINDS = [
     ("box", "Box", "_pf_boxes_"),
     ("label", "Label", "_pf_labels_"),
     ("linefill", "Linefill", "_pf_linefills_"),
+    ("polyline", "_PFPolyline", "_pf_polylines_"),
 ]
+
+
+def _delete(kind, arena, value):
+    """How the C++ that deletes ``value`` begins."""
+    return (f"{arena}.erase(({value}" if kind == "polyline"
+            else f"pf_{kind}_delete({arena}, {value}")
 
 
 @pytest.mark.parametrize("kind,handle,arena", KINDS)
@@ -40,7 +46,7 @@ def test_live_drawing_method_reads_match_array_functions(kind, handle, arena, me
     if method == "size":
         assert f"static_cast<int>({arena}.order().size())" in cpp
     else:
-        assert f"pf_{kind}_delete({arena}, {handle}{{" in cpp
+        assert _delete(kind, arena, f"{handle}{{") in cpp
         if method == "get":
             assert '_PF_ARRAY_STOP("index_out_of_bounds", "get"' in raw_cpp
             assert "__pf_array[(size_t)__pf_array_index]" in cpp
@@ -60,7 +66,7 @@ plot(after)
 """))
     assert f"before = static_cast<int>({arena}.order().size());" in cpp
     assert f"after = static_cast<int>({arena}.order().size());" in cpp
-    assert f"pf_{kind}_delete({arena}, {handle}{{" in cpp
+    assert _delete(kind, arena, f"{handle}{{") in cpp
     assert not re.search(r"std::vector<" + handle + r">.*order\(\)", cpp)
 
 
@@ -87,25 +93,4 @@ oldest = {kind}.all.first()
 oldest.delete()
 """))
     assert re.search(rf"\b{handle} oldest\b", cpp)
-    assert f"pf_{kind}_delete({arena}, oldest)" in cpp
-
-
-@pytest.mark.parametrize("kind,handle,arena", KINDS)
-@pytest.mark.parametrize("use", [
-    "{kind}.all.clear()",
-    "array.pop({kind}.all)",
-    "array.push({kind}.all, {kind}.all.first())",
-])
-def test_drawing_collection_mutations_have_catalog_refusal(kind, handle, arena, use):
-    with pytest.raises(CompileError) as caught:
-        transpile('//@version=6\nstrategy("Read only")\n' + use.format(kind=kind) + "\n")
-    assert caught.value.diagnostics[0].code == "PF-E5086"
-
-
-@pytest.mark.parametrize("expression", [
-    "polyline.all.size()", "array.first(polyline.all)", "polyline.all",
-])
-def test_polyline_collection_requires_engine_handle_and_arena(expression):
-    with pytest.raises(CompileError) as caught:
-        transpile('//@version=6\nstrategy("Polylines")\nvalue = ' + expression + "\n")
-    assert caught.value.diagnostics[0].code == "PF-E5085"
+    assert _delete(kind, arena, "oldest)") in cpp

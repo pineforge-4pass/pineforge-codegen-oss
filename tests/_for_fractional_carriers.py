@@ -18,7 +18,6 @@ def _source(body: str) -> str:
 
 # Each loop sums the start, start + 1 and start + 2 with the default step.
 # Its oracle is fractional_input in tradingview_quantities.json: 10.5.
-# The native tests name any carrier whose storage still loses that fraction.
 CARRIER_SOURCES = {
     "reassignment": _source("""
         s = n
@@ -83,9 +82,3 @@ CARRIER_SOURCES = {
             acc += i
     """),
 }
-
-CARRIER_FAMILIES = {
-    name: "int" if name == "helper_parameter" else "double"
-    for name in CARRIER_SOURCES
-}
-KNOWN_CARRIER_GAPS = {"helper_parameter"}

@@ -9,8 +9,11 @@ import pytest
 from pineforge_codegen import transpile
 from tests._checked_ta_cpp import with_pine_source_ta, without_ordered_na_predicate
 from tests._e2e import reference_codegen, transpile_json
-from tests._legacy_cpp import legacy_request_clears, legacy_tickerid_cpp, without_loop_watchdog
+from tests._legacy_cpp import (
+    legacy_request_clears, legacy_tickerid_cpp, with_range_loops, without_loop_watchdog,
+)
 from tests._numeric_expected import prior_array_index_checks
+from tests._reference_hunks import with_host_read, with_the_engines_session_flag
 from tests.test_bool_string_inference import _messages, _run_native, native_env
 
 
@@ -166,7 +169,7 @@ def test_negative_wide_offset_is_checked_before_narrowing(tmp_path, native_env):
 
 def test_precalculated_history_cannot_wrap_a_wide_literal_to_zero():
     cpp = transpile(HEADER + "observed = ta.highest(high, 3)[4294967296]\nplot(observed)\n")
-    assert "const int _pf_hist_offset = na<int>();" in cpp
+    assert "return _hist_call_1[na<int>()]; }())" in cpp
     assert "(int)(4294967296)" not in cpp
 
 
@@ -219,14 +222,85 @@ def test_constant_offset_keeps_running(tmp_path, native_env):
     """)
 
 
-@pytest.mark.parametrize("declarations, index", [
-    ("", "na"),
-    ("var int lag = na\n", "lag"),
-    ("var int lag = time_close\nlag := na\n", "lag"),
-])
-def test_missing_offsets_keep_missing_history(tmp_path, native_env, declarations, index):
+# expectation corrected: na -> what the series has on the bar itself, because TradingView
+# reads that at an offset that is na (recorded).
+MISSING_OFFSETS = {
+    "variable": "var int lag = na\nreference = close\nobserved = close[lag]\n",
+    "written_na": (
+        "var int lag = time_close\nlag := na\nreference = close\nobserved = close[lag]\n"
+    ),
+    "now_and_then": (
+        "int lag = bar_index % 3 == 0 ? na : 1\n"
+        "reference = bar_index % 3 == 0 ? close : close[1]\nobserved = close[lag]\n"
+    ),
+    "cast": "float ratio = na\nreference = close\nobserved = close[int(ratio)]\n",
+    "event_that_never_came": (
+        "reference = high\nobserved = high[ta.barssince(bar_index < 0)]\n"
+    ),
+    "bar_of_a_missing_trade": (
+        "reference = low\n"
+        "observed = low[bar_index - strategy.closedtrades.entry_bar_index(0)]\n"
+    ),
+    "series_of_the_script": (
+        "int lag = na\nvalue = close + open\nreference = value\nobserved = value[lag]\n"
+    ),
+    "indicator": (
+        "int lag = na\nreference = ta.sma(close, 2)\nobserved = ta.sma(close, 2)[lag]\n"
+    ),
+    "bar_index": "int lag = na\nreference = bar_index\nobserved = bar_index[lag]\n",
+    "yes_or_no": (
+        "int lag = na\nup = close > open\nreference = up\nobserved = up[lag]\n"
+    ),
+    "text": (
+        "int lag = na\nword = str.tostring(bar_index)\nreference = word\n"
+        "observed = word[lag]\n"
+    ),
+    "function": (
+        "int lag = na\nread(float src, int back) => src[back]\n"
+        "reference = close\nobserved = read(close, lag)\n"
+    ),
+    "requested_price": (
+        'int lag = na\nreference = request.security(syminfo.tickerid, "15", close)\n'
+        'observed = request.security(syminfo.tickerid, "15", close[lag])\n'
+    ),
+    "requested_series": (
+        "int lag = na\nvalue = close + open\n"
+        'reference = request.security(syminfo.tickerid, "15", value)\n'
+        'observed = request.security(syminfo.tickerid, "15", value[lag])\n'
+    ),
+    "var": (
+        "int lag = na\nvar float held = 0.0\nheld := close\n"
+        "reference = close\nobserved = held[lag]\n"
+    ),
+    "array": (
+        "int lag = na\nvalues = array.from(close)\nreference = close\n"
+        "observed = na(values[lag]) ? na : (values[lag]).get(0)\n"
+    ),
+    "matrix": (
+        "int lag = na\nvalues = matrix.new<float>(1, 1, close)\nreference = close\n"
+        "observed = na(values[lag]) ? na : (values[lag]).get(0, 0)\n"
+    ),
+    "object": (
+        "type Cell\n    float at\nint lag = na\ncell = Cell.new(close)\nread = cell[lag]\n"
+        "reference = close\nobserved = na(read) ? na : read.at\n"
+    ),
+    "line": (
+        "int lag = na\nmark = line.new(bar_index, close, bar_index, close)\nread = mark[lag]\n"
+        "reference = bar_index\nobserved = na(read) ? na : line.get_x1(read)\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("shape", tuple(MISSING_OFFSETS))
+def test_a_missing_offset_reads_the_bar_itself(tmp_path, native_env, shape):
+    _assert_logs_match(tmp_path, native_env, MISSING_OFFSETS[shape])
+
+
+@pytest.mark.parametrize("offset", ["na", "int(close / (close - close))"], ids=["na", "infinite"])
+def test_an_offset_that_names_no_bar_reads_na(tmp_path, native_env, offset):
+    # What TradingView gives for these two is not recorded.
     _assert_logs_match(tmp_path, native_env, (
-        declarations + f"observed = close[{index}]\nreference = float(na)\n"
+        f"observed = close[{offset}]\nreference = float(na)\n"
     ))
 
 
@@ -378,7 +452,15 @@ def test_other_scripts_keep_complete_reference_cpp(tmp_path, shape):
     assert before["ok"], before.get("diagnostics")
     cpp = transpile(source)
     if shape == "discarded_iteration_offset":
-        cpp = without_loop_watchdog(cpp)
+        # The loop asks for the array's size in each pass (issue #827).
+        cpp = with_range_loops(without_loop_watchdog(cpp))
+    if shape == "session_constant":
+        # expectation corrected: the script's own session test -> the engine's flag, because
+        # the engine answers for every bar. The flag's past is pushed or updated.
+        before["cpp"] = with_the_engines_session_flag(before["cpp"], 2)
+        for name in ("current_bar_", "syminfo_"):
+            # Nothing but that test read the bar and the symbol.
+            cpp = with_host_read(cpp, name)
     if shape == "collection_constant":
         cpp = prior_array_index_checks(cpp, require_all=True)
     # ``no_history`` and ``ta_constants`` build their ta.sma and ta.highest

@@ -342,6 +342,7 @@ def test_collection_map_terminals_infer_exact_types_across_forms():
         "keys_inferred",
     ):
         assert f"std::vector<std::string> {name}(" in cpp
+    # Recorded on TradingView: a whole number has 64 bits, in a map too.
     for name in (
         "values_functional",
         "values_global",
@@ -349,19 +350,19 @@ def test_collection_map_terminals_infer_exact_types_across_forms():
         "values_param",
         "values_inferred",
     ):
-        assert f"std::vector<int> {name}(" in cpp
+        assert f"std::vector<int64_t> {name}(" in cpp
     for name in (
         "copy_functional", "copy_global", "copy_local", "copy_param",
         "copy_inferred",
     ):
-        assert f"PineMap<std::string, int> {name}(" in cpp
+        assert f"PineMap<std::string, int64_t> {name}(" in cpp
 
     for name in ("keys_a", "keys_b", "keys_c", "keys_d", "keys_e"):
         assert f"std::vector<std::string> {name};" in cpp
     for name in ("values_a", "values_b", "values_c", "values_d", "values_e"):
-        assert f"std::vector<int> {name};" in cpp
+        assert f"std::vector<int64_t> {name};" in cpp
     for name in ("copy_a", "copy_b", "copy_c", "copy_d", "copy_e"):
-        assert f"PineMap<std::string, int> {name};" in cpp
+        assert f"PineMap<std::string, int64_t> {name};" in cpp
 
 
 def test_string_map_terminals_infer_string_across_forms():

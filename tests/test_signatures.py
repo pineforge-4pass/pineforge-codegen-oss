@@ -6,13 +6,17 @@ the full pipeline (parser -> analyzer -> codegen) handles kwargs correctly
 for every registered intrinsic function.
 """
 
+import json
+
 import pytest
+from tests._compile import run_emitted_tu
 from tests._emitted_member_assertions import assert_int_member, assert_member_type
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from pineforge_codegen.analyzer import Analyzer
 from pineforge_codegen.codegen import CodeGen
 from pineforge_codegen import signatures as sigs
+from pineforge_codegen import transpile
 from pineforge_codegen import tv_input_choices as tv_in
 from pineforge_codegen.errors import CompileError
 from pineforge_codegen.symbols import PineType
@@ -107,9 +111,8 @@ class TestSignaturesRegistry:
             assert name in sigs.MAP_FUNCTIONS, f"map.{name} missing"
 
     def test_display_constants_registered(self):
-        assert sigs.is_intrinsic_variable("display", "all")
-        assert sigs.is_intrinsic_variable("display", "none")
-        assert sigs.is_intrinsic_variable("display", "pine_screener")
+        for name in ("all", "none", "pine_screener"):
+            assert sigs.get_variable_type("display", name) != PineType.UNKNOWN
 
     def test_math_constants(self):
         assert "pi" in sigs.MATH_CONSTANTS
@@ -147,7 +150,7 @@ class TestSignaturesRegistry:
 
 
 class TestIsIntrinsic:
-    """Test is_intrinsic_function and is_intrinsic_variable helpers."""
+    """Test is_intrinsic_function and the built-in variables' types."""
 
     def test_ta_intrinsics(self):
         for name in sigs.TA_FUNCTIONS:
@@ -184,24 +187,50 @@ class TestIsIntrinsic:
         assert not sigs.is_intrinsic_function(None, "calculateSignal")
 
     def test_builtin_variables_detected(self):
-        assert sigs.is_intrinsic_variable(None, "close")
-        assert sigs.is_intrinsic_variable(None, "open")
-        assert sigs.is_intrinsic_variable(None, "volume")
-        assert sigs.is_intrinsic_variable(None, "bar_index")
-        assert sigs.is_intrinsic_variable(None, "na")
+        for name in ("close", "open", "volume", "bar_index", "na"):
+            assert sigs.get_variable_type(None, name) != PineType.UNKNOWN
 
     def test_strategy_variables_detected(self):
-        assert sigs.is_intrinsic_variable("strategy", "position_size")
-        assert sigs.is_intrinsic_variable("strategy", "long")
-        assert sigs.is_intrinsic_variable("strategy", "equity")
+        for name in ("position_size", "long", "equity"):
+            assert sigs.get_variable_type("strategy", name) != PineType.UNKNOWN
 
     def test_barstate_variables_detected(self):
-        assert sigs.is_intrinsic_variable("barstate", "isfirst")
-        assert sigs.is_intrinsic_variable("barstate", "ishistory")
+        for name in ("isfirst", "ishistory"):
+            assert sigs.get_variable_type("barstate", name) != PineType.UNKNOWN
 
     def test_user_defined_not_variable(self):
-        assert not sigs.is_intrinsic_variable(None, "myVar")
-        assert not sigs.is_intrinsic_variable(None, "signal")
+        for name in ("myVar", "signal"):
+            assert sigs.get_variable_type(None, name) == PineType.UNKNOWN
+
+
+# Session strings in the engine's docs/pages/native-engine.md, checked against
+# native_calendar::parse_session below.
+SESSION_TEXTS = {
+    "": True,
+    "24x7": True,
+    "24x7:23456": True,
+    "0930-1600": True,
+    "0930-1600:23456": True,
+    "0900-1130,1300-1500": True,
+    "0900-1130, 1300-1500 :23456": True,
+    "1700-1700:23456": True,
+    "2200-0400": True,
+    "0000-2400": True,
+    ":23456": True,
+    " 0930-1600 ": True,
+    "bad": False,
+    "0930": False,
+    "0930-": False,
+    "930-1600": False,
+    "0930 - 1600": False,
+    "0930-1660": False,
+    "2400-1000": False,
+    "9999-9999": False,
+    "0930-1600,": False,
+    "0930-1600:": False,
+    "0930-1600:890": False,
+    "0930-1600:0000000": False,
+}
 
 
 class TestTvInputChoices:
@@ -217,11 +246,28 @@ class TestTvInputChoices:
         assert tv_in.is_valid_timeframe_string("25")
         assert tv_in.is_valid_timeframe_string("D")
         assert not tv_in.is_valid_timeframe_string("bogus!!!")
+        # The rule of every other timeframe argument: a whole number from 1 on, or a unit.
+        assert tv_in.is_valid_timeframe_string("S")
+        for text in ("0", "0D", " "):
+            assert not tv_in.is_valid_timeframe_string(text), text
 
     def test_session_helpers(self):
-        assert tv_in.is_plausible_session_string("24x7")
-        assert tv_in.is_plausible_session_string("0930-1600")
-        assert not tv_in.is_plausible_session_string("bad")
+        assert {text: tv_in.is_plausible_session_string(text) for text in SESSION_TEXTS} == SESSION_TEXTS
+        # resolve_session_tz reads these words as the symbol's own hours.
+        assert tv_in.is_plausible_session_string("regular")
+        assert tv_in.is_plausible_session_string("extended")
+
+    def test_session_texts_are_those_the_engine_reads(self):
+        texts = ", ".join(json.dumps(text) for text in SESSION_TEXTS)
+        output = run_emitted_tu(transpile('//@version=6\nstrategy("Hours")\nplot(close)\n'), f'''
+#include <pineforge/native_calendar.hpp>
+#include <cstdio>
+int main() {{
+    for (const char* text : {{{texts}}})
+        std::printf("%d", pineforge::native_calendar::parse_session(text, "UTC").has_value());
+}}
+''', opt="-O0")
+        assert output == "".join(str(int(taken)) for taken in SESSION_TEXTS.values())
 
 
 class TestGetParamNames:
@@ -454,7 +500,7 @@ class TestTAKwargs:
 
     def test_ta_stdev_kwargs(self):
         cpp = _generate(_pine('x = ta.stdev(source=close, length=20)'))
-        assert "ta::StdDev" in cpp
+        assert "pineforge::source::PineFixedStdev" in cpp
 
     def test_ta_highest_kwargs(self):
         cpp = _generate(_pine('x = ta.highest(source=high, length=14)'))
@@ -519,8 +565,7 @@ class TestTAKwargs:
                     "current_bar_.low, current_bar_.close)") in cpp, spelling
 
     def test_ta_alma_floor_stays_out_of_compute(self):
-        # TA1's ALMA takes floor in the constructor; the compute call remains
-        # source-only. The generated shim keeps this compilable on old engines.
+        # The constructor takes floor; the compute call gets the source alone.
         for spelling in ('ta.alma(close, 9, 0.85, 6.0, false)',
                          'ta.alma(series=close, length=9, offset=0.85, sigma=6.0, floor=false)'):
             cpp = _generate(_pine(f'x = {spelling}'))
@@ -549,11 +594,11 @@ class TestTAKwargs:
 
     def test_ta_linreg_kwargs(self):
         cpp = _generate(_pine('x = ta.linreg(source=close, length=14, offset=0)'))
-        assert "ta::Linreg" in cpp
+        assert "pineforge::source::PineFixedLinreg" in cpp
 
     def test_ta_percentrank_kwargs(self):
         cpp = _generate(_pine('x = ta.percentrank(source=close, length=14)'))
-        assert "ta::PercentRank" in cpp
+        assert "pineforge::source::PineFixedPercentrank" in cpp
 
     def test_ta_vwma_kwargs(self):
         cpp = _generate(_pine('x = ta.vwma(source=close, length=20)'))
@@ -589,7 +634,7 @@ class TestTAKwargs:
 
     def test_ta_variance_kwargs(self):
         cpp = _generate(_pine('x = ta.variance(source=close, length=14)'))
-        assert "ta::Variance" in cpp
+        assert "pineforge::source::PineFixedVariance" in cpp
 
     def test_ta_median_kwargs(self):
         cpp = _generate(_pine('x = ta.median(source=close, length=14)'))
@@ -611,7 +656,7 @@ class TestTAKwargs:
 
     def test_ta_stoch_kwargs(self):
         cpp = _generate(_pine('x = ta.stoch(source=close, high=high, low=low, length=14)'))
-        assert "ta::Stoch" in cpp
+        assert "pineforge::source::PineFixedStoch" in cpp
 
 
 class TestMathKwargs:
@@ -779,9 +824,9 @@ class TestMathKwargs:
             _generate(_pine('x = math.round_to_mintick(close-open)'))
 
     def test_math_sum_kwargs_redirects_to_ta(self):
-        """math.sum(source, length) should use math::Sum (rolling window)."""
+        """math.sum(source, length) should use the engine's rolling window."""
         cpp = _generate(_pine('x = math.sum(source=close, length=14)'))
-        assert "math::Sum" in cpp
+        assert "pineforge::source::PineFixedMathSum" in cpp
 
 
 class TestInputKwargs:
@@ -799,9 +844,12 @@ class TestInputKwargs:
         cpp = _generate(_pine('x = input.int(5, "t", display=display.none)'))
         assert "5" in cpp
 
-    def test_input_price_defval_close(self):
-        cpp = _generate(_pine('x = input.price(close, "p")'))
-        assert "close" in cpp or "current_bar_" in cpp
+    def test_input_price_defval(self):
+        # expectation corrected: the close of the first bar -> a constant, because an input has
+        # one value for the whole run. TradingView's reference wants a const number here, and
+        # a default that follows the bars is refused (PF-E5117).
+        cpp = _generate(_pine('x = input.price(42.5, "p")'))
+        assert 'get_input_double("p", 42.5)' in cpp
 
     def test_display_none_emits_int(self):
         cpp = _generate(_pine('x = display.none'))
@@ -866,7 +914,8 @@ class TestStrategyKwargs:
 
     def test_strategy_close_all(self):
         cpp = _generate(_pine('strategy.close_all()'))
-        assert 'strategy_close("", "", na<double>(), na<double>(), false)' in cpp
+        # pine_strategy_host.hpp: strategy_close_all(comment, immediately)
+        assert 'strategy_close_all("", false);' in cpp
 
     def test_strategy_cancel_all(self):
         cpp = _generate(_pine('strategy.cancel_all()'))
@@ -884,13 +933,13 @@ class TestMathSumAsTA:
 
     def test_math_sum_positional(self):
         cpp = _generate(_pine('x = math.sum(close, 14)'))
-        assert "math::Sum" in cpp
+        assert "pineforge::source::PineFixedMathSum" in cpp
         assert ".compute(" in cpp
         assert "std::accumulate" not in cpp
 
     def test_math_sum_kwargs(self):
         cpp = _generate(_pine('x = math.sum(source=close, length=14)'))
-        assert "math::Sum" in cpp
+        assert "pineforge::source::PineFixedMathSum" in cpp
 
 
 class TestUserFunctionKwargs:
@@ -1110,8 +1159,8 @@ class TestG2CodegenHelpers:
         assert 'syminfo_.country' in cpp
 
     def test_derivation_helpers_emitted_in_output(self):
-        """Both derivation helper functions should appear in every generated file."""
+        """The prefix is the one part of a symbol that is derived from its ID."""
         cpp = self._generate('x = close\n')
-        assert '_pf_derive_main_tickerid' in cpp
         assert '_pf_derive_prefix' in cpp
+        assert '_pf_derive_main_tickerid' not in cpp
         assert '_pf_derive_country' not in cpp

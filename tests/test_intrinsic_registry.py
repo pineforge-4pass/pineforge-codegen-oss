@@ -10,6 +10,9 @@ def test_every_intrinsic_registry_record_is_reachable():
         for name, registry in vars(signatures).items()
         if isinstance(registry, dict) and registry
         and all(isinstance(record, IntrinsicFunc) for record in registry.values())
+        # Drawings, and the requests that never have data: the places of their
+        # arguments are checked, and no value is looked up in these two.
+        and name not in ("DISPLAY_FUNCTIONS", "UNSERVED_REQUESTS")
     }
     assert registries, "no intrinsic registries discovered"
     for registry_name, registry in registries.items():

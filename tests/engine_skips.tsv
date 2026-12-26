@@ -1,0 +1,2 @@
+tests.test_compile_corpus::test_corpus_strategy_transpiles_and_compiles[no-corpus-strategies]	Only collected without a corpus. Python 3.12 collects one case per strategy instead.
+tests.test_parser::test_parse_basic_strategy[no-engine-checkout]	Only collected without an engine checkout. Python 3.12 collects the validation strategies instead.

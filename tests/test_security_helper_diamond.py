@@ -19,14 +19,23 @@ compares with the spelled-out product on the requested bar.
 
 from __future__ import annotations
 
+import math
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 
+import pineforge_codegen.codegen.security as security_module
 from pineforge_codegen import transpile
 from pineforge_codegen.codegen.helpers import is_emitter_temporary
-from tests._e2e import Build, skip_unless_e2e_env
+from pineforge_codegen.codegen.types import TypeInferer
+from tests._e2e import (
+    Build, build_strategy_library, chart_feed_head, per_bar_mismatches, run_strategy,
+    skip_unless_e2e_env,
+)
+from tests._made_chart import LOT
 from tests._security_tapes import replay
+from tests.test_long_chain_work import _calls
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -73,6 +82,16 @@ def test_a_22_level_diamond_transpiles_in_seconds():
     assert proc.returncode == 0, proc.stderr
     sizes = [int(line) for line in proc.stdout.split()]
     assert len(sizes) == 2 and max(sizes) < 60_000, sizes
+
+
+def test_a_diamond_of_whole_numbers_asks_about_each_level_once():
+    # Every read asks whether its number can be missing. A time is never
+    # missing, which only the leaf says: the question goes down to it.
+    short, long = (
+        _calls(_script(f"f{depth}(time)", depth=depth), TypeInferer._whole_number_parts)
+        for depth in (6, 12)
+    )
+    assert 0 < long < 8 * short
 
 
 def test_each_level_adds_a_share_of_a_value_not_a_copy():
@@ -150,7 +169,8 @@ PROBE = "\n".join([
 
 def test_the_diamond_payloads_are_their_spelled_out_products(tmp_path):
     engine = skip_unless_e2e_env()
-    exits = replay(engine, tmp_path, {"diamond": Build(PROBE)})["diamond"]
+    exits = replay(engine, tmp_path, {"diamond": Build(PROBE)},
+                   syminfo_metadata={"qty_step": LOT})["diamond"]
     # Every exit the probe spells (the run's last close, at the end of the
     # feed, has no comment).
     comments = [comment for comment in exits.values() if comment]
@@ -161,3 +181,60 @@ def test_the_diamond_payloads_are_their_spelled_out_products(tmp_path):
         assert a == r and b == r and c == cr, comment
         finite += r != "na" and cr != "na"
     assert finite > 300
+
+
+# The kinds of value a shared call can hold: a price (sums of a product, so
+# rounding matters), one that is missing when the requested bar falls, a whole
+# number that stays inside 32 bits, a time and a condition. They are read by
+# the arms of a condition, by the request itself, by a built-in function and
+# by an indicator.
+SHARED_CALLS = "\n".join([
+    "//@version=6",
+    'strategy("Shared calls")',
+    "rises(x) => x > open",
+    *_diamond("f", 6, "(x - open) * 0.1"),
+    *_diamond("g", 6, "x > open ? x - open : na"),
+    *_diamond("n", 6, "x > open ? 1 : -1"),
+    *_diamond("t", 6, "x - 1"),
+    'arm = request.security(syminfo.tickerid, "60", rises(close) ? f6(high) : f6(low))',
+    'bare = request.security(syminfo.tickerid, "60", g6(close))',
+    'filled = request.security(syminfo.tickerid, "240", nz(g6(close), -1))',
+    'whole = request.security(syminfo.tickerid, "60", n6(close))',
+    'stamp = request.security(syminfo.tickerid, "60", t6(time))',
+    'average = request.security(syminfo.tickerid, "60", ta.ema(f6(close), 5))',
+    "plot(arm)",
+    *(f"// @pf-trace {name}={name}"
+      for name in ("arm", "bare", "filled", "whole", "stamp", "average")),
+    "",
+])
+
+
+def test_sharing_a_call_changes_no_value(tmp_path, monkeypatch):
+    # The same script with every call shared, with the long ones shared, as
+    # always, and with none shared.
+    code = {}
+    for name, limit in (("every", 0),
+                        ("long", security_module._SECURITY_SHARED_CALL_MIN_CHARS),
+                        ("none", 1 << 30)):
+        monkeypatch.setattr(security_module, "_SECURITY_SHARED_CALL_MIN_CHARS", limit)
+        code[name] = transpile(SHARED_CALLS)
+    shared = {name: cpp.count("const auto _pf_shared_") for name, cpp in code.items()}
+    assert shared["every"] > shared["long"] > shared["none"] == 0, shared
+
+    engine = skip_unless_e2e_env()
+    feed = chart_feed_head(engine, tmp_path, 2000)
+    traces = {}
+    for name, cpp in code.items():
+        workdir = tmp_path / name
+        workdir.mkdir()
+        build_strategy_library(cpp, workdir)
+        _, traces[name], _ = run_strategy(engine, workdir, feed, None, name, trace=True)
+    for name in ("every", "long"):
+        _, mismatched, first = per_bar_mismatches(
+            traces[name], traces["none"], (name, "none"))
+        assert mismatched == 0, first
+    # All six have values to compare, and one of them is missing on some bars.
+    finite = Counter(record["name"] for record in traces["none"]
+                     if math.isfinite(record["value"]))
+    assert len(finite) == 6 and min(finite.values()) > 500, finite
+    assert finite["bare"] < finite["filled"], finite

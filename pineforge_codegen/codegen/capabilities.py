@@ -4,37 +4,24 @@ import json
 import math
 import re
 
-from ..ast_nodes import BoolLiteral, FuncCall, Identifier, MemberAccess, NaLiteral, NumberLiteral, StrategyDecl, StringLiteral, Subscript, UnaryOp, VarDecl
+from ..ast_nodes import Assignment, BoolLiteral, ForInStmt, ForStmt, FuncCall, FuncDef, Identifier, MemberAccess, MethodDef, NaLiteral, NumberLiteral, StrategyDecl, StringLiteral, Subscript, TupleAssign, TypeDecl, UnaryOp, VarDecl
 from ..external_requests import CAPABILITY_UNPINNED_ANNOTATION
 from ..limits import iter_ast_nodes
 from ..pine_spelling import AUTHORED_SCRIPT_NAMES
-from ..signatures import STRATEGY_PARAMETERS
-from .constant_values import ConstantResolver
+from ..requested_lines import authored_payload
+from ..security_contexts import WRITTEN_PAYLOAD_ANNOTATION
+from ..signatures import CURRENCY_NONE, STRATEGY_PARAMETERS, STRATEGY_PARAMS_BY_NAME
 from .strategy_declaration import DECLARATION_VALUES, strategy_arguments
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
 
 
-DECLARATION_DEFAULTS = {
-    "calc_on_every_tick": False,
-    "calc_on_order_fills": False,
-    "process_orders_on_close": False,
-    "use_bar_magnifier": False,
-    "fill_orders_on_standard_ohlc": False,
-    "backtest_fill_limits_assumption": 0,
-    "currency": "currency.NONE",
-    "timeframe": "",
-    "timeframe_gaps": True,
-    "dynamic_requests": True,
-    "calc_on_every_history_tick": False,
-}
+_CAPABILITY_PARAMETERS = (
+    "calc_on_every_tick", "calc_on_order_fills", "process_orders_on_close",
+    "use_bar_magnifier", "fill_orders_on_standard_ohlc", "backtest_fill_limits_assumption",
+    "currency", "dynamic_requests", "calc_on_every_history_tick",
+)
 
-MODELED_ORDER_ARGUMENTS = {
-    "strategy.entry": frozenset(("id", "direction", "limit", "stop")),
-    "strategy.exit": frozenset(("id", "from_entry", "limit", "stop")),
-    "strategy.close": frozenset(("id", "immediately")),
-    "strategy.close_all": frozenset(("immediately",)),
-}
 READ_ONLY_STRATEGY_CALLS = frozenset(
     f"strategy.{namespace}.{accessor}"
     for namespace in ("opentrades", "closedtrades")
@@ -46,13 +33,16 @@ READ_ONLY_STRATEGY_CALLS = frozenset(
 
 
 def _authored(emitter, text):
-    """``text`` with the private spelling of a script-scope declaration as
-    the script wrote it (``pine_spelling.AUTHORED_SCRIPT_NAMES``); any other
-    value as it is."""
-    names = (emitter.ctx.ast.annotations or {}).get(AUTHORED_SCRIPT_NAMES)
-    if not names or not isinstance(text, str):
+    """``text`` with the private spelling of a declaration as the script wrote
+    it, of one in the script (``pine_spelling.AUTHORED_SCRIPT_NAMES``) and of
+    one in a function; any other value as it is."""
+    if not isinstance(text, str):
         return text
-    return _IDENTIFIER.sub(lambda match: names.get(match[0], match[0]), text)
+    from ..analyzer.callable_history_names import authored_callable_text
+
+    names = (emitter.ctx.ast.annotations or {}).get(AUTHORED_SCRIPT_NAMES) or {}
+    return authored_callable_text(
+        emitter.ctx.ast, _IDENTIFIER.sub(lambda match: names.get(match[0], match[0]), text))
 
 
 def _expression(node):
@@ -83,100 +73,171 @@ def _literal(node):
     return _expression(node), False
 
 
-def _is_order_default(emitter, name, parameter):
-    from .order_shapes import parameter_class
-
-    if parameter_class(name, parameter, {}) == "absent":
-        return True
-    # The lowering records scalar defaults as C++ literals. Typed missing
-    # values have no scalar equivalent; only the lowering can prove them.
-    try:
-        default = json.loads(parameter.default)
-    except json.JSONDecodeError:
-        return False
-    values = ConstantResolver.for_program(emitter, emitter.ctx.ast)
-    proof = values.expression(values.immutable_source(parameter.node))
-    if proof is None:
-        return False
-    value = proof.value
-    if type(default) in (int, float):
-        return type(value) in (int, float) and value == default
-    return type(value) is type(default) and value == default
+def _requested_period(site, lowering):
+    """A request's period as the script names it, and whether only a run knows it."""
+    timeframe = lowering.get("tf")
+    if timeframe is not None:
+        return timeframe, False
+    timeframe = "timeframe.period" if lowering.get("tf_expr") == "script_tf_" else _expression(site.get("tf_node"))
+    written = isinstance(site.get("tf_node"), StringLiteral)
+    return timeframe, not written and timeframe != "timeframe.period"
 
 
-def _default_order_arguments(emitter):
-    """Arguments known to lower to the omitted value at every emitted site."""
-    defaults = set()
-    supplied = set()
-    for record in emitter._order_shape_calls.values():
-        for name, parameter in record.parameters.items():
-            arg = parameter.node
-            if arg is None or parameter.default is None:
-                continue
-            bucket = defaults if _is_order_default(emitter, name, parameter) else supplied
-            bucket.add(id(arg))
-    return defaults - supplied
+def _leaves_periods_to_run(emitter) -> bool:
+    lowering_sites = {site["sec_id"]: site for site in emitter._security_eval_info}
+    return any(_requested_period(site, lowering_sites[site["sec_id"]])[1]
+               for site in emitter._security_calls if not site.get("dead"))
 
 
-def _order_shape(emitter, node, defaults):
-    name = _expression(node.callee)
-    if name not in MODELED_ORDER_ARGUMENTS:
-        return name + " (unproven order shape)"
-    bound = emitter._resolve_func_args(node, name)
-    arguments = {key for key, arg in bound.items() if id(arg) not in defaults}
-    if len(bound) != len(node.args) + len(node.kwargs) or not arguments <= MODELED_ORDER_ARGUMENTS[name]:
-        return name + (" (unproven exit terms)" if name == "strategy.exit" else " (unproven order shape)")
-    if name != "strategy.close_all" and "id" not in arguments:
-        return name + " (unproven order id)"
-    prices = [key for key in ("stop", "limit") if key in arguments]
-    if name == "strategy.entry" and "direction" in arguments:
-        return "entry:" + ("_".join(prices) or "market")
-    if name == "strategy.exit" and prices:
-        if "limit" in arguments and "stop" in arguments:
-            return "exit:bracket"
-        return "exit:" + prices[0]
-    if name in ("strategy.close", "strategy.close_all"):
-        return "close:market"
-    return name + " (unproven order shape)"
+def requested_periods_member(emitter) -> list[str]:
+    """The registered period of each request, in the order of the confirmed-bar receipt.
+
+    A request whose period is worked out bar by bar isn't registered and has none.
+    """
+    if not _leaves_periods_to_run(emitter):
+        return []
+    requests = ", ".join(
+        str(site["sec_id"]) for site in emitter._security_calls if not site.get("dead"))
+    return [
+        "    std::string _pf_requested_periods() const {",
+        "        std::string _pf_periods;",
+        f"        for (const int _pf_request : {{{requests}}}) {{",
+        '            std::string _pf_period = "null";',
+        "            for (const auto& _pf_state : security_eval_states_)",
+        "                if (_pf_state.sec_id == _pf_request)",
+        "                    _pf_period = ::pineforge::checked_settings::quote(_pf_state.tf);",
+        '            _pf_periods += (_pf_periods.empty() ? "" : ",") + _pf_period;',
+        "        }",
+        '        return "{\\"periods\\":[" + _pf_periods + "],\\"version\\":1}";',
+        "    }",
+    ]
+
+
+def _requested_periods_export(emitter) -> list[str]:
+    if not _leaves_periods_to_run(emitter):
+        return []
+    return [
+        "    uint32_t strategy_requested_periods_api_version(void) { return 1u; }",
+        "    int strategy_requested_periods_receipt(void* s, char* json, size_t capacity, size_t* required, char* error, size_t error_capacity) {",
+        "        if (required) *required = 0;",
+        "        return ::pineforge::checked_settings::boundary(error, error_capacity, [&] {",
+        '            ::pineforge::checked_settings::require(s != nullptr, "null strategy");',
+        "            ::pineforge::checked_settings::receipt(static_cast<GeneratedStrategy*>(s)->_pf_requested_periods(), json, capacity, required);",
+        "        });", "    }",
+    ]
+
+
+# The flags that a new bar of a live run answers otherwise than a bar of history.
+_LIVE_FLAGS = frozenset((
+    "barstate.ishistory", "barstate.islast", "barstate.islastconfirmedhistory",
+    "barstate.isrealtime"))
+# Namespaces that hold plain values only. Anything else that a request reads (an array, an object,
+# a drawing, the strategy's own state) can change without a store to its name, so it isn't followed.
+_PLAIN_NAMESPACES = frozenset((
+    "barmerge", "barstate", "color", "currency", "dayofweek", "format", "input", "math",
+    "request", "session", "str", "syminfo", "ta", "ticker", "timeframe"))
+_ARRAY_RESULTS = frozenset(("request.security_lower_tf", "str.split", "ta.pivot_point_levels"))
+
+
+def _script_nodes(root):
+    """Every node below ``root``, the default values of parameters included."""
+    for node, _depth in iter_ast_nodes(root):
+        yield node
+        for default in (node.annotations or {}).get("param_defaults", ()):
+            if default is not None:
+                yield from _script_nodes(default)
+
+
+def _live_flags_behind_requests(emitter, flags: set[str]) -> set[str]:
+    """Those of ``flags``, the live flags of the script, that the value of a request may come from.
+
+    Goes back by name from each request's expression: to every whole statement that declares or
+    stores the name, its conditions included, and to every call that fills the parameter. Two
+    variables of one name count as one: a flag can be named without need, but none is missed.
+    """
+    sources, parameters, calls = {}, {}, []
+    for statement in emitter.ctx.ast.body:
+        for node in _script_nodes(statement):
+            names = ()
+            if isinstance(node, (VarDecl, FuncDef, MethodDef)):
+                names = (node.name,)
+            elif isinstance(node, TupleAssign):
+                names = node.names
+            elif isinstance(node, Assignment):
+                names = (emitter._get_target_name(node.target),)
+            elif isinstance(node, ForStmt):
+                names = (node.var,)
+            elif isinstance(node, ForInStmt):
+                names = (node.var, *(node.vars or ()))
+            elif isinstance(node, FuncCall):
+                calls.append(node)
+            for name in names:
+                sources.setdefault(name, []).append(statement)
+            if isinstance(node, (FuncDef, MethodDef)):
+                parameters.setdefault(node.name, set()).update(node.params)
+    for call in calls:
+        callee = call.callee
+        name = callee.member if isinstance(callee, MemberAccess) else getattr(callee, "name", None)
+        for parameter in parameters.get(name, ()):
+            sources.setdefault(parameter, []).append(call)
+    pending = [site["expr_node"] for site in emitter._security_calls
+               if not site.get("dead") and site.get("expr_node") is not None]
+    followed, found = set(), set()
+    while pending:
+        root = pending.pop()
+        if id(root) in followed:
+            continue
+        followed.add(id(root))
+        for node in _script_nodes(root):
+            if isinstance(node, Identifier):
+                pending.extend(sources.get(node.name, ()))
+            elif isinstance(node, MemberAccess):
+                name = _expression(node)
+                if name in flags:
+                    found.add(name)
+                elif name in _ARRAY_RESULTS or name.split(".")[0] not in _PLAIN_NAMESPACES:
+                    return flags
+    return found
 
 
 def capabilities_documents(emitter) -> tuple[str, str]:
-    declarations = dict(DECLARATION_DEFAULTS)
+    declarations = {name: STRATEGY_PARAMS_BY_NAME[name].default for name in _CAPABILITY_PARAMETERS}
+    # The receipt includes chart timeframe fields that strategy() does not accept.
+    declarations.update(timeframe="", timeframe_gaps=True)
     unresolved = []
     requests = []
     lower_symbols = {}
     intrabar = False
     recorded = False
-    orders = set()
-    defaults = _default_order_arguments(emitter)
-    for node, _depth in iter_ast_nodes(emitter.ctx.ast):
+    rates = bool(emitter._requests_in_currency())
+    live_flags = set()
+    for node in _script_nodes(emitter.ctx.ast):
         if isinstance(node, StrategyDecl):
             resolved = (node.annotations or {}).get(DECLARATION_VALUES, {})
             for name, argument in strategy_arguments(node).items():
                 value, valid = _literal(argument)
                 if name in resolved and not isinstance(argument, NaLiteral):
                     value, valid = resolved[name], True
-                default = DECLARATION_DEFAULTS.get(name)
-                if name in DECLARATION_DEFAULTS:
-                    valid &= type(value) is type(default)
+                if name in _CAPABILITY_PARAMETERS:
+                    valid &= type(value) is type(STRATEGY_PARAMS_BY_NAME[name].default)
                     if name == "backtest_fill_limits_assumption":
                         valid = (type(value) is int and value >= 0) or (
                             type(value) is float and math.isfinite(value) and value >= 0 and value == int(value))
                         if valid:
                             value = int(value)
                     declarations[name] = value
-                if not valid or name not in STRATEGY_PARAMETERS and name not in DECLARATION_DEFAULTS:
+                if not valid or name not in STRATEGY_PARAMETERS:
                     unresolved.append(name)
         elif isinstance(node, VarDecl):
             intrabar |= node.is_varip
+        elif isinstance(node, TypeDecl):
+            intrabar |= any(field.is_varip for field in node.fields)
         elif isinstance(node, FuncCall):
             name, namespace = emitter._resolve_callee(node.callee)
-            qualified = _expression(node.callee) or ""
-            if qualified.startswith("strategy.") and qualified not in READ_ONLY_STRATEGY_CALLS:
-                orders.add(_order_shape(emitter, node, defaults))
             if namespace == "request" and name == "security_lower_tf":
                 expression = node.args[2] if len(node.args) > 2 else node.kwargs.get("expression")
                 lower_symbols[id(expression)] = node.args[0] if node.args else node.kwargs.get("symbol")
+            rates |= (namespace, name) == ("request", "currency_rate")
             parts = (node.annotations or {}).get("pf_recorded_key")
             if parts is not None:
                 recorded = True
@@ -193,11 +254,13 @@ def capabilities_documents(emitter) -> tuple[str, str]:
             unresolved.append("timenow (bar timestamp approximation)")
         if isinstance(node, Identifier) and node.name in ("last_bar_index", "last_bar_time"):
             unresolved.append(f"{node.name} (stream endpoint is not batch-equivalent)")
-        if isinstance(node, MemberAccess) and _expression(node) == "barstate.isrealtime":
-            unresolved.append("barstate.isrealtime (compiled historical-only approximation)")
-        if isinstance(node, MemberAccess) and _expression(node) in (
-                "barstate.islast", "barstate.islastconfirmedhistory"):
-            unresolved.append(f"{_expression(node)} (stream endpoint is not batch-equivalent)")
+        if isinstance(node, MemberAccess) and _expression(node) in _LIVE_FLAGS:
+            live_flags.add(_expression(node))
+    if live_flags:
+        behind_requests = _live_flags_behind_requests(emitter, live_flags)
+        for flag in live_flags:
+            where = "inside a request" if flag in behind_requests else "on the chart only"
+            unresolved.append(f"{flag} (read {where})")
 
     auxiliary = False
     confirmed_requests = []
@@ -212,21 +275,32 @@ def capabilities_documents(emitter) -> tuple[str, str]:
         if site.get("is_lower_tf_array"):
             symbol_node = lower_symbols.get(id(site.get("expr_node")), symbol_node)
         symbol = _expression(symbol_node) if symbol_node is not None else "syminfo.tickerid"
-        timeframe = lowering.get("tf")
-        if timeframe is None:
-            timeframe = "timeframe.period" if lowering.get("tf_expr") == "script_tf_" else _expression(site.get("tf_node"))
+        timeframe, left_to_run = _requested_period(site, lowering)
         lookahead = _expression(site.get("lookahead_node")) or "barmerge.lookahead_off"
         gaps = (_expression(lowering.get("gaps_value"))
                 or _expression(site.get("gaps_node")) or "barmerge.gaps_off")
+        if lowering["lookahead_on"] is None or lowering["gaps_on"] is None:
+            from ..request_discovery import _spell
+
+            if lowering["lookahead_on"] is None:
+                lookahead = _authored(emitter, _spell(site["lookahead_node"]))
+            if lowering["gaps_on"] is None:
+                gaps = _authored(emitter, _spell(site["gaps_node"]))
         if isinstance(symbol_node, Identifier) and symbol_node.name not in emitter._global_mutable_infos:
-            symbol = _expression((getattr(emitter.ctx, "global_expr_map", {}) or {}).get(
-                symbol_node.name, symbol_node))
-        feed = "auxiliary" if lowering.get("foreign") else "chart"
+            symbol_node = emitter._security_declared_value(symbol_node) or symbol_node
+            symbol = _expression(symbol_node)
+        feed = ("auxiliary" if lowering.get("foreign") and not lowering.get("chart_only")
+                else "chart")
         auxiliary |= feed == "auxiliary"
-        if lowering.get("tf") is None and timeframe != "timeframe.period":
+        if (site.get("opened") and lowering.get("foreign")
+                and not isinstance(symbol_node, StringLiteral)):
+            unresolved.append(f"request.security[{site['sec_id']}].symbol")
+        if left_to_run:
             unresolved.append(f"request.security[{site['sec_id']}].timeframe")
         if lookahead not in ("barmerge.lookahead_off", "barmerge.lookahead_on"):
             unresolved.append(f"request.security[{site['sec_id']}].lookahead")
+        if lowering["gaps_on"] is None:
+            unresolved.append(f"request.security[{site['sec_id']}].gaps")
         requests.append({
             "function": "request.security_lower_tf" if site.get("is_lower_tf_array") else "request.security",
             "symbol": symbol,
@@ -236,7 +310,9 @@ def capabilities_documents(emitter) -> tuple[str, str]:
             "heikinashi": bool(lowering.get("heikinashi")),
             "feed": feed,
         })
-        expression = _authored(emitter, _expression(site.get("expr_node")))
+        payload = authored_payload(site)
+        notes = getattr(payload, "annotations", None) or {}
+        expression = _authored(emitter, _expression(notes.get(WRITTEN_PAYLOAD_ANNOTATION, payload)))
         confirmed_requests.append({**requests[-1], "expression": expression})
     for index, site in enumerate((emitter.ctx.ast.annotations or {}).get(CAPABILITY_UNPINNED_ANNOTATION, ())):
         requests.append({
@@ -253,13 +329,12 @@ def capabilities_documents(emitter) -> tuple[str, str]:
     requirements = {
         "auxiliary_security_feeds": auxiliary,
         "native_security_feeds": False,
-        "fx_curve": declarations["currency"] != "currency.NONE",
+        "fx_curve": rates or declarations["currency"] != CURRENCY_NONE,
         "recorded_series": recorded,
         "historical_probe_overrides": False,
         "intrabar_persistence": intrabar,
     }
     confirmed = {"version": 1, "requests": confirmed_requests,
-                 "orders": sorted(orders),
                  "intrabar_persistence": intrabar}
     encode = lambda value: json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
     return (encode({"version": 1, "declarations": declarations, "requests": requests,
@@ -274,8 +349,6 @@ def emit_capabilities_exports(emitter, lines: list[str]) -> None:
     legacy, confirmed = capabilities_documents(emitter)
     literal = json.dumps(legacy)
     lines.extend([
-        "#ifdef PF_SETTINGS_API_VERSION",
-        "#ifdef PF_CAPABILITIES_API_VERSION",
         "    uint32_t strategy_capabilities_api_version(void) { return PF_CAPABILITIES_API_VERSION; }",
         "    int strategy_capabilities_receipt(void* s, char* json, size_t capacity, size_t* required, char* error, size_t error_capacity) {",
         "        if (required) *required = 0;",
@@ -289,12 +362,12 @@ def emit_capabilities_exports(emitter, lines: list[str]) -> None:
         "        return ::pineforge::checked_settings::boundary(error, error_capacity, [&] {",
         '            ::pineforge::checked_settings::require(s != nullptr, "null strategy");',
         f"            ::pineforge::checked_settings::receipt({json.dumps(confirmed)}, json, capacity, required);",
-        "        });", "    }", "#endif", "#endif",
+        "        });", "    }",
     ])
     from .id_sites import id_sites_document
     from .memory_sites import memory_sites_export
     from .order_shapes import order_shapes_document
-    lines[-2:-2] = [
+    lines += [
         "    uint32_t strategy_order_shapes_api_version(void) { return 1u; }",
         "    int strategy_order_shapes_receipt(void* s, char* json, size_t capacity, size_t* required, char* error, size_t error_capacity) {",
         "        if (required) *required = 0;",
@@ -310,4 +383,5 @@ def emit_capabilities_exports(emitter, lines: list[str]) -> None:
         f"            ::pineforge::checked_settings::receipt({json.dumps(id_sites_document(emitter))}, json, capacity, required);",
         "        });", "    }",
         *memory_sites_export(emitter),
+        *_requested_periods_export(emitter),
     ]

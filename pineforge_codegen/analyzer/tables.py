@@ -72,7 +72,7 @@ TA_CLASS_MAP = {
     "highestbars": "ta::HighestBars",
     "lowestbars": "ta::LowestBars",
     # Batch 4 — remaining TA functions
-    "alma": "_PFALMA",
+    "alma": "ta::ALMA",
     "swma": "ta::SWMA",
     "mfi": "ta::MFI",
     "cmo": "ta::CMO",
@@ -170,6 +170,7 @@ TA_MULTI_CTOR = {
     "wpr": [0],              # length
     "bbw": [1, 2],           # length, mult
     "kcw": [1, 2, 3],        # length, mult, useTrueRange
+    "vwap_bands": [2],       # source, anchor (omitted), stdev_mult
     "vwap_anchored_bands": [2],  # source, anchor, stdev_mult
     "tr":  [0],              # handle_na (compile-time bool)
     "stdev": [1, 2],         # length, biased
@@ -236,6 +237,8 @@ BUILTIN_VARS = {
     # Derived price
     "hl2": PineType.FLOAT, "hlc3": PineType.FLOAT, "hlcc4": PineType.FLOAT,
     "ohlc4": PineType.FLOAT,
+    # Quote
+    "ask": PineType.FLOAT, "bid": PineType.FLOAT,
     # Bar info
     "bar_index": PineType.INT, "time": PineType.INT, "time_close": PineType.INT,
     "last_bar_index": PineType.INT, "last_bar_time": PineType.INT, "timenow": PineType.INT,
@@ -249,7 +252,13 @@ BUILTIN_VARS = {
 }
 
 # Bar-related price fields (these are series that map to bar.* in C++)
-BAR_FIELDS = {"open", "high", "low", "close", "volume", "hl2", "hlc3", "ohlc4", "hlcc4"}
+BAR_FIELDS = {"open", "high", "low", "close", "volume", "hl2", "hlc3", "ohlc4", "hlcc4",
+              "ask", "bid"}
+
+# The names whose past is the chart's in a function too. TradingView showed it
+# for these eleven alone (tests/test_history_in_every_body.py): of every other
+# name a function reads what its own calls saw.
+CHART_HISTORY_NAMES = BAR_FIELDS | {"time", "time_close"}
 
 
 # ---------------------------------------------------------------------------

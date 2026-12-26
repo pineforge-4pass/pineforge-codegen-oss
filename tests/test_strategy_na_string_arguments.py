@@ -21,7 +21,7 @@ from tests.test_order_shapes import RECEIPT_PATTERN, SOURCE
     ("strategy.close(na, comment=na)",
      "strategy.close('', comment='')", "strategy_close"),
     ("strategy.close_all(comment=na)",
-     "strategy.close_all()", "strategy_close"),
+     "strategy.close_all()", "strategy_close_all"),
     ("strategy.cancel(na)", "strategy.cancel('')", "strategy_cancel"),
 ])
 def test_na_strategy_string_slots_match_empty_or_omitted(call, control, callee):

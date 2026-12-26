@@ -41,19 +41,27 @@ from typing import Any
 
 from .. import signatures as sigs
 from ..array_binding import (
-    ARRAY_SCALAR_CTORS, ARRAY_TYPED_RESULTS, array_from_element_type, array_result_spec,
+    ARRAY_SCALAR_CTORS, ARRAY_TYPED_RESULTS, DEFINED_ELEMENT, NOT_NUMBERS, OPEN_ELEMENT,
+    array_from_element_type, array_result_spec, element_in_every_call,
 )
 from ..ast_nodes import (
-    ASTNode, Assignment, BinOp, BoolLiteral, ColorLiteral, ExprStmt, FuncCall, FuncDef,
+    LOOP_VALUE_ANNOTATION,
+    ASTNode, Assignment, BinOp, BoolLiteral, ColorLiteral, ExprStmt, ForInStmt, ForStmt,
+    FuncCall, FuncDef,
     Identifier, IfStmt, MemberAccess, MethodDef, NaLiteral, NumberLiteral, StringLiteral, Subscript, Ternary,
-    SwitchStmt, TupleAssign, TupleLiteral, UnaryOp, VarDecl,
+    SwitchStmt, TupleAssign, TupleLiteral, UnaryOp, VarDecl, WhileStmt,
 )
 from ..errors import Phase
-from ..limits import iter_ast_nodes
+from ..limits import child_field_names, iter_ast_nodes
 from ..builtin_constants import constant_value, is_builtin_enum
+from ..collection_history import history_annotation
 from ..input_defaults import plain_input_default, plain_input_type
-from ..matrix_overloads import matrix_sum_has_rhs
+from ..loop_types import (
+    FLOAT_REASSIGNMENT, argument_value_spec, for_in_element_spec, listed_element_spec,
+)
+from ..matrix_overloads import matrix_result_spec
 from ..reference_casts import na_reference_cast_kind
+from ..security_contexts import request_argument, requested_whole
 from ..symbols import (
     SCALAR_TYPE_NAMES,
     PineType,
@@ -65,23 +73,12 @@ from ..unread_results import result_is_unread
 from .operators import join_value_types, reference_value_type
 from .value_bindings import ValueBindings
 
-# Drawing-objects-as-data type names (spec §4.1). Defined locally — the
-# analyzer must not import from ``codegen`` (codegen imports analyzer, so the
-# reverse would be a cycle). Mirrors codegen.tables.DRAWING_TYPE_TO_CPP keys.
+# These Pine drawing types match the keys of codegen.tables.DRAWING_TYPE_TO_CPP.
+# Keep the names here because importing codegen would create an import cycle.
 _DRAWING_TYPE_NAMES = frozenset({
     "line", "box", "label", "linefill", "chart.point", "polyline",
 })
 _DRAWING_NS = frozenset({"line", "box", "label", "linefill"})
-_DIRECT_ARRAY_VALUE_PRODUCERS = frozenset(ARRAY_SCALAR_CTORS) | {"from", "new", "copy"}
-
-# Keep this analyzer-owned mirror in sync with
-# codegen.tables.MATRIX_RETURNING_METHODS.  The analyzer cannot import from
-# codegen (codegen already imports analyzer), but nullable selections need the
-# exact matrix result type before codegen registers global aggregate members.
-_MATRIX_RETURNING_METHODS = frozenset({
-    "copy", "submatrix", "transpose", "concat", "diff", "mult", "pow",
-    "inv", "pinv", "eigenvectors", "kron",
-})
 
 
 class TypeHelper:
@@ -170,9 +167,14 @@ class TypeHelper:
         # TypeSpec. Without this the analyzer field-spec filter (base.py ~847)
         # erases a scalar drawing field, collapsing it to double. Drawing names
         # are NOT in _udt_fields.
-        if hint in _DRAWING_TYPE_NAMES:
+        if self._names_drawing(hint):
             return TypeSpec.udt(hint)
         return None
+
+    def _names_drawing(self, hint: str | None) -> bool:
+        """Whether a written type is a drawing. Below ``enum line`` the script
+        means its own enum by ``line``, wherever it writes a type."""
+        return hint in _DRAWING_TYPE_NAMES and hint not in self._enum_defs
 
     def _param_type_specs_from_def(self, func_def) -> list:
         """Per-parameter ``TypeSpec`` (or ``None``) from a function's DECLARED
@@ -195,13 +197,23 @@ class TypeHelper:
             specs.append(spec)
         return specs
 
+    def _declares_type(self, name: str) -> bool:
+        return name in self._udt_fields or name in self._enum_defs
+
     def _builtin_constant_info(self, node):
-        if not (isinstance(node, MemberAccess) and isinstance(node.object, Identifier)):
+        """The constant a member read names, ``size.small`` or
+        ``strategy.oca.none``. A type or an enum of the script hides those of
+        its name. A whole number has the type of its group."""
+        if not isinstance(node, MemberAccess):
             return None
-        namespace = ValueBindings.namespace_name(node.object)
-        if namespace is None:
+        receiver, member = node.object, node.member
+        if isinstance(receiver, MemberAccess):
+            receiver, member = receiver.object, f"{receiver.member}.{member}"
+        group = ValueBindings.namespace_name(receiver)
+        if group is None or self._declares_type(group):
             return None
-        return constant_value(namespace, node.member)
+        constant = constant_value(group, member)
+        return constant if constant is not None and isinstance(constant.value, str) else None
 
     def _template_args_from_call(self, node: FuncCall) -> list[str]:
         callee = node.callee
@@ -263,6 +275,31 @@ class TypeHelper:
             }:
                 return self._pine_type_to_spec(sym.pine_type)
         return None
+
+    def _listed_element_spec(
+        self, value: ASTNode, found: TypeSpec | None,
+    ) -> TypeSpec | None:
+        """The type of ``value`` in a written list. The visit takes every function
+        of ``math`` for a float, and so a name that holds its result."""
+        # A partial analyzer that only reads types has no sources to ask.
+        sources = getattr(self, "_loop_type_sources", None)
+        return found if sources is None else listed_element_spec(
+            value, found, sources, self._value_bindings.declaration_bindings)
+
+    def _note_defined_element(self, call: FuncCall, element: TypeSpec) -> None:
+        """Keep what the body of a function gives as the element of a list
+        before a call is read; the first reading is the definition's. Where the
+        type of a value isn't certain there, each call says what the list holds.
+        Both stay with the call: the same tree can be analyzed once more."""
+        if not isinstance(self._current_top_level_stmt, (FuncDef, MethodDef)):
+            return
+        notes = call.annotations or {}
+        if DEFINED_ELEMENT not in notes:
+            notes = call.annotations = {
+                **notes, DEFINED_ELEMENT: element, OPEN_ELEMENT: any(
+                    self._operator_operand_type(arg) is None for arg in call.args)}
+        if notes.get(OPEN_ELEMENT):
+            self._list_makers.add(self._current_top_level_stmt.name)
 
     @classmethod
     def _is_color_constructor(cls, value: ASTNode | None) -> bool:
@@ -328,7 +365,8 @@ class TypeHelper:
         *,
         nullable: bool | None = None,
     ) -> TypeSpec | None:
-        """Keep exact callable joins and script collection, string and enum joins."""
+        """Keep exact callable joins, and the script's joins of collections,
+        drawings, objects, strings and enums."""
         if nullable is None:
             nullable = any(self._selection_contains_na(node) for node, _ in branches)
         result: TypeSpec | None = None
@@ -341,9 +379,20 @@ class TypeHelper:
                 spec = TypeSpec.primitive("color")
             if spec is None:
                 return None
+            # Two different drawing types can share the same C++ string
+            # storage. A selection still needs a single Pine type.
+            if (result is not None and result != spec
+                    and (is_builtin_enum(result) or is_builtin_enum(spec))
+                    and self._is_source_form(node)):
+                from ..diagnostic_codes import render_diagnostic
+                message, _ = render_diagnostic("PF-E2063", {
+                    "first_type": str(result), "certain_type": str(spec),
+                })
+                self._error(message, node.loc)
             # Arrays and matrices carry their element type through the same
             # exact join. A mismatched arm still fails unification below.
-            if (not nullable and spec.element is None and spec.kind != "map"
+            if (not nullable and spec.element is None
+                    and spec.kind not in {"map", "udt"}
                     and spec != TypeSpec.primitive("string")
                     and not is_builtin_enum(spec)
                     and not isinstance(
@@ -359,6 +408,24 @@ class TypeHelper:
                 return None
         return result
 
+    def _stored_value_spec(self, stmt: VarDecl | Assignment) -> TypeSpec | None:
+        """The full type of what a declaration or an assignment stores."""
+        declaration = (
+            (id(stmt), stmt.name) if isinstance(stmt, VarDecl)
+            else ValueBindings.write_declaration(stmt.target)
+            if isinstance(stmt.target, Identifier) else None
+        )
+        if declaration is not None and declaration[0] in self._var_decl_types_by_node:
+            # The declaration's own type: its name can have left the scope.
+            return self._var_decl_types_by_node[declaration[0]][1]
+        if isinstance(stmt, VarDecl):
+            return (self._type_spec_from_hint(stmt.type_hint) if stmt.type_hint
+                    else self._type_spec_from_expr(stmt.value))
+        if isinstance(stmt.target, (Identifier, MemberAccess)):
+            return (self._type_spec_from_expr(stmt.target)
+                    or self._type_spec_from_expr(stmt.value))
+        return None
+
     def _left_value_spec(self, stmt: VarDecl | Assignment) -> TypeSpec | None:
         """The collection, drawing or object a body's last statement leaves.
 
@@ -368,21 +435,7 @@ class TypeHelper:
         the statement's own visit and are not answered here. Where no call
         reads the result only a drawing is: a copy would be for nobody.
         """
-        spec = None
-        declaration = (
-            (id(stmt), stmt.name) if isinstance(stmt, VarDecl)
-            else ValueBindings.write_declaration(stmt.target)
-            if isinstance(stmt.target, Identifier) else None
-        )
-        if declaration is not None and declaration[0] in self._var_decl_types_by_node:
-            # The declaration's own type: its name can have left the scope.
-            spec = self._var_decl_types_by_node[declaration[0]][1]
-        elif isinstance(stmt, VarDecl):
-            spec = (self._type_spec_from_hint(stmt.type_hint) if stmt.type_hint
-                    else self._type_spec_from_expr(stmt.value))
-        elif isinstance(stmt.target, (Identifier, MemberAccess)):
-            spec = (self._type_spec_from_expr(stmt.target)
-                    or self._type_spec_from_expr(stmt.value))
+        spec = self._stored_value_spec(stmt)
         if spec is None or spec.kind not in {"array", "map", "matrix", "udt"}:
             return None
         if spec.kind == "udt" and spec.name in _DRAWING_TYPE_NAMES:
@@ -423,6 +476,16 @@ class TypeHelper:
             specs[id(node)] = (spec, nullable)
         return specs
 
+    def _matrix_operand_spec(self, node: ASTNode) -> TypeSpec | None:
+        """The type of the second operand of a matrix sum or product."""
+        spec = self._type_spec_from_expr(node)
+        # A partial analyzer that only reads types has no sources to ask.
+        sources = getattr(self, "_loop_type_sources", None)
+        if spec is None and sources is not None:
+            spec = argument_value_spec(
+                node, sources, self._value_bindings.declaration_bindings)
+        return spec
+
     def _type_spec_from_expr(
         self,
         value: ASTNode | None,
@@ -435,7 +498,8 @@ class TypeHelper:
         if constant is not None:
             return constant.type_spec
         from ..drawing_all import drawing_all_result_spec
-        drawing_spec = drawing_all_result_spec(value)
+        drawing_spec = drawing_all_result_spec(
+            value, getattr(self, "_method_signatures", ()))
         if drawing_spec is not None:
             return drawing_spec
         budget = getattr(self, "_budget", None)
@@ -461,74 +525,19 @@ class TypeHelper:
                 (value.true_val, true_spec),
                 (value.false_val, false_spec),
             ], nullable=nullable)
-            if selection_spec is not None:
-                if (selection_spec.kind == "primitive"
-                        and selection_spec.name in {"int", "int64"}
-                        and id(value) in getattr(self, "_ternary_int_fallbacks", ())):
-                    # An integer spec must not retype the analyzed missing arm.
-                    return None
-                return selection_spec
-
-            def direct_user_udt_ctor_name(node: ASTNode) -> str | None:
-                if not isinstance(node, FuncCall):
-                    return None
-                callee = node.callee
-                if not (
-                    isinstance(callee, MemberAccess)
-                    and isinstance(callee.object, Identifier)
-                    and callee.member == "new"
-                ):
-                    return None
-                name = callee.object.name
-                return name if name in self._udt_fields else None
-
-            # Selecting between two values of the same user-defined type
-            # preserves that receiver type.  Codegen already applies this
-            # rule; the analyzer must agree so stateful method calls on a UDT
-            # ternary enter the written-callsite clone graph.
-            if (true_spec is not None
-                    and true_spec.kind == "udt"
-                    and true_spec == false_spec):
-                return true_spec
-            # A direct user-UDT constructor selected against bare ``na`` has
-            # one unambiguous value type.  Require the constructor AST itself,
-            # not merely an inferred UDT expression, so temporary array-element
-            # identity returns continue to fail closed on their own surface.
-            true_ctor = direct_user_udt_ctor_name(value.true_val)
-            if (true_spec is not None
-                    and true_spec.kind == "udt"
-                    and true_spec.name == true_ctor
-                    and isinstance(value.false_val, NaLiteral)):
-                return true_spec
-            false_ctor = direct_user_udt_ctor_name(value.false_val)
-            if (false_spec is not None
-                    and false_spec.kind == "udt"
-                    and false_spec.name == false_ctor
-                    and isinstance(value.true_val, NaLiteral)):
-                return false_spec
-            # Drawing handles are nullable reference-like values in Pine.  A
-            # bare ``na`` arm therefore acquires the other arm's exact handle
-            # type, just like the established PineMap path above.  Keep this
-            # intentionally narrower than arbitrary UDTs/collections: their
-            # target-typed selection semantics are not established here.
-            if (true_spec is not None
-                    and true_spec.kind == "udt"
-                    and true_spec.name in _DRAWING_TYPE_NAMES
-                    and isinstance(value.false_val, NaLiteral)):
-                return true_spec
-            if (false_spec is not None
-                    and false_spec.kind == "udt"
-                    and false_spec.name in _DRAWING_TYPE_NAMES
-                    and isinstance(value.true_val, NaLiteral)):
-                return false_spec
-            return None
+            if (selection_spec is not None
+                    and selection_spec.kind == "primitive"
+                    and selection_spec.name in {"int", "int64"}
+                    and id(value) in getattr(self, "_ternary_int_fallbacks", ())):
+                # An integer spec must not retype the analyzed missing arm.
+                return None
+            return selection_spec
         if isinstance(value, Subscript):
             # Pine's history operator preserves the value type: a
             # ``Series<line>`` read such as ``h[1]`` is a scalar ``line``
             # handle and ``c[1]`` of a user-defined object the reference ``c``
             # held (fixtures/udt_history_tv), not the legacy numeric fallback.
-            # Collection subscripts have separate array/map semantics and
-            # primitive history inference already flows through PineType in
+            # Primitive history inference already flows through PineType in
             # ``_visit_Subscript``.
             receiver_spec = self._type_spec_from_expr(value.object)
             if (receiver_spec is not None
@@ -537,67 +546,22 @@ class TypeHelper:
                          or receiver_spec.name in self._udt_fields)):
                 return receiver_spec
             if (receiver_spec is not None
-                    and receiver_spec.kind in ("array", "matrix")
+                    and receiver_spec.kind in ("array", "matrix", "map")
                     and self._collection_history_is_supported(value)):
-                # An array's or a matrix's history is a collection of its
+                # A collection's history is a collection of its
                 # type (fixtures/array_history_tv; pineforge_codegen/
                 # collection_history.py); a legacy read keeps the element
                 # typing it had.
                 return receiver_spec
             return None
-        if isinstance(value, IfStmt):
-            true_node = self._selection_terminal_expr(value.body)
-            false_node = self._selection_terminal_expr(value.else_body)
-            true_spec = self._type_spec_from_expr(true_node)
-            false_spec = self._type_spec_from_expr(false_node)
-            selection_spec = self._selection_type_spec([
-                (true_node, true_spec),
-                (false_node, false_spec),
-            ])
-            if selection_spec is not None:
-                return selection_spec
-            true_is_na = (
-                isinstance(true_node, NaLiteral)
-                or (isinstance(true_node, Identifier)
-                    and true_node.name == "na")
-            )
-            false_is_na = (
-                isinstance(false_node, NaLiteral)
-                or (isinstance(false_node, Identifier)
-                    and false_node.name == "na")
-            )
-            if (true_spec is not None
-                    and true_spec.kind == "udt"
-                    and true_spec.name in _DRAWING_TYPE_NAMES
-                    and true_spec == false_spec):
-                return true_spec
-            if (true_spec is not None
-                    and true_spec.kind == "udt"
-                    and true_spec.name in _DRAWING_TYPE_NAMES
-                    and false_is_na):
-                return true_spec
-            if (false_spec is not None
-                    and false_spec.kind == "udt"
-                    and false_spec.name in _DRAWING_TYPE_NAMES
-                    and true_is_na):
-                return false_spec
-            return None
-        if isinstance(value, SwitchStmt):
-            branches: list[tuple[ASTNode | None, TypeSpec | None]] = []
-            for _case_expr, case_body in value.cases:
-                terminal = self._selection_terminal_expr(case_body)
-                branches.append((
-                    terminal,
-                    self._type_spec_from_expr(terminal),
-                ))
-            default_terminal = self._selection_terminal_expr(
-                value.default_body
-            )
-            branches.append((
-                default_terminal,
-                self._type_spec_from_expr(default_terminal),
-            ))
-            return self._selection_type_spec(branches)
+        if isinstance(value, (IfStmt, SwitchStmt)):
+            bodies = ([value.body, value.else_body] if isinstance(value, IfStmt)
+                      else [*(body for _case, body in value.cases), value.default_body])
+            arms = [self._selection_terminal_expr(body) for body in bodies]
+            return self._selection_type_spec(
+                [(arm, self._type_spec_from_expr(arm)) for arm in arms])
+        if isinstance(value, (ForStmt, ForInStmt, WhileStmt)):
+            return (value.annotations or {}).get(LOOP_VALUE_ANNOTATION)
         if isinstance(value, (VarDecl, Assignment)):
             return self._left_value_spec(value)
         if isinstance(value, FuncCall):
@@ -619,12 +583,17 @@ class TypeHelper:
                 return TypeSpec.udt(cal.name)
             func = cal.member if isinstance(cal, MemberAccess) else None
             ns = cal.object.name if isinstance(cal, MemberAccess) and isinstance(cal.object, Identifier) else None
-            if (ns == "timeframe" and func == "from_seconds"
-                    and not ValueBindings.has_value_binding(cal.object)):
-                return TypeSpec.primitive("string")
+            result = sigs.NAMESPACE_RESULTS.get((ns, func))
+            if result is not None and not ValueBindings.has_value_binding(cal.object):
+                return self._pine_type_to_spec(result)
             targs = self._template_args_from_call(value)
             if isinstance(cal, MemberAccess):
-                typed_receiver_spec = self._type_spec_from_expr(cal.object)
+                # The call already chose a scalar overload in its lexical
+                # scope. Reuse it without walking the receiver's operands.
+                typed_receiver_spec = (
+                    (cal.object.annotations or {}).get("scalar_method_receiver")
+                    or self._type_spec_from_expr(cal.object)
+                )
                 if (ns == "array" and func in ARRAY_TYPED_RESULTS
                         and typed_receiver_spec is None
                         and ValueBindings.has_value_binding(cal.object)):
@@ -632,9 +601,8 @@ class TypeHelper:
                     binding = self._value_bindings.declaration_bindings.get(id(cal.object))
                     if binding is not None:
                         typed_receiver_spec = self._operator_types_by_node.get(binding[0])
-                typed_receiver_name = method_receiver_type_name(
-                    typed_receiver_spec
-                )
+                typed_receiver_name = self._method_type_name(
+                    cal.object, typed_receiver_spec, func)
                 method_key = (
                     f"{typed_receiver_name}.{func}"
                     if typed_receiver_name is not None
@@ -697,6 +665,8 @@ class TypeHelper:
                     return TypeSpec.udt(ns)
                 if ns == "linefill" and func in ("get_line1", "get_line2"):
                     return TypeSpec.udt("line")
+                if ns == "label" and func == "get_text":
+                    return TypeSpec.primitive("string")
             if (isinstance(cal, MemberAccess) and isinstance(cal.object, MemberAccess)
                     and isinstance(cal.object.object, Identifier)
                     and cal.object.object.name == "chart" and cal.object.member == "point"):
@@ -709,12 +679,14 @@ class TypeHelper:
                     return TypeSpec.array(elem)
                 if func == "from" and value.args:
                     element = array_from_element_type(
-                        (arg, self._array_from_element_spec(arg)
-                         or self._pine_type_to_spec(self._visit(arg)))
+                        (arg, self._listed_element_spec(
+                            arg, self._array_from_element_spec(arg)
+                            or self._pine_type_to_spec(self._visit(arg))))
                         for arg in value.args
                     )
                     if element is not None:
-                        return TypeSpec.array(element)
+                        self._note_defined_element(value, element)
+                        return TypeSpec.array(element_in_every_call(value, element))
                     first = self._visit(value.args[0])
                     return TypeSpec.array(self._pine_type_to_spec(first))
                 return TypeSpec.array(TypeSpec.primitive("float"))
@@ -736,53 +708,35 @@ class TypeHelper:
                 else:
                     elem = TypeSpec.primitive("float")
                 return TypeSpec.matrix(elem)
-            if ns == "matrix" and (func in _MATRIX_RETURNING_METHODS or (
-                    func == "sum" and matrix_sum_has_rhs(value, namespace=True))):
+            if ns == "matrix" and not ValueBindings.has_value_binding(cal.object):
                 receiver = (value.args[0] if value.args else
                             value.kwargs.get("id1", value.kwargs.get("id")))
-                receiver_spec = self._type_spec_from_expr(receiver)
-                if receiver_spec is not None and receiver_spec.kind == "matrix":
-                    return receiver_spec
-            if (ns == "matrix" and func in {"row", "col", "get", "eigenvalues"}
-                    and not ValueBindings.has_value_binding(cal.object)):
-                receiver = value.args[0] if value.args else value.kwargs.get("id")
-                recv_spec = self._type_spec_from_expr(receiver)
-                if recv_spec is not None and recv_spec.kind == "matrix":
-                    if func == "get":
-                        return recv_spec.element
-                    element = TypeSpec.primitive("float") if func == "eigenvalues" else recv_spec.element
-                    return TypeSpec.array(element)
+                result = matrix_result_spec(
+                    func, value, self._type_spec_from_expr(receiver),
+                    self._matrix_operand_spec, namespace=True)
+                if result is not None:
+                    return result
             if ns == "map" and func == "new":
-                key = self._type_spec_from_hint(targs[0]) if len(targs) > 0 else TypeSpec.primitive("string")
-                val = self._type_spec_from_hint(targs[1]) if len(targs) > 1 else TypeSpec.primitive("float")
-                return TypeSpec.map(key or TypeSpec.primitive("string"), val or TypeSpec.primitive("float"))
-            if ns == "map" and func in {
-                "put", "get", "remove", "contains", "size", "keys",
-                "values", "copy", "put_all", "clear",
-            }:
+                key, held = targs if len(targs) == 2 else ("string", "float")
+                return self._type_spec_from_hint(f"map<{key},{held}>")
+            if ns == "map":
                 receiver = value.args[0] if value.args else value.kwargs.get("id")
                 recv_spec = self._type_spec_from_expr(receiver)
                 if recv_spec is not None and recv_spec.kind == "map":
-                    if func in ("put", "get", "remove"):
-                        return recv_spec.value
-                    if func == "keys":
-                        return TypeSpec.array(
-                            recv_spec.key or TypeSpec.primitive("string")
-                        )
-                    if func == "values":
-                        return TypeSpec.array(
-                            recv_spec.value or TypeSpec.primitive("float")
-                        )
-                    if func == "copy":
-                        return recv_spec
-                    if func == "contains":
-                        return TypeSpec.primitive("bool")
-                    if func == "size":
-                        return TypeSpec.primitive("int")
-            if ns == "str" and func == "split":
-                return TypeSpec.array(TypeSpec.primitive("string"))
-            if ns == "ta" and func == "pivot_point_levels":
-                return TypeSpec.array(TypeSpec.primitive("float"))
+                    result = sigs.collection_result(recv_spec, func)
+                    if result is not None:
+                        return result
+            if ns in ("str", "ta"):
+                function = sigs.get_intrinsic(ns, func)
+                result = None if function is None else function.primary.result
+                if result is not None and result.kind == "array":
+                    return result
+            if ns == "request" and func == "security":
+                # A single collection or point keeps its type just as it does
+                # when it occupies one position of a requested tuple.
+                payload = self._type_spec_from_expr(request_argument(value, "expression"))
+                if requested_whole(payload):
+                    return payload
             if ns == "request" and func == "security_lower_tf":
                 # ``request.security_lower_tf`` returns array<T> where T
                 # is the Pine type of the expression argument. We use the
@@ -791,6 +745,10 @@ class TypeHelper:
                 # ``_visit`` (which would double-allocate TA call sites
                 # for TA-bearing expressions).
                 anns = getattr(value, "annotations", None) or {}
+                if anns.get("lower_tf_tuple_element_types"):
+                    # A list for each part of a tuple: they have no one type,
+                    # and the tuple's shape names theirs.
+                    return None
                 inner = anns.get("lower_tf_element_pine_type")
                 if inner is None:
                     return TypeSpec.array(TypeSpec.primitive("float"))
@@ -802,28 +760,13 @@ class TypeHelper:
                 if (result := array_result_spec(func, recv_spec)) is not None:
                     return result
                 if recv_spec is not None and recv_spec.kind == "map":
-                    if func in ("put", "get", "remove"):
-                        return recv_spec.value
-                    if func == "keys":
-                        return TypeSpec.array(recv_spec.key or TypeSpec.primitive("string"))
-                    if func == "values":
-                        return TypeSpec.array(recv_spec.value or TypeSpec.primitive("float"))
-                    if func == "copy":
-                        return recv_spec
-                    if func == "contains":
-                        return TypeSpec.primitive("bool")
-                    if func == "size":
-                        return TypeSpec.primitive("int")
-                if recv_spec is not None and recv_spec.kind == "matrix":
-                    if func in _MATRIX_RETURNING_METHODS or (
-                            func == "sum" and matrix_sum_has_rhs(value)):
-                        return recv_spec
-                    if func in ("row", "col"):
-                        return TypeSpec.array(recv_spec.element)
-                    if func == "get":
-                        return recv_spec.element
-                    if func == "eigenvalues":
-                        return TypeSpec.array(TypeSpec.primitive("float"))
+                    result = sigs.collection_result(recv_spec, func)
+                    if result is not None:
+                        return result
+                result = matrix_result_spec(
+                    func, value, recv_spec, self._matrix_operand_spec)
+                if result is not None:
+                    return result
                 # Drawing method-form: a.copy() -> same handle; lf.get_line*() -> line.
                 if (recv_spec is not None and recv_spec.kind == "udt"
                         and recv_spec.name in _DRAWING_TYPE_NAMES):
@@ -831,6 +774,8 @@ class TypeHelper:
                         return recv_spec
                     if recv_spec.name == "linefill" and func in ("get_line1", "get_line2"):
                         return TypeSpec.udt("line")
+                    if recv_spec.name == "label" and func == "get_text":
+                        return TypeSpec.primitive("string")
                 # An unresolved receiver cannot borrow a free function's result.
                 fname = method_key
             else:
@@ -843,7 +788,7 @@ class TypeHelper:
                 udt_return = self._func_udt_return_types[fname]
                 if udt_return in _DRAWING_TYPE_NAMES or udt_return in self._udt_fields:
                     return TypeSpec.udt(udt_return)
-        if isinstance(value, Identifier):
+        if isinstance(value, Identifier) and not ValueBindings.names_namespace(value):
             sym = self._identifier_symbol(value)
             if sym is not None:
                 if sym.type_spec is not None:
@@ -931,13 +876,20 @@ class TypeHelper:
             self._current_top_level_stmt = previous_owner
             self._symbols.current_scope = previous_scope
 
-    def _callable_value_return_spec(self, func_def, parameter_specs):
+    def _callable_value_return_spec(self, func_def, parameter_specs, *, members=False,
+                                    query=None):
         """Read a callable's value with its lexical locals and concrete inputs.
 
         This query never revisits the analyzer or allocates stateful call sites.
         Each branch gets its own environment, so an expired local cannot borrow
         the type of a same-named global or another branch's declaration.
+        ``members`` asks for the types in the tuple that the body ends in, and
+        ``query`` is the class that reads the body.
         """
+        if query is None:
+            # What goes into a list can come out of another function, and the
+            # own lines of that one say what this call gets from it.
+            query = AnswerQuery if func_def.name in self._list_makers else OperatorTypeQuery
         previous_owner = self._current_top_level_stmt
         previous_scope = self._symbols.current_scope
         self._symbols.current_scope = self._operator_definition_scopes.get(
@@ -945,12 +897,49 @@ class TypeHelper:
         )
         self._current_top_level_stmt = func_def
         try:
-            return OperatorTypeQuery(self, dict(parameter_specs)).body_value_spec(
-                func_def.body
-            )
+            query = query(self, dict(parameter_specs))
+            result = query.body_value_spec(func_def.body)
+            if members:
+                last = func_def.body[-1]
+                last = last.expr if isinstance(last, ExprStmt) else last
+                result = (tuple(map(query._value_spec, last.elements))
+                          if isinstance(last, TupleLiteral) else query._member_specs(last))
+            return result
         finally:
             self._current_top_level_stmt = previous_owner
             self._symbols.current_scope = previous_scope
+
+    def _keep_answer(self, name: str, kind: PineType) -> None:
+        """Keep what a call of a function gave as the type of the function."""
+        if kind == PineType.STRING and self._func_return_types.get(name) != kind:
+            self._texts_of_calls.add(name)
+        self._func_return_types[name] = kind
+
+    def _reads_a_text_of_calls(self, value) -> bool:
+        """Whether a call in ``value`` is of a function whose text comes from a
+        call of it, and not from its lines."""
+        return bool(self._texts_of_calls) and any(
+            isinstance(node, FuncCall) and isinstance(node.callee, Identifier)
+            and node.callee.name in self._texts_of_calls
+            for node, _depth in iter_ast_nodes(value))
+
+    def _own_answer(self, name: str, kinds: tuple, *, members: bool = False):
+        """What a function gives for arguments of these types, by its own lines
+        and those of the functions that it calls. None, or no members, where
+        they don't say it.
+
+        The type that is kept for a function can be that of its first call.
+        Each mixture of types is read once, whatever number of paths leads to
+        it."""
+        key = name, kinds, members
+        if key not in self._own_answers:
+            # A function cannot call itself, so nothing asks before it is known.
+            self._own_answers[key] = () if members else None
+            definition = self._func_defs[name]
+            self._own_answers[key] = self._callable_value_return_spec(
+                definition, dict(zip(definition.params, kinds)),
+                members=members, query=AnswerQuery)
+        return self._own_answers[key]
 
     def _terminal_map_selection_return_spec(
         self,
@@ -1112,39 +1101,6 @@ class TypeHelper:
             return PineType.STRING, None
         return None
 
-    def _terminal_array_get_receiver(
-        self,
-        value: ASTNode | None,
-    ) -> ASTNode | None:
-        """Return a lexically valid receiver for a direct terminal get."""
-        if not isinstance(value, FuncCall) or not isinstance(
-            value.callee, MemberAccess
-        ):
-            return None
-        callee = value.callee
-        if callee.member != "get":
-            return None
-
-        functional = (
-            isinstance(callee.object, Identifier)
-            and callee.object.name == "array"
-            and self._symbols.resolve("array") is None
-        )
-        if functional:
-            if len(value.args) == 2 and not value.kwargs:
-                return value.args[0]
-            if len(value.args) == 1 and set(value.kwargs) == {"index"}:
-                return value.args[0]
-            if not value.args and set(value.kwargs) == {"id", "index"}:
-                return value.kwargs["id"]
-            return None
-
-        if len(value.args) == 1 and not value.kwargs:
-            return callee.object
-        if not value.args and set(value.kwargs) == {"index"}:
-            return callee.object
-        return None
-
     @staticmethod
     def _direct_namespace_array_copy_source(
         value: ASTNode | None,
@@ -1173,283 +1129,6 @@ class TypeHelper:
         if not value.args and set(value.kwargs) == {"id"}:
             return value.kwargs["id"]
         return None
-
-    def _is_unshadowed_direct_array_value_producer(
-        self,
-        value: ASTNode | None,
-    ) -> bool:
-        """Whether ``value`` is one direct built-in array value producer."""
-        if not isinstance(value, FuncCall) or not isinstance(
-            value.callee, MemberAccess
-        ):
-            return False
-        callee = value.callee
-        namespace_producer = (
-            isinstance(callee.object, Identifier)
-            and callee.object.name == "array"
-            and self._symbols.resolve("array") is None
-            and callee.member in _DIRECT_ARRAY_VALUE_PRODUCERS
-        )
-        if namespace_producer:
-            if callee.member != "copy":
-                return True
-            source = self._direct_namespace_array_copy_source(value)
-            if source is None:
-                return False
-            if isinstance(source, Identifier):
-                source_spec = self._type_spec_from_expr(source)
-                return source_spec is not None and source_spec.kind == "array"
-            return self._is_unshadowed_direct_array_value_producer(source)
-        if callee.member != "copy" or value.args or value.kwargs:
-            return False
-        if isinstance(callee.object, Identifier):
-            receiver_spec = self._type_spec_from_expr(callee.object)
-            return receiver_spec is not None and receiver_spec.kind == "array"
-        # A no-argument method copy preserves the value type of an existing
-        # direct producer. Recurse only through that already-bounded shape;
-        # arbitrary UDF/slice/map receivers remain excluded.
-        return self._is_unshadowed_direct_array_value_producer(callee.object)
-
-    def _direct_array_value_spec_without_visiting(
-        self,
-        value: ASTNode | None,
-    ) -> TypeSpec | None:
-        """Exact direct-producer spec without re-visiting a nested call."""
-        cached = self._cached_direct_array_value_spec(value)
-        if cached is not None:
-            return cached
-        if not isinstance(value, FuncCall) or not isinstance(
-            value.callee, MemberAccess
-        ):
-            return None
-        callee = value.callee
-        source: ASTNode | None = None
-        if (
-            isinstance(callee.object, Identifier)
-            and callee.object.name == "array"
-            and self._symbols.resolve("array") is None
-            and callee.member == "copy"
-        ):
-            candidate = self._direct_namespace_array_copy_source(value)
-            if isinstance(candidate, Identifier):
-                source = candidate
-        elif callee.member == "copy" and isinstance(
-            callee.object, Identifier
-        ):
-            source = callee.object
-        if source is None:
-            return None
-        spec = self._type_spec_from_expr(source)
-        return spec if spec is not None and spec.kind == "array" else None
-
-    def _terminal_array_get_uses_direct_temporary(
-        self,
-        value: ASTNode | None,
-    ) -> bool:
-        """Capture the narrow temporary shape while lexical scope is live."""
-        receiver = self._terminal_array_get_receiver(value)
-        return (
-            receiver is not None
-            and not isinstance(receiver, Identifier)
-            and self._is_unshadowed_direct_array_value_producer(receiver)
-        )
-
-    def _cached_primitive_expr_spec(
-        self,
-        value: ASTNode | None,
-    ) -> TypeSpec | None:
-        """Resolve a primitive without visiting calls or lexical symbols.
-
-        This helper exists only for the bounded forward-order reconciliation
-        of direct temporary array producers.  Calling ``_visit`` here would
-        allocate stateful UDF call sites a second time.
-        """
-        if isinstance(value, NumberLiteral):
-            return TypeSpec.primitive(
-                "float" if isinstance(value.value, float) else "int"
-            )
-        if isinstance(value, BoolLiteral):
-            return TypeSpec.primitive("bool")
-        if isinstance(value, StringLiteral):
-            return TypeSpec.primitive("string")
-        if isinstance(value, UnaryOp) and value.op in ("+", "-"):
-            return self._cached_primitive_expr_spec(value.operand)
-        if isinstance(value, FuncCall) and isinstance(value.callee, Identifier):
-            name = value.callee.name
-            spec = getattr(self, "_func_return_type_specs", {}).get(name)
-            if spec is not None and spec.kind == "primitive":
-                return spec
-            pine_type = getattr(self, "_func_return_types", {}).get(name)
-            primitive = {
-                PineType.INT: "int",
-                PineType.FLOAT: "float",
-                PineType.BOOL: "bool",
-                PineType.STRING: "string",
-                PineType.COLOR: "color",
-            }.get(pine_type)
-            if primitive is not None:
-                return TypeSpec.primitive(primitive)
-        return None
-
-    def _cached_direct_array_value_spec(
-        self,
-        value: ASTNode | None,
-    ) -> TypeSpec | None:
-        """Resolve one registered direct producer without analyzer effects."""
-        if not isinstance(value, FuncCall) or not isinstance(
-            value.callee, MemberAccess
-        ):
-            return None
-        callee = value.callee
-        if callee.member == "copy" and not value.args and not value.kwargs:
-            # Method syntax carries its source in the callee object rather
-            # than in ``args``. Peel only a direct producer and stay entirely
-            # on cached metadata so a stateful element call is never revisited.
-            return self._cached_direct_array_value_spec(callee.object)
-        if not (
-            isinstance(callee.object, Identifier)
-            and callee.object.name == "array"
-            and callee.member in _DIRECT_ARRAY_VALUE_PRODUCERS
-        ):
-            return None
-
-        producer = callee.member
-        if producer in ARRAY_SCALAR_CTORS:
-            return ARRAY_SCALAR_CTORS[producer]
-        if producer == "new":
-            targs = self._template_args_from_call(value)
-            if targs:
-                element = self._type_spec_from_hint(targs[0])
-                if element is None or element.kind != "primitive":
-                    return None
-                return TypeSpec.array(element)
-            return TypeSpec.array(TypeSpec.primitive("float"))
-        if producer == "from" and value.args:
-            specs = [(arg, self._cached_primitive_expr_spec(arg)) for arg in value.args]
-            # An incomplete cache cannot override the live scope's result.
-            if all(spec or isinstance(arg, NaLiteral) for arg, spec in specs):
-                return TypeSpec.array(array_from_element_type(specs))
-            return None
-        if producer == "copy":
-            source = self._direct_namespace_array_copy_source(value)
-            if source is not None:
-                return self._cached_direct_array_value_spec(source)
-        return None
-
-    def _cached_terminal_temporary_array_get_spec(
-        self,
-        value: ASTNode | None,
-    ) -> TypeSpec | None:
-        """Side-effect-free element spec for a preregistered temporary get."""
-        if not isinstance(value, FuncCall) or not isinstance(
-            value.callee, MemberAccess
-        ):
-            return None
-        callee = value.callee
-        if callee.member != "get":
-            return None
-        if isinstance(callee.object, Identifier) and callee.object.name == "array":
-            if len(value.args) == 2 and not value.kwargs:
-                receiver = value.args[0]
-            elif len(value.args) == 1 and set(value.kwargs) == {"index"}:
-                receiver = value.args[0]
-            elif not value.args and set(value.kwargs) == {"id", "index"}:
-                receiver = value.kwargs["id"]
-            else:
-                return None
-        elif len(value.args) == 1 and not value.kwargs:
-            receiver = callee.object
-        elif not value.args and set(value.kwargs) == {"index"}:
-            receiver = callee.object
-        else:
-            return None
-
-        receiver_spec = self._cached_direct_array_value_spec(receiver)
-        if (
-            receiver_spec is None
-            or receiver_spec.kind != "array"
-            or receiver_spec.element is None
-            or receiver_spec.element.kind != "primitive"
-        ):
-            return None
-        return receiver_spec.element
-
-    def _terminal_array_get_return(
-        self,
-        value: ASTNode | None,
-        parameter_specs: dict[str, TypeSpec | None] | None = None,
-        resolved_return_spec: TypeSpec | None = None,
-    ) -> tuple[PineType, TypeSpec] | None:
-        """Return exact metadata for a direct terminal ``array.get`` call.
-
-        The regular expression ``TypeSpec`` pass already knows the element
-        type of both ``array.get(values, index)`` and ``values.get(index)``.
-        The coarse visitor, however, deliberately returns ``VOID`` for most
-        array methods.  When such a call is the final expression of a UDF,
-        that ``VOID`` used to make codegen emit a ``double`` return type even
-        for primitive elements such as strings, booleans, and integers.
-
-        Keep the refinement intentionally narrow: only the established
-        positional/keyword shapes of ``get`` participate, and the receiver
-        must resolve to an exact array ``TypeSpec``.  In addition to exact
-        identifiers, direct built-in array producers (``array.from/new/copy``)
-        may use the terminal expression spec that the caller already captured
-        while the lexical scope was active.  Reusing that snapshot is
-        load-bearing: re-inferring an effectful temporary here would revisit
-        nested calls and mint phantom call-site state.  Other array accessors,
-        mutations, range/view semantics, arbitrary UDF receivers,
-        reference/ID-like elements, and unresolved receivers remain on their
-        existing paths.  Returning UDTs or nested collections by value would
-        lose Pine reference identity even when the generated C++ happens to
-        compile, so this helper must not expose those specs as an apparent fix.
-        """
-        receiver = self._terminal_array_get_receiver(value)
-        if receiver is None:
-            return None
-        if not isinstance(receiver, Identifier):
-            # Both functional and method forms stay inside the same narrow
-            # contract.  A temporary UDF, slice/view, map result, or a local
-            # binding merely named ``array`` must not enter this refinement.
-            if not self._is_unshadowed_direct_array_value_producer(receiver):
-                return None
-            if resolved_return_spec is None:
-                producer_spec = self._direct_array_value_spec_without_visiting(
-                    receiver
-                )
-                if producer_spec is not None:
-                    resolved_return_spec = producer_spec.element
-            if (
-                resolved_return_spec is None
-                or resolved_return_spec.kind != "primitive"
-            ):
-                return None
-            return_type = self._element_pine_type(resolved_return_spec)
-            if return_type == PineType.VOID:
-                return None
-            return return_type, resolved_return_spec
-
-        recv_spec = None
-        if parameter_specs is not None and receiver.name in parameter_specs:
-            recv_spec = parameter_specs.get(receiver.name)
-            # An unresolved parameter shadows any same-named global.
-            if recv_spec is None:
-                return None
-        else:
-            recv_spec = self._type_spec_from_expr(receiver)
-        if (
-            recv_spec is None
-            or recv_spec.kind != "array"
-            or recv_spec.element is None
-        ):
-            return None
-
-        element_spec = recv_spec.element
-        if element_spec.kind != "primitive":
-            return None
-        return_type = self._element_pine_type(element_spec)
-        if return_type == PineType.VOID:
-            return None
-        return return_type, element_spec
 
     @staticmethod
     def _pine_type_to_spec(pine_type: PineType) -> TypeSpec:
@@ -1555,10 +1234,7 @@ class OperatorTypeQuery(TypeHelper):
             if self._analyzer._budget is not None:
                 self._analyzer._budget.check(node.loc, Phase.ANALYZER)
             if isinstance(node, VarDecl):
-                result = (
-                    self._type_spec_from_hint(node.type_hint)
-                    if node.type_hint else self._value_spec(node.value)
-                )
+                result = self._declaration_spec(node)
                 self._parameter_types[node.name] = result
             elif isinstance(node, Assignment):
                 result = (
@@ -1570,47 +1246,95 @@ class OperatorTypeQuery(TypeHelper):
                     result = self._value_spec(node.value)
             elif isinstance(node, TupleAssign):
                 # Tuple elements are independent value bindings.
-                specs = ()
-                if isinstance(node.value, FuncCall) and isinstance(
-                    node.value.callee, Identifier
-                ):
-                    specs = getattr(
-                        self._analyzer, "_func_tuple_element_specs", {}
-                    ).get(node.value.callee.name, ())
+                specs = self._member_specs(node.value)
                 for index, name in enumerate(node.names):
                     self._parameter_types[name] = (
                         specs[index] if index < len(specs) else None
                     )
                 result = None
             elif isinstance(node, IfStmt):
-                branches = [
-                    type(self)(
-                        self._analyzer, dict(self._parameter_types)
-                    ).body_value_spec(branch)
-                    for branch in (node.body, node.else_body)
-                ]
-                result = unify_type_specs(
-                    *branches,
-                    left_is_na=not node.body,
-                    right_is_na=not node.else_body,
-                )
+                result = self._choice_spec([node.body, node.else_body])
             elif isinstance(node, SwitchStmt):
-                result = None
-                first = True
-                for branch in [
-                    *(body for _, body in node.cases), node.default_body
-                ]:
-                    spec = type(self)(
-                        self._analyzer, dict(self._parameter_types)
-                    ).body_value_spec(branch)
-                    result = spec if first else unify_type_specs(
-                        result, spec, right_is_na=not branch,
-                    )
-                    first = False
+                result = self._choice_spec(
+                    [*(body for _, body in node.cases), node.default_body])
             elif isinstance(node, ExprStmt):
                 result = self._value_spec(node.expr)
             else:
                 result = self._value_spec(node)
+        return result
+
+    def _declaration_spec(self, node):
+        return (
+            self._type_spec_from_hint(node.type_hint)
+            if node.type_hint else self._value_spec(node.value)
+        )
+
+    def _member_specs(self, value):
+        """The types of the values that a tuple's names are given."""
+        if isinstance(value, IfStmt):
+            return self._chosen_member_specs([value.body, value.else_body])
+        if isinstance(value, SwitchStmt):
+            return self._chosen_member_specs(
+                [*(body for _, body in value.cases), value.default_body])
+        shape = (
+            self._analyzer._called_tuple_shape(value, self._call_profile(value))
+            if isinstance(value, FuncCall) else None
+        )
+        return shape.specs if shape is not None else ()
+
+    def _chosen_member_specs(self, bodies):
+        """The kind that all arms of an ``if`` or a ``switch`` give at each place
+        of a tuple: a number, a bool, a text or a color. An arm that gives na
+        there has that of the others. A function's name for a number out of a
+        tuple is a float (``_visit_TupleAssign``). A list or an object has the
+        type that the choice itself shows (``_chosen_tuple_shape``)."""
+        na = TypeSpec.primitive("na")
+        arms = []
+        for body in filter(None, bodies):
+            arm = type(self)(self._analyzer, dict(self._parameter_types))
+            arm.body_value_spec(body)
+            last = self._selection_terminal_expr(body)
+            arms.append([
+                na if self._selection_node_is_na(member) else arm._value_spec(member)
+                for member in last.elements
+            ] if isinstance(last, TupleLiteral) else arm._member_specs(last))
+
+        def common(members):
+            given = [spec for spec in members if spec != na]
+            if not given or None in given:
+                return None
+            joined = given[0]
+            for spec in given[1:]:
+                joined = joined and join_value_types(joined, spec)
+            if joined is None or joined.kind != "primitive":
+                return None
+            return joined if joined in NOT_NUMBERS else TypeSpec.primitive("float")
+
+        return tuple(map(common, zip(*arms)))
+
+    def _call_profile(self, call):
+        """A function of the script and the types that a call hands to it."""
+        if (not isinstance(call.callee, Identifier)
+                or call.callee.name not in self._analyzer._func_defs):
+            return None
+        name = call.callee.name
+        args = self._analyzer._bind_callable_args(
+            call, list(self._analyzer._func_defs[name].params)
+        )
+        return name, tuple(
+            self._value_spec(arg) if arg is not None else None for arg in args
+        )
+
+    def _choice_spec(self, bodies):
+        result = None
+        for index, body in enumerate(bodies):
+            spec = type(self)(
+                self._analyzer, dict(self._parameter_types)
+            ).body_value_spec(body)
+            result = unify_type_specs(
+                result, spec,
+                left_is_na=not any(bodies[:index]), right_is_na=not body,
+            )
         return result
 
     def _value_spec(self, value):
@@ -1635,36 +1359,31 @@ class OperatorTypeQuery(TypeHelper):
             return
         if isinstance(node, VarDecl):
             self._check_node(node.value)
-            spec = (
-                TypeSpec("enum", name=node.type_hint)
-                if node.type_hint in self._enum_defs else
-                self._type_spec_from_hint(node.type_hint) or reference_value_type(node.type_hint)
-                if node.type_hint else
-                self._analyzer._operator_operand_type(node.value, self._parameter_types)
-            )
             if node.type_hint:
+                spec = self._analyzer._written_type_spec(node.type_hint)
                 self._analyzer._check_nominal_slot(
                     node.value, spec, f"declaration '{node.name}'", self._parameter_types,
+                    place="first value", statement=node,
                 )
+            else:
+                spec = self._analyzer._proven_operand_type(node.value, self._parameter_types)
             self._parameter_types[node.name] = spec
             return
         if isinstance(node, Assignment):
             self._check_node(node.value)
-            self._analyzer._check_nominal_slot(
-                node.value,
-                self._analyzer._operator_operand_type(node.target, self._parameter_types),
-                "assignment", self._parameter_types,
-            )
             if node.op != ":=":
                 self._analyzer._check_operator_operands(
                     node, node.op[:-1], (node.target, node.value), self._parameter_types,
                 )
+            self._analyzer._check_stored_value(node, self._parameter_types)
             if isinstance(node.target, Identifier):
                 name = node.target.name
                 if self._parameter_types.get(name) is None:
-                    self._parameter_types[name] = self._analyzer._operator_operand_type(
-                        node.value, self._parameter_types,
-                    )
+                    spec = self._analyzer._proven_operand_type(node.value, self._parameter_types)
+                    if spec == TypeSpec.primitive("int"):
+                        # A float variable takes an int, too.
+                        spec = TypeSpec.primitive("number")
+                    self._parameter_types[name] = spec
             return
         if isinstance(node, TupleAssign):
             self._check_node(node.value)
@@ -1689,6 +1408,11 @@ class OperatorTypeQuery(TypeHelper):
             for body in bodies:
                 local_types = dict(self._parameter_types)
                 OperatorTypeQuery(self._analyzer, local_types).check_body(body)
+                # A name that the arm declares is not the variable around it.
+                for stmt in body:
+                    for name in (stmt.names if isinstance(stmt, TupleAssign)
+                                 else (stmt.name,) if isinstance(stmt, VarDecl) else ()):
+                        local_types[name] = self._parameter_types.get(name)
                 branches.append(local_types)
             for name in list(self._parameter_types):
                 spec = branches[0].get(name)
@@ -1715,6 +1439,7 @@ class OperatorTypeQuery(TypeHelper):
             if field not in {"loc", "annotations"}:
                 self._check_node(value)
         if isinstance(node, FuncCall):
+            self._analyzer._check_element_types(node, self._parameter_types)
             self._analyzer._check_builtin_enum_arguments(node, self._parameter_types)
         if isinstance(node, BinOp):
             op, operands = node.op, (node.left, node.right)
@@ -1723,7 +1448,7 @@ class OperatorTypeQuery(TypeHelper):
         elif isinstance(node, Ternary):
             op, operands = "?:", (node.condition, node.true_val, node.false_val)
         elif isinstance(node, FuncCall):
-            self._analyzer._check_timeframe_arguments(node, self._parameter_types)
+            self._analyzer._check_argument_kinds(node, self._parameter_types)
             return
         else:
             return
@@ -1740,21 +1465,21 @@ class OperatorTypeQuery(TypeHelper):
     def _type_spec_from_expr_uncached(self, value, **kwargs):
         if isinstance(value, Identifier):
             return self._operand_type(value)
-        if (isinstance(value, FuncCall)
-                and isinstance(value.callee, Identifier)
-                and value.callee.name in self._analyzer._func_defs):
-            name = value.callee.name
-            definition = self._analyzer._func_defs[name]
-            args = self._analyzer._bind_callable_args(
-                value, list(definition.params)
-            )
-            profile = tuple(
-                self._value_spec(arg) if arg is not None else None
-                for arg in args
-            )
-            exact = self._analyzer._callable_return_specs_by_profile.get(
-                (name, profile)
-            )
+        if isinstance(value, FuncCall):
+            profile = self._call_profile(value)
+            exact = self._analyzer._callable_return_specs_by_profile.get(profile)
+            if (exact is None and profile is not None
+                    and profile[0] in self._analyzer._texts_of_calls):
+                # The text that is kept for the function is that of another call.
+                name, kinds = profile
+                exact = self._analyzer._own_answer(name, kinds)
+                if exact is None and not {None, TypeSpec.primitive("string")} & set(kinds):
+                    return None
+            if (exact is None and profile is not None
+                    and profile[0] in self._analyzer._list_makers):
+                # So is the list that is kept for it, or that of the definition.
+                own = self._analyzer._own_answer(*profile)
+                exact = own if self._analyzer._is_exact_result(own, True) else None
             if exact is not None:
                 return exact
         if isinstance(value, MemberAccess) and isinstance(value.object, Identifier):
@@ -1785,10 +1510,406 @@ class OperatorTypeQuery(TypeHelper):
     def _array_from_element_spec(self, value):
         # Array construction must not recover a coarse symbol/call result
         # after the operator query deliberately left its source unresolved.
-        return self._operand_type(value)
+        spec = self._operand_type(value)
+        if spec is None and isinstance(value, Ternary):
+            # The arms say it, also where the type of the condition is open. And
+            # the operators leave a choice of two colors open.
+            arms = {self._array_from_element_spec(arm) or self._type_spec_from_expr(arm)
+                    for arm in (value.true_val, value.false_val)
+                    if not self._selection_node_is_na(arm)}
+            if len(arms) == 1 and arms <= NOT_NUMBERS:
+                [spec] = arms
+        return spec
+
+    def _note_defined_element(self, call, element):
+        """A question about one call is not the definition."""
 
     @staticmethod
     def _pine_type_to_spec(pine_type):
         if pine_type in {PineType.UNKNOWN, PineType.VOID}:
             return None
         return TypeSpec.primitive(pine_type.value)
+
+
+class CallTypeQuery(OperatorTypeQuery):
+    """The types in a body that is given the argument types of one call."""
+
+    def __init__(self, analyzer, parameter_types, outer=None):
+        super().__init__(analyzer, parameter_types)
+        # Of each declaration, of each expression with a history mark and of
+        # each written list that gives an array the definition has another type
+        # for.
+        self.arrays = {} if outer is None else outer.arrays
+        # The declarations that give a name a text, by their id and the name.
+        self.texts = {} if outer is None else outer.texts
+
+    def _note_text(self, node, name, own):
+        if own == TypeSpec.primitive("string"):
+            self.texts[id(node), name] = node
+
+    def _note_array(self, node, defined, own):
+        """An array made of arguments without a type holds decimals in the
+        definition, which have room for whole numbers but not for a text."""
+        names = [method_receiver_type_name(spec) for spec in (defined, own)
+                 if spec is not None and spec.kind == "array"]
+        if (len(names) == 2 and names[0] != names[1] and names[1] is not None
+                and not {"array<int>", "array<float>"}.issuperset(names)):
+            self.arrays[id(node)] = own
+
+    def follow(self, node):
+        """Read a body in its order; note what each call in it hands on."""
+        if isinstance(node, dict):
+            node = list(node.values())
+        if isinstance(node, (list, tuple)):
+            for child in node:
+                self.follow(child)
+            return
+        if not isinstance(node, ASTNode):
+            return
+        names = self._parameter_types
+        if isinstance(node, (IfStmt, SwitchStmt)):
+            if isinstance(node, IfStmt):
+                self.follow(node.condition)
+                bodies = [node.body, node.else_body]
+            else:
+                self.follow([node.expr, *(value for value, _body in node.cases)])
+                bodies = [*(body for _value, body in node.cases), node.default_body]
+            for body in bodies:
+                type(self)(self._analyzer, dict(names), self).follow(body)
+            return
+        loop = isinstance(node, (ForStmt, ForInStmt, WhileStmt))
+        for field in child_field_names(type(node)):
+            if not (loop and field == "body"):
+                self.follow(getattr(node, field))
+        if loop:
+            type(self)(
+                self._analyzer, {**names, **self._loop_names(node)}, self,
+            ).follow(node.body)
+        elif isinstance(node, VarDecl):
+            names[node.name] = self._declaration_spec(node)
+            self._note_text(node, node.name, names[node.name])
+            self._note_array(
+                node, self._callable_collection_bindings.get(id(node)), names[node.name])
+        elif isinstance(node, Subscript):
+            past = history_annotation(node)
+            if past is not None:
+                self._note_array(node, past["spec"], self._value_spec(node))
+        elif isinstance(node, Assignment):
+            if (isinstance(node.target, Identifier)
+                    and names.get(node.target.name) is None):
+                names[node.target.name] = self._value_spec(node.value)
+        elif isinstance(node, TupleAssign):
+            specs = self._member_specs(node.value)
+            for index, name in enumerate(node.names):
+                names[name] = specs[index] if index < len(specs) else None
+                self._note_text(node, name, names[name])
+        elif (isinstance(node, FuncCall) and isinstance(node.callee, MemberAccess)
+                and node.callee.member == "from"
+                and ValueBindings.namespace_name(node.callee.object) == "array"):
+            own = self._value_spec(node)
+            if own is not None and own.kind == "array" and own.element in NOT_NUMBERS:
+                # The past of an argument or a choice of it has no type of its
+                # own where the copy is written.
+                self.arrays[id(node)] = own
+        else:
+            self._called_spec(node)
+
+    def reads_a_name(self, value) -> bool:
+        """Whether a value reads a parameter or a local of the body."""
+        return any(
+            isinstance(node, Identifier) and node.name in self._parameter_types
+            for node, _depth in iter_ast_nodes(value)
+        )
+
+    def _loop_names(self, node):
+        if isinstance(node, ForStmt):
+            return {node.var: None}
+        if isinstance(node, WhileStmt):
+            return {}
+        iterable = self._value_spec(node.iterable)
+        element = for_in_element_spec(iterable)
+        if node.var:
+            return {node.var: element}
+        pair = (
+            (iterable.key, iterable.value)
+            if iterable is not None and iterable.kind == "map"
+            else (TypeSpec.primitive("int"), element)
+        )
+        return dict(zip(node.vars or (), pair))
+
+    def _called_spec(self, node):
+        calls = self._call_types
+        if isinstance(node, FuncCall) and calls.holds(node):
+            return calls.value_of(node, self)
+        return None
+
+    def _operand_type(self, node):
+        spec = self._called_spec(node)
+        return spec if spec is not None else super()._operand_type(node)
+
+    def _type_spec_from_expr_uncached(self, value, **kwargs):
+        spec = self._called_spec(value)
+        return (spec if spec is not None
+                else super()._type_spec_from_expr_uncached(value, **kwargs))
+
+    def _value_spec_uncached(self, value):
+        if isinstance(value, (IfStmt, SwitchStmt)):
+            return self.body_value_spec([value])
+        return super()._value_spec_uncached(value)
+
+    def _declaration_spec(self, node):
+        if (node.annotations or {}).get(FLOAT_REASSIGNMENT):
+            return TypeSpec.primitive("float")
+        if not node.type_hint:
+            return self._value_spec(node.value)
+        if node.type_hint in self._enum_defs:
+            return TypeSpec("enum", name=node.type_hint)
+        return (self._type_spec_from_hint(node.type_hint)
+                or reference_value_type(node.type_hint))
+
+    def _member_specs(self, value):
+        members = (
+            self._call_types.members_of(value, self)
+            if isinstance(value, FuncCall) and self._call_types.holds(value) else None
+        )
+        return members if members is not None else super()._member_specs(value)
+
+    def _choice_spec(self, bodies):
+        """The common type of all the arms; an arm that is missing has none."""
+        result = None
+        for body in bodies:
+            if not body:
+                continue
+            spec = type(self)(
+                self._analyzer, dict(self._parameter_types)
+            ).body_value_spec(body)
+            if spec is not None and result is not None:
+                spec = join_value_types(result, spec)
+            if spec is None:
+                return None
+            result = spec
+        return result
+
+
+class AnswerQuery(CallTypeQuery):
+    """The same while the calls of the script are still being read. What a
+    function gives to a call in the body is asked of its own lines, never of
+    the type that another call has left (``_own_answer``)."""
+
+    def _profile_of(self, node):
+        return self._call_profile(node) if isinstance(node, FuncCall) else None
+
+    def _called_spec(self, node):
+        profile = self._profile_of(node)
+        return self._analyzer._own_answer(*profile) if profile is not None else None
+
+    def _type_spec_from_expr_uncached(self, value, **kwargs):
+        if self._profile_of(value) is not None:
+            return self._called_spec(value)
+        return super()._type_spec_from_expr_uncached(value, **kwargs)
+
+    def _member_specs(self, value):
+        profile = self._profile_of(value)
+        return (self._analyzer._own_answer(*profile, members=True)
+                if profile is not None else OperatorTypeQuery._member_specs(self, value))
+
+    def _choice_spec(self, bodies):
+        # An arm that gives na has the type of the others.
+        return super()._choice_spec([
+            body for body in bodies
+            if not self._selection_node_is_na(self._selection_terminal_expr(body))])
+
+
+class CallTypes:
+    """What the calls of a script hand to its functions, and what they give.
+
+    A parameter without a written type has the type of its argument, call by
+    call. So a body is read once for each mixture of types it is given, from
+    the script's own calls inwards. ``mixtures`` holds them for each function
+    in the order they are met, each with the type of the value it gives, and
+    ``inside`` holds, for a function and one of its mixtures, the mixture that
+    each call in the body hands on. ``live`` counts the mixtures that the
+    script reaches; the others come from bodies that nothing calls. A type
+    that is not known is ``None``.
+    """
+
+    def __init__(self, analyzer, infos, call_edges, bound_args):
+        self._analyzer = analyzer
+        self.infos = {
+            name: info for name, info in infos.items() if info.node is not None
+        }
+        self._calls = {
+            id(call): (callee, () if self.infos[callee].is_udt_method
+                       else bound_args(callee, call))
+            for _owner, callee, call in call_edges if callee in self.infos
+        }
+        self.mixtures = {name: {} for name in self.infos}
+        self.inside = {(None, ()): {}}
+        # For a function and one of its mixtures: ``CallTypeQuery.arrays`` and
+        # ``CallTypeQuery.texts``.
+        self.arrays = {}
+        self.texts = {}
+        self.live = {}
+        self._written = {}
+        self._members = {}
+        self._noted = self.inside[None, ()]
+        self._open = False
+
+    def read(self, call_edges) -> None:
+        """Follow the script's calls, and then the bodies that none reaches."""
+        for owner, _callee, call in call_edges:
+            if owner is None and self.holds(call):
+                self.value_of(call)
+        # Not every call of a method is known here, so a method that has one
+        # is read with the types of its one body.
+        for name in {key: None for _call, key in self._analyzer._method_call_bindings}:
+            if name in self.infos:
+                self.follow(name, self.written(name))
+        self.live = {
+            name: len(reached) for name, reached in self.mixtures.items() if reached
+        }
+        # The parameters of the others have no type. Callers come first: what
+        # they hand on may be known.
+        for name in reversed(self.infos):
+            if not self.mixtures[name]:
+                self.follow(name, tuple(
+                    self._declared(name, index)
+                    for index in range(len(self.infos[name].node.params))
+                ))
+
+    def holds(self, call) -> bool:
+        return id(call) in self._calls
+
+    def callee(self, call_id: int) -> str:
+        return self._calls[call_id][0]
+
+    def settled(self, spec):
+        """The type that a value has in a copy; None while it is open.
+
+        An enum is stored as a scalar, which the reading of the call knows. A
+        table is no value in the C++, so it has the type of no other object.
+        """
+        family = self._analyzer._primitive_pine_type_from_spec(spec)
+        if family != PineType.UNKNOWN:
+            return TypeSpec.primitive(family.value)
+        if spec == TypeSpec.primitive("int64"):
+            return TypeSpec.primitive("int")
+        if (spec is None or spec.kind in ("primitive", "enum")
+                or spec.kind == "udt" and spec.name not in self._analyzer._udt_fields
+                and spec.name not in _DRAWING_TYPE_NAMES):
+            return None
+        return spec
+
+    def _declared(self, name, index):
+        declared = self._analyzer._func_param_type_specs.get(name, ())
+        return declared[index] if index < len(declared) else None
+
+    def written(self, name) -> tuple:
+        """The types that the one body of a function without copies has."""
+        if name not in self._written:
+            info = self.infos[name]
+            specs, types = info.param_type_specs or (), info.param_types or ()
+            self._written[name] = tuple(
+                self._declared(name, index)
+                or self.settled(specs[index] if index < len(specs) else None)
+                or self.settled(
+                    TypeSpec.primitive(types[index].value) if index < len(types) else None)
+                or TypeSpec.primitive("float")
+                for index in range(len(info.node.params))
+            )
+        return self._written[name]
+
+    def value_of(self, call, query=None):
+        """The type of what a written call gives where it stands."""
+        return self.follow(self.callee(id(call)), self._handed_on(call, query))
+
+    def members_of(self, call, query):
+        """The types of the members, if the call gives a tuple."""
+        self.value_of(call, query)
+        return self._members.get((self.callee(id(call)), self._handed_on(call, query)))
+
+    def _handed_on(self, call, query) -> tuple:
+        types = self._noted.get(id(call))
+        if types is None:
+            types = self._noted[id(call)] = self._argument_types(call, query)
+        return types
+
+    def _argument_types(self, call, query) -> tuple:
+        name, arguments = self._calls[id(call)]
+        written = self.written(name)
+        if self.infos[name].is_udt_method:
+            return written
+        types = self._analyzer._callable_bound_param_types_by_node.get(id(call), ())
+        if query is None:
+            types = self._analyzer._numbers_beside_another_kind(
+                self.infos[name], arguments, types)
+        specs = self._analyzer._callable_bound_param_specs_by_node.get(id(call), ())
+        result = []
+        for index, single in enumerate(written):
+            if self._declared(name, index) is not None:
+                result.append(single)
+                continue
+            argument = arguments[index] if index < len(arguments) else None
+            read = (
+                self.settled(TypeSpec.primitive(types[index].value))
+                if index < len(types) else None
+            )
+            local = False
+            if query is None:
+                exact = self.settled(specs[index] if index < len(specs) else None)
+                if (exact is None and read is None
+                        and isinstance(argument, FuncCall) and self.holds(argument)):
+                    exact = self.value_of(argument)
+            else:
+                # The body was read before any call gave its names a type.
+                exact = (self.settled(query._value_spec(argument))
+                         if argument is not None else None)
+                local = argument is not None and query.reads_a_name(argument)
+            if exact is not None and (local or exact.kind != "primitive"):
+                result.append(exact)
+            elif local and self._open:
+                result.append(None)
+            else:
+                result.append(read or exact or single)
+        return tuple(result)
+
+    def follow(self, name, types):
+        """Read the body of ``name`` for one mixture of argument types."""
+        reached = self.mixtures[name]
+        if types in reached:
+            return reached[types]
+        analyzer, node = self._analyzer, self.infos[name].node
+        if analyzer._budget is not None:
+            analyzer._budget.check(node.loc, Phase.ANALYZER)
+            if reached:
+                # Each further mixture reads the body again, and can write it again.
+                analyzer._budget.expand(
+                    analyzer._budget.size(node), node.loc, Phase.ANALYZER, name)
+        # A function cannot call itself, so nothing asks before it is known.
+        reached[types] = None
+        symbols = analyzer._symbols
+        before = (self._noted, self._open,
+                  analyzer._current_top_level_stmt, symbols.current_scope)
+        self._noted = self.inside[name, types] = {}
+        self._open = None in types
+        analyzer._current_top_level_stmt = node
+        symbols.current_scope = analyzer._operator_definition_scopes.get(
+            id(node), symbols.global_scope,
+        )
+        try:
+            names = dict(zip(node.params, types))
+            query = CallTypeQuery(analyzer, dict(names))
+            self.arrays[name, types] = query.arrays
+            self.texts[name, types] = query.texts
+            query.follow(node.body)
+            query = CallTypeQuery(analyzer, names)
+            reached[types] = self.settled(query.body_value_spec(node.body))
+            last = node.body[-1] if node.body else None
+            last = last.expr if isinstance(last, ExprStmt) else last
+            if isinstance(last, TupleLiteral):
+                self._members[name, types] = tuple(
+                    self.settled(query._value_spec(member)) for member in last.elements)
+        finally:
+            (self._noted, self._open,
+             analyzer._current_top_level_stmt, symbols.current_scope) = before
+        return reached[types]

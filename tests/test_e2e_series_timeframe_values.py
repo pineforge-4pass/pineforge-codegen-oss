@@ -2,6 +2,7 @@
 
 Set PINEFORGE_BTCUSDT_1H_FEED to the BTCUSDT hourly OHLCV CSV, alongside the
 usual PINEFORGE_ENGINE_INCLUDE / PINEFORGE_ENGINE_LIB / Eigen configuration.
+Without that variable the file beside the private tapes is taken.
 Only the native fixture requires these inputs; the join self-check runs in CI.
 Each native row leaves join.tsv and its SHA256 in pytest's temporary directory.
 """
@@ -24,10 +25,12 @@ from tests._e2e import (
     build_strategy_library, engine_root, run_strategy, transpile_json,
 )
 from tests._private_fixtures import fixture_path
+from tests._tape_trades import symbol_facts
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "series_timeframe"
 FEED_ENV = "PINEFORGE_BTCUSDT_1H_FEED"
+TAPE_SYMBOL = "BINANCE:BTCUSDT"
 UTC = dt.timezone.utc
 TAPE_ZONE = dt.timezone(dt.timedelta(hours=8))
 START_MS = 1704067200000  # 2024-01-01 00:00 UTC
@@ -72,6 +75,11 @@ CASES = (
 )
 
 
+def _lot() -> Decimal:
+    """The lot of the exported symbol: a quantity with more places is cut to it."""
+    return Decimal(str(symbol_facts(TAPE_SYMBOL)["qty_step"]))
+
+
 def _utc_ms(label: str, zone: dt.tzinfo) -> int:
     return int(dt.datetime.strptime(label, "%Y-%m-%d %H:%M")
                .replace(tzinfo=zone).timestamp() * 1000)
@@ -94,7 +102,7 @@ def _tape_entries(case: Case) -> dict[int, Decimal]:
     rows = [row for row in all_rows if row["source"] == case.tape_source]
     assert rows, f"no committed tape rows for {case}"
     # Use the whole column, including other exported sources. In particular,
-    # the all-integer price-counter rows share the parity row's five places.
+    # the all-integer price-counter rows share the parity row's places.
     precision = min(Decimal(cell).as_tuple().exponent
                     for row in all_rows for cell in row[case.column].split(","))
     quantum = Decimal(1).scaleb(precision)
@@ -185,7 +193,7 @@ class Comparison:
 
 def _quantum(tape: dict[int, Decimal]) -> Decimal:
     # Column precision, rather than each cell's spelling: a tape's "1" must
-    # still detect 1.00001 when that column records five fractional places.
+    # still detect one lot more when that column records the lot's places.
     assert tape, "cannot compare an empty tape"
     return Decimal(1).scaleb(min(amount.as_tuple().exponent
                                 for amount in tape.values()))
@@ -357,9 +365,8 @@ def native_inputs(tmp_path_factory) -> tuple[Path, Path]:
     if not (engine / "scripts" / "run_strategy.py").is_file():
         pytest.skip(f"engine checkout {engine} has no scripts/run_strategy.py")
     raw = os.environ.get(FEED_ENV)
-    if not raw:
-        pytest.skip(f"BTCUSDT 1h feed missing: set {FEED_ENV} to the hourly OHLCV CSV")
-    original = Path(raw).expanduser()
+    # Without the variable it's the file that lies beside the tapes in the private fixtures.
+    original = Path(raw).expanduser() if raw else fixture_path(FIXTURES / "binance_btcusdt_1h_2024_jan_feb.csv")
     if not original.is_file():
         pytest.skip(f"BTCUSDT 1h feed missing: {FEED_ENV}={original}")
     with original.open(encoding="utf-8") as stream:
@@ -400,7 +407,7 @@ def native_entries(native_inputs, tmp_path_factory):
             blob, _, stderr = run_strategy(
                 engine, directory, feed,
                 {"input_tf": "60", "script_tf": "60",
-                 "runtime_overrides": {"qty_step": 0.00001}},
+                 "runtime_overrides": {"qty_step": float(_lot())}},
                 "values")
             (directory / "run.stderr").write_text(stderr, encoding="utf-8")
             cache[source] = _engine_entries(blob)
@@ -419,7 +426,7 @@ def test_native_entry_quantities_match_committed_tape_rules(
     destination = _write_log(tmp_path, case.fixture, log)
     if case.fixture in STATE_SOURCES:
         # The run applies the symbol's quantity step, so every report must
-        # match the tape exactly: all 477 entries equal, none different.
+        # match the tape exactly: every entry equal, none different.
         reports = [(case.fixture, comparison)]
         for arm in ("60", "240"):
             source = f"{case.fixture.removesuffix('-parity')}-fixed-{arm}"
@@ -482,11 +489,8 @@ STATE_TAPE_CHECK_CASES = tuple(
 def test_join_self_check_pins_literal_export_precision(case: Case, sign: int) -> None:
     tape = _tape_entries(case)
     # Independent export contract: never derive the perturbation from _quantum.
-    quantum = {
-        "tv_bar_quantities.tsv": Decimal("0.00001"),
-        "tv_hour_entries.tsv": Decimal("0.01"),
-        "tv_state_entries.tsv": Decimal("0.00001"),
-    }[case.tape]
+    # The hour sources spell the hour in hundredths, the others fill whole lots.
+    quantum = Decimal("0.01") if case.tape == "tv_hour_entries.tsv" else _lot()
     assert _quantum(tape) == quantum
     engine = dict(tape)
     # Compare complete synthetic entries, including the parity export's
@@ -494,7 +498,7 @@ def test_join_self_check_pins_literal_export_precision(case: Case, sign: int) ->
     _assert_matches(_compare(engine, tape), case.fixture)
     stamp = min(tape)
     if case.column == "entry_quantities":
-        assert tape[stamp] == Decimal("2")  # An integer-valued counter cell.
+        assert tape[stamp] % 1 == 0  # An integer-valued counter cell.
     engine[stamp] += sign * quantum
     comparison = _compare(engine, tape)
     assert comparison.different == (stamp,)
@@ -515,16 +519,17 @@ def test_join_self_check_pins_literal_export_precision(case: Case, sign: int) ->
 def test_join_self_check_counter_cell_spelling(
         case: Case, spelling: str, sign: int) -> None:
     tape = _tape_entries(case)
-    assert _quantum(tape) == Decimal("0.00001")
+    lot = _lot()
+    assert _quantum(tape) == lot
     stamp = min(tape)
     # Synthetic cell spellings, not new native expectations. The price-counter
     # exports have no fractional cells; retain their independent column scale
-    # while exercising both a bare "1" and a five-place fractional spelling.
+    # while exercising both a bare "1" and a fractional spelling in whole lots.
     tape[stamp] = Decimal(spelling)
-    assert _quantum(tape) == Decimal("0.00001")
+    assert _quantum(tape) == lot
     engine = dict(tape)
     _assert_matches(_compare(engine, tape), case.fixture)
-    engine[stamp] += sign * Decimal("0.00001")
+    engine[stamp] += sign * lot
     comparison = _compare(engine, tape)
     assert comparison.different == (stamp,)
     assert comparison.equal == len(tape) - 1

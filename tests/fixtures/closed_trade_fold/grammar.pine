@@ -71,7 +71,6 @@ if strategy.closedtrades > 0
             reverseEqual += 1
         if 0 != amount
             reverseUnequal += 1
-        // fold-body-end
 
 // @pf-trace rows=rows
 // @pf-trace eqLong=eqLong

@@ -18,6 +18,7 @@ every shape on each close, and the window admits every entry of the week.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -26,17 +27,18 @@ from pineforge_codegen import transpile
 from tests._compile import compile_cpp
 from tests._security_tapes import mismatches, replay, source, tape_exits
 from tests._e2e import Build, skip_unless_e2e_env
+from tests.test_e2e_made_chart import assert_the_recording_follows
 
 FIXTURES = Path(__file__).parent / "fixtures" / "silent_tv"
 NAME = "cgs_int64_const"
-WIDE = "2880000000|2880000000|2880000000|2160000000|2160000000|3000000000|4000000000|-2160000000|2880000000"
 
 
 def test_the_int64_constant_tape_replays(tmp_path):
     engine = skip_unless_e2e_env()
-    exits = replay(engine, tmp_path, {NAME: Build(source(NAME, FIXTURES))})[NAME]
     tape = tape_exits(NAME, FIXTURES)
-    assert len(tape) == 336 and set(tape.values()) == {WIDE}
+    exits = replay(engine, tmp_path, {NAME: Build(source(NAME, FIXTURES))})[NAME]
+    assert len(tape) == 336
+    assert_the_recording_follows(f"silent_tv/{NAME}", tape)
     missed = mismatches(tape, exits)
     assert not missed, f"{len(missed)} of {len(tape)} exits differ:\n" + "\n".join(missed[:5])
     print(f"int64 constants: {len(tape)} of {len(tape)} exit Signals equal TradingView's")
@@ -79,13 +81,13 @@ def test_narrow_arithmetic_keeps_its_spelling(body, spelling):
 
 def test_arithmetic_over_a_variable_is_not_folded():
     # ``n`` is no constant, so nothing folds it; past int32 its product is
-    # computed at run time in 64 bits, na-aware since a script variable can
-    # be na (the C++ int product ``(n * 7200000)`` this
-    # used to pin overflowed at n = 401).
+    # computed at run time in 64 bits (the C++ int product ``(n * 3600000)``
+    # this used to pin overflowed at n = 597). n is never missing, so nothing
+    # asks (docs/reference/known-codegen-quirks.md, 9).
     cpp = transpile('//@version=6\nstrategy("narrow")\n'
-                    "var int n = 400\nn += 1\nx = n * 7200000\nplot(x)")
-    assert "(n * 7200000)" not in cpp and "LL)" not in cpp
-    assert "auto _pf_wide_l = (n); auto _pf_wide_r = (7200000);" in cpp
+                    "var int n = 400\nn += 1\nx = n * 3600000\nplot(x)")
+    assert "(n * 3600000)" not in cpp and not re.search(r"\dLL\)", cpp)
+    assert "(static_cast<int64_t>(n) * 3600000)" in cpp
     compile_cpp(cpp)
 
 
@@ -99,17 +101,17 @@ def test_a_parameter_named_like_a_constant_is_not_folded():
         "plot(f(2))\n"
     )
     assert "static_cast<int64_t>(2880000000LL)" not in cpp
-    # The parameter's product uses run-time 64-bit integer arithmetic.
-    assert "auto _pf_wide_l = (400); auto _pf_wide_r = (MS);" in cpp
+    # The parameter is 2 in every call, so its product is known to fit.
+    assert "(400 * MS)" in cpp
 
 
 @pytest.mark.parametrize("body, kept", [
     # A request.security helper's var state holding a constant past int32
-    # keeps the int slot it compiled with (its state map holds int, float,
-    # bool and string values).
+    # has a 64-bit slot, as any other variable. TradingView's recording keeps
+    # int(5e9) whole in a request.
     ('h() =>\n    var int v = 3000000000\n    v := v + 1\n    v\n'
-     'x = request.security(syminfo.tickerid, "60", h())\nplot(x)', "int v = na<int>();"),
-    # So does one sharing its spelling with another callable's local.
+     'x = request.security(syminfo.tickerid, "60", h())\nplot(x)', "int64_t v = na<int64_t>();"),
+    # One sharing its spelling with another callable's local keeps its own.
     ('h() =>\n    var int n = 0\n    n += 1\n    n\ng() =>\n    n = 3000000000\n    n\n'
      'x = request.security(syminfo.tickerid, "60", h())\nplot(x + g())', "int n = na<int>();"),
     # The shared array and its parameter must both hold the full literal.

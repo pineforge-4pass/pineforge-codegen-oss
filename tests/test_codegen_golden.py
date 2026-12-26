@@ -1,54 +1,23 @@
-"""Byte-identical golden harness for matrix corpus probes (Task 2.17).
+"""The kept C++ of a matrix script, byte for byte.
 
-Goldens compare legacy_cpp-normalised lowering, excluding the additive settings
+The golden compares legacy_cpp-normalised lowering, excluding the additive settings
 scaffold and exception wrappers. test_checked_settings exercises actual output.
 """
-import os
 from pathlib import Path
 import pytest
 from tests._emitted_member_assertions import assert_int_member, assert_member_type
 from tests._legacy_cpp import legacy_cpp, legacy_literal_get
 from pineforge_codegen import transpile
 
-# Resolve the engine corpus from the sibling checkout (../pineforge-engine)
-# or PINEFORGE_ENGINE_CORPUS.  The golden itself uses a checked-in fixture so
-# codegen-only CI cannot silently skip it; the optional corpus assertion keeps
-# that fixture byte-identical to its authoritative engine-corpus source.
-CORPUS_ROOT = Path(
-    os.environ.get(
-        "PINEFORGE_ENGINE_CORPUS",
-        Path(__file__).resolve().parents[2] / "pineforge-engine" / "corpus" / "validation",
-    )
-)
 GOLDEN_ROOT = Path(__file__).parent / "golden"
 FIXTURE_ROOT = Path(__file__).parent / "fixtures"
-MATRIX_EIGEN_FIXTURE = FIXTURE_ROOT / "matrix_eigen_pca.pine"
-_MATRIX_EIGEN_CORPUS_CANDIDATES = (
-    CORPUS_ROOT / "matrix-covariance-eigen-pca-01" / "strategy.pine",
-    CORPUS_ROOT
-    / "validation"
-    / "matrix-covariance-eigen-pca-01"
-    / "strategy.pine",
-)
-MATRIX_EIGEN_CORPUS_SOURCE = next(
-    (path for path in _MATRIX_EIGEN_CORPUS_CANDIDATES if path.exists()),
-    _MATRIX_EIGEN_CORPUS_CANDIDATES[0],
-)
 
 
-def test_matrix_eigen_pca_byte_identical():
+def test_largest_eigenvalue_byte_identical():
     # The golden keeps coded call sites, excluding additive run-failure scaffolds.
-    src = MATRIX_EIGEN_FIXTURE.read_text()
-    expected = (GOLDEN_ROOT / "matrix_eigen_pca.cpp").read_text()
+    src = (FIXTURE_ROOT / "largest_eigenvalue.pine").read_text()
+    expected = (GOLDEN_ROOT / "largest_eigenvalue.cpp").read_text()
     assert legacy_literal_get(legacy_cpp(transpile(src))) == expected
-
-
-@pytest.mark.skipif(
-    not MATRIX_EIGEN_CORPUS_SOURCE.exists(),
-    reason="authoritative engine-corpus source not available",
-)
-def test_matrix_eigen_pca_fixture_matches_engine_corpus():
-    assert MATRIX_EIGEN_FIXTURE.read_bytes() == MATRIX_EIGEN_CORPUS_SOURCE.read_bytes()
 
 
 # ---------------------------------------------------------------------------
@@ -80,9 +49,10 @@ def test_g2_syminfo_prefix_emits_derived():
     assert "std::string x" in cpp
 
 
-def test_g2_syminfo_root_emits_na_string():
+def test_g2_syminfo_root_reads_the_run_metadata():
     cpp = _gen("x = syminfo.root\n")
-    assert 'na<std::string>()' in cpp
+    assert 'get_syminfo_text("root")' in cpp
+    assert "std::string x" in cpp
 
 
 def test_g2_syminfo_pricescale_reads_the_run_metadata():
@@ -99,10 +69,9 @@ def test_g2_syminfo_minmove_reads_the_run_metadata():
 def test_g2_derivation_helpers_always_emitted():
     """Derivation helpers must appear in every generated file (even unused)."""
     cpp = _gen("x = close\n")
-    assert "_pf_derive_main_tickerid" in cpp
     assert "_pf_derive_prefix" in cpp
     # Helper should appear before class definition
-    helper_pos = cpp.find("_pf_derive_main_tickerid")
+    helper_pos = cpp.find("_pf_derive_prefix")
     class_pos = cpp.find("class GeneratedStrategy")
     assert helper_pos < class_pos, "Derivation helpers must appear before class"
 

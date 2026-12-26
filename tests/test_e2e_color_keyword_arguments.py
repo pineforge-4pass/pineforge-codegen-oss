@@ -28,8 +28,8 @@ NAME = "cgs2_color_keywords"
 
 def test_the_color_keyword_tape_replays(tmp_path):
     engine = skip_unless_e2e_env()
-    exits = replay(engine, tmp_path, {NAME: Build(source(NAME, FIXTURES))})[NAME]
     tape = tape_exits(NAME, FIXTURES)
+    exits = replay(engine, tmp_path, {NAME: Build(source(NAME, FIXTURES))})[NAME]
     assert len(tape) == 336
     # Every keyword color equals its positional twin on TradingView.
     assert all(signal.split("|")[0] == signal.split("|")[7]

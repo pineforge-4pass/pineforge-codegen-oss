@@ -41,6 +41,46 @@ int main() {
     assert tuple(map(float, result.split())) == expected
 
 
+# A written offset is kept whatever max_bars_back says. One that the run works
+# out reaches as far back as TradingView's manual gives the series: 10000 bars
+# for a price, 5000 for a variable, an indicator and an array.
+@pytest.mark.parametrize("directive", ["", ", max_bars_back=100"])
+def test_a_script_reads_as_far_back_as_it_asks(directive):
+    source = f'//@version=6\nstrategy("how far back"{directive})\n' + (
+        "price_lag = input.int(7000)\n"
+        "other_lag = input.int(5000)\n"
+        "doubled = close * 2\n"
+        "prices = array.from(close)\n"
+        "older(float src) => src[400]\n"
+        "observed_open = open[200]\n"
+        "observed_close = close[price_lag]\n"
+        "observed_user = doubled[other_lag]\n"
+        "observed_ta = ta.highest(close, 3)[other_lag]\n"
+        "observed_array = na(prices[other_lag]) ? -1.0 : (prices[other_lag]).get(0)\n"
+        'observed_request = request.security(syminfo.tickerid, "1", older(high[400]))\n'
+    )
+    driver = r'''
+#include <iostream>
+int main() {
+    GeneratedStrategy strategy;
+    std::vector<Bar> bars;
+    for (int i = 0; i < 7101; ++i) {
+        double price = i + 1.0;
+        bars.push_back(Bar{price, price, price, price, 1.0, i * int64_t{60000}});
+    }
+    strategy.run(bars.data(), bars.size(), "1", "1");
+    std::cout << strategy.observed_open << " " << strategy.observed_close << " "
+              << strategy.observed_user << " " << strategy.observed_ta << " "
+              << strategy.observed_array << " " << strategy._req_sec_0;
+}
+'''
+    # The last price is 7101: 7101-200, 7101-7000, 2*(7101-5000), then twice
+    # 7101-5000, and 7101-400-400 where the argument is shifted already.
+    expected = (6901.0, 101.0, 4202.0, 2101.0, 2101.0, 6301.0)
+    result = run_emitted_tu(transpile(source), driver, opt="-O2", label="how far back")
+    assert tuple(map(float, result.split())) == expected
+
+
 _ONE_BAR_STOP_DRIVER = r'''
 #include <iostream>
 int main() {
@@ -211,7 +251,6 @@ int main() {
     'observed = request.security(syminfo.tickerid, "1", read(lag))\n',
     'lag = input.int(150)\nread(int k) =>\n    x = str.tostring(close)\n    x[k]\n'
     'observed = request.security(syminfo.tickerid, "1", read(lag))\n',
-    'length = input.int(151)\nobserved = close > 0 and ta.roc(close, length) > 0\n',
 ])
 def test_each_history_store_propagates_the_operator_failure(body):
     driver = r'''
@@ -229,7 +268,7 @@ int main() {
         opt="-O2", label="history store capacity",
     ).splitlines()
     assert result[0] == "pine_runtime_limit"
-    # Lag 150, composed offset 60+60, and held length 151 all exceed 100 slots.
+    # Lag 150 and the composed offset 60+60 exceed 100 slots.
     assert json.loads(result[1]) == {"limit": "max_bars_back", "max": 100}
 
 
@@ -451,7 +490,7 @@ int main() {
     assert tuple(map(int, result[2].split())) == expected
 
 
-def test_linefills_do_not_consume_the_collected_drawing_bound():
+def test_one_linefill_made_sixty_times_stays_within_the_drawing_bound():
     source = HEADER + """var line first = line.new(0, 1, 1, 1)
 var line second = line.new(0, 2, 1, 2)
 var fills = array.new<linefill>()
@@ -474,8 +513,9 @@ int main() {
 '''
     result = run_emitted_tu(
         transpile(source, drawing_capacity=2), driver,
-        opt="-O2", label="linefills outside collected drawing capacity",
+        opt="-O2", label="one linefill within the drawing capacity",
     ).splitlines()
     assert result[0] == ""
-    # Two persistent lines and sixty uncollected linefill creations stay live.
-    assert tuple(map(int, result[1].split())) == (2, 60)
+    # Two persistent lines have one linefill, however often it is asked for
+    # (recorded on TradingView, 2026-12-23).
+    assert tuple(map(int, result[1].split())) == (2, 1)

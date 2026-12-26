@@ -22,6 +22,7 @@ from tests._e2e import (
     Build, chart_feed_head, execute_all, ok, skip_unless_e2e_env,
 )
 from tests._security_tapes import mismatches, replay, source, tape_exits
+from tests.test_e2e_made_chart import texts_on_the_made_chart
 
 FIXTURES = Path(__file__).parent / "fixtures" / "silent2_tv"
 NAME = "cgs2_array_index_loop"
@@ -64,11 +65,11 @@ def test_the_bool_copy_tape_replays(tmp_path):
     # TradingView counts each element's value at its iteration: 3 or 2 set
     # flags before the body flips them, and 0 or 1 after.
     name = "cgs2_array_loop_bool_copy"
-    exits = replay(skip_unless_e2e_env(), tmp_path,
-                   {name: Build(source(name, FIXTURES))})[name]
+    engine = skip_unless_e2e_env()
     tape = tape_exits(name, FIXTURES)
+    exits = replay(engine, tmp_path, {name: Build(source(name, FIXTURES))})[name]
     assert len(tape) == 336
-    assert set(tape.values()) == {"3|0", "2|1"}
+    assert set(tape.values()) == texts_on_the_made_chart(f"silent2_tv/{name}")
     missed = mismatches(tape, exits)
     assert not missed, f"{len(missed)} of {len(tape)} exits differ:\n" + "\n".join(missed[:5])
 

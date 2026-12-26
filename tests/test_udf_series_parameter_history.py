@@ -7,11 +7,11 @@ import re
 from pineforge_codegen import transpile
 from tests.test_runtime_var_initialization import _compile_and_run
 
-# _SOURCE reads history through a non-literal offset (the loop variable) and has
-# no max_bars_back directive, so its bare series are declared with the default
-# history capacity, `Series<double> name{5000};`; a script that reads only
-# literal offsets keeps the bare declaration `Series<double> name;`.
-_MEMBER_DYNAMIC = r"^\s+Series<double> (_udf_series_arg_\d+)\{5000\};$"
+# max3 reads `src` through a non-literal offset (the loop variable), so a series
+# handed over as `src` keeps TradingView's limit of 5000 bars back and the
+# current bar, `Series<double> name{5001};`; one that is read through literal
+# offsets only keeps the bare declaration `Series<double> name;`.
+_MEMBER_DYNAMIC = r"^\s+Series<double> (_udf_series_arg_\d+)\{5001\};$"
 
 _SOURCE = '''//@version=6
 strategy("UDF series parameter chart history")

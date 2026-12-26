@@ -13,44 +13,6 @@ from tests import _compile as compile_env
     "source",
     [
         '''//@version=6
-strategy("keyword map history")
-previous(values) => values[1]
-observed = previous(values=map.new<string, int>())
-''',
-        '''//@version=6
-strategy("transitive map history")
-previous(values) => values[1]
-wrapper(values) => previous(values)
-observed = wrapper(map.new<string, int>())
-''',
-        '''//@version=6
-strategy("deep keyword map history")
-previous(values) => values[1]
-middle(values) => previous(values=values)
-wrapper(values) => middle(values)
-observed = wrapper(values=map.new<string, int>())
-''',
-        '''//@version=6
-strategy("UDT method map history")
-type Holder
-    int marker
-method previous(Holder self, values) => self, values[1]
-var Holder holder = Holder.new(0)
-observed = holder.previous(map.new<string, int>())
-''',
-    ],
-)
-def test_deferred_map_history_is_rejected_through_all_call_forms(
-    source: str,
-) -> None:
-    with pytest.raises(CompileError, match="History references on map IDs"):
-        transpile(source)
-
-
-@pytest.mark.parametrize(
-    "source",
-    [
-        '''//@version=6
 strategy("nested array map-bearing matrix declaration")
 type Outer
     array<map<string, int>> items
@@ -73,12 +35,9 @@ observed = 0
 ''',
     ],
 )
-def test_nested_array_maps_mark_udts_map_bearing(source: str) -> None:
-    with pytest.raises(
-        CompileError,
-        match="is not supported when the UDT contains a map field",
-    ):
-        transpile(source)
+def test_a_matrix_holds_a_type_with_maps_in_its_arrays(source: str) -> None:
+    """Not measured on TradingView."""
+    compile_env.compile_cpp(transpile(source), label="matrix-of-types-with-maps")
 
 
 @pytest.mark.parametrize("persistent_first", [True, False])

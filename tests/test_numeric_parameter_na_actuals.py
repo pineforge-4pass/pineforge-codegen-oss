@@ -2,8 +2,9 @@
 
 The test runs two choices where the integer input is either missing or finite.
 It checks the emitted strategy's selected values and the following calculation.
-A source check also keeps the call handing the integer itself: int(...) is an
-int even when its operand is na, so the untyped parameter takes an int.
+A source check also keeps the call handing the stored number itself: a whole
+number that can be missing is a double (docs/reference/known-codegen-quirks.md,
+9), and so is the untyped parameter that takes it.
 """
 
 from __future__ import annotations
@@ -15,7 +16,6 @@ import pytest
 
 from pineforge_codegen import transpile
 from tests._compile import run_emitted_tu
-from tests._numeric_expected import integer_to_double
 
 
 _NA_FIRST = """//@version=6
@@ -110,7 +110,7 @@ int main() {
         for (unsigned count = 1; count <= bars.size(); ++count) {
             GeneratedStrategy strategy;
             static_assert(std::is_same_v<decltype(strategy.c), bool>);
-            static_assert(std::is_same_v<decltype(strategy.actual), int64_t>);  // int(<float series>)
+            static_assert(std::is_same_v<decltype(strategy.actual), double>);  // can be na
             static_assert(std::is_same_v<decltype(strategy.selected), double>);
             static_assert(std::is_same_v<decltype(strategy.y), double>);
             strategy.run(bars.data(), count, "1", "1");
@@ -121,8 +121,9 @@ int main() {
             std::cout << "{\"prefix\":" << count
                       << ",\"timestamp\":" << bars[count - 1].timestamp
                       << ",\"c\":" << (strategy.c ? "true" : "false")
-                      << ",\"actual\":" << strategy.actual
-                      << ",\"actual_na\":"
+                      << ",\"actual\":";
+            number(strategy.actual);
+            std::cout << ",\"actual_na\":"
                       << (is_na(strategy.actual) ? "true" : "false")
                       << ",\"selected\":";
             number(strategy.selected);
@@ -168,8 +169,10 @@ def _reference(payload):
             "prefix": prefix,
             "timestamp": bar["timestamp"],
             "c": selected_parameter,
-            # int(<float series>) is a 64-bit int: its na is the int64 minimum.
-            "actual": -(2**63) if actual is None else actual,
+            # The missing number itself was printed as the int64 minimum, its mark in
+            # a whole number of C++. In a double it is NaN
+            # (docs/reference/known-codegen-quirks.md, 9).
+            "actual": actual,
             "actual_na": actual is None,
             "selected": selected,
             "y": None if selected is None else selected + 1,
@@ -220,6 +223,4 @@ def test_untyped_parameter_na_actuals_keep_adapter(source, opt):
 @pytest.mark.parametrize("source", _SOURCES)
 def test_untyped_parameter_na_actuals_pass_the_integer(source):
     """Value agreement is established only by test 1."""
-    cpp = transpile(source)
-    adapter_call = f"choose_value({integer_to_double('actual')}, "
-    assert cpp.count(adapter_call) == 0
+    assert transpile(source).count("choose_value(actual, ") == 1

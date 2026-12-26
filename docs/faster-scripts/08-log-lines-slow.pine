@@ -1,0 +1,12 @@
+//@version=6
+strategy("Log lines (slow)", overlay = true, default_qty_type = strategy.fixed, default_qty_value = 1)
+
+// Hold while the price is above its average.
+float average = ta.sma(close, 200)
+if close > average
+    strategy.entry("Long", strategy.long)
+if close < average
+    strategy.close("Long")
+
+// A line in the log for every bar.
+log.info("Bar {0}: close {1}, average {2}", bar_index, close, average)

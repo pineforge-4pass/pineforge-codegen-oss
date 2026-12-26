@@ -133,8 +133,7 @@ def test_committed_host_members_are_the_derived_set() -> None:
     print(f"{len(derived.names)} of the host's {len(derived.host)} accessible members "
           f"reserved ({derived.host_class})")
 
-    # Daily chart publication adds a second direct base to the generated class.
-    # Its override names are reserved by the emitter alongside HOST_MEMBER_NAMES.
+    # The names a request's generated class reads from its base are reserved.
     daily = transpile('//@version=6\nstrategy("Daily request")\n'
                       'daily = request.security(syminfo.tickerid, "D", close, '
                       'lookahead = barmerge.lookahead_on)\nplot(daily)\n')
@@ -149,8 +148,7 @@ def test_committed_host_members_are_the_derived_set() -> None:
                    else gen.host_members(base, headers, cxx, includes))
         reads[base] = identifiers & members
         assert reads[base] <= CPP_RESERVED, (base, sorted(reads[base] - CPP_RESERVED))
-    assert "register_security_chart_eval" in reads[derived.host_class]
-    assert "publish_security_chart" in reads["pineforge::source::PineSecurityChartPublisher"]
+    assert "register_security_eval" in reads[derived.host_class]
 
 
 def test_identifier_scan_skips_comments_and_literals_only() -> None:
@@ -227,7 +225,7 @@ def test_generated_code_reads_no_unreserved_host_member() -> None:
     print(f"{transpiled} TUs name {len(named)} host members, all reserved")
 
 
-def test_daily_request_reserves_engine_members_from_both_strategy_bases():
+def test_daily_request_reserves_engine_members_of_its_strategy_base():
     from pineforge_codegen import transpile
     from pineforge_codegen.codegen.helpers import CPP_EMITTER_NAMES
     from pineforge_codegen.codegen.host_members import HOST_MEMBER_NAMES
@@ -238,10 +236,7 @@ def test_daily_request_reserves_engine_members_from_both_strategy_bases():
     declaration = re.search(r"class GeneratedStrategy\s*:\s*([^{]+)\{", cpp)
     assert declaration, "NOT COMPARED: expected strategy base classes, got no declaration"
     bases = re.findall(r"\bpublic\s+([\w:]+)", declaration[1])
-    required = {
-        "pineforge::source::PineStrategyHost": "register_security_chart_eval",
-        "pineforge::source::PineSecurityChartPublisher": "publish_security_chart",
-    }
+    required = {"pineforge::source::PineStrategyHost": "register_security_eval"}
     assert set(bases) == required.keys(), f"NOT COMPARED: expected {list(required)}, got {bases}"
     headers = tuple(line for line in cpp.splitlines() if line.startswith("#include"))
     gen, cxx, includes = _clang_env()

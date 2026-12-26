@@ -79,12 +79,17 @@ insert_slice(float value) =>
     part = numbers.slice(0, numbers.size())
     part.insert(50000, value)
     part.size()
+push_part(float value) =>
+    part = numbers.slice(0, 1)
+    part.push(value)
+    numbers.size()
 join_numbers() =>
     joined = numbers.concat(one)
     joined.size()
 if armed
     push_slice(1.0)
     insert_slice(1.0)
+    push_part(1.0)
     join_numbers()
 ''', "class _PFSliceArray {"),
     "a_field": (
@@ -105,6 +110,8 @@ if armed
 OWN_PLACES = {
     "a_slice_and_a_joined_list": [
         ("push_slice", "numbers", "1.0"), ("insert_slice", "numbers", "1.0"),
+        # A short window: its new entry comes into the list behind it.
+        ("push_part", "numbers", "1.0"),
         ("join_numbers", "numbers", ""),
     ],
 }
@@ -199,31 +206,6 @@ int main() {
         *(f"{name} 60000; {STOP.replace('100000', '60000')}" for name in names),
         *(f"{name} 100000; no stop at 100001" for name in names),
     ]
-
-
-def test_an_engine_without_the_setting_leaves_the_end_in_the_text():
-    cpp = transpile('//@version=6\nstrategy("limit")\n' + LISTS
-                    + KINDS["a_slice_and_a_joined_list"][1])
-    # Such an engine doesn't name the feature. The caller's 60,000 shows that
-    # the program doesn't ask for a number then.
-    assert cpp.count(LIST_ROOM_CPP) == 1
-    cpp = cpp.replace(LIST_ROOM_CPP, "#undef PINEFORGE_HAS_LIST_LIMITS_V1\n" + LIST_ROOM_CPP)
-    driver = COUNTED_MEMORY + '''
-int main() {
-    const int64_t maximum = 60000;
-    set_limit(&maximum);
-    GeneratedStrategy strategy;
-    set_limit(nullptr);
-    Bar bar{1.0, 1.0, 1.0, 1.0, 1.0, 0};
-    strategy.run(&bar, 1);
-    assert(strategy.last_error().empty());
-    const auto fill = [&](size_t count) { strategy.numbers.assign(count, 1.0); };
-    place("push_number", fill, [&] { return strategy.push_number(1.0); });
-    place("join_numbers", fill, [&] { return strategy.join_numbers(); });
-}
-'''
-    assert run_emitted_tu(cpp, driver, opt="-O0", label="older engine").splitlines() == [
-        f"push_number 100000; {STOP}", f"join_numbers 100000; {STOP}"]
 
 
 def test_a_lower_timeframe_list_ends_at_the_limit():

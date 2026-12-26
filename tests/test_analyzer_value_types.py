@@ -33,11 +33,15 @@ def _bound_terminals(body):
 
 
 def test_color_method_does_not_supply_constructor_evidence():
-    analyzer, (builtin, method) = _bound_terminals(
+    # Recorded on TradingView: beside a parameter named like a namespace the
+    # function of the namespace is still meant.
+    analyzer, (builtin, beside, method) = _bound_terminals(
         "paint() => color.rgb(1, 2, 3)\n"
         "readValue(Palette color) => color.rgb(1, 2, 3)\n"
+        "readOther(Palette mixer) => mixer.rgb(1, 2, 3)\n"
     )
     assert analyzer._is_color_constructor(builtin)
+    assert analyzer._is_color_constructor(beside)
     assert not analyzer._is_color_constructor(method)
 
 
@@ -64,6 +68,22 @@ def test_map_parameter_supplies_the_implicit_receiver():
     assert analyzer._terminal_map_call_return(method, {"map": mapping}) == (
         PineType.STRING, None,
     )
+
+
+def test_map_loop_keeps_the_integer_key_type_and_width():
+    program = _program(
+        "lastKey(map<int, float> pairs) =>\n"
+        "    int result = na\n"
+        "    for [key, value] in pairs\n"
+        "        result := key\n"
+        "    result\n"
+        "plot(lastKey(map.new<int, float>()))\n"
+    )
+    context = Analyzer(program).analyze()
+    function = next(node for node in program.body if isinstance(node, FuncDef))
+    key = function.body[1].body[0].value
+    # The first map parameter is the key. Pine integers use all 64 bits here.
+    assert context.callable_name_types[id(key)] == (PineType.INT, TypeSpec.primitive("int64"))
 
 
 def test_enum_ordinal_requires_an_unshadowed_enum():

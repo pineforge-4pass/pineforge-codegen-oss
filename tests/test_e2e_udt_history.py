@@ -6,16 +6,16 @@ value vs. reference types). TradingView's tapes of the synthetic probes in
 ``fixtures/udt_history_tv`` (see its README) read, through the history: a
 ``var`` object as it is now, a fresh object changed after its bar, a nested
 object, an object or na; boxes, lines and labels, a box deleted through its
-history; inside a function, a method and an ``if`` block, one value per
-execution of the scope, a function's ``var`` object at two call sites
+history; inside a function, a method and an ``if`` block, one value per bar,
+held on the bars that skip the scope (``udth_clock``, ``udth_clock_method``),
+a function's ``var`` object at two call sites
 included; ``==`` / ``!=`` of line and label references by identity; and the
 history of an expression whose value is an object (a field holding one, a
 function's result, a ternary's selection, of globals or of typed
-parameters), the reference it produced at its previous evaluation, on every
-execution of its scope below a lazy edge, the bars that skip the arm
-included (``udth_lazy``). Each probe closes its position with a comment
-spelling the values it read, and every exit Signal of a tape must be the
-engine's.
+parameters), worked out with its statement below a lazy edge, the bars that
+skip the arm included (``udth_lazy``). Each probe closes its position with a
+comment spelling the values it read, and every exit Signal of a tape must be
+the engine's.
 
 The codegen before this lane (``BASE``) declared such a history
 ``Series<double>`` and pushed the handles into it: none of the probes
@@ -34,57 +34,44 @@ from tests._e2e import (
     skip_unless_e2e_env, transpile_json,
 )
 from tests._security_tapes import mismatches, replay, source, tape_exits
-from tests._tape_trades import assert_same_trades
+from tests._tape_trades import Rows
+from tests.test_e2e_made_chart import assert_the_recording_follows
 
 FIXTURES = Path(__file__).parent / "fixtures" / "udt_history_tv"
 TAPES = ("udth_ref", "udth_box", "udth_box2", "udth_fn", "udth_fn2", "udth_method",
-         "udth_line_eq", "udth_expr", "udth_drawparam", "udth_lazy", "udth_clock")
+         "udth_line_eq", "udth_expr", "udth_drawparam", "udth_lazy", "udth_clock",
+         "udth_clock_method")
 # codegen main when the lane started (1.0.0 and its docs).
 BASE = "01b4ee3514ee57b3080f33072431bfd0699597a4"
 
 
 @pytest.fixture(scope="module")
-def exits(tmp_path_factory) -> dict[str, dict[int, str]]:
+def tapes() -> dict[str, Rows]:
+    return {name: tape_exits(name, FIXTURES) for name in TAPES}
+
+
+@pytest.fixture(scope="module")
+def exits(tapes, tmp_path_factory) -> dict[str, Rows]:
     engine = skip_unless_e2e_env()
     base = tmp_path_factory.mktemp("udt_history")
-    return replay(engine, base, {name: Build(source(name, FIXTURES))
-                                 for name in (*TAPES, "udth_clock_method")})
+    return replay(engine, base, {name: Build(source(name, FIXTURES)) for name in TAPES})
 
 
 @pytest.mark.parametrize("name", TAPES)
-def test_the_tape_replays(exits, name):
-    tape = tape_exits(name, FIXTURES)
+def test_the_tape_replays(tapes, exits, name):
+    tape = tapes[name]
     assert len(tape) == 336
     missed = mismatches(tape, exits[name])
     assert not missed, f"{len(missed)} of {len(tape)} exits differ:\n" + "\n".join(missed[:5])
 
 
-def test_a_method_receivers_history_still_counts_calls(exits):
-    # A known gap, pinned: TradingView keeps a receiver's history one slot per
-    # chart bar, holding the last call's receiver (udth_clock_method: on bar 7
-    # this[2] is bar 4's receiver), as the codegen does for a plain
-    # function's parameters (udth_clock). A typed method kept its own bridge,
-    # which pushes a receiver built at the call once per call, so from the
-    # third call on it reads the receiver two calls back: three bars
-    # further back.
-    tape = tape_exits("udth_clock_method", FIXTURES)
-    engine = exits["udth_clock_method"]
-    differing = {ms: (int(signal), int(engine[ms]))
-                 for ms, signal in tape.items() if engine.get(ms) != signal}
-    assert len(differing) == 111
-    assert all(ours == theirs - 3 for theirs, ours in differing.values())
-    # The gap is in the values: the trades are TradingView's.
-    assert_same_trades(tape.trades, engine.trades)
-
-
-def test_the_tapes_read_references():
-    # What TradingView read, before any replay: a var object's history is the
-    # object itself (d1 = 0), a change through c[1] reaches (c[2]).n (n2 = 1).
-    ref = set(tape_exits("udth_ref", FIXTURES).values())
-    assert {s.rsplit("|", 2)[0] for s in ref} == {"-1|-1|-1|-1|-1", "0|1|1|2|0"}
-    box = set(tape_exits("udth_box", FIXTURES).values())
-    assert box == {"-1|-1|-1|x|true", "0|0|-1|live|true"}
-    assert set(tape_exits("udth_line_eq", FIXTURES).values()) == {"1011|1111011111"}
+def test_the_tapes_read_references(tapes):
+    # What TradingView read, before any replay, is what the rule gives for the
+    # bar that placed the close (tests/test_e2e_made_chart.py): the history of
+    # a var object and of a var box is the object itself, and a change through
+    # c[1] is there in (c[2]).n one bar later.
+    for name in ("udth_ref", "udth_box"):
+        assert_the_recording_follows(f"udt_history_tv/{name}", tapes[name])
 
 
 @pytest.mark.parametrize("name", TAPES)

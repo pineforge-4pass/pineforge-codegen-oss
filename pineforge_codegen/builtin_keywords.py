@@ -1,79 +1,53 @@
 """Bind registered builtin keyword arguments to their parameter positions.
 
-TradingView names the parameters ``nz(source, replacement)`` and
-``fixnan(source)``, and evaluates a call's arguments in parameter order
-whatever order they are written in (TradingView probes ``kw_names`` and
-``kw_order``: ``nz(replacement = r(), source = s())`` runs ``s`` first).
-The analyzer and the codegen read these calls by position, so a keyword
-form reached them as a call without its source (``nz(source = x)`` and
-``fixnan(source = x)`` raised IndexError) or with its replacement dropped
-(``nz(x, replacement = y)`` read 0). The support checker refuses a call
-whose arguments bind to none of TradingView's signatures; this pass then
-rewrites every call that binds with its arguments in parameter order.
-Registered math records with complete keyword sets use the same binding,
-so their supplied expressions reach analysis and requested-helper emission
-positionally, including both overloads of ``math.round``.
+TradingView evaluates arguments in parameter order. In
+``nz(replacement = r(), source = s())``, ``s()`` runs first because the
+signature is ``nz(source, replacement)``. See ``kw_names.pine`` and
+``kw_order.pine`` in ``tests/fixtures/open_items_tv``.
 
-``timeframe.from_seconds`` also binds its required ``seconds`` argument here.
-The calls whose single parameter is a timeframe or a trade number
-(``timeframe.change``, ``timeframe.in_seconds``, the accessors of
-``strategy.closedtrades`` and ``strategy.opentrades``) take the same route: the
-lowering reads their argument by position, so a keyword spelling was read as a
-call without its argument (the chart's timeframe, trade 0) and raised no
-diagnostic. So does ``na``: the analyzer visits its argument by position, and a
-``ta`` call it doesn't visit has no state to compute from.
-So does ``matrix.new``, whose lowering read ``rows``, ``columns``
-and ``initial_value`` by position (``matrix.new<float>(rows = 2, columns = 3)``
-built a matrix with no rows and no columns); a count it skips takes its default
-(0). A keyword none of them declares is refused with the unknown-keyword code,
-as TradingView refuses it. These records are bound here only
-(``keyword_bound_builtin``): the support checker's arity policy for them is
-unchanged.
+The support checker rejects calls that match no signature. This pass puts
+the arguments of valid calls in parameter order so the analyzer and code
+generator can read them by position.
+
+It takes every built-in without a namespace, the functions of ``math``,
+``timeframe`` and ``log``, ``str.format``, the accessors of
+``strategy.closedtrades`` and ``strategy.opentrades``, and ``matrix.new``. A
+parameter that a call skips takes its declared default
+(``matrix.new<float>(columns = 4)`` has no rows). The few built-ins whose
+lowering asks for each argument by its name keep them (``_READ_BY_NAME``), and
+so do the namespaces that aren't named here.
 """
 
 from __future__ import annotations
 
 from .analyzer.value_bindings import ValueBindings
-from .ast_nodes import FuncCall, Identifier, MemberAccess, Program
-from .finite_ta_length import _EXTREMA_NAMES
-from .intrinsic_binding import bind_intrinsic_arguments
+from .ast_nodes import FuncCall, FuncDef, Identifier, MemberAccess, MethodDef, Program
+from .intrinsic_binding import bind_intrinsic_arguments, bound_parameters, logged_in_order
 from .limits import iter_ast_nodes
 from . import signatures as sigs
 
-POSITIONAL_BUILTINS = {
-    "nz": sigs.BUILTIN_FUNCTIONS["nz"],
-    "fixnan": sigs.BUILTIN_FUNCTIONS["fixnan"],
-    "timeframe.from_seconds": sigs.BUILTIN_FUNCTIONS["timeframe.from_seconds"],
-}
+# An input's title is told apart from none, and the forms of the others put one
+# name at different places.
+_READ_BY_NAME = frozenset({"input", "time", "time_close", "timestamp"})
 
-# Calls whose lowering reads its arguments by position (see above).
-KEYWORD_ONLY_BOUND_BUILTINS = {
-    "na": sigs.BUILTIN_FUNCTIONS["na"],
-    "string": sigs.BUILTIN_FUNCTIONS["string"],
-    "timeframe.change": sigs.BUILTIN_FUNCTIONS["timeframe.change"],
-    "timeframe.in_seconds": sigs.BUILTIN_FUNCTIONS["timeframe.in_seconds"],
-    "matrix.new": sigs.MATRIX_NEW,
-}
+# The window calls whose source and length are read by position.
+_EXTREMA_NAMES = frozenset({"highest", "lowest"})
 
-
-def positional_builtin(name: str) -> sigs.IntrinsicFunc | None:
-    """Resolve the current registry record, including replaced math records."""
-    if name in POSITIONAL_BUILTINS:
-        return POSITIONAL_BUILTINS[name]
-    namespace, separator, short_name = name.partition(".")
-    if separator and namespace == "math":
-        intrinsic = sigs.get_intrinsic(namespace, short_name)
-        if intrinsic is not None and (intrinsic.keyword_names_verified or intrinsic.variadic):
-            return intrinsic
-    return None
+# The calls that write any number of values into a text.
+_TEXT_CALLS = frozenset({
+    ("str", "format"), ("log", "info"), ("log", "warning"), ("log", "error")})
 
 
 def keyword_bound_builtin(name: str) -> sigs.IntrinsicFunc | None:
-    """The record whose keyword arguments this pass binds: ``positional_builtin``'s
-    and the one-parameter calls whose arity the support checker does not judge."""
-    return (positional_builtin(name)
-            or KEYWORD_ONLY_BOUND_BUILTINS.get(name)
-            or sigs.TRADE_ACCESSOR_FUNCTIONS.get(name))
+    """The record of the table whose keyword arguments this pass binds."""
+    if name in _READ_BY_NAME:
+        return None
+    if name == sigs.MATRIX_NEW.name:
+        return sigs.MATRIX_NEW
+    namespace, _, short_name = name.partition(".")
+    if namespace == "math":
+        return sigs.get_intrinsic(namespace, short_name)
+    return sigs.get_intrinsic(None, name)
 
 
 def _dotted_name(callee) -> str | None:
@@ -88,7 +62,7 @@ def _dotted_name(callee) -> str | None:
 
 
 def _bind_value_extreme(call: FuncCall) -> None:
-    """Give both window passes the source and length in signature order."""
+    """Give the window pass the source and length in signature order."""
     name = call.callee.member
     intrinsic = sigs.TA_FUNCTIONS[name]
     signature = sigs.resolve_overload(intrinsic, len(call.args) + len(call.kwargs))
@@ -103,8 +77,17 @@ def _bind_value_extreme(call: FuncCall) -> None:
     call.kwargs = {}
 
 
-def bind_builtin_keywords(program: Program, *, filename: str | None = None) -> Program:
-    for node, _depth in iter_ast_nodes(program):
+def _bind_logged_values(call: FuncCall) -> None:
+    """Put a text and the values for its places, ``arg0`` and ``arg1``, behind
+    each other, as a call without names has them. With another name, or with a
+    gap in front of one, the text stands as it is written, without them."""
+    values = logged_in_order(call)
+    if values is not None:
+        call.args, call.kwargs = values, {}
+
+
+def _keyword_calls(root):
+    for node, _depth in iter_ast_nodes(root):
         if not isinstance(node, FuncCall):
             continue
         if (isinstance(node.callee, MemberAccess) and node.callee.member in _EXTREMA_NAMES
@@ -113,11 +96,32 @@ def bind_builtin_keywords(program: Program, *, filename: str | None = None) -> P
             continue
         if not node.kwargs:
             continue
+        if (isinstance(node.callee, MemberAccess)
+                and (ValueBindings.namespace_name(node.callee.object),
+                     node.callee.member) in _TEXT_CALLS):
+            _bind_logged_values(node)
+            continue
         name = _dotted_name(node.callee)
         if name is None:
             continue
         func = keyword_bound_builtin(name)
-        if func is None:
-            continue
+        if func is not None:
+            yield node, func
+
+
+def bind_builtin_keywords(program: Program, *, filename: str | None = None) -> Program:
+    for node, func in _keyword_calls(program):
         bind_intrinsic_arguments(node, func, filename=filename)
+
+    # Parameter defaults live in annotations, outside the ordinary syntax walk.
+    # Put valid arguments in their slots without diagnosing unused defaults.
+    for definition in program.body:
+        if not isinstance(definition, (FuncDef, MethodDef)):
+            continue
+        for default in (definition.annotations or {}).get("param_defaults", ()):
+            if default is None:
+                continue
+            for node, func in _keyword_calls(default):
+                if not func.variadic and bound_parameters(func, node):
+                    bind_intrinsic_arguments(node, func, filename=filename)
     return program

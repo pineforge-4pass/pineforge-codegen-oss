@@ -43,4 +43,7 @@ def test_every_int_by_int_quotient_element_is_a_double(element):
 
 def test_an_integer_element_stays_an_int():
     cpp = transpile(HEADER + "pair() => [n + 2, n * 3]\n[a, b] = pair()\nplot(a)\n")
-    assert "std::tuple<int, int> pair()" in cpp
+    # expectation corrected: int -> int64_t, because an input without an end can be any
+    # number of 32 bits, and a larger one needs 64. Recorded on TradingView: 100000 *
+    # 100000 is exact.
+    assert "std::tuple<int64_t, int64_t> pair()" in cpp

@@ -71,3 +71,7 @@ INT_COUNTER_SOURCES = {
     "ta_int_median",
     "ta_int_mode",
 }
+# These have a whole number that C++ keeps in a double: a sum that can grow past
+# 2 to the 53rd, one that can be missing, or a median, which can lie between two
+# whole numbers (docs/reference/known-codegen-quirks.md, 9).
+DOUBLE_NUMBER_SOURCES = {"if_local", "int_chain", "ta_int_median", "ta_int_mode"}

@@ -1,4 +1,4 @@
-"""Call argument order and strict binding for typed Pine methods.
+"""Call argument order and strict binding for a script's functions and methods.
 
 Typed extension methods are inventoried before semantic analysis so a call may
 precede its declaration without falling through to a same-named builtin.  This
@@ -36,6 +36,8 @@ class MethodSignature:
     param_defaults: tuple[ASTNode | None, ...]
     param_type_hints: tuple[str | None, ...]
     declaration: MethodDef | None = None
+    # The parameters as a library names them: an inlined definition has others.
+    written_names: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -51,6 +53,8 @@ class MethodBindError(ValueError):
 
 
 def signature_from_method_def(node: MethodDef) -> MethodSignature:
+    from .library_inline import WRITTEN_PARAMETERS
+
     annotations = node.annotations or {}
     defaults = list(annotations.get("param_defaults", ()))
     hints = list(annotations.get("param_type_hints", ()))
@@ -64,6 +68,7 @@ def signature_from_method_def(node: MethodDef) -> MethodSignature:
         param_defaults=tuple(defaults[1:len(node.params)]),
         param_type_hints=tuple(hints[1:len(node.params)]),
         declaration=node,
+        written_names=tuple(annotations.get(WRITTEN_PARAMETERS, ()))[1:],
     )
 
 
@@ -72,8 +77,10 @@ def signature_from_callable(
     param_names: list[str] | tuple[str, ...],
     param_defaults: list[ASTNode | None] | tuple[ASTNode | None, ...],
     param_type_hints: list[str | None] | tuple[str | None, ...] = (),
+    written_names: tuple[str, ...] = (),
 ) -> MethodSignature:
-    """Build a non-receiver signature from an analyzed method FuncInfo."""
+    """Build the signature of a function, or of an analyzed method FuncInfo
+    without its receiver."""
 
     names = tuple(param_names)
     defaults = list(param_defaults)
@@ -87,6 +94,7 @@ def signature_from_callable(
         param_names=names,
         param_defaults=tuple(defaults[:len(names)]),
         param_type_hints=tuple(hints[:len(names)]),
+        written_names=written_names,
     )
 
 
@@ -209,7 +217,7 @@ def bind_method_call(
     signature: MethodSignature,
     call: FuncCall,
 ) -> BoundMethodArgs:
-    """Bind one method call strictly, excluding the receiver argument."""
+    """Bind one call of a function, or of a method without its receiver, strictly."""
 
     from .analyzer.callable_history_names import remap_callable_keywords
     if signature.declaration is not None:
@@ -217,6 +225,7 @@ def bind_method_call(
     else:
         remap_callable_keywords(call, param_names=signature.param_names)
     names = signature.param_names
+    written = signature.written_names or names
     if len(call.args) > len(names):
         raise MethodBindError(
             f"{signature.key}: too many positional arguments "
@@ -232,9 +241,10 @@ def bind_method_call(
     bound: list[ASTNode | None] = [None] * len(names)
     for index, value in enumerate(call.args):
         bound[index] = value
-    for name, value in call.kwargs.items():
-        index = names.index(name)
+    for keyword, value in call.kwargs.items():
+        index = names.index(keyword)
         if bound[index] is not None:
+            name = written[index]
             raise MethodBindError(
                 f"{signature.key}: argument '{name}' passed both "
                 "positionally and by keyword"
@@ -242,7 +252,7 @@ def bind_method_call(
         bound[index] = value
 
     inserted_defaults: list[ASTNode] = []
-    for index, name in enumerate(names):
+    for index, name in enumerate(written):
         if bound[index] is not None:
             continue
         default = (

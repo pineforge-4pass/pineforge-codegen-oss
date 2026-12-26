@@ -2,10 +2,13 @@
 
 The history operator does not erase the underlying Pine type.  In
 particular, ``src[1]`` on an ``int`` or ``bool`` UDF parameter must not force
-that parameter to ``Series<double>``.  The runtime panel deliberately crosses
-plain UDFs, nested UDFs, UDT methods, arithmetic/ternary actuals, a timestamp
-actual, and float controls so a compensating bridge bug cannot make a narrow
-compile-only probe look green.
+that parameter to ``Series<double>``.  What the values are decides: a whole
+number that is never missing keeps its history as whole numbers, while its
+earlier value is missing on the first bar, and a double holds that one and the
+result it becomes (quirk 9 in docs/reference/known-codegen-quirks.md).  The
+runtime panel deliberately crosses plain UDFs, nested UDFs, UDT methods,
+arithmetic/ternary actuals, a timestamp actual, and float controls so a
+compensating bridge bug cannot make a narrow compile-only probe look green.
 """
 
 from __future__ import annotations
@@ -64,7 +67,7 @@ int main() {
     std::cout << strategy.udf_direct << " "
               << strategy.udf_arithmetic << " "
               << strategy.udf_ternary << " "
-              << strategy.udf_time << " "
+              << static_cast<long long>(strategy.udf_time) << " "
               << strategy.udf_nested << " "
               << strategy.method_direct << " "
               << strategy.method_nested << " "
@@ -81,14 +84,15 @@ int main() {
 def test_callable_history_parameters_keep_their_pine_scalar_family() -> None:
     cpp = transpile(_SOURCE)
 
-    assert "int64_t intHistory_cs0(const Series<int64_t>& src)" in cpp
-    assert "int64_t intOuter_cs0(const Series<int64_t>& src)" in cpp
+    # The earlier value is missing on the first bar: each result is a double.
+    assert "double intHistory_cs0(const Series<int64_t>& src)" in cpp
+    assert "double intOuter_cs0(const Series<int64_t>& src)" in cpp
     assert (
-        "int64_t _udt_Holder_intHistory_cs0(::pfudt::pf_safe_Holder self, "
+        "double _udt_Holder_intHistory_cs0(::pfudt::pf_safe_Holder self, "
         "const Series<int64_t>& src)"
     ) in cpp
     assert (
-        "int64_t _udt_Holder_intOuter_cs0(::pfudt::pf_safe_Holder self, "
+        "double _udt_Holder_intOuter_cs0(::pfudt::pf_safe_Holder self, "
         "const Series<int64_t>& src)"
     ) in cpp
     assert "bool boolHistory_cs0(const Series<bool>& src)" in cpp
@@ -96,7 +100,7 @@ def test_callable_history_parameters_keep_their_pine_scalar_family() -> None:
 
     # bar_index widens to int64_t at the call-site boundary. Epoch time already
     # has that family, but plain UDF calls still own a distinct chart-aligned
-    # parameter buffer; neither path is allowed to detour through double.
+    # parameter buffer; neither history is allowed to detour through double.
     assert "auto _pf_series_raw = (pine_bar_index())" in cpp
     assert "is_na(_pf_series_raw) ? na<int64_t>()" in cpp
     assert "Series<int64_t> _udf_series_arg_" in cpp
@@ -176,13 +180,14 @@ int main() {
     };
     GeneratedStrategy strategy;
     strategy.run(bars, 3);
-    std::cout << strategy.captured << "\n";
+    std::cout << static_cast<long long>(strategy.captured) << "\n";
 }
 '''
     cpp = transpile(source)
-    assert "int64_t captureTime()" in cpp
-    assert "int64_t wrapper()" in cpp
-    assert "int64_t captured = 0;" in cpp
+    # A double holds a time exactly, and na where there is none before.
+    assert "double captureTime()" in cpp
+    assert "double wrapper()" in cpp
+    assert "double captured = 0.0;" in cpp
     assert _compile_and_run(cpp + driver) == "1700000060000\n"
 
 
@@ -206,18 +211,14 @@ int main() {
             "int-first",
             "int intOut = history(src=bar_index)\n"
             "float floatOut = history(src=close)",
-            "int64_t history_cs0(const Series<int64_t>& src)",
-            "double history_cs1(const Series<double>& src)",
         ),
         (
             "float-first",
             "float floatOut = history(src=close)\n"
             "int intOut = history(src=bar_index)",
-            "double history_cs0(const Series<double>& src)",
-            "int64_t history_cs1(const Series<int64_t>& src)",
         ),
     )
-    for title, calls, first_signature, second_signature in orders:
+    for title, calls in orders:
         source = f'''//@version=6
 strategy("untyped udf {title}")
 history(src) => src[1]
@@ -227,12 +228,14 @@ if bar_index == 0
     intFirstMissing := na(intOut)
 '''
         cpp = transpile(source)
-        assert first_signature in cpp
-        assert second_signature in cpp
+        # One call hands in a price, so both copies keep numbers with their
+        # fractions, whichever call comes first.
+        assert "double history_cs0(const Series<double>& src)" in cpp
+        assert "double history_cs1(const Series<double>& src)" in cpp
         assert _compile_and_run(cpp + driver) == "1 19.75 1\n"
 
 
-def test_history_receiver_does_not_need_a_bridge_for_an_unrelated_local() -> None:
+def test_history_receiver_is_not_the_unrelated_local_of_its_name() -> None:
     source = """//@version=6
 strategy("Method history")
 method previous(float self) => self[1]
@@ -245,7 +248,10 @@ observed = sample.previous()
 """
     cpp = transpile(source)
     assert "Series<double> sample;" in cpp
-    assert "Series<double> _series_arg_" not in cpp
+    # The call keeps the history of what it was given (fixtures/udt_history_tv,
+    # udth_clock_method): the script's variable, not the block's.
+    assert cpp.count("Series<double> _udf_series_arg_") == 1
+    assert "auto _pf_series_raw = (sample[0])" in cpp
 
 
 def test_untyped_method_history_specializes_both_source_orders_natively() -> None:
@@ -264,23 +270,26 @@ int main() {
               << strategy.boolFirstValue << "\n";
 }
 '''
+    # expectation corrected: "int64_t _udt_Holder_history_cs0" over whole numbers -> a double,
+    # because the earlier value is missing on the first bar and a double holds that one. The
+    # history itself stays one of whole numbers. Each kind of number has a body of its own now,
+    # where the first one keeps the method's name; it was one body with a copy for each call.
     orders = (
         (
             "int-first",
             "int intOut = holder.history(src=bar_index)\n"
             "float floatOut = holder.history(src=close)",
-            "int64_t _udt_Holder_history_cs0",
-            "double _udt_Holder_history_cs1",
+            "int64_t", "double",
         ),
         (
             "float-first",
             "float floatOut = holder.history(src=close)\n"
             "int intOut = holder.history(src=bar_index)",
-            "double _udt_Holder_history_cs0",
-            "int64_t _udt_Holder_history_cs1",
+            "double", "int64_t",
         ),
     )
-    for title, calls, first_signature, second_signature in orders:
+    body = r"double _udt_Holder_{}_cs0\([^)]*const Series<{}>& src\)"
+    for title, calls, first_kind, second_kind in orders:
         source = f'''//@version=6
 strategy("untyped method {title}")
 type Holder
@@ -296,8 +305,8 @@ if bar_index == 0
     boolFirstValue := boolOut
 '''
         cpp = transpile(source)
-        assert first_signature in cpp
-        assert second_signature in cpp
+        assert re.search(body.format("history", first_kind), cpp)
+        assert re.search(body.format(r"\w*history_1", second_kind), cpp)
         assert "const Series<bool>& src" in cpp
         assert _compile_and_run(cpp + driver) == "1 19.75 0 1 0\n"
 
@@ -328,9 +337,10 @@ int main() {
 }
 '''
     cpp = transpile(source)
-    assert "Series<int64_t> _udf_series_arg_" in cpp
-    assert "Series<double> _udf_series_arg_" in cpp
-    assert "int64_t outer_cs0(int64_t outerSrc)" in cpp
+    # One call hands in a price: each copy keeps doubles in a buffer of its own.
+    assert "Series<int64_t> _udf_series_arg_" not in cpp
+    assert cpp.count("    Series<double> _udf_series_arg_") == 2
+    assert "double outer_cs0(double outerSrc)" in cpp
     assert "double outer_cs1(double outerSrc)" in cpp
     assert _compile_and_run(cpp + driver) == "1 19.75 1\n"
 
@@ -370,17 +380,22 @@ int main() {
     };
     GeneratedStrategy strategy;
     strategy.run(bars, 3);
-    std::cout << strategy.udfObserved << " " << strategy.methodObserved << " "
+    std::cout << static_cast<long long>(strategy.udfObserved) << " "
+              << static_cast<long long>(strategy.methodObserved) << " "
               << strategy.udfFirstMissing << " "
               << strategy.methodFirstMissing << "\n";
 }
 '''
     cpp = transpile(source)
-    assert cpp.count("int64_t value = 0;") == 2
-    assert "int64_t captureReassigned()" in cpp
-    assert "int64_t wrapper()" in cpp
-    assert "int64_t _udt_Holder_captureReassigned(::pfudt::pf_safe_Holder self)" in cpp
-    assert "int64_t _udt_Holder_wrapper(::pfudt::pf_safe_Holder self)" in cpp
+    # The earlier time that the local takes is missing on the first bar: it is a
+    # double, and so is every result it becomes.
+    # expectation corrected: 0.0 -> 0, because its first value stands as the script
+    # writes it, `int value = 0`. To a double both are the same number.
+    assert cpp.count("double value = 0;") == 2
+    assert "double captureReassigned()" in cpp
+    assert "double wrapper()" in cpp
+    assert "double _udt_Holder_captureReassigned(::pfudt::pf_safe_Holder self)" in cpp
+    assert "double _udt_Holder_wrapper(::pfudt::pf_safe_Holder self)" in cpp
     assert _compile_and_run(cpp + driver) == (
         "1700000060000 1700000060000 1 1\n"
     )
@@ -405,12 +420,14 @@ int main() {
     };
     GeneratedStrategy strategy;
     strategy.run(bars, 3);
-    std::cout << strategy.prior << " " << strategy.firstMissing << "\n";
+    std::cout << static_cast<long long>(strategy.prior) << " "
+              << strategy.firstMissing << "\n";
 }
 '''
     cpp = transpile(source)
+    # Each time is there, the one before the first bar isn't: a double takes it.
     assert "Series<int64_t> _hist_call_" in cpp
-    assert "int64_t prior = 0;" in cpp
+    assert "double prior = 0.0;" in cpp
     assert _compile_and_run(cpp + driver) == "1700000060000 1\n"
 
 
@@ -447,21 +464,53 @@ int main() {
     assert _compile_and_run(cpp + driver) == "1700000000000 1 1\n"
 
 
-def test_unresolved_transformed_untyped_history_profile_fails_closed() -> None:
+def test_a_type_reaches_the_end_of_a_long_chain_of_functions() -> None:
+    # Sixty-six functions, each handing its argument on, give the close of the
+    # bar before (recorded on TradingView).
+    chain = "f0(x) => x[1]\n" + "".join(
+        f"f{depth}(x) => f{depth - 1}(x)\n" for depth in range(1, 66))
+    driver = r'''
+#include <iostream>
+int main() {
+    Bar bars[] = {
+        Bar{10.0, 12.0, 9.0, 11.25, 1.0, 1700000000000LL},
+        Bar{20.0, 21.0, 18.0, 19.75, 1.0, 1700000060000LL},
+        Bar{30.0, 32.0, 29.0, 31.50, 1.0, 1700000120000LL},
+    };
+    GeneratedStrategy strategy;
+    strategy.run(bars, 3);
+    std::cout << strategy.before << "\n";
+}
+'''
+    cpp = transpile('//@version=6\nstrategy("long chain")\n' + chain + "before = f65(close)\n")
+    assert _compile_and_run(cpp + driver) == "19.75\n"
+
+
+def test_history_reads_the_previous_absolute_value() -> None:
     source = '''//@version=6
-strategy("unresolved transformed profile")
+strategy("previous absolute value")
 inner(x) => x[1]
 outer(y) => inner(math.abs(y))
-out = outer(close)
+out = outer(close - 20)
 '''
-    with pytest.raises(
-        CompileError,
-        match=(
-            "Cannot infer the per-callsite primitive type of history "
-            "parameter 'x'"
-        ),
-    ):
-        transpile(source)
+    driver = r'''
+#include <iostream>
+int main() {
+    Bar bars[] = {
+        Bar{10.0, 12.0, 9.0, 11.25, 1.0, 1700000000000LL},
+        Bar{20.0, 21.0, 18.0, 19.75, 1.0, 1700000060000LL},
+        Bar{30.0, 32.0, 29.0, 31.50, 1.0, 1700000120000LL},
+    };
+    GeneratedStrategy strategy;
+    strategy.run(bars, 3);
+    std::cout << strategy.out << "\n";
+}
+'''
+    # The old refusal was an inference gap. In Pine, x[1] on the third
+    # bar reads the second bar's float: abs(19.75 - 20) = 0.25.
+    cpp = transpile(source)
+    assert re.search(r"\bdouble inner_\w+\(const Series<double>& x\)", cpp)
+    assert _compile_and_run(cpp + driver) == "0.25\n"
 
 
 def test_multi_wrapper_history_keeps_the_float_and_timestamp_separate() -> None:
@@ -475,13 +524,15 @@ float floatOut = first(close)
 int timeOut = second(time)
 '''
     cpp = transpile(source)
-    assert "int64_t first_cs0(const Series<int64_t>& value)" in cpp
+    # ``first`` is given a price once, and hands it on to ``history``: doubles
+    # keep both histories in every copy. ``second`` is only given times.
+    assert "double first_cs0(const Series<double>& value)" in cpp
     assert "double first_cs1(const Series<double>& value)" in cpp
-    assert "int64_t pf_user_second_cs0(const Series<int64_t>& value)" in cpp
+    assert "double pf_user_second_cs0(const Series<int64_t>& value)" in cpp
     assert "timeOut = pf_user_second_cs0(" in cpp
-    assert "int64_t history_cs1(const Series<int64_t>& src)" in cpp
+    assert "double history_cs1(const Series<double>& src)" in cpp
     decimal = cpp.split("double first_cs1(", 1)[1].split("\n    }", 1)[0]
-    timestamp = cpp.split("int64_t pf_user_second_cs0(", 1)[1].split("\n    }", 1)[0]
+    timestamp = cpp.split("double pf_user_second_cs0(", 1)[1].split("\n    }", 1)[0]
     call = re.search(r"\b(history_\w+)\(", decimal)
     assert call and f"double {call[1]}(const Series<double>& src)" in cpp
     assert "history_cs1(" in timestamp
@@ -525,9 +576,10 @@ int main() {
 }
 '''
     cpp = transpile(source)
-    assert "int64_t aliasHistory_cs0(const Series<int64_t>& src)" in cpp
+    # Each function is given a price once: both of its copies keep doubles.
+    assert "double aliasHistory_cs0(const Series<double>& src)" in cpp
     assert "double aliasHistory_cs1(const Series<double>& src)" in cpp
-    assert "int64_t branchHistory_cs0(const Series<int64_t>& src)" in cpp
+    assert "double branchHistory_cs0(const Series<double>& src)" in cpp
     assert "double branchHistory_cs1(const Series<double>& src)" in cpp
     assert _compile_and_run(cpp + driver) == "1 19.75 1 19.75 1 1\n"
 
@@ -559,15 +611,20 @@ int main() {
     };
     GeneratedStrategy strategy;
     strategy.run(bars, 3);
-    std::cout << strategy.nzObserved << " " << strategy.fixnanObserved << " "
+    std::cout << strategy.nzObserved << " "
+              << static_cast<long long>(strategy.fixnanObserved) << " "
               << strategy.fixnanFirstMissing << "\n";
 }
 '''
     cpp = transpile(source)
-    assert cpp.count("int64_t value = 0;") == 2
+    # ``nz`` always answers with a time. ``fixnan`` has none before the first
+    # one comes: a double holds what it keeps and what it gives.
+    # expectation corrected: 0.0 -> 0 in the double, as in the test above.
+    assert cpp.count("int64_t value = 0;") == 1
+    assert cpp.count("double value = 0;") == 1
     assert "int64_t captureNz()" in cpp
-    assert "int64_t captureFixnan_cs0()" in cpp
-    assert "int64_t _prev_fixnan_1 = na<int64_t>();" in cpp
+    assert "double captureFixnan_cs0()" in cpp
+    assert "double _prev_fixnan_1 = na<double>();" in cpp
     assert _compile_and_run(cpp + driver) == (
         "1700000060000 1700000060000 1\n"
     )

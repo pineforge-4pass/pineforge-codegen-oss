@@ -10,17 +10,14 @@ bar: the counter is a local, ``o[i]`` reads the requested bar's open ``i``
 requested bars back, ``for`` keeps Pine's direction, step and ``to`` refresh,
 and ``while`` / ``break`` / ``continue`` lower as themselves. A loop's body can
 hold a TA call, a TA variable, a ``var``, a local read with history and a call of
-a function with such state (``tests/test_requested_loop_state.py``). State in a
-loop's header and a ``varip`` are refused by name.
+a function with such state (``tests/test_requested_loop_state.py``). A loop with
+state in its header, with a ``varip`` or over the values of an array runs as a
+line of the script (``tests/test_requested_statements.py``).
 
 TradingView's tapes of ``te_sec_loop_helper`` (the hour with lookahead off
 and on, the chart's own 15 minutes, a ``while`` loop that breaks) and
 ``te_sec_loop_ltf`` (5 and 3 minutes, under the chart) spell every value on
-every bar (``fixtures/tail_e_tv``). They replay with the verifier's two run
-flags for what the loop does not touch: the historical lookahead projection
-(TradingView's lookahead_on reads the requested bar's final value) and the
-range-start warmup (TradingView's ta.ema seeds from the SMA of its first
-values); without them only those fields part.
+every bar (``fixtures/tail_e_tv``). They replay without any run flag.
 """
 
 from __future__ import annotations
@@ -28,24 +25,14 @@ from __future__ import annotations
 import pytest
 
 from pineforge_codegen import transpile
-from pineforge_codegen.errors import CompileError
 from tests._e2e import skip_unless_e2e_env
 from tests._tail_e_tapes import (
     BAR_MS, DAY_MS, START_MS, aux_1m_feed, build, engine_rows, feed, mismatches, source,
     tape_rows,
 )
+from tests.test_security_helper_arg_history import _assert_completed, _run_requested
 
-FLAGS = {"historical_security_lookahead_projection": 1, "security_range_start_na_warmup": 1}
 END_MS = START_MS + 7 * DAY_MS + BAR_MS
-
-
-def _loop_values(*keep: int):
-    """The loop's own values of a row: tally()'s raw scores and streak(),
-    those the run flags do not reach."""
-    def pick(signal: str) -> str:
-        fields = (signal or "").split("|")
-        return "|".join(fields[k] for k in keep if k < len(fields))
-    return pick
 
 
 def test_the_loop_helper_lowers_in_the_requested_context():
@@ -63,13 +50,9 @@ def test_the_hour_and_chart_timeframe_tape_replays(tmp_path):
     assert len(tape) == 672
     chart = feed(engine, tmp_path, END_MS)
     workdir = build(tmp_path, "loop", source("te_sec_loop_helper"))
-    rows, _ = engine_rows(engine, workdir, chart, syminfo_metadata=FLAGS)
+    rows, _ = engine_rows(engine, workdir, chart)
     missed = mismatches(tape, rows)
     assert not missed, f"{len(missed)} of {len(tape)} rows differ:\n" + "\n".join(missed[:5])
-    # Without the flags the loop's own values still replay.
-    plain, _ = engine_rows(engine, workdir, chart)
-    missed = mismatches(tape, plain, drop=_loop_values(0, 6, 9))
-    assert not missed, "\n".join(missed[:5])
 
 
 def test_the_lower_timeframe_tape_replays(tmp_path):
@@ -81,19 +64,17 @@ def test_the_lower_timeframe_tape_replays(tmp_path):
     workdir = build(tmp_path, "ltf", source("te_sec_loop_ltf"))
     lower = dict(input_tf="15", script_tf="15", aux_security_ohlcv_csv=aux,
                  aux_security_input_tf="1")
-    rows, _ = engine_rows(engine, workdir, chart, syminfo_metadata=FLAGS, **lower)
+    rows, _ = engine_rows(engine, workdir, chart, **lower)
     missed = mismatches(tape, rows)
     assert not missed, f"{len(missed)} of {len(tape)} rows differ:\n" + "\n".join(missed[:5])
-    plain, _ = engine_rows(engine, workdir, chart, **lower)
-    missed = mismatches(tape, plain, drop=_loop_values(0, 3, 6, 9))
-    assert not missed, "\n".join(missed[:5])
 
 
 HELPER = '''//@version=6
-strategy("loop refusals")
+strategy("loops with state")
+g(float v) => v * 2
 f(float c, int n) =>
     s = 0.0
-    for i = 0 to n
+    for {rounds}
 {body}
     s
 x = request.security(syminfo.tickerid, "60", f(close, 3))
@@ -102,27 +83,36 @@ if x > 0
 '''
 
 
-# A body can hold ``ta.sma(c, 3)``, ``ta.accdist``, a ``var`` and ``g(c)``: the
-# function runs on the requested bars as it does on the chart's, and TradingView's
-# values of such loops are recorded (``tests/test_requested_loop_state.py``). A
-# header cannot hold them.
-@pytest.mark.parametrize("end, body, what", [
-    ("n + int(ta.sma(c, 3))", "        s := s + c", "a TA call"),
-    ("n + int(g(c))", "        s := s + c", "a user function call"),
-    ("n", "        varip float k = 0.0\n        s := s + k", "a var declaration"),
+# The hours close at 3, 6, 9, 12 and 15.
+@pytest.mark.parametrize("rounds, body, values", [
+    # The averages are none, none, 6, 9 and 12: 4, 4, 10, 13 and 16 rounds.
+    ("i = 0 to n + int(nz(ta.sma(c, 3)))", "        s := s + c", (12, 24, 90, 156, 240)),
+    # Twice the close and 4 more: 10, 16, 22, 28 and 34 rounds.
+    ("i = 0 to n + int(g(c))", "        s := s + c", (30, 96, 198, 336, 510)),
+    # Four rounds an hour go on counting: 1 + 2 + 3 + 4, 5 + 6 + 7 + 8 and so on.
+    ("i = 0 to n", "        varip float k = 0.0\n        k += 1.0\n        s := s + k",
+     (10, 26, 42, 58, 74)),
+    ("v in array.from(1.0, 2.0)", "        s := s + v", (3, 3, 3, 3, 3)),
 ])
-def test_what_a_loop_cannot_repeat_is_refused(end, body, what):
-    src = HELPER.replace("to n", f"to {end}").replace("{body}", body)
-    if "g(c)" in end:
-        src = src.replace("f(float c, int n) =>", "g(float v) => v * 2\nf(float c, int n) =>")
-    with pytest.raises(CompileError) as err:
-        transpile(src)
-    assert any(f"request.security helper loops cannot hold {what}" in d.message
-               for d in err.value.diagnostics), [d.message for d in err.value.diagnostics]
+def test_a_loop_runs_on_the_requested_bar_whatever_it_holds(rounds, body, values):
+    src = HELPER.replace("{rounds}", rounds).replace("{body}", body)
+    _assert_completed(_run_requested(transpile(src))["chart15"], values)
 
 
-def test_a_for_in_loop_stays_refused():
-    src = HELPER.replace("    for i = 0 to n\n{body}\n",
-                         "    for v in array.from(1.0, 2.0)\n        s := s + v\n")
-    with pytest.raises(CompileError, match="control flow"):
-        transpile(src)
+def test_a_loop_reads_the_script_variable_not_a_parameter_of_its_caller():
+    script = '''//@version=6
+strategy("a script variable read below a parameter of its name")
+src = close
+inner() =>
+    s = 0.0
+    for i = 0 to 2
+        s += src
+    s
+outer(src) => inner() + src
+x = request.security(syminfo.tickerid, "60", outer(ta.sma(close, 3)))
+if x > 0
+    strategy.entry("L", strategy.long)
+'''
+    # Three times the hour's close, and the average of the last three closes.
+    values = (float("nan"), float("nan"), 33, 45, 57)
+    _assert_completed(_run_requested(transpile(script))["chart15"], values)

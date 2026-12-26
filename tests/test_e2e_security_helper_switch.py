@@ -7,18 +7,15 @@ population script with the shape). It now lowers to the ternary chain of its
 arms: the requested bar computes the arm the selector takes, and no other.
 TradingView's tape of ``xa_switch_helper`` (``fixtures/xsym_tv``) spells the
 60-minute RSI and its SMA on every close; under the override ``MA = EMA`` the
-probe trades like its literal twin. Pure arm locals substitute into the
-selected value; stateful calls in substituted initializers remain refused.
+probe trades like its literal twin, also where the arm has a line of its own
+for the average.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
 from pineforge_codegen import transpile
-from pineforge_codegen.errors import CompileError
 from tests._e2e import Build, skip_unless_e2e_env
 from tests._security_tapes import engine_exits, mismatches, replay, source, tape_exits
 
@@ -36,24 +33,16 @@ EMA_TWIN = source("xa_switch_helper", XSYM_TV).replace(
 def test_switch_local_in_helper_replays_tradingview_tape(tmp_path_factory):
     probe = source("xa_switch_helper", XSYM_TV)
     assert "/* unknown */" not in transpile(probe)
+    two_lines = probe.replace(
+        '"EMA" => ta.ema(r, 5)', '"EMA" =>\n            e = ta.ema(r, 5)\n            e')
     engine = skip_unless_e2e_env()
     base = tmp_path_factory.mktemp("security_switch_replay")
-    exits = replay(engine, base, {"probe": Build(probe), "ema": Build(EMA_TWIN)})
+    exits = replay(engine, base, {
+        "probe": Build(probe), "two_lines": Build(two_lines), "ema": Build(EMA_TWIN)})
     tape = tape_exits("xa_switch_helper", XSYM_TV)
     assert len(tape) == 265
-    missed = mismatches(tape, exits["probe"])
-    assert not missed, "\n".join(missed[:10])
-    overridden = engine_exits(engine, base / "probe", base / "tape_chart.csv", {"MA": "EMA"})
-    assert overridden == exits["ema"]
-
-
-def test_switch_with_stateful_arm_initializer_is_refused():
-    src = source("xa_switch_helper", XSYM_TV).replace(
-        '"EMA" => ta.ema(r, 5)', '"EMA" =>\n            e = ta.ema(r, 5)\n            e')
-    with pytest.raises(CompileError) as err:
-        transpile(src)
-    # A TA initializer has a per-bar state update, so let duplication is unsafe.
-    assert len(err.value.diagnostics) == 1
-    assert err.value.diagnostics[0].code == "PF-E3078"
-    assert "call without purity proof ta.ema" in err.value.diagnostics[0].message
-    assert err.value.diagnostics[0].location.line > 0
+    for name in ("probe", "two_lines"):
+        missed = mismatches(tape, exits[name])
+        assert not missed, "\n".join([name, *missed[:10]])
+        overridden = engine_exits(engine, base / name, base / "tape_chart.csv", {"MA": "EMA"})
+        assert overridden == exits["ema"], name

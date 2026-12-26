@@ -1,9 +1,12 @@
 """An out-of-range integer must reach the array bounds check."""
 
+import re
+
 import pytest
 
 from pineforge_codegen import transpile
 from pineforge_codegen.codegen.helpers import na_preserving_int_cast, pine_index_int_cast
+from tests._checked_ta_cpp import with_every_index_checked
 from tests._compile import run_emitted_tu
 from tests.test_infinite_number_rows import INDEX_ERROR
 
@@ -25,26 +28,30 @@ continued = bar_index + 1
     "close * 1e300", "-close * 1e300",
 ])
 def test_stored_index_checks_range_before_cast(operation, value):
-    cpp = transpile(_source(operation, value))
+    cpp = with_every_index_checked(transpile(_source(operation, value)))
     store, = (line for line in cpp.splitlines()
               if "storedIndex = " in line and "rawValue" in line)
     read, = (line for line in cpp.splitlines() if "__pf_raw_index_value" in line)
     assert store.count("rawValue") == 1
     assert read.count("storedIndex") == 1
-    # Round loses infinity at the store. Other producers keep it until the read.
+    # Round loses infinity at the store. A number that can be infinite or missing
+    # stays the double it is, and the read checks it. The last two values never
+    # are: theirs is an ordinary whole number
+    # (docs/reference/known-codegen-quirks.md, 9).
     rounded = operation == "math.round"
+    kept = "1e300" not in value
     assert ("std::isinf(_pf_round_v) ? na<double>()" in store) == rounded
-    assert ("storedIndex = ([](auto _pf_v) -> double" in store) != rounded
-    assert ("== -9223372036854775808.0 ? na<double>() : std::trunc(_pf_v)" in store) != rounded
-    assert ("(int64_t)" in store) == rounded
+    assert ("(int64_t)" in store) != kept
     assert "static_cast<int" not in store
     conversion = store + read
-    assert ("std::isinf(_pf_v)" in read) != rounded
+    assert ("std::isinf(_pf_v)" in read) == kept
+    range_check = "_pf_v < -9223372036854775808.0 ? -std::numeric_limits<int64_t>::max()"
+    if rounded or kept:
+        assert conversion.index("std::isinf(_pf_") < conversion.index(range_check)
     assert (
-        conversion.index("std::isinf(_pf_")
-        < conversion.index("_pf_v < -9223372036854775808.0 ? -std::numeric_limits<int64_t>::max()")
+        conversion.index("!std::isfinite(_pf_v)")
+        < conversion.index(range_check)
         < conversion.index("_pf_v >= 9223372036854775808.0 ? std::numeric_limits<int64_t>::max()")
-        < conversion.index("!std::isnan(_pf_v)")
         < conversion.index("(int64_t)_pf_v")
     )
     assert (
@@ -81,11 +88,16 @@ int main() {
 }
 """
     missing = "1 missing"
-    low = "0 Index -9223372036854775807 is out of bounds. Array size is 2"
-    high = "0 Index 9223372036854775807 is out of bounds. Array size is 2"
+    # TradingView's words, fixtures/krunerr_tv/array_negative_index_verdicts.json.
+    # expectation corrected: -9223372036854775807 and 9223372036854775807 -> a number with
+    # that sign, because no recording has the words for an index so far out.
+    words = r"0 In 'array\.get\(\)' function\. Index (-?)\d+ is out of bounds, array size is 2\."
     rows = run_emitted_tu(cpp, driver, opt="-O2", label=operation).splitlines()
     infinity = missing if operation == "math.round" else "0 " + INDEX_ERROR
-    assert rows == [low, infinity, missing, infinity, high]
+    low, *between, high = rows
+    assert between == [infinity, missing, infinity]
+    stops = [re.fullmatch(words, row) for row in (low, high)]
+    assert [stop and stop[1] for stop in stops] == ["-", ""], rows
 
 
 def test_narrow_index_and_store_preserve_sign_and_missingness():
@@ -106,7 +118,9 @@ int main() {{
     rows = run_emitted_tu(cpp, driver, opt="-O2", label="narrow index").splitlines()
     high = 2147483647
     missing = -2147483648
-    expected = [-high, -high, -3, missing, 3, high, high, -high, missing, high]
+    # expectation corrected: an infinity is missing, no largest number. Version 1.16.0 took it
+    # as na wherever a whole number of C++ is needed (docs/reference/known-codegen-quirks.md, 9).
+    expected = [missing, -high, -3, missing, 3, high, missing, -high, missing, high]
     assert rows == [f"{n} {n}" for n in expected]
 
 

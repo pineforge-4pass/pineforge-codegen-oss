@@ -29,9 +29,9 @@ import re
 import pytest
 
 from pineforge_codegen import transpile
-from pineforge_codegen.errors import CompileError
 from tests._e2e import Build, closed_trades, skip_unless_e2e_env
 from tests._security_tapes import TAPE_TZ, replay, source, tape_exits, tape_feed
+from tests.test_security_helper_arg_history import _assert_completed, _run_requested
 
 
 # The 2026w02 tape of ``sec2_tuple_assign`` (fixtures/security2_tv/README.md).
@@ -77,7 +77,7 @@ def test_helper_tuple_declarations_match_the_tape(tmp_path_factory):
     margin depends on the equity path of the three months before the week. An
     exit instant that only one side has is therefore counted and printed by
     side, and does not fail the test by itself. So that it cannot pass on a
-    handful, 192 instants (``SHARED_FLOOR``, 3/4 of the tape's 256) must be
+    handful, ``SHARED_FLOOR`` instants, three quarters of the tape's, must be
     on both sides. A replay feed that is not the 15-minute bars TradingView
     computed, from its first bar to the week's end with none missing, fails
     as NOT COMPARED."""
@@ -173,10 +173,10 @@ plot(x)
     assert "_sec0_hist_close[_hidx - 1]" in evaluator
 
 
-@pytest.mark.parametrize("statement", ["g()", "array.push(hist, close)"])
-def test_helper_call_statements_stay_refused(statement):
-    # A bare call statement could mutate chart state from the requested
-    # context (a collection, a drawing): only a block value is admitted.
+@pytest.mark.parametrize("statement, sizes", [
+    ("g()", (0, 0, 0, 0, 0)), ("array.push(hist, close)", (1, 2, 3, 4, 5))])
+def test_helper_call_statements_run_on_the_requested_bar(statement, sizes):
+    # The list grows by one on each hour: the request has a list of its own.
     src = f"""//@version=6
 strategy("helper call statement")
 var hist = array.new<float>()
@@ -184,12 +184,12 @@ g() => close
 f() =>
     x = close
     {statement}
-    x
+    x + array.size(hist)
 v = request.security(syminfo.tickerid, "60", f())
 plot(v)
 """
-    with pytest.raises(CompileError, match="may only use local declarations"):
-        transpile(src)
+    _assert_completed(_run_requested(transpile(src))["chart15"],
+                      [close + size for close, size in zip((3, 6, 9, 12, 15), sizes)])
 
 
 @pytest.mark.parametrize("helpers", [
@@ -201,7 +201,7 @@ plot(v)
     # The callee's final expression is another helper's tuple.
     'h() => [close, close > open ? "up" : "dn"]\ng() => h()',
 ])
-def test_string_tuple_element_read_with_history_is_refused(helpers):
+def test_string_tuple_element_read_with_history(helpers):
     call = "g(close > open ? \"up\" : \"dn\")" if "g(s)" in helpers else "g()"
     src = f"""//@version=6
 strategy("string element history")
@@ -212,12 +212,11 @@ f() =>
 v = request.security(syminfo.tickerid, "60", f())
 plot(v)
 """
-    with pytest.raises(CompileError, match="string element read with history") as caught:
-        transpile(src)
-    assert caught.value.diagnostics[0].code == "PF-E3018"
+    # Every hour closes above its open, and the first one has none before it.
+    _assert_completed(_run_requested(transpile(src))["chart15"], [0, 6, 9, 12, 15])
 
 
-def test_helper_while_rejects_user_function_call_in_condition():
+def test_helper_while_calls_a_user_function_in_its_condition():
     source = """//@version=6
 strategy("Requested loop")
 below(float x) =>
@@ -230,6 +229,5 @@ steps() =>
     total
 plot(request.security(syminfo.tickerid, "60", steps()))
 """
-    with pytest.raises(CompileError) as caught:
-        transpile(source)
-    assert caught.value.diagnostics[0].code == "PF-E3032"
+    # The hours run from 1 to 3, 3 to 6, 5 to 9, 7 to 12 and 9 to 15.
+    _assert_completed(_run_requested(transpile(source))["chart15"], [2, 3, 4, 5, 6])

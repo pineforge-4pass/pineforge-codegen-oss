@@ -13,6 +13,7 @@ from ..ast_nodes import (
 )
 from ..errors import Phase
 from ..limits import iter_ast_nodes
+from .object_memory import object_lines
 
 
 class RetainedAliasPlan:
@@ -29,10 +30,10 @@ class RetainedAliasPlan:
         return bool(self.types or self.aliases)
 
     def field_cpp(self, cg, spec):
-        return f"{self.cpp_name}<{cg._type_spec_to_cpp(spec.element)}>"
+        return f"{self.cpp_name}<{cg._element_cpp_type(spec.element)}>"
 
     def manager_cpp(self, cg, spec):
-        return f"{self.manager_name}<{cg._type_spec_to_cpp(spec.element)}>"
+        return f"{self.manager_name}<{cg._element_cpp_type(spec.element)}>"
 
     def copies_manager_cpp(self, field_cpp):
         return self.manager_name + field_cpp.removeprefix(self.cpp_name)
@@ -43,6 +44,7 @@ class RetainedAliasPlan:
     def runtime(self):
         text = RUNTIME.replace("@SHARE@", SHARE if self.copies else "")
         text = text.replace("@VALUE@", VALUE if self.copies else "")
+        text = text.replace("@FORGET@", FORGET if self.types else "")
         # An array that concat gave back copies its identity too. The array of a
         # copied object parts by its elements.
         text = text.replace("@OWN@", "binding->pending->begin(), binding->pending->end()"
@@ -60,7 +62,7 @@ def _select(cg, plan):
         return
     nodes = [node for node, _ in iter_ast_nodes(cg.ctx.ast)]
     top = {id(node) for node in cg.ctx.ast.body}
-    stable = cg._stable_var_array_names()
+    stable = cg._stable_var_array_names() - cg._array_ids.members.keys()
     shadowed = set()
     for node in nodes:
         if isinstance(node, (FuncDef, MethodDef)):
@@ -232,7 +234,13 @@ def _select(cg, plan):
 def prepare(cg):
     plan = cg._retained_alias_plan = RetainedAliasPlan()
     used_sources = _select(cg, plan) or ()
-    plan.types |= cg._copied_types
+    # A nullable field already has a name of its own. Only the other
+    # array fields of a copied record need a retained field manager.
+    plan.types.update(
+        record for record in cg._copied_types
+        if any(spec is not None and spec.kind == "array"
+               and (record, name) not in cg._array_ids.fields
+               for name, spec in cg._udt_field_type_specs[record].items()))
     if not plan:
         return
     used = set(cg._all_member_names)
@@ -251,6 +259,8 @@ def prepare(cg):
         cg._all_member_names.add(name)
     for type_name in sorted(cg._copied_types):
         for _field, field_cpp in cg._udt_array_fields(type_name):
+            if (type_name, _field) in cg._array_ids.fields:
+                continue
             if field_cpp not in plan.copies:
                 name = cg._allocate_generated_cpp_name("_pf_retained_copies", used)
                 plan.copies[field_cpp] = name
@@ -264,6 +274,10 @@ public:
     struct Binding {
         std::vector<T>* pending = nullptr;
         std::shared_ptr<std::vector<T>> owned;
+        PF_SAVED_INSIDE(Binding) {
+            visit(self.pending);
+            visit(self.owned);
+        }
     };
     @FIELD@() = default;
 @VALUE@    bool is_na() const { return !binding_; }
@@ -276,6 +290,9 @@ public:
     void rebind(std::shared_ptr<Binding> binding) { binding_ = std::move(binding); }
 private:
     std::shared_ptr<Binding> binding_;
+    PF_SAVED_INSIDE(@FIELD@) {
+        visit(self.binding_);
+    }
 };
 
 template <typename T>
@@ -302,8 +319,11 @@ public:
         }
         open_.clear();
     }
-private:
+@FORGET@private:
     std::vector<std::weak_ptr<typename @FIELD@<T>::Binding>> open_;
+    PF_SAVED_INSIDE(@MANAGER@) {
+        // not saved: open_, emptied at the end of each calculation
+    }
 };
 """
 
@@ -322,6 +342,13 @@ SHARE = """    // The field of a copied object reads the array of its original u
         field.binding()->owned = std::move(owned);
     }
 """
+
+# The objects that a calculation makes and frees again leave nothing here.
+FORGET = "\n".join(object_lines("""\
+    void forget_freed() {
+        open_.erase(std::remove_if(open_.begin(), open_.end(),
+            [](const auto& field) { return field.expired(); }), open_.end());
+    }""")) + "\n"
 
 
 def checkpoint_traits(cg):

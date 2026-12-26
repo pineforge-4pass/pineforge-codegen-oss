@@ -1,18 +1,13 @@
 """A tuple declaration naming Pine's ``_`` placeholder.
 
-``[a, _, _] = f()`` emitted the structured binding ``auto [a, _, _] = f();``,
-which declares ``_`` twice. C++17 has no placeholder name: GCC rejects the
-second declaration ("redeclaration of 'auto _'"), and so it does two tuples
-of one block each naming ``_`` once. AppleClang and GCC 16 accept both as a
-C++26 extension with a warning, so the Mac builds never saw it; Cloud Run's
-GCC failed finnp17-cleantradequantum-v7-2-ob-fvg-integrated on every lane
-(``f_cisdStateOnly() => [stateValue, _, _] = f_cisdLogic()``). Each ``_``
-now gets a name of its own in the binding. The binding stays: a request's
-TA result is a struct (``ta::SupertrendResult``), which ``std::get`` does not
-take (``[_, dir] = request.security(..., ta.supertrend(3, 10))`` in a
-helper, job-2678-smvdtravelsolutions-santoshpsiii-crypto-algo).
-``-Werror=c++26-extensions`` holds a compiler that accepts the extension to
-C++17.
+Pine lets ``[a, _, _] = f()`` discard two values. C++17 treats ``_`` as an
+ordinary name, so each discarded value needs a unique name, even across
+tuple declarations in the same block. ``-Werror=c++26-extensions`` catches
+repeated names on compilers that accept them as an extension.
+
+Keep the structured binding: ``[_, dir] = request.security(...,
+ta.supertrend(3, 10))`` unpacks a ``ta::SupertrendResult`` struct, which
+``std::get`` cannot unpack.
 """
 
 from __future__ import annotations
@@ -51,7 +46,7 @@ def _strict_flags() -> tuple[str, ...]:
 
 
 @pytest.mark.parametrize("body", [
-    # finnp17's shape: a helper keeping one element of another's tuple.
+    # A helper keeps one element of another helper's tuple.
     'g() =>\n    [a, _, _] = f()\n    a\nx = g()\n',
     'g() =>\n    [_, b, _] = f()\n    b\nx = g()\n',
     '[a, _, _] = f()\nx = a\n',

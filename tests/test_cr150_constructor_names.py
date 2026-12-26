@@ -29,12 +29,9 @@ _ENGINE_SCOPE_NAMES = (
     "pine_color", "QtyType", "CommissionType", "XLoc", "YLoc",
     "RunFailureInfo", "normalize_timezone_for_posix",
 )
-# Appended after the raw output: an older header must not silently compile
-# away the policy call and give these regressions a false green result.
+# Appended after the raw output: the report namespaces must be visible beside
+# the script's own names.
 _REQUIRE_REPORT_HEADERS = """
-#ifndef PINEFORGE_HAS_TRADE_HISTORY_POLICY_V1
-#error Constructor regressions require the paired 1.7.0 trade-history policy headers
-#endif
 namespace pf_cr150_report = pineforge::report;
 namespace pf_cr150_report_sink = pineforge::report_sink;
 namespace pf_cr150_report_sequence = pineforge::report_sequence;
@@ -92,11 +89,15 @@ if observed > open
     # host include, constructor/adapter calls and override setter; and
     # checked_settings.py emits the config factory. No TA length adapter is
     # used. These are the only emitter-owned spellings containing `source`.
+    # expectation corrected: four spellings -> six, because the engine takes a ticker id
+    # apart now (helpers_syminfo.py).
     for spelling in (
         "#include <pineforge/source/pine_strategy_host.hpp>",
         "pineforge::source::PineStrategyHost",
         "pineforge::source::PineStrategyConfig",
         "pineforge::source::StrategyOverrides",
+        "pineforge::source::ticker_id_prefix",
+        "pineforge::source::ticker_id_ticker",
     ):
         pattern = rf"(?<!\w){re.escape(spelling)}(?!\w)"
         assert re.search(pattern, code), spelling
@@ -112,12 +113,9 @@ if PINEFORGE_HAS_TRADE_HISTORY_POLICY_V1 > 0
     cpp = transpile(source)
     escaped = "pf_safe_PINEFORGE_HAS_TRADE_HISTORY_POLICY_V1"
     assert escaped in cpp
-    # The only place the raw macro name may still be spelled is the generated
-    # `#if defined(...)` guard of the policy call; any other use would be the
-    # script's variable reaching the preprocessor unescaped.
-    rest = cpp.replace(escaped, "")
-    guard = "#if defined(PINEFORGE_HAS_TRADE_HISTORY_POLICY_V1)"
-    assert rest.count("PINEFORGE_HAS_TRADE_HISTORY_POLICY_V1") == rest.count(guard)
+    # The raw macro name is spelled nowhere: any use would be the script's
+    # variable reaching the preprocessor unescaped.
+    assert "PINEFORGE_HAS_TRADE_HISTORY_POLICY_V1" not in cpp.replace(escaped, "")
     compile_cpp(cpp + _REQUIRE_REPORT_HEADERS, label="constructor macro variable")
 
 
@@ -267,11 +265,7 @@ def test_constructor_qualifies_host_calls() -> None:
     start = cpp.index("    explicit GeneratedStrategy()")
     end = cpp.index("    void set_strategy_override", start)
     constructor = cpp[start:end]
-    assert (
-        "#if defined(PINEFORGE_HAS_TRADE_HISTORY_POLICY_V1)\n"
-        "        this->set_trade_history_streamable(true);\n"
-        "#endif"
-    ) in constructor
+    assert "        this->set_trade_history_streamable(true);\n" in constructor
     assert "        this->configure_pine_strategy(cfg);\n" in constructor
 
 

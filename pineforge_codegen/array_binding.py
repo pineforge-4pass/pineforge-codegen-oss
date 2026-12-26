@@ -6,10 +6,12 @@ from collections.abc import Iterable
 from typing import NoReturn
 
 from . import signatures as sigs
-from .ast_nodes import ASTNode, FuncCall, FuncDef, MemberAccess, MethodDef, NaLiteral, Program
+from .ast_nodes import (
+    ASTNode, FuncCall, FuncDef, MemberAccess, MethodDef, NaLiteral, Program, Subscript,
+)
 from .diagnostic_codes import render_diagnostic
 from .errors import CompileError, Diagnostic, Level, Phase, SourceLocation
-from .limits import syntax_children
+from .limits import iter_ast_nodes, syntax_children
 from .pine_spelling import expr_start
 from .symbols import SCALAR_TYPE_NAMES, PineType, TypeSpec
 
@@ -17,13 +19,14 @@ from .symbols import SCALAR_TYPE_NAMES, PineType, TypeSpec
 ARRAY_SCALAR_CTORS = {
     f"new_{name}": TypeSpec.array(TypeSpec.primitive(name)) for name in SCALAR_TYPE_NAMES
 }
-_ARRAY_NEW_RESULT_ELEMENTS = {"abs": "float", "standardize": "float", "sort_indices": "int"}
-_ARRAY_SAME_TYPE_RESULTS = frozenset({"copy", "slice", "concat"})
-_ARRAY_ELEMENT_RESULTS = frozenset({"get", "first", "last", "pop", "shift", "remove"})
-ARRAY_TYPED_RESULTS = (
-    _ARRAY_NEW_RESULT_ELEMENTS.keys() | _ARRAY_SAME_TYPE_RESULTS | _ARRAY_ELEMENT_RESULTS
-    | {name for name, function in sigs.ARRAY_FUNCTIONS.items()
-       if function.primary.return_type == PineType.STRING}
+# The methods whose result needs storage of its own type: an array, an element or
+# a string. The signatures tell the others too, but their existing numeric
+# storage and bool adapters still apply.
+ARRAY_TYPED_RESULTS = frozenset(
+    method for method in sigs.ARRAY_METHOD_PARAMETERS
+    if (result := sigs.method_result("array", method)) is not None
+    and (result in (sigs.ELEMENT, sigs.SAME, TypeSpec.primitive("string"))
+         or result.kind == "array")
 )
 
 
@@ -69,6 +72,44 @@ def bind_array_namespace_calls(program: Program) -> None:
             call.kwargs = {}
 
 
+class PresentReads(Exception):
+    """The analyzer met reads ``a[0]`` in whose place ``a`` itself has to stand
+    (``name_present_reads``): the translation starts over with them."""
+
+    def __init__(self, reads: frozenset) -> None:
+        super().__init__(reads)
+        self.reads = reads
+
+
+def read_key(read: Subscript) -> tuple | None:
+    """A history read's identity across the passes of one translation: where it
+    is written."""
+    loc = read.loc
+    return None if loc is None else (loc.file, loc.line, loc.col)
+
+
+def name_present_reads(program: Program, reads: frozenset) -> None:
+    """Write ``a`` for each ``a[0]`` that ``reads`` names (``read_key``).
+
+    The past of an array, a matrix or a map is a copy that the script can't
+    change (``collection_history``). At a zero offset there is no past:
+    TradingView gives the collection itself (fixtures/array_history_tv,
+    ahist_zero_push), so ``b = a[0]`` is a second name of it, as ``b = a`` is.
+    """
+    from .collection_history import literal_offset
+    from .security_contexts import replace_nodes
+
+    if not reads:
+        return
+    names = {
+        id(node): node.object for node, _depth in iter_ast_nodes(program)
+        if isinstance(node, Subscript) and literal_offset(node) == 0
+        and read_key(node) in reads}
+    # A choice in front of a mark, (c ? a[0] : b)[0], can hold another one.
+    for tree in (program, *names.values()):
+        replace_nodes(tree, names)
+
+
 def array_from_element_type(
     arguments: Iterable[tuple[ASTNode, TypeSpec | None]],
 ) -> TypeSpec | None:
@@ -86,38 +127,43 @@ def array_from_element_type(
     return elements[0]
 
 
+# The elements that a list of decimals has no room for.
+NOT_NUMBERS = frozenset(map(TypeSpec.primitive, ("bool", "string", "color")))
+
+# On an ``array.from`` in the body of a function: the element type that the
+# definition shows, before any call gives its parameters a type, and whether it
+# leaves the type of a value in the list open.
+DEFINED_ELEMENT = "defined_element"
+OPEN_ELEMENT = "open_element"
+
+
+def element_in_every_call(call: ASTNode, element: TypeSpec | None) -> TypeSpec | None:
+    """The element of a written list, the same number type for every call.
+
+    A list made of arguments without a written type holds decimals in the
+    definition. It holds them in each copy of the function and in the variable
+    that takes it as well: a decimal has room for a whole number.
+    """
+    defined = (call.annotations or {}).get(DEFINED_ELEMENT)
+    if (element is not None and element.kind == "primitive"
+            and element.name in ("int", "int64")
+            and defined == TypeSpec.primitive("float")):
+        return defined
+    return element
+
+
 def array_result_spec(method: str, receiver: TypeSpec | None) -> TypeSpec | None:
-    if receiver is None or receiver.kind != "array":
+    if receiver is None or receiver.kind != "array" or method not in ARRAY_TYPED_RESULTS:
         return None
-    if method in _ARRAY_SAME_TYPE_RESULTS:
-        return receiver
-    if method in _ARRAY_ELEMENT_RESULTS:
-        return receiver.element
-    if element := _ARRAY_NEW_RESULT_ELEMENTS.get(method):
-        return TypeSpec.array(TypeSpec.primitive(element))
-    # A string needs string storage. Predicate signatures describe Pine
-    # values, but their existing numeric storage and bool adapters still apply.
-    record = sigs.ARRAY_FUNCTIONS.get(method)
-    if record is not None and record.primary.return_type == PineType.STRING:
-        return TypeSpec.primitive(record.primary.return_type.value)
-    return None
-
-
-# How many elements there are, or where one stands.
-_ARRAY_COUNT_RESULTS = frozenset({
-    "size", "indexof", "lastindexof", "binary_search",
-    "binary_search_leftmost", "binary_search_rightmost",
-})
+    return sigs.collection_result(receiver, method)
 
 
 def array_value_type(method: str) -> PineType:
     """The type a method gives back, where it is the same for every array."""
-    if method in _ARRAY_COUNT_RESULTS:
-        return PineType.INT
-    record = sigs.ARRAY_FUNCTIONS.get(method)
-    if record is not None and record.primary.return_type in (PineType.BOOL, PineType.STRING):
-        return record.primary.return_type
-    return PineType.UNKNOWN
+    result = sigs.method_result("array", method)
+    if result is None or result.kind != "primitive" or result == sigs.NUMBER:
+        return PineType.UNKNOWN
+    return PineType(result.name)
 
 
 def _error(node: ASTNode, message: str) -> NoReturn:

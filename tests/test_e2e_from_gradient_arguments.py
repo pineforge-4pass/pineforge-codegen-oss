@@ -21,12 +21,12 @@ from tests._tv_tapes import FIXTURES, exit_misses, tape, window_feed
 
 def test_the_from_gradient_tape_replays(tmp_path):
     engine = skip_unless_e2e_env()
+    trades = tape("from_gradient_args")
+    assert len(trades) == 7
     feed = window_feed(engine, tmp_path)
     runs = execute_all(engine, feed, tmp_path, {
         "from_gradient_args": Build((FIXTURES / "from_gradient_args.pine").read_text())})
     ok(runs, "from_gradient_args")
-    trades = tape("from_gradient_args")
-    assert len(trades) == 7
     misses = exit_misses(engine, tmp_path / "from_gradient_args", feed, trades)
     assert not misses, misses[:3]
 

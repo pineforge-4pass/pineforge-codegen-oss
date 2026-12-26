@@ -14,7 +14,7 @@ import pytest
 
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError, Level, Phase
-from tests._compile import compile_cpp, skip_if_no_compile_env
+from tests._compile import compile_cpp, run_emitted_tu, skip_if_no_compile_env
 
 
 def _cpp(body: str, header: str = "") -> str:
@@ -59,7 +59,9 @@ def test_line_getters_setters_delete_copy():
     )
     # getter return types drive the member decl; the arena call is the RHS.
     assert "double y" in cpp and "_pf_drawing_get(pf_line_get_y2, _pf_lines_, ln)" in cpp
-    assert "int64_t x" in cpp and "_pf_drawing_get(pf_line_get_x1, _pf_lines_, ln)" in cpp
+    # expectation corrected: 64 bits -> a double for x, because a getter gives na for a line that
+    # isn't there (docs/reference/known-codegen-quirks.md, 9).
+    assert "double x = " in cpp and "_pf_drawing_get(pf_line_get_x1, _pf_lines_, ln)" in cpp
     assert "_pf_drawing_set(pf_line_set_y2, _pf_lines_, ln, (double)(current_bar_.close))" in cpp
     assert "_pf_drawing_set(pf_line_set_x2, _pf_lines_, ln, (int64_t)(pine_bar_index()))" in cpp
     assert "Line c" in cpp and "_pf_collect_lines_(pf_line_copy(_pf_lines_, ln))" in cpp
@@ -80,7 +82,9 @@ def test_box_new_and_getters():
     assert ("pf_box_new(_pf_boxes_, (int64_t)(pine_bar_index()), (double)(current_bar_.high), "
             "(int64_t)((pine_bar_index() + 5)), (double)(current_bar_.low), XLoc::bar_index)") in cpp
     assert "double t" in cpp and "_pf_drawing_get(pf_box_get_top, _pf_boxes_, bx)" in cpp
-    assert "int64_t l" in cpp and "_pf_drawing_get(pf_box_get_left, _pf_boxes_, bx)" in cpp
+    # expectation corrected: 64 bits -> a double for l, because a getter gives na for a box that
+    # isn't there (docs/reference/known-codegen-quirks.md, 9).
+    assert "double l = " in cpp and "_pf_drawing_get(pf_box_get_left, _pf_boxes_, bx)" in cpp
     assert "_pf_drawing_set(pf_box_set_bottom, _pf_boxes_, bx, (double)(current_bar_.low))" in cpp
 
 
@@ -102,6 +106,140 @@ def test_label_new_text_and_getters():
     assert "double yy" in cpp and "_pf_drawing_get(pf_label_get_y, _pf_labels_, lb)" in cpp
 
 
+def test_point_label_uses_the_requested_coordinate():
+    cpp = _cpp("""stamp = chart.point.from_time(time, high)
+both = chart.point.new(time, 3, low)
+mark = label.new(stamp, "t", xloc = xloc.bar_time)
+other = label.new(both, "x", xloc = xloc.bar_time, yloc = yloc.abovebar)
+_pf_at = "a"
+_pf_axis = "b"
+pf_point_x = "c"
+chosen = label.new(both, _pf_at + _pf_axis + pf_point_x, close > open ? xloc.bar_time : xloc.bar_index)
+timeOnly = label.get_x(mark)
+withIndex = other.get_x()
+byChoice = chosen.get_x()
+textOK = chosen.get_text() == "abc"
+noIndex = na(label.get_x(label.new(stamp, "a")))
+noIndexExplicit = na(label.get_x(label.new(stamp, "b", xloc = xloc.bar_index)))
+byDefault = label.get_x(label.new(both, "c"))
+byIndex = label.get_x(label.new(both, "d", xloc = xloc.bar_index))
+twin = label.copy(mark)
+label.set_xloc(mark, 4, xloc.bar_index)
+moved = mark.get_x()
+copied = twin.get_x()
+label.set_point(twin, chart.point.new(time + 60000, 5, close))
+nextTime = twin.get_x()
+""")
+    # A coordinate that can be missing is held in a double (docs/reference/known-codegen-quirks.md,
+    # 9), so the driver prints with the digits that show each millisecond of a time.
+    output = run_emitted_tu(cpp, r"""
+#include <iostream>
+int main() {
+    std::cout.precision(17);
+    for (double close : {3.0, 1.0}) {
+        GeneratedStrategy s;
+        Bar bar{2, 4, 0, close, 1, 1700000000000LL};
+        s.run(&bar, 1);
+        if (!s.last_error().empty()) return 1;
+        std::cout << s.timeOnly << ' ' << s.withIndex << ' ' << s.byChoice << ' ' << s.textOK << ' '
+                  << s.noIndex << ' ' << s.noIndexExplicit << ' ' << s.byDefault << ' '
+                  << s.byIndex << ' ' << s.moved << ' ' << s.copied << ' ' << s.nextTime << '\n';
+    }
+}
+""", opt="-O0", label="point label coordinates")
+    # TradingView takes the selected field, even when that field is missing.
+    # The three text variables still spell "abc". The copy keeps the time
+    # axis when the original moves to bar 4.
+    time = 1700000000000
+    assert [list(map(int, row.split())) for row in output.splitlines()] == [
+        [time, time, chosen, 1, 1, 1, 3, 3, 4, time, time + 60000]
+        for chosen in (time, 3)
+    ]
+
+
+def test_entry_after_four_hours_from_a_point_label():
+    cpp = _cpp("""var label mark = na
+if dayofweek != dayofweek[1]
+    chart.point p = chart.point.from_time(time, high)
+    mark := label.new(p, "day", xloc = xloc.bar_time)
+if not na(mark) and time - label.get_x(mark) > 4 * 60 * 60 * 1000 and close > open
+    strategy.entry("Long", strategy.long)
+""")
+    # Hourly bars from 23:00 UTC. The label marks midnight, the rising bar
+    # at 05:00 places the order, and the 06:00 open fills it.
+    output = run_emitted_tu(cpp, r"""
+#include <iostream>
+struct Played : GeneratedStrategy {
+    auto entries() const { return pyramid_entries_.size(); }
+};
+int main() {
+    Bar bars[8];
+    for (int i = 0; i < 8; ++i) {
+        bars[i] = Bar{10, 12, 9, i == 6 ? 11.0 : 10.0, 1, 1704150000000LL + i * 3600000LL};
+    }
+    Played s;
+    s.run(bars, 8);
+    if (!s.last_error().empty()) return 1;
+    std::cout << s.entries();
+}
+""", opt="-O0", label="entry after a point label")
+    assert int(output) >= 1
+
+
+@pytest.mark.parametrize("axis", ["", ", xloc = xloc.bar_index"], ids=["default", "index"])
+def test_drawing_defaults_keep_their_cpp(axis):
+    cpp = _cpp(f"""pt = chart.point.now(close)
+mark = label.new(pt, "x"{axis})
+points = array.from(chart.point.now(low), chart.point.now(high))
+path = polyline.new(points)
+missing = na(path)
+seg = line.new(0, low, 1, high)
+band = linefill.new(seg, line.new(0, high, 1, low), color.blue)
+band.delete()
+seg.delete()""")
+    # The index overload needs no axis. Only reading a fill's lines needs
+    # the extra storage for that kind of drawing.
+    assert 'pf_label_new_pt(_pf_labels_, pt, std::string("x"), YLoc::price)' in cpp
+    assert "_pf_linefills_{_PF_DRAWING_STANDING}" in cpp
+
+
+def test_drawing_coordinates_keep_milliseconds_in_function_locals():
+    # Each end has its own time, in milliseconds.
+    body = """axis = xloc.bar_time
+mark = label.new(time, close, xloc = axis)
+label.set_x(mark, 1700000004000)
+path = line.new(1700000001000, high, 1700000002000, low, xloc = axis)
+zone = box.new(1700000003000, high, 1700000005000, low, xloc = axis)
+"""
+    # Compare each local with its setter or constructor, in both spellings.
+    readings = []
+    for kind, name, getter, expected in (
+        ("label", "mark", "get_x", 1700000004000),
+        ("line", "path", "get_x1", 1700000001000),
+        ("line", "path", "get_x2", 1700000002000),
+        ("box", "zone", "get_left", 1700000003000),
+        ("box", "zone", "get_right", 1700000005000),
+    ):
+        for call in (f"{kind}.{getter}(id)", f"id.{getter}()"):
+            index = len(readings)
+            body += (f"read{index}({kind} id) =>\n    int x = {call}\n    x\n"
+                     f"seen{index} = read{index}({name})\n")
+            readings.append((call, expected))
+    fields = "".join(f" << (long long)s.seen{i} << ' '" for i in range(len(readings)))
+    output = run_emitted_tu(_cpp(body), r"""
+#include <iostream>
+int main() {
+    GeneratedStrategy s;
+    Bar bar{1, 2, 0, 1, 1, 1700000000000LL};
+    s.run(&bar, 1);
+    if (!s.last_error().empty()) return 1;
+    std::cout @FIELDS@;
+}
+""".replace("@FIELDS@", fields), opt="-O0", label="drawing coordinates")
+    for (call, expected), actual in zip(readings, output.split(), strict=True):
+        assert int(actual) == expected, call
+
+
 # ---------------------------------------------------------------------------
 # chart.point + line-from-points + linefill
 # ---------------------------------------------------------------------------
@@ -119,7 +257,112 @@ def test_chart_point_and_line_pts_and_linefill():
     assert "pf_line_new_pts(_pf_lines_, p1, p2, XLoc::bar_index)" in cpp
     # linefill drops the color arg.
     assert "pf_linefill_new(_pf_linefills_, ln1, ln2)" in cpp
-    assert "Line g" in cpp and "_pf_drawing_get(pf_linefill_get_line1, _pf_linefills_, lf)" in cpp
+    # Only a missing ID has no record. A deleted fill still names its lines.
+    assert "Line g" in cpp and "pf_linefill_get_line1(_pf_linefills_, _pf_fill)" in cpp
+
+
+def _fill_readings(body, *names):
+    fields = " << ' ' << ".join(f"s.{name}" for name in names)
+    output = run_emitted_tu(_cpp(body), r"""
+#include <iostream>
+int main() {
+    GeneratedStrategy s;
+    Bar bar{5, 7, 2, 6, 1, 0};
+    s.run(&bar, 1);
+    if (!s.last_error().empty()) return 1;
+    std::cout << @FIELDS@;
+}
+""".replace("@FIELDS@", fields), opt="-O0", label="linefill readings")
+    return output.split()
+
+
+def test_deleted_fill_still_asks_for_both_lines():
+    readings = _fill_readings("""type Holder
+    linefill band
+a = line.new(0, high, 1, high)
+b = line.new(0, low, 1, low)
+band = linefill.new(a, b, color.blue)
+bands = array.new<linefill>()
+bands.push(band)
+held = Holder.new(band)
+linefill.delete(band)
+gone = na(band)
+missingFirst = na(linefill.get_line1(band))
+missingSecond = na(band.get_line2())
+fromArray = line.get_y1(linefill.get_line1(bands.shift()))
+fromField = line.get_y1(held.band.get_line2())
+""", "gone", "missingFirst", "missingSecond", "fromArray", "fromField")
+    # TradingView removes the fill, but both lines still exist. The array
+    # and field name the same pair, at the bar's high and low respectively.
+    assert readings == ["1", "0", "0", "7", "2"]
+
+
+def test_deleting_a_line_leaves_the_other_fill_edge_readable():
+    readings = _fill_readings("""a = line.new(0, high, 1, high)
+b = line.new(0, low, 1, low)
+band = linefill.new(a, b, color.blue)
+line.delete(a)
+firstLine = band.get_line1()
+firstGone = na(firstLine) and na(line.get_y1(firstLine))
+secondPrice = line.get_y1(linefill.get_line2(band))
+linefill.delete(band)
+stillGone = na(line.get_y1(band.get_line1()))
+stillThere = line.get_y1(band.get_line2())
+""", "firstGone", "secondPrice", "stillGone", "stillThere")
+    # Only the line at the low survives. Deleting the fill too cannot
+    # bring the first line back or take away the second one's price.
+    assert readings == ["1", "2", "1", "2"]
+
+
+def test_missing_fill_has_no_line_and_execution_continues():
+    readings = _fill_readings("""missing = na(linefill.get_line1(na))
+after = close
+""", "missing", "after")
+    # No fill was created. Its line is na and the next statement reads the close.
+    assert readings == ["1", "6"]
+
+
+def test_deleted_polyline_aliases_and_rollback():
+    cpp = _cpp("""type Holder
+    polyline path
+points = array.from(chart.point.from_index(0, low), chart.point.from_index(1, high))
+var polyline older = polyline.new(points)
+var polyline path = polyline.new(points)
+var polyline twin = path
+var held = Holder.new(path)
+var paths = array.new<polyline>()
+var polyline other = polyline.new(points)
+var bool eraseNext = false
+wasMissing = na(twin)
+if eraseNext
+    paths.push(path)
+    paths.push(twin)
+    paths.push(other)
+    polyline.delete(paths.shift())
+else
+    eraseNext := true
+gone = na(path) and na(twin) and na(held.path) and na(paths.first())
+if eraseNext and gone
+    twin.delete()
+kept = paths.size() == 2 and not na(older) and not na(paths.last())
+""")
+    output = run_emitted_tu(cpp, r"""
+#include <iostream>
+int main() {
+    GeneratedStrategy s;
+    Bar bar{1, 2, 0, 1, 1, 0};
+    s.run(&bar, 1);
+    if (!s.last_error().empty()) return 1;
+    s.snapshot_script_state();
+    for (int i = 0; i < 2; ++i) {
+        s.on_source_bar(bar);
+        std::cout << s.wasMissing << s.gone << s.kept << '\n';
+        s.restore_script_state();
+    }
+}
+""", opt="-O0", label="polyline rollback")
+    # Each execution starts live, loses all aliases and shifts just one ID.
+    assert output.splitlines() == ["011", "011"]
 
 
 # ---------------------------------------------------------------------------
@@ -130,42 +373,43 @@ def test_arena_caps_from_header():
     cpp = _cpp(
         "ln = line.new(bar_index, close, bar_index, close)\n"
         "bx = box.new(bar_index, high, bar_index, low)\n"
-        'lb = label.new(bar_index, close, "x")',
+        'lb = label.new(bar_index, close, "x")\n'
+        "lf = linefill.new(ln, line.new(bar_index, open, bar_index, open), color.red)",
         header="max_lines_count=300, max_boxes_count=100, max_labels_count=200",
     )
     for arena, rec in (("_pf_lines_", "LineRec"), ("_pf_boxes_", "BoxRec"),
                        ("_pf_labels_", "LabelRec"), ("_pf_linefills_", "LinefillRec")):
         assert f"DrawingArena<{rec}> {arena}{{_PF_DRAWING_STANDING}};" in cpp
-    for arena, keep in (("_pf_lines_", 300), ("_pf_boxes_", 100), ("_pf_labels_", 200)):
+    # Recorded on TradingView (2026-12-23): linefills go by the count of lines.
+    for arena, keep in (("_pf_lines_", 300), ("_pf_boxes_", 100), ("_pf_labels_", 200),
+                        ("_pf_linefills_", 300)):
         assert f"if ((int)this->{arena}.order().size() >= {keep + 6}) {{" in cpp
         assert f"_pf_collect_drawings(this->{arena}, {keep}, _pf_held," in cpp
-    assert "_pf_collect_drawings(this->_pf_linefills_" not in cpp
 
 
-@pytest.mark.parametrize("copied", ("line.copy(ln)", "bx.copy()", "label.copy(lb)", None))
-def test_only_a_copied_kind_keeps_its_deleted_drawings(copied):
-    """``copy()`` of a deleted drawing copies what it was. Every other call
-    asks first if the drawing is alive, so nothing else needs its record."""
+@pytest.mark.parametrize("read", ("line.copy(ln)", "bx.copy()", "label.copy(lb)",
+                                  "linefill.get_line1(lf)", "lf.get_line2()", None))
+def test_only_a_kind_read_after_deletion_keeps_its_records(read):
+    """Copies and a fill's line getters read records even after deletion."""
     cpp = _cpp(
         "ln = line.new(bar_index, close, bar_index, close)\n"
         "bx = box.new(bar_index, high, bar_index, low)\n"
-        'lb = label.new(bar_index, close, "pf_line_copy( pf_box_copy( pf_label_copy(")\n'
+        'lb = label.new(bar_index, close, "pf_line_copy( pf_box_copy( pf_label_copy( pf_linefill_get_line1(")\n'
         "lf = linefill.new(ln, line.new(bar_index, open, bar_index, open), color.red)\n"
-        "l1 = linefill.get_line1(lf)\n"
         "line.delete(ln)\n"
-        + (f"twin = {copied}\n" if copied else "")
+        + (f"twin = {read}\n" if read else "")
     )
-    for call, arena, rec in (("line.copy(ln)", "_pf_lines_", "LineRec"),
-                             ("bx.copy()", "_pf_boxes_", "BoxRec"),
-                             ("label.copy(lb)", "_pf_labels_", "LabelRec"),
-                             ("a linefill has no copy", "_pf_linefills_", "LinefillRec")):
-        form = "_PF_DRAWING_UNBOUNDED" if call == copied else "_PF_DRAWING_STANDING"
+    for calls, arena, rec in (
+        (("line.copy(ln)",), "_pf_lines_", "LineRec"),
+        (("bx.copy()",), "_pf_boxes_", "BoxRec"),
+        (("label.copy(lb)",), "_pf_labels_", "LabelRec"),
+        (("linefill.get_line1(lf)", "lf.get_line2()"), "_pf_linefills_", "LinefillRec"),
+    ):
+        form = "_PF_DRAWING_UNBOUNDED" if read in calls else "_PF_DRAWING_STANDING"
         assert f"DrawingArena<{rec}> {arena}{{{form}}};" in cpp
         # The reset at the start of a run makes the same arena.
         assert f"this->{arena} = decltype(this->{arena}){{{form}}};" in cpp
-    # An engine without such arenas builds the same file.
-    assert "constexpr int _PF_DRAWING_STANDING = _PF_DRAWING_UNBOUNDED;" in cpp
-    compile_cpp(cpp, label=f"arenas with {copied}")
+    compile_cpp(cpp, label=f"arenas with {read}")
 
 
 def test_var_handle_na_default_no_ctor_init():
@@ -438,12 +682,13 @@ value = f(close > open)""",
 value = f(close, close > open)""",
     ),
 )
-def test_callable_persistent_drawing_ancestor_shadow_fails_closed(body):
-    with pytest.raises(CompileError) as exc:
-        _cpp(body)
-    assert "Persistent drawing binding 'h' shadows an ancestor callable" in str(
-        exc.value
-    )
+def test_callable_persistent_drawing_below_a_namesake_has_a_name_of_its_own(body):
+    # As a float's or a map's (docs/PUBLIC_CONTRACT.md). The value of such a
+    # line is read in tests/test_storage_by_declaration.py.
+    cpp = _cpp(body)
+    assert re.search(r"^    Line h__pfhist1;$", cpp, re.M)
+    skip_if_no_compile_env()
+    compile_cpp(cpp, label="drawing-below-a-namesake")
 
 
 def test_later_scalar_local_is_not_poisoned_by_nested_drawing_binding():
@@ -463,6 +708,114 @@ value = f(close > open)
     assert "return h;" in cpp
     skip_if_no_compile_env()
     compile_cpp(cpp, label="drawing-later-scalar-source-order")
+
+
+def test_drawing_results_of_function_branches():
+    cpp = _cpp("""edge(linefill band, bool upper) =>
+    if upper
+        band.get_line1()
+    else
+        band.get_line2()
+byName(linefill band, bool upper) =>
+    if upper
+        linefill.get_line1(band)
+    else
+        linefill.get_line2(band)
+bySwitch(linefill band, bool upper) =>
+    switch
+        upper => band.get_line1()
+        => band.get_line2()
+byChoice(linefill band, bool upper) => upper ? band.get_line1() : band.get_line2()
+makeLine(bool upper) =>
+    if upper
+        line.new(0, high, 1, high)
+    else
+        line.new(0, low, 1, low)
+makeLabel(bool upper) =>
+    if upper
+        label.new(0, high)
+    else
+        label.new(0, low)
+makeBox(bool upper) =>
+    if upper
+        box.new(0, high, 1, close)
+    else
+        box.new(0, close, 1, low)
+makeBand(line a, line b, bool upper) =>
+    if upper
+        linefill.new(a, b, color.blue)
+    else
+        linefill.new(b, a, color.red)
+a = line.new(0, high, 1, high)
+b = line.new(0, low, 1, low)
+band = linefill.new(a, b, color.blue)
+upper = close > open
+expected = upper ? high : low
+methodOK = line.get_y1(edge(band, upper)) == expected
+nameOK = line.get_y1(byName(band, upper)) == expected
+switchOK = line.get_y1(bySwitch(band, upper)) == expected
+choiceOK = line.get_y1(byChoice(band, upper)) == expected
+lineOK = line.get_y1(makeLine(upper)) == expected
+labelOK = label.get_y(makeLabel(upper)) == expected
+boxOK = box.get_top(makeBox(upper)) == (upper ? high : close)
+fillOK = line.get_y1(linefill.get_line1(makeBand(makeLine(true), makeLine(false), upper))) == expected
+""")
+    output = run_emitted_tu(cpp, r"""
+#include <iostream>
+int main() {
+    for (double close : {3.0, 1.0}) {
+        GeneratedStrategy s;
+        Bar bar{2, 4, 0, close, 1, 0};
+        s.run(&bar, 1);
+        if (!s.last_error().empty()) return 1;
+        std::cout << s.methodOK << s.nameOK << s.switchOK << s.choiceOK
+                  << s.lineOK << s.labelOK << s.boxOK << s.fillOK << '\n';
+    }
+}
+""", opt="-O0", label="drawing branch results")
+    # Each call must give the drawing from the chosen arm on both bars.
+    assert output.splitlines() == ["11111111", "11111111"]
+
+
+def test_break_above_a_returned_line_opens_a_trade():
+    cpp = transpile("""//@version=6
+strategy("Break of a band")
+edge(linefill band, bool upper) =>
+    if upper
+        band.get_line1()
+    else
+        band.get_line2()
+var line top = na
+var line low1 = na
+if bar_index % 20 == 0
+    top := line.new(bar_index, ta.highest(20)[1], bar_index + 1, ta.highest(20)[1])
+    low1 := line.new(bar_index, ta.lowest(20)[1], bar_index + 1, ta.lowest(20)[1])
+var linefill band = na
+if bar_index % 20 == 0
+    band := linefill.new(top, low1, color.new(color.blue, 80))
+if close > line.get_y1(edge(band, true))
+    strategy.entry("Long", strategy.long)
+""")
+    # Even counting only calls every twentieth bar, the window is full.
+    # The next close beats the previous high of 10. The following open fills it.
+    output = run_emitted_tu(cpp, r"""
+#include <iostream>
+struct Played : GeneratedStrategy {
+    auto entries() const { return pyramid_entries_.size(); }
+};
+int main() {
+    Bar bars[423];
+    for (int i = 0; i < 423; ++i) {
+        double price = i < 421 ? 10.0 : 12.0;
+        bars[i] = Bar{price, price, 9.0, price, 1, 1700000000000LL + 60000LL * i};
+    }
+    Played s;
+    s.run(bars, 423);
+    if (!s.last_error().empty()) return 1;
+    std::cout << s.entries();
+}
+""", opt="-O0", label="break above a line")
+    assert int(output) >= 1
 
 
 def test_function_terminal_drawing_if_accepts_explicit_na_arm():
@@ -582,28 +935,32 @@ if not cond
     compile_cpp(cpp, label="drawing-sibling-exact-series")
 
 
-def test_later_local_drawing_decl_does_not_preshadow_global_assignment():
+def test_later_local_drawing_decl_does_not_preshadow_a_global_line():
     src = '''//@version=6
 strategy("drawing source order shadow")
 cond = close > open
 var line x = na
+x := cond ? line.new(bar_index, close, bar_index + 1, close) : na
 f() =>
-    x := cond ? line.new(bar_index, close, bar_index + 1, close) : na
+    line.set_y2(x, close)
     label x = cond ? label.new(bar_index, close, "local") : na
     0.0
 v = f()
 '''
     cpp = transpile(src)
     body = cpp.split("double f() {", 1)[1].split("    }", 1)[0]
-    assert "x = ((cond) ? (_pf_collect_lines_(pf_line_new" in body
-    assert ": (Line{}));" in body
+    assert "x = ((cond) ? (_pf_collect_lines_(pf_line_new" in cpp
+    assert ": (Line{}));" in cpp
+    assert "_pf_drawing_set(pf_line_set_y2, _pf_lines_, x, (double)(current_bar_.close))" in body
     assert "Label x = ((cond) ? (_pf_collect_labels_(pf_label_new" in body
     assert ": (Label{}));" in body
     skip_if_no_compile_env()
     compile_cpp(cpp, label="drawing-source-order-shadow")
 
 
-def test_cross_callable_persistent_drawing_name_collision_fails_closed():
+# Each persistent declaration of a name has storage of its own
+# (docs/PUBLIC_CONTRACT.md), a drawing's too.
+def test_cross_callable_persistent_drawings_of_one_name_keep_their_types():
     src = '''//@version=6
 strategy("drawing callable member collision")
 cond = close > open
@@ -616,14 +973,14 @@ makeLabel() =>
 a = makeLine()
 b = makeLabel()
 '''
-    with pytest.raises(
-        CompileError,
-        match="Persistent drawing bindings named 'h'",
-    ):
-        transpile(src)
+    cpp = transpile(src)
+    assert "Line makeLine_cs0()" in cpp
+    assert "Label makeLabel_cs0()" in cpp
+    skip_if_no_compile_env()
+    compile_cpp(cpp, label="drawing-callable-namesakes")
 
 
-def test_global_scalar_and_persistent_drawing_identity_collision_fails_closed():
+def test_global_scalar_and_persistent_drawing_keep_their_types():
     src = '''//@version=6
 strategy("drawing global member collision")
 float x = close
@@ -632,8 +989,11 @@ f() =>
     x
 value = f()
 '''
-    with pytest.raises(CompileError, match="collides with a top-level"):
-        transpile(src)
+    cpp = transpile(src)
+    assert "    double x = 0.0;" in cpp
+    assert "Label f_cs0()" in cpp
+    skip_if_no_compile_env()
+    compile_cpp(cpp, label="drawing-beside-a-global-scalar")
 
 
 def test_global_drawing_and_persistent_scalar_get_distinct_storage():
