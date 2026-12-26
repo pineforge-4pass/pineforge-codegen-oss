@@ -2088,8 +2088,7 @@ def pytest_engine_job(parts):
           eigen="$work/engine/build/_deps/eigen-src"
           if [[ ! -f "$eigen/Eigen/Dense" ]]; then eigen=/usr/include/eigen3; fi
           feed="$work/engine/corpus/data/ohlcv_ETH-USDT-USDT_1m.csv"
-          hourly="$work/candidate/tests/fixtures/binance_btcusdt_1h_2024_jan_feb.csv"
-          for path in "$CXX" "$eigen/Eigen/Dense" "$feed" "$hourly" \
+          for path in "$CXX" "$eigen/Eigen/Dense" "$feed" \
                       "$work/engine/include/pineforge/engine.hpp" \
                       "$work/engine/build/include/pineforge/version.h" \
                       "$work/engine/build/lib/libpineforge.a" \
@@ -2114,8 +2113,6 @@ def pytest_engine_job(parts):
             echo "PINEFORGE_EIGEN_INCLUDE=$eigen"
             echo "PINEFORGE_ENGINE_CORPUS=$work/engine/corpus"
             echo "PINEFORGE_REFERENCE_ENGINE=$work/reference-engine"
-            echo "PINEFORGE_416_BTCUSDT_1H_FEED=$hourly"
-            echo "PINEFORGE_BTCUSDT_1H_FEED=$hourly"
           } >> "$GITHUB_ENV"
           sudo apt-get update
           sudo apt-get install -y clang

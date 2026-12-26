@@ -2,6 +2,7 @@
 
 Set PINEFORGE_BTCUSDT_1H_FEED to the BTCUSDT hourly OHLCV CSV, alongside the
 usual PINEFORGE_ENGINE_INCLUDE / PINEFORGE_ENGINE_LIB / Eigen configuration.
+Without that variable the file beside the private tapes is taken.
 Only the native fixture requires these inputs; the join self-check runs in CI.
 Each native row leaves join.tsv and its SHA256 in pytest's temporary directory.
 """
@@ -364,9 +365,8 @@ def native_inputs(tmp_path_factory) -> tuple[Path, Path]:
     if not (engine / "scripts" / "run_strategy.py").is_file():
         pytest.skip(f"engine checkout {engine} has no scripts/run_strategy.py")
     raw = os.environ.get(FEED_ENV)
-    if not raw:
-        pytest.skip(f"BTCUSDT 1h feed missing: set {FEED_ENV} to the hourly OHLCV CSV")
-    original = Path(raw).expanduser()
+    # Without the variable it's the file that lies beside the tapes in the private fixtures.
+    original = Path(raw).expanduser() if raw else fixture_path(FIXTURES / "binance_btcusdt_1h_2024_jan_feb.csv")
     if not original.is_file():
         pytest.skip(f"BTCUSDT 1h feed missing: {FEED_ENV}={original}")
     with original.open(encoding="utf-8") as stream:

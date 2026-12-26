@@ -9,7 +9,6 @@ import pytest
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/ci_pytest.py"
-HOURLY = "tests/fixtures/binance_btcusdt_1h_2024_jan_feb.csv"
 
 
 def write(path, data=b"fixture"):
@@ -20,7 +19,6 @@ def write(path, data=b"fixture"):
 def prepare(root, fault=None):
     native = root / ".native"
     staging = root / "archives"
-    write(root / HOURLY, b"" if fault == "hourly" else b"timestamp,open,high,low,close,volume\n")
     for name in ("engine", "reference-engine"):
         checkout = native / name
         write(checkout / "scripts/run_strategy.py")
@@ -73,8 +71,6 @@ def test_engine_env_appends_the_shared_inputs(tmp_path):
         f"PINEFORGE_EIGEN_INCLUDE={engine}/build/_deps/eigen-src",
         f"PINEFORGE_ENGINE_CORPUS={engine}/corpus",
         f"PINEFORGE_REFERENCE_ENGINE={native}/reference-engine",
-        # The series timeframe replays read the hourly fixture from this checkout.
-        f"PINEFORGE_BTCUSDT_1H_FEED={tmp_path / HOURLY}",
     ])
 
 
@@ -85,7 +81,6 @@ def test_engine_env_appends_the_shared_inputs(tmp_path):
     ("pointer", "LFS pointer"),
     ("eigen", "Eigen/Dense"),
     ("corpus", "strategy.pine"),
-    ("hourly", HOURLY),
 ])
 def test_engine_env_rejects_incomplete_builds_before_export(tmp_path, fault, words):
     result, lines = prepare(tmp_path, fault)
