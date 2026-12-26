@@ -542,6 +542,9 @@ class CallHandlers:
             )
             for index, name in enumerate(func_def.params)
         }
+        checked = (id(func_def), *local_types.values())
+        if checked in self._checked_calls:
+            return
         previous_owner = self._current_top_level_stmt
         previous_scope = self._symbols.current_scope
         # Arguments were queried in the caller. Free names in the body
@@ -556,6 +559,19 @@ class CallHandlers:
         finally:
             self._current_top_level_stmt = previous_owner
             self._symbols.current_scope = previous_scope
+        if not self._calls_the_script(func_def):
+            self._checked_calls.add(checked)
+
+    def _calls_the_script(self, func_def) -> bool:
+        """Whether the body calls a function or a method of the script. What
+        that one gives can be known better at a later call. A method is
+        written behind a value, a built-in function behind a namespace."""
+        return any(
+            isinstance(node, FuncCall) and (
+                node.callee.name in self._func_defs if isinstance(node.callee, Identifier)
+                else self._value_bindings.namespace_name(
+                    getattr(node.callee, "object", None)) is None)
+            for node, _depth in iter_ast_nodes(func_def))
 
     def _merge_ta_args(self, func_name: str, node: FuncCall) -> list:
         """Merge positional args and kwargs into a unified positional list."""

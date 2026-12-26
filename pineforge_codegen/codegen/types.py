@@ -1858,9 +1858,8 @@ class TypeInferer:
             # Asked while the writes are still being collected.
             return self._EXACT_RANGE
         # A field nothing is written to is na.
-        return self._int_range_of_values(("field", *field), [
-            (value, owner) for written, value, owner in writes
-            if written == field] or [(NaLiteral(), None)], self._INT32_RANGE)
+        return self._int_range_of_values(
+            ("field", *field), writes.get(field) or [(NaLiteral(), None)], self._INT32_RANGE)
 
     def _int_range_of_call(self, node: FuncCall, owner_info) -> tuple[int, int] | None:
         """``_int_range`` of a call."""
@@ -2499,7 +2498,10 @@ class TypeInferer:
                 continue
             for child in self._walk_ast(stmt):
                 collect(child, None)
-        self._udt_int_field_writes = writes
+        # The same by field, for each question about one (``_int_range_of_member``).
+        self._udt_int_field_writes = {}
+        for field, value, owner in writes:
+            self._udt_int_field_writes.setdefault(field, []).append((value, owner))
         self._wide_udt_int_field_scanning = True
         try:
             changed = True
@@ -4571,9 +4573,7 @@ class TypeInferer:
         if self._numeric_na_member(name):
             return True
         value = getattr(self.ctx, "global_expr_map", {}).get(name)
-        if (any(isinstance(stmt, VarDecl) and stmt.name == name
-                and stmt.type_hint == "int" for stmt in self.ctx.ast.body)
-                and self._numeric_na_value(value)):
+        if self._global_hint_names().get(name) == "int" and self._numeric_na_value(value):
             return True
         return self._numeric_na_global_value(value, seen)
 
@@ -7347,6 +7347,8 @@ class TypeInferer:
         """
         from .constant_values import constant_number
 
+        if isinstance(value, partial):
+            return value(wanted)  # A place that is read (``_read_place``).
         # A request asks without knowing the function a name stands in.
         owner = self._int_value_owners.get(id(value), owner)
 
@@ -7409,10 +7411,13 @@ class TypeInferer:
             if binding is not None:
                 declaration = (self.ctx.identifier_binding_nodes.get(id(value))
                                or self._numeric_sources().declarations.get(binding[0][0]))
-                return self._named_number_parts(*binding, declaration, wanted)
+                return 0, handed(self._read_place(
+                    (*binding[0], id(declaration)), self._named_number_parts,
+                    *binding, declaration))
             if owner is not None and value.name in owner.node.params:
-                return self._parameter_number_parts(
-                    owner, owner.node.params.index(value.name), wanted)
+                index = owner.node.params.index(value.name)
+                return 0, handed(self._read_place(
+                    (id(owner), index), self._parameter_number_parts, owner, index))
             return self._built_in_kinds(
                 value.name, sigs.get_variable_type_spec(None, value.name)), ()
         if isinstance(value, MemberAccess):
@@ -7420,6 +7425,12 @@ class TypeInferer:
         if isinstance(value, FuncCall):
             return self._called_number_parts(value, owner, wanted)
         return self._MISSING | self._FRACTION, ()
+
+    def _read_place(self, key, parts, *of):
+        """A variable, a parameter or a field as one value that all its reads
+        are made of: its writes are gone through once, not once for each read.
+        ``parts`` gives them, asked with ``of`` and with what is wanted."""
+        return self._number_nodes.setdefault(key, partial(parts, *of))
 
     def _named_number_parts(self, key, values, declaration, wanted):
         """``_whole_number_parts`` of a variable: ``values`` are its writes in
@@ -7481,9 +7492,16 @@ class TypeInferer:
             key = (self.ctx.field_receiver_types.get(id(node))
                    or self._udt_receiver_type_name(node.object, owner)), node.member
         if key in writes:
-            return 0, [(*written, wanted) for written in writes[key]]
+            values = writes[key]
+            return 0, [(self._read_place((id(values),), self._field_number_parts, values),
+                        owner, wanted)]
         return self._built_in_kinds(
             "", self._udt_field_type_specs.get(key[0], {}).get(node.member)), ()
+
+    @staticmethod
+    def _field_number_parts(values, wanted):
+        """``_whole_number_parts`` of a field: ``values`` are its writes."""
+        return 0, [(*written, wanted) for written in values]
 
     def _built_in_kinds(self, path: str, result: TypeSpec | None) -> int:
         """What a built-in can be that gives this type, None for an unknown

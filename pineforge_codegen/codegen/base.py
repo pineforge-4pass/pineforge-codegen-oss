@@ -510,12 +510,13 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._checked_indexes: set[int] = set()
         self._whole_headers: set[int] = set()
         # The writes that decide what a number can be, the answers so far with
-        # the values they are of, and whether the plan is made (``_can_be``).
+        # the values they are of, each place that is read as one such value
+        # (``_read_place``), and whether the plan is made (``_can_be``).
         # Until then an element can be anything.
         self._number_writes: dict = dict.fromkeys(
             (self._ELEMENT, self._FLOAT_ELEMENT), [(self._UNKNOWN_VALUE, None)])
         self._number_kinds: dict[tuple, bool] = {}
-        self._number_nodes: dict[int, object] = {}
+        self._number_nodes: dict[int | tuple, object] = {}
         self._numbers_are_planned = False
         # What gives a zero whose minus sign a text shows, by its id
         # (``_plan_minus_zeros``).
