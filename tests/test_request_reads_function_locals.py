@@ -191,6 +191,10 @@ def test_a_local_worked_out_from_the_counter_is_refused_as_the_counter_is(above,
     pytest.param("    for step = 1 to 2\n        v += close\n", "v", id="in an inner loop"),
     pytest.param("    v += close\n    mine = v * 1.0\n", "mine", id="through a name of the pass"),
     pytest.param("    mine = close\n    mine += close\n", "mine", id="a name of the pass itself"),
+    # expectation corrected: "the payload reads 'mine' on the chart's bar" -> PF-E3130, because
+    # TradingView refuses the name that takes its value ahead of the change, too.
+    pytest.param("    mine = v + close\n    v += close\n", "mine",
+                 id="a name with its value from ahead of the change"),
     pytest.param("    while v < 9\n        v += 1\n", "v", id="in a while loop"),
 ])
 @pytest.mark.parametrize("head, tail", [
@@ -209,6 +213,62 @@ def test_what_a_loop_changes_above_a_request_is_refused_in_it(above, name, head,
     [found] = refused.value.diagnostics
     assert (found.code, found.args) == ("PF-E3130", {"name": name})
     assert "request.security" in (HEADER + lines).splitlines()[found.location.line - 1]
+
+
+@pytest.mark.parametrize("head, tail", [
+    pytest.param("", "", id="of the script"),
+    pytest.param("f() =>\n", "    observed\nseen = f()\n", id="of a function"),
+])
+def test_what_an_arm_ahead_of_a_request_changes_in_a_loop_is_refused_in_it(head, tail):
+    # expectation corrected: "request.security mutable global rebinding does not support top-level
+    # loops" -> PF-E3130, because TradingView refuses this as it refuses a change in the request's
+    # own block (recorded for a function).
+    lines = ("v = close\nobserved = 0.0\nfor turn = 1 to 2\n    if turn == 1\n        v += close\n"
+             "    else\n        observed := " + _ask("v"))
+    if head:
+        lines = "".join(f"    {line}\n" for line in lines.splitlines())
+    lines = head + lines + tail
+    with pytest.raises(CompileError) as refused:
+        transpile(HEADER + lines)
+    [found] = refused.value.diagnostics
+    assert (found.code, found.args) == ("PF-E3130", {"name": "v"})
+    assert "request.security" in (HEADER + lines).splitlines()[found.location.line - 1]
+
+
+# What a loop changes in a list or an object above a request. For each row the lines ahead of the
+# loop, those above the request in it, what is added up there, and the name at which it is refused.
+# TradingView refuses the first two rows as it refuses a variable that the loop changes (CE10052).
+# expectation corrected: a value with a warning (PF-W3021, in the last row PF-W3020), or a refusal
+# in other words -> PF-E3130, because of that.
+@pytest.mark.parametrize("ahead, change, added, name", [
+    pytest.param("kept = array.new<int>()\n", "kept.push(turn)", _ask("kept.size()"), "kept",
+                 id="a list"),
+    pytest.param("type Box\n    int count = 0\nvar Box own = Box.new()\n", "own.count += 1",
+                 _ask("own.count"), "own.count", id="a field"),
+    pytest.param("kept = map.new<string, int>()\n", 'kept.put("a", turn)', _ask('kept.get("a")'),
+                 "kept", id="a map"),
+    pytest.param("kept = matrix.new<int>(1, 1, 0)\n", "matrix.set(kept, 0, 0, turn)",
+                 _ask("matrix.get(kept, 0, 0)"), "kept", id="a matrix"),
+    pytest.param("type Box\n    array<int> parts\nvar Box own = Box.new(array.new<int>())\n",
+                 "own.parts.push(turn)", _ask("own.parts.size()"), "own.parts",
+                 id="a list in a field"),
+    pytest.param("kept = array.new<int>()\nfills(array<int> list) =>\n    list.push(1)\n"
+                 "    list.size()\n", "fills(kept)", _ask("kept.size()"), "kept",
+                 id="a list that a function fills"),
+    pytest.param("kept = array.new<int>()\n", "size = kept.size()\n    kept.push(turn)",
+                 _ask("size"), "size", id="a number that was taken out of a list"),
+    pytest.param("kept = array.new<int>()\nasks(int x) => " + _ask("x"), "kept.push(turn)",
+                 "asks(kept.size())\n", "kept", id="handed to a function that asks for it"),
+])
+def test_what_a_loop_changes_in_a_list_or_an_object_is_refused_in_a_request(
+        ahead, change, added, name):
+    lines = f"{ahead}observed = 0.0\nfor turn = 1 to 2\n    {change}\n    observed += {added}"
+    with pytest.raises(CompileError) as refused:
+        transpile(HEADER + lines)
+    [found] = refused.value.diagnostics
+    assert (found.code, found.args, found.location.line, found.location.col) == (
+        "PF-E3130", {"name": name}, (HEADER + lines).count("\n"),
+        lines.splitlines()[-1].rindex(name) + 1)
 
 
 # A call in the loop is refused as its function's request would be there, on TradingView too
@@ -279,32 +339,6 @@ def test_a_var_that_a_loop_changes_is_refused_where_only_a_called_function_reads
     [found] = refused.value.diagnostics
     assert (found.code, found.args, found.location.line) == (
         "PF-E3133", {"name": "v"}, (HEADER + lines).count("\n"))
-
-
-# What no recording has yet keeps the answer that it had, here a refusal at ``place`` in words that
-# say nothing of TradingView.
-@pytest.mark.parametrize("lines, message, place", [
-    # No recording yet.
-    pytest.param(
-        "v = 0.0\nobserved = 0.0\nfor turn = 1 to 2\n    mine = v + close\n    v += close\n"
-        "    observed += " + _ask("mine"), "the payload reads 'mine' on the chart's bar", "mine)",
-        id="a name with its value from ahead of the change"),
-    # No recording yet.
-    pytest.param(
-        "v = close\nobserved = 0.0\nfor turn = 1 to 2\n    if turn == 1\n        v += close\n"
-        "    else\n        observed := " + _ask("v"),
-        "request.security mutable global rebinding does not support top-level loops", "for turn",
-        id="a write in another arm"),
-])
-def test_what_a_loop_changes_stays_refused_as_before_where_no_recording_has_it(
-        lines, message, place):
-    source = HEADER + lines
-    with pytest.raises(CompileError) as refused:
-        transpile(source)
-    [found] = refused.value.diagnostics
-    ahead = source[:source.rindex(place)]
-    assert (found.message, found.location.line, found.location.col) == (
-        message, ahead.count("\n") + 1, len(ahead) - ahead.rfind("\n"))
 
 
 def test_a_function_whose_request_calls_a_reader_of_what_a_loop_changes_runs_as_before():

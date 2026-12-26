@@ -1354,9 +1354,8 @@ THROUGH_A_FUNCTION = {
         "reads() => v\nasks() => " + AHEAD.format("reads()")
         + "\nfor turn = 1 to 2\n    v += 1\n    asked := asks()\n", "asks()", "v"),
     "a_list_that_a_loop_fills": (
-        HELD + "asks(int x) => " + AHEAD.format("x")
-        + "\nfor turn = 1 to 2\n    held.push(close)\n    asked := asks(held.size())\n",
-        "asks(held", "held"),
+        HELD + "asks() => " + AHEAD.format("held.size()")
+        + "\nfor turn = 1 to 2\n    held.push(close)\n    asked := asks()\n", "asks()", "held"),
     "a_list_that_a_loop_fills_below": (
         HELD + "asks() => " + AHEAD.format("held.size()")
         + "\nfor turn = 1 to 2\n    asked := asks()\n    held.push(close)\n", "asks()", "held"),
@@ -1373,18 +1372,20 @@ def test_a_warning_names_a_variable_that_a_request_reads_through_a_function(name
 
 
 # For each row the lines, the code and the name of the one warning at the request in the loop.
-# Nothing of this is recorded.
+# Nothing of this is recorded. What the loop changes above the request in the list or the field
+# that it reads is refused, by the name that the loop has for it
+# (tests/test_request_reads_function_locals.py).
 NAMED_IN_A_LOOP = {
-    "a_list_that_a_line_above_it_fills": (
-        HELD + "for turn = 1 to 2\n    held.push(close)\n    asked := "
+    "a_list_that_a_line_above_it_fills_under_another_name": (
+        HELD + "also = held\nfor turn = 1 to 2\n    also.push(close)\n    asked := "
         + AHEAD.format("held.size()") + "\n", "PF-W3021", "held"),
     "an_object_that_a_line_behind_the_loop_changes": (
         BOX + "for turn = 1 to 2\n    asked := " + AHEAD.format("own.count")
         + "\nown.count += 1\n", "PF-W3021", "own"),
     # The words for the function stand for both.
     "one_list_itself_and_one_through_a_function": (
-        HELD + "other = array.new<float>()\nreads() => other.size()\nfor turn = 1 to 2\n"
-        "    held.push(close)\n    other.push(close)\n    asked := "
+        HELD + "also = held\nother = array.new<float>()\nreads() => other.size()\n"
+        "for turn = 1 to 2\n    also.push(close)\n    other.push(close)\n    asked := "
         + AHEAD.format("held.size() + reads()") + "\n", "PF-W3020", "other"),
 }
 
@@ -1397,6 +1398,18 @@ def test_a_warning_names_a_list_or_an_object_that_a_request_in_a_loop_reads(name
     assert [(found.code, found.location.line, found.args)
             for found in transpile_full(script)["diagnostics"]
             if found.code in ("PF-W3020", "PF-W3021")] == [(code, line, {"name": variable})]
+
+
+def test_another_field_than_the_one_that_a_loop_changes_is_refused_in_other_words():
+    # Nobody has recorded what TradingView does with it, so the refusal doesn't say that
+    # TradingView refuses it, too. A line ahead of the loop can't stand for this request yet: the
+    # loop changes the object.
+    with pytest.raises(CompileError) as refused:
+        transpile(HEAD + WRITES + "type Pair\n    int one = 0\n    int two = 0\n"
+                  "var Pair own = Pair.new()\nfor turn = 1 to 2\n    own.two += 1\n"
+                  "    asked := " + AHEAD.format("own.one") + "\n")
+    [found] = refused.value.diagnostics
+    assert found.message == "the payload reads 'own' on the chart's bar"
 
 
 @pytest.mark.parametrize("lines", [

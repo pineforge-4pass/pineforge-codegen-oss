@@ -86,9 +86,16 @@ there, too (recorded for a call below the line, in the block and in a loop), and
 doesn't yet. In all of these the request has the variable as the rest of the script leaves
 it. Where the line and the call stand in one block or loop, a warning names the variable
 (`PF-W3020`, `requested_lines.changes_unseen`).
-So does `PF-W3021` for a request that stands in a loop and names a list or an object
-itself, where a line above it there changes that, or a line below it an object. No
-recording has it: the request has what the declaration or an earlier bar has left there.
+A request in a loop is refused where its expression itself reads what the loop gives or
+what a line above it there changes, as on TradingView (`PF-E3130`,
+`requested_lines.loop_names_in_requests`): a counter, a variable, a field, or what a list,
+a map or a matrix holds (recorded for the first three and a list). That line can stand in
+an arm of an `if` or a `switch` ahead of the request's own one, and a name that the loop
+declares out of any of these is refused, too, also ahead of the change (both recorded).
+`PF-W3021` warns of a request in a loop that takes the whole list or object which a line
+above it changes, or where that line knows it by another name, and of an object that a
+line below the request changes. No recording has it: the request has what the declaration
+or an earlier bar has left there.
 A request in a function sees the lines of the script above the call of that
 function; one that is called below different lines has a copy for each such call
 (`security_contexts._placed_requests`, `tests/test_request_at_its_line.py`). So

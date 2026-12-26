@@ -2886,7 +2886,7 @@ TradingView runs a script whose request reads both the value of an if, declared 
 the expression of a request reads '<name>', which the loop around it gives or changes; TradingView refuses this as well (CE10052)
 ```
 
-The expression of a request is worked out on the requested bars, and the loop around the request does not run there. TradingView refuses what that loop gives, such as its counter, what it changes above the request and what it works out from one of these, with CE10052.
+The expression of a request is worked out on the requested bars, and the loop around the request does not run there. TradingView refuses what that loop gives, such as its counter, what it changes above the request, in a list or an object too, and what it works out from one of these, with CE10052.
 
 **What to do:** Work the value out in a function that has the loop inside it, and ask the request for that function. Or write one request for each value ahead of the loop, keep the results in an array and read that in the loop.
 

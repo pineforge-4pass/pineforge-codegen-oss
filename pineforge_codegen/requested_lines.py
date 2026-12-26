@@ -44,9 +44,10 @@ refused. It gets a warning instead if each bar makes the list or the object anew
 the request has a line of its own (``RequestedRunEmitter.settle_chart_turns``).
 
 TradingView refuses an expression that reads what a loop around the request gives, or
-what a line above the request has changed in the loop, and so it is refused here
-(``loop_names_in_requests``). A variable that only a line below the request writes has
-its value from ahead of the loop there, in every pass: that is where the new line stands.
+what a line above the request has changed in the loop, be it a variable, a field or what a
+list holds, and so it is refused here (``loop_names_in_requests``). A variable that only a
+line below the request writes has its value from ahead of the loop there, in every pass:
+that is where the new line stands.
 
 A request sees the lines above its own one, with what other requests ask for there. Of
 its own line it sees nothing: neither what the chart changes there, nor what a call on
@@ -199,14 +200,15 @@ def request_places(program: Program, method_bindings: dict | None = None) -> dic
 
 def loop_names_in_requests(program: Program, traced=frozenset()) -> list[Diagnostic]:
     """A refusal of each request whose expression reads what a loop around it gives or has
-    changed by then (``_names_of_loops``), as on TradingView (CE10052). What a call in a loop
-    hands to the request in its function is a part of that expression (``_asked_values``). The
-    refusal stands at the name, or at that call where the name is in its function.
-    ``traced`` as in ``_reached``.
+    changed by then (``_names_of_loops``), as on TradingView (CE10052): a variable, a field, or
+    what a list holds. What a call in a loop hands to the request in its function is a part of
+    that expression (``_asked_values``). The refusal stands at the name, or at that call where
+    the name is in its function. ``traced`` as in ``_reached``.
 
-    A variable that only a line below the request writes is no such name, nor is a list that
-    the loop fills. Of an object a field counts that a function called above the request
-    writes, where the expression itself reads it.
+    What only a line below the request changes is no such thing. Nor is the change that a
+    request asks for: each pass has the one value of the requested bar (recorded). It isn't
+    recorded what TradingView says where the expression takes the whole list or object, or
+    where the loop changes it under another name.
 
     Where only a function that the expression calls reads such a variable, without ``var``,
     TradingView gives it the chart's value in that pass. If the function reads nothing else and
@@ -223,25 +225,30 @@ def loop_names_in_requests(program: Program, traced=frozenset()) -> list[Diagnos
     if not around or not any(map(_request_name, _walk(program))):
         return []
     prog = ScriptIndex(program, {})
-    given: dict[int, set[tuple]] = {}
+    known: dict[int, set[tuple]] = {}
+    for stmt in program.body:  # A function stands below those that it calls.
+        if isinstance(stmt, (FuncDef, MethodDef)):
+            known[id(stmt)] = _changed_paths(prog, stmt.body, known)
+    given: dict[int, tuple[set, set]] = {}
     found: dict[int, Diagnostic] = {}
     for call, value in _asked_values(prog, traced):
         if id(call) not in around:
             continue
         if id(call) not in given:
-            given[id(call)] = _names_of_loops(prog, around[id(call)], call)
-        names = given[id(call)]
+            loops = around[id(call)]
+            way = _lines_to(loops[0].body, call)
+            above = [line for block, stmt in way for line in block[:_index_of(block, stmt)]]
+            given[id(call)] = written_by(prog, above), _names_of_loops(
+                prog, loops, above + _in_other_arms(way, ahead=True), known)
+        written, names = given[id(call)]
         code, read = "PF-E3130", next(
-            (part for part in _walk(value) if prog.refs.get(id(part)) in names
-             or isinstance(part, MemberAccess)
-             and (prog.refs.get(id(part.object)), part.member) in names), None)
+            (part for path, part in _read_paths(prog, value) if path in names), None)
         if read is None and _request_name(call):
             code, read = "PF-E3133", next((part for part in _nodes_behind(prog, [value])
-                                           if prog.refs.get(id(part)) in names), None)
+                                           if prog.refs.get(id(part)) in written), None)
         if read is None:
             continue
-        message, hint = render_diagnostic(
-            code, {"name": member_path(read) if isinstance(read, MemberAccess) else read.name})
+        message, hint = render_diagnostic(code, {"name": member_path(read)})
         place = expr_start(read if any(part is read for part in _walk(call)) else call)
         # The expression of another request can hold this one.
         found.setdefault(id(place), Diagnostic(
@@ -250,30 +257,77 @@ def loop_names_in_requests(program: Program, traced=frozenset()) -> list[Diagnos
     return list(found.values())
 
 
-def _names_of_loops(prog: ScriptIndex, loops: list, call: FuncCall) -> set[tuple]:
-    """What the loops around ``call``, the outermost one first, give or have changed by then:
-    a counter, what a ``for ... in`` takes out of its list, a variable that a line above the
-    call writes in there, what a line below that one declares out of it, and as ``(name,
-    field)`` what a function that such a line calls writes into an object.
-
-    A line above the call stands in its block or in one around it. It isn't recorded what
-    TradingView says to a write in another arm of an ``if`` or a ``switch``, nor to a name
-    that has its value from ahead of the change. Neither is among these."""
-    above = [line for block, stmt in _lines_to(loops[0].body, call)
-             for line in block[:_index_of(block, stmt)]]
-    names, asked = set().union(*map(prog.declared, loops)), prog.ways()._asked
-    for node in _walk(above):  # in the order of the script
-        if _writes_a_variable(node) and id(node.target) in prog.refs:
-            names.add(prog.refs[id(node.target)])
-        elif isinstance(node, (TupleAssign, VarDecl)) and not names.isdisjoint(
-                prog.refs.get(id(part)) for part in _walk(node.value)):
-            names |= prog.declared(node)
-        elif isinstance(node, FuncCall) and id(node) not in asked and (fields := {
-                part.target.member for part in _nodes_behind(prog, [node], asked)
-                if isinstance(part, Assignment) and isinstance(part.target, MemberAccess)}):
-            names |= {(name, field) for name in _changed_names(prog, node, asked)
-                      for field in fields}
+def _names_of_loops(prog: ScriptIndex, loops: list, above: list,
+                    known: dict[int, set[tuple]]) -> set[tuple]:
+    """What ``loops`` give or have changed at a call in them, each as its path (``_path``): a
+    counter, what a ``for ... in`` takes out of its list, what the lines ``above`` the call in
+    there change (``_changed_paths``), and what one of these lines declares out of any of them,
+    ahead of the change too (recorded). Such a line stands in the call's block, in one around
+    it, or in an arm of an ``if`` or a ``switch`` ahead of the call's own one (recorded)."""
+    names = _changed_paths(prog, above, known) | {
+        (name,) for loop in loops for name in prog.declared(loop)}
+    # What a request gives is the same in every pass.
+    asked = prog.ways()._asked
+    declared = [
+        ({(name,) for name in prog.declared(node)},
+         {path for path, part in _read_paths(prog, node.value) if id(part) not in asked})
+        for node in _walk(above) if isinstance(node, (TupleAssign, VarDecl))]
+    before = -1
+    while before < len(names):
+        before = len(names)
+        names = names.union(*(given for given, read in declared if not names.isdisjoint(read)))
     return names
+
+
+def _path(prog: ScriptIndex, value) -> tuple | None:
+    """The name in front of ``value`` with the fields behind it, as ``(own, "count")`` for
+    ``own.count``. None where no name of the script stands there."""
+    fields = []
+    while isinstance(value, MemberAccess):
+        fields.append(value.member)
+        value = value.object
+    name = prog.refs.get(id(value))
+    return None if name is None else (name, *reversed(fields))
+
+
+def _read_paths(prog: ScriptIndex, value) -> Iterator[tuple]:
+    """What ``value`` reads itself, each as its path with the name or the field that stands
+    there. What a list, a map or a matrix holds has the path of that with None behind it: a
+    built-in call reads it of all that it is given."""
+    for part in _walk(value):
+        if (path := _path(prog, part)) is not None:
+            yield path, part
+        elif (isinstance(part, FuncCall) and not _request_name(part)
+                and not _definitions(prog, part)):
+            for held in (getattr(part.callee, "object", None), *part.args, *part.kwargs.values()):
+                if (path := _path(prog, held)) is not None:
+                    yield (*path, None), held
+
+
+def _changed_paths(prog: ScriptIndex, lines, known: dict[int, set[tuple]]) -> set[tuple]:
+    """What ``lines`` change, by the paths of ``_read_paths``: a variable, a field, what a list
+    holds. A function that they call changes what its own lines do (``known``, by the id of its
+    definition), with the argument in the place of its parameter. What a request asks for is no
+    part of it."""
+    from .function_overloads import _bind
+
+    asked, changed = prog.ways()._asked, set()
+    for node in _walk(lines):
+        if id(node) in asked:
+            continue
+        if isinstance(node, Assignment):
+            changed.add(_path(prog, node.target))
+        elif (path := _path(prog, _written_into(prog, node))) is not None:
+            changed.add((*path, None))
+        for definition in _definitions(prog, node):
+            given = _bind(definition, node) or {}
+            for name, *inside in known.get(id(definition), ()):
+                if name[0] == "global":
+                    changed.add((name, *inside))
+                elif name[0] == "param" and inside and (path := _path(
+                        prog, given.get(definition.params.index(name[2])))) is not None:
+                    changed.add((*path, *inside))
+    return changed - {None}
 
 
 def changed_in_loops(prog: ScriptIndex, request: FuncCall) -> set[tuple]:
@@ -444,14 +498,16 @@ def _lines_to(body: list, request: FuncCall) -> list[tuple]:
     return way
 
 
-def _in_other_arms(way: list[tuple]) -> list:
+def _in_other_arms(way: list[tuple], *, ahead: bool = False) -> list:
     """The lines in the arms of an ``if`` or a ``switch`` around the end of ``way``
-    (``_lines_to``) that it doesn't lead through."""
+    (``_lines_to``) that it doesn't lead through, with ``ahead`` those of the arms ahead of
+    its own one."""
     found: list = []
     for (_block, around), (block, _stmt) in zip(way, way[1:]):
         arms = next(arms for node in _walk(around) for arms in [_arms(node)]
                     if any(arm is block for arm in arms))
-        found += [line for arm in arms if arm is not block for line in arm]
+        others = arms[:_index_of(arms, block)] if ahead else arms
+        found += [line for arm in others if arm is not block for line in arm]
     return found
 
 
@@ -825,9 +881,10 @@ def changes_unseen(prog: ScriptIndex, traced) -> list[tuple]:
     its arm (``_Ways.through_functions``). A request in a function that a block calls below the
     line has it, or the script is refused (``_calls_below``). Of ``PF-W3021`` the request itself
     stands in a loop and names a list or an object that a line above it there changes, or an
-    object that a line below it does, there or behind the loop. A line below a request never
-    reaches it (recorded for a variable): of a variable and a list ``PF-W2014`` tells that. The
-    words of ``PF-W3020`` stand for both where nobody knows."""
+    object that a line below it does, there or behind the loop. What it reads out of such a one
+    by the name in that line is refused by now (``loop_names_in_requests``). A line below a
+    request never reaches it (recorded for a variable): of a variable and a list ``PF-W2014``
+    tells that. The words of ``PF-W3020`` stand for both where nobody knows."""
     reached, ways = {None, *_reached(prog, traced)}, prog.ways()
     inner = _asked_by_requests(prog)
 
