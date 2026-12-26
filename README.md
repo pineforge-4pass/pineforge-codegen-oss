@@ -620,7 +620,7 @@ Generated C++ is supported only with the matching engine release:
 | 2.0.2 | `v2.0.2` | The converter's program is that of 2.0.0: a script gives the same C++. Engine `v2.0.2` mends live runs. Regenerate and relink all the same. |
 | Later `X.Y.Z` releases | `vX.Y.Z` of the same version | See below. |
 
-Five forms of a request give a wrong value or an empty array in 2.0.2, and
+Some forms of a request give a wrong value or an empty array in 2.0.2, and
 nothing warns of it. They stand first in
 [#867](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/867),
 each with what helps until the next release.
