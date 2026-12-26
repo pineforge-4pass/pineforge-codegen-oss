@@ -362,14 +362,18 @@ CHANGED = {
     "an_object_of_a_list_in_it": (
         LEAVES, "Row.new(array.from(Leaf.new(0 * close), Leaf.new(open)))",
         "Leaf one = b.leaves.get(0)\n    one.level += 1", "b.leaves.get(0).level"),
+    # The request has one object for all hours, and the chart a new one for each.
+    "an_object_that_the_request_keeps": (
+        COUNTED + "keep() =>\n    var Row kept = Row.new(close)\n    kept.level := close\n"
+        "    kept\n", "keep()", "b.seen += 1", "b.seen"),
 }
 
 
 @pytest.mark.parametrize("name", list(CHANGED))
 def test_what_the_chart_writes_into_a_requested_object_stays_until_the_next_one(name):
-    # Recorded on TradingView on 25 December 2026 for the first row and for the object in an
-    # object: 1, 2, 3 and 4 on the four bars of an hour, in each of 499 hours. The object was
-    # made anew on each bar: 1 on all.
+    # As on TradingView for the first row, for the object in an object and for the one that the
+    # request keeps: 1, 2, 3 and 4 on the four bars of an hour. The object was made anew on each
+    # bar: 1 on all.
     lines, asked, change, reading = CHANGED[name]
     assert _observe(
         lines + f'b = request.security(syminfo.tickerid, "60", {asked})\n'
@@ -421,6 +425,60 @@ def test_only_a_script_that_changes_or_looks_for_something_keeps_the_object():
     assert "_pf_values_given_" in transpile(HEADER + request + "if not na(b)\n    b.seen += 1\n")
 
 
+# An array of objects by itself: for each row the lines of a script, what the request asks for,
+# what the chart does with the array ``b`` on each bar, what it reads, and its value there.
+SHELF = "type Leaf\n    float level\n    int seen = 0\n"
+KEPT_SHELF = SHELF + "var v = array.new<Leaf>()\nv.push(Leaf.new(close))\n"
+ARRAYS_OF_OBJECTS = {
+    # A hundred for each hour, and the last close: 16, then 14.
+    "that_lines_of_the_script_make": (
+        SHELF + "var hours = 0\nhours += 1\n", "array.from(Leaf.new(hours), Leaf.new(close))", "",
+        "b.first().level * 100 + b.last().level", "-1 -1 -1 116 116 116 116 214"),
+    "that_is_made_on_each_bar": (
+        SHELF + "v = array.new<Leaf>()\nv.push(Leaf.new(close))\n", "v", "",
+        "b.size() * 100 + b.last().level", "-1 -1 -1 116 116 116 116 114"),
+    "that_a_function_keeps": (
+        SHELF + "keep() =>\n    var v = array.new<Leaf>()\n    v.push(Leaf.new(close))\n    v\n",
+        "keep()", "", "b.size() * 100 + b.last().level", "-1 -1 -1 116 116 116 116 214"),
+    "with_gaps": (
+        KEPT_SHELF, "v, gaps = barmerge.gaps_on", "", "b.size() * 100 + b.last().level",
+        "-1 -1 -1 116 -1 -1 -1 214"),
+    # The chart puts one object more into it on each bar. The next hour gives two and gets one.
+    "that_the_chart_adds_to": (
+        KEPT_SHELF, "v", "b.push(Leaf.new(0.0))", "b.size()", "-1 -1 -1 2 3 4 5 3"),
+    # The chart counts its bars in the first object.
+    "with_an_object_that_the_chart_changes": (
+        KEPT_SHELF, "v", "Leaf one = b.first()\n    one.seen += 1", "b.first().seen",
+        "-1 -1 -1 1 2 3 4 1"),
+}
+
+
+@pytest.mark.parametrize("no_value", ["na(b)", "b.size() == 0"], ids=["na", "empty"])
+@pytest.mark.parametrize("name", list(ARRAYS_OF_OBJECTS))
+def test_a_request_gives_an_array_of_objects(name, no_value):
+    # As on TradingView for scripts that ask ``na()``, with three objects in the array: the values
+    # of the last hours, gaps, 4, 5, 6 and 7 objects on the four bars of an hour, and a count of
+    # 1, 2, 3 and 4 in the second one.
+    # A script that doesn't ask reads an empty array where there is no value.
+    lines, asked, change, reading, expected = ARRAYS_OF_OBJECTS[name]
+    assert _observe(
+        lines + f'b = request.security(syminfo.tickerid, "60", {asked})\n'
+        + (f"if not ({no_value})\n    {change}\n" if change else "")
+        + f"actual = {no_value} ? -1.0 : {reading}\n") == expected
+
+
+@pytest.mark.parametrize("lines, asked", [
+    (KEPT_SHELF, "[v, close]"),
+    (SHELF + "both() =>\n    var v = array.new<Leaf>()\n    v.push(Leaf.new(close))\n"
+     "    [v, close]\n", "both()"),
+], ids=["written out", "out of a function"])
+def test_an_array_of_objects_can_be_a_part_of_a_requested_tuple(lines, asked):
+    # A hundred for each hour, and the close.
+    assert _observe(
+        lines + f'[b, c] = request.security(syminfo.tickerid, "60", {asked})\n'
+        "actual = b.size() == 0 ? -1.0 : b.size() * 100 + c\n") == "-1 -1 -1 116 116 116 116 214"
+
+
 # Objects that one line asks for on two timeframes in turn: for each row lines of a script, what
 # the request asks for, how the chart counts its bars in the object ``b``, and that count.
 IN_TURN = {
@@ -434,6 +492,8 @@ IN_TURN = {
     "with_a_list_of_objects": (
         LEAVES, "Row.new(array.from(Leaf.new(close)))", "b.leaves.push(Leaf.new(close))",
         "b.leaves.size() - 1"),
+    "with_an_array_by_itself": (
+        KEPT_SHELF, "v", "Leaf one = b.first()\n        one.seen += 1", "b.first().seen"),
 }
 IN_TURN_LOOP = 'actual = 0.0\nfor period in array.from("60", "30")\n    b = '
 

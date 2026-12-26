@@ -196,7 +196,8 @@ made for the request reads its fields there. A field holds a number, a bool, a
 text, a color or a `chart.point`, an array, a matrix or a map of them, a member of an
 enum, an object with such fields, or an array of objects that hold no collections. Of
 such an array the request gives one list for each field of its objects, and the chart
-puts them together again. Before the first value, on a bar that
+puts them together again. So it does with an array of objects by itself or in a tuple,
+where lines of the script or a function make it. Before the first value, on a bar that
 `gaps_on` leaves empty, and where the requested bar has no object, the object is
 `na` and its fields read `na` (a bool `false`, an array empty), as a tuple's parts
 do; a field of any other `na` object stops the run. An object can be a part of a tuple,
@@ -222,6 +223,10 @@ has the object, and an hour whose value is `na` has none (both recorded on the s
 line that can ask for several symbols or timeframes in turn, as in a loop, keeps one object
 for each of them, as on TradingView. The
 variable is a map then, and the request names the symbol and the timeframe of its bars for it.
+An array of objects by itself stays in the same way: one of three objects into which the chart
+puts one more on each bar has 4, 5, 6 and 7 on the four bars of an hour, and its second object
+counts 1, 2, 3 and 4 there, as on TradingView. The request's next
+value is a new array of new objects, also where the request itself keeps one from bar to bar.
 
 An array out of `request.security` is `na` where the request has no value: ahead of the first
 one, and with `gaps_on` on each bar without a new one, as on TradingView, for arrays of
