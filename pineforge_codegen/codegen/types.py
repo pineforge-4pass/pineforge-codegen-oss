@@ -2962,9 +2962,9 @@ class TypeInferer:
         """Whether ``node``, a list that we keep as floats, is written as whole
         numbers, like ``array.from(1, 3 / 2)``."""
         return shows_whole_numbers(
-            node, self._numeric_sources(), self.ctx.identifier_decl_bindings,
+            node, self._numeric_sources(), self.ctx.written_decl_bindings,
             lambda read, _names: self._written_spec(read),
-            getattr(self, "_current_func_param_specs", {}), self.ctx.identifier_binding_scopes)
+            getattr(self, "_current_func_param_specs", {}))
 
     def _value_of_own_variable(self, node):
         """What a variable of the function that is being written was declared

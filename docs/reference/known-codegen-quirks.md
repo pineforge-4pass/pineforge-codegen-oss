@@ -55,7 +55,10 @@ you weaken one of these rules, its test will tell you.
    numbers shows the whole part of each, `1,1` for `array.from(1, 3 / 2)`, while
    the numbers keep their fractions. `array.abs()`, `array.standardize()` and
    `matrix.eigenvalues()` make such a list of whole numbers, and `matrix.inv()`
-   such a matrix, though the C++ holds floats.
+   such a matrix, though the C++ holds floats. A parameter without a type holds
+   whole numbers when every call gives it some (`loop_types._ShownListQuery`).
+   When another call gives it decimals, PineForge writes these whole numbers as
+   decimals too; TradingView goes by each call.
    A number has all the digits of its shortest round-trip decimal
    (`std::to_chars`), however wide the pattern is; a pattern rounds those digits
    half-up at its last place and pads required fraction places with zeros.

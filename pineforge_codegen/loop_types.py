@@ -660,6 +660,22 @@ class _PineTypeQuery(_CounterQuery):
             return TypeSpec(result.kind, element=element)
         return result
 
+    def _arguments(self, definition, name):
+        """What the calls give a parameter without a written type."""
+        index = definition.params.index(name)
+        hints = (definition.annotations or {}).get("param_type_hints", ())
+        if index < len(hints) and hints[index]:
+            return  # A written type outside the numeric query stays unknown.
+        for call in self.sources.calls.get(definition.name, ()):
+            given = _given(definition, call)
+            if given is None:
+                continue
+            if isinstance(definition, MethodDef):
+                owner = self.receiver_type(given[definition.params[0]])
+                if owner is not None and owner != definition.type_name:
+                    continue
+            yield given[name]
+
 
 class _LoopStartQuery(_PineTypeQuery):
     """Only a proven float argument widens an untyped start. A call passing
@@ -682,21 +698,6 @@ class _LoopStartQuery(_PineTypeQuery):
                     self.declaration_specs[binding] = _FLOAT
                     break
         return self.declaration_specs[binding]
-
-    def _arguments(self, definition, name):
-        index = definition.params.index(name)
-        hints = (definition.annotations or {}).get("param_type_hints", ())
-        if index < len(hints) and hints[index]:
-            return  # A written type outside the numeric query stays unknown.
-        for call in self.sources.calls.get(definition.name, ()):
-            given = _given(definition, call)
-            if given is None:
-                continue
-            if isinstance(definition, MethodDef):
-                owner = self.receiver_type(given[definition.params[0]])
-                if owner is not None and owner != definition.type_name:
-                    continue
-            yield given[name]
 
 
 class _NumericValueQuery(_CounterQuery):
@@ -870,14 +871,32 @@ class _ShownListQuery(_PineTypeQuery, _ListedValueQuery):
 
     _use_reassignment_values = False
 
-    def __init__(self, sources, bindings, declared, names, scopes):
-        _ListedValueQuery.__init__(self, _CounterQuery(sources, bindings, scopes))
+    def __init__(self, sources, bindings, declared, names):
+        _ListedValueQuery.__init__(self, _CounterQuery(sources, bindings, {}))
         self._declared, self._names = declared, names
 
     def infer(self, node):
         if isinstance(node, BinOp) and node.op == "/":
             return _join([self.infer(node.left), self.infer(node.right)])
-        return super().infer(node)
+        return self._whole_by_calls(node) or super().infer(node)
+
+    def _whole_by_calls(self, node):
+        """The type of a parameter without a written one, where every call gives
+        it whole numbers. A copy of its function only knows how we keep them."""
+        binding = self.bindings.get(id(node)) if isinstance(node, Identifier) else None
+        definition = self.sources.declarations.get(binding[0]) if binding else None
+        if not isinstance(definition, (FuncDef, MethodDef)):
+            return None
+        if binding not in self.declaration_specs:
+            # Left open meanwhile, as in ``_LoopStartQuery``. The names of the
+            # copy are not those of its callers.
+            self.declaration_specs[binding] = None
+            names, self._names = self._names, None
+            given = _join([self.infer(value) for value in self._arguments(definition, binding[1])])
+            self._names = names
+            if _INT in (given, _checked_spec(getattr(given, "element", None))):
+                self.declaration_specs[binding] = given
+        return self.declaration_specs[binding]
 
     def collection_result(self, kind, name, call, spec, *, namespace=False):
         if kind == "matrix" and name in MATRIX_ARITHMETIC:
@@ -886,11 +905,11 @@ class _ShownListQuery(_PineTypeQuery, _ListedValueQuery):
         return super().collection_result(kind, name, call, spec, namespace=namespace)
 
 
-def shows_whole_numbers(node, sources, bindings, declared, names, scopes):
+def shows_whole_numbers(node, sources, bindings, declared, names):
     """Whether a list that we keep as floats is written as whole numbers.
-    ``declared`` and ``names`` are those of ``_PineTypeQuery``. ``scopes`` tells
-    the function whose parameter a name is, and so the type written there."""
-    spec = _ShownListQuery(sources, bindings, declared, names, scopes).infer(node)
+    ``bindings`` has the parameters of functions too. ``declared`` and ``names``
+    are those of ``_PineTypeQuery``."""
+    spec = _ShownListQuery(sources, bindings, declared, names).infer(node)
     return (isinstance(spec, TypeSpec) and spec.kind == "array"
             and _checked_spec(spec.element) == _INT)
 
