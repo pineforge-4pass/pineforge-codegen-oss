@@ -9,8 +9,9 @@ Behind a condition its ``var`` counts only the hours that reach the call.
 
 An indicator behind a condition does the same, as it does on a chart
 (``tests/test_lazy_edge_ta_every_bar.py``): it takes a sample only on the hours
-that reach it. In a live run, each chart bar updates the open hour, starting
-from what the previous hour left
+that reach it. An hour reaches the line of a variable and the argument of a
+call also where only an arm reads their value. In a live run, each chart bar
+updates the open hour, starting from what the previous hour left
 (``tests/test_requested_loop_state.py``).
 """
 
@@ -18,8 +19,9 @@ from __future__ import annotations
 
 import pytest
 
-from pineforge_codegen import transpile_full
+from pineforge_codegen import transpile, transpile_full
 from tests._compile import compile_cpp
+from tests._own_lines import no_own_lines
 from tests.test_requested_loop_state import _closed_and_open_runs, HOUR_MS, NA
 
 # ``quarters`` counts the quarters of an hour up to the start of the bar: 0, 4,
@@ -75,6 +77,55 @@ mean_in_an_arm() =>
         average := ta.sma(close, 2)
     average
 mean_from_five = close >= 5.0 ? ta.sma(close, 2) : -1.0
+var float lasting = 0.0
+lasting := close * 2.0
+with_size(float v) =>
+    float next = v + size
+    next
+in_an_if(float v) =>
+    float next = v
+    if v > 0.0
+        next := next + size
+    next
+in_a_loop(float v) =>
+    float next = v
+    for i = 1 to 2
+        next += size / 2.0
+    next
+both(float v) =>
+    float next = v + size
+    [next, v]
+out_of_a_tuple(float v) =>
+    [next, same] = both(v)
+    next + same * 0.0
+with_a_var(float v) =>
+    float next = v + lasting
+    next
+method and_size(float v) =>
+    float next = v + size
+    next
+twice_that_mean = mean_from_five * 2.0
+that_mean() =>
+    float average = mean_from_five
+    average
+sum_of(float v) =>
+    float next = v * 1.0
+    ta.cum(next)
+summed = sum_of(close)
+sum_so_far(float v) =>
+    float sum = ta.cum(v)
+    sum
+running = sum_so_far(close)
+but_for_nine(float v) => close != 9.0 ? v : -2.0
+but_for_nine_at_last(float v) =>
+    float last = close
+    last != 9.0 ? v : -2.0
+but_for_nine_in_an_if(float v) =>
+    float chosen = -2.0
+    if close != 9.0
+        chosen := v
+    chosen
+bool always = input.bool(true, "Always")
 """
 
 EACH_HOUR = (1, 5, 9, 13, 17)
@@ -86,6 +137,23 @@ ABOVE_FIVE = ((-1, 1, -1, 1), (2, -1, -1, -1), (-1, 2, 2, 2), (3, -1, 3, -1), (-
 # from the 7, (7 + 5) / 2 to (7 + 9) / 2.
 MEAN_FROM_FIVE = ((-1, NA, NA, NA), (7.5, -1, -1, -1), (6, 7.5, 8.5, 8), (10, 7, 7.5, -1),
                   (7, 8.5, 10, 9.5))
+# The same with -2 where the close is 9, on hour 0 while it is open and at the
+# end of hour 2. That 9 counts all the same: (9 + 11) / 2 to (9 + 10) / 2.
+BUT_FOR_NINE = ((-1, -2, NA, NA), (7.5, -1, -1, -1), (6, 7.5, 8.5, -2), (10, 7, 7.5, -1),
+                (7, 8.5, 10, 9.5))
+# The mean of every hour's close and the one before, with the same -2.
+EVERY_MEAN = ((NA, -2, NA, NA), (7.5, 5.5, 4.5, 5), (4, 5.5, 6.5, -2), (10, 7, 7.5, 6.5),
+              (4.5, 6, 7.5, 7))
+# The sum of the closes, 7, 10, 19, 23 and 33, with the same -2.
+EVERY_CLOSE = ((3, -2, 5, 7), (15, 11, 9, 10), (15, 18, 20, -2), (30, 24, 25, 23),
+               (28, 31, 34, 33))
+# Three times the close, by functions that add a variable of twice the close in
+# a line, an ``if``, a loop, another function that gives a tuple, a method, and
+# from a ``var``. Each gives one digit where it is right.
+WITH_SIZE = " + ".join(
+    f"(ta.sma({call}, 1) == close * 3.0 ? {10 ** at}.0 : 0.0)" for at, call in enumerate((
+        "with_size(close)", "in_an_if(close)", "in_a_loop(close)", "out_of_a_tuple(close)",
+        "close.and_size()", "with_a_var(close)")))
 
 # For each row the expression of the request and its value on the hours 0 to 4;
 # four values where an open hour's differs from one of its chart bars to the
@@ -120,6 +188,48 @@ ROWS = {
     # The line of the variable runs once, however often it is read.
     "an_indicator_behind_a_condition_read_twice": (
         "mean_from_five + 0.0 * mean_from_five", MEAN_FROM_FIVE),
+    # It runs on every hour, also on one whose arm doesn't read the variable.
+    "a_variables_indicator_that_an_arm_reads": (
+        "close != 9.0 ? mean_from_five : -2.0", BUT_FOR_NINE),
+    "a_variables_indicator_behind_an_and": (
+        "close != 9.0 and mean_from_five > 9.0 ? 1.0 : 0.0",
+        (0, 0, 0, (1, 0, 0, 0), (0, 0, 1, 1))),
+    "a_variables_indicator_through_another_one": (
+        "close != 9.0 ? twice_that_mean / 2.0 : -2.0", BUT_FOR_NINE),
+    "a_variables_indicator_that_a_function_reads": ("that_mean()", MEAN_FROM_FIVE),
+    "a_variable_from_the_last_line_of_a_function": (
+        "close != 9.0 ? summed : -2.0", EVERY_CLOSE),
+    "a_variable_from_an_earlier_line_of_a_function": (
+        "close != 9.0 ? running : -2.0", EVERY_CLOSE),
+    "a_variables_indicator_that_both_arms_read": (
+        "close > 5.0 ? mean_from_five : mean_from_five + 1.0", (
+            (0, NA, NA, NA), (7.5, 0, 0, 0), (7, 7.5, 8.5, 8), (10, 8, 7.5, 0),
+            (8, 8.5, 10, 9.5))),
+    "a_variables_indicator_and_its_past": (
+        "close != 9.0 ? mean_from_five + 0.0 * nz(mean_from_five[1]) : -2.0", BUT_FOR_NINE),
+    # This arm is the same one on every bar.
+    "a_variables_indicator_that_an_input_lets_in": (
+        "always ? mean_from_five : close", MEAN_FROM_FIVE),
+    # An argument is worked out where the call stands, whatever the function
+    # does with it.
+    "an_argument_that_an_arm_reads": ("but_for_nine(ta.sma(close, 2))", EVERY_MEAN),
+    "an_argument_that_the_last_line_reads": (
+        "but_for_nine_at_last(ta.sma(close, 2))", EVERY_MEAN),
+    "an_argument_that_an_if_reads": ("but_for_nine_in_an_if(ta.sma(close, 2))", EVERY_MEAN),
+    "an_argument_of_a_call_behind_a_condition": (
+        "close >= 5.0 ? but_for_nine(ta.sma(close, 2)) : -1.0", BUT_FOR_NINE),
+    # Here the arm holds the indicator, so the 9 at the end of hour 2 doesn't
+    # count. Three times the close, one part of it from a ``var``: 21, 21 + 9,
+    # 30 + 12 and 42 + 30.
+    "an_indicator_over_a_var_behind_a_condition": (
+        "close != 9.0 ? ta.cum(close + lasting) : -2.0", (
+            (9, -2, 15, 21), (45, 33, 27, 30), (45, 54, 60, -2), (63, 45, 48, 42),
+            (57, 66, 75, 72))),
+    # One more than the close: 8, 8 + 4, 12 + 5 and 17 + 11.
+    "an_indicator_over_a_function_behind_a_condition": (
+        "close != 9.0 ? ta.cum(given(close)) : -2.0", (
+            (4, -2, 6, 8), (17, 13, 11, 12), (18, 21, 23, -2), (24, 18, 19, 17),
+            (23, 26, 29, 28))),
     # The hours 0, 1 and 3 end below 8 and leave 7, 3 and 4. Hour 1 starts at 8
     # and reaches the indicator with its second chart bar: (7 + 4) / 2.
     "an_indicator_that_the_first_bar_skips": ("close < 8.0 ? ta.sma(close, 2) : -1.0", (
@@ -150,6 +260,12 @@ ROWS = {
     "an_indicator_and_its_length": ("mean_of(quarter, hours)", (NA, NA, 4, 8, 12)),
     # Saturday is the seventh day, on every bar of every chart.
     "beside_a_constant": ("nz(two_lines()) + dayofweek.saturday", (8, 12, 16, 20, 24)),
+    # The function sees twice the close of its own hour. The hours leave 21, 9,
+    # 27 and 12: hour 1 starts at (21 + 24) / 2.
+    "an_indicator_over_a_function_and_a_variable": ("ta.sma(with_size(close), 2)", (
+        NA, (22.5, 16.5, 13.5, 15), (12, 16.5, 19.5, 18), (30, 21, 22.5, 19.5),
+        (13.5, 18, 22.5, 21))),
+    "whichever_line_of_the_function_reads_it": (WITH_SIZE, (111111,) * 5),
     # The first hour is the requested bars' first one. It adds 1.
     "beside_a_function_of_the_first_bar": (
         "nz(two_lines()) + nz(on_the_first_bar())", (2, 5, 9, 13, 17)),
@@ -194,6 +310,20 @@ def test_each_hour_shows_the_requested_bars_value(name):
         (hour, part == 3) for hour in range(5) for part in range(4)]
     assert [row[-1] for row in rows["open"]] == pytest.approx(
         [_value(name, hour, part) for hour in range(5) for part in range(4)], nan_ok=True)
+
+
+@pytest.mark.parametrize("name", [
+    "an_indicator_behind_a_condition_read_twice",
+    "a_variable_from_an_earlier_line_of_a_function",
+    "a_variables_indicator_that_both_arms_read",
+    "a_variables_indicator_and_its_past",
+    "a_variables_indicator_that_an_input_lets_in",
+])
+def test_a_request_that_misses_no_bar_keeps_its_expression(name):
+    script = _script(ROWS[name][0])
+    with no_own_lines():
+        kept = transpile(script)
+    assert transpile(script) == kept
 
 
 def test_a_method_with_a_var_behind_a_condition_runs_on_heikin_ashi_bars():

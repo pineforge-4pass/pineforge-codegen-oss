@@ -111,6 +111,19 @@ ROWS = {
         BEFORE + BOTH + "hourly = " + HOURS.format("nz(both(close)) + 100 * nz(before)")
         + "p = " + HOURS.replace('"60"', '"120"').format("nz(both(close)) + 1000 * hourly"),
         {"p": (NA, 413009, 413009, 1229025)}),
+    # A sum that the function keeps: 100 on the first hour, then the 4, 8 and 12 that the hour
+    # before closed at. The first bar was the chart's.
+    "a_sum_in_a_function_that_asks_for_both": (
+        "asks() =>\n    " + BEFORE + "    var float total = 0.0\n"
+        "    total += barstate.isfirst ? 100.0 : before\n    " + HOURS.format("total")
+        + "p = asks()\n",
+        {"p": (100, 104, 112, 124)}),
+    # The last half of an hour closes with it, the one before that at 6, 10 and 14.
+    "a_sum_in_a_function_with_the_timeframe_from_its_call": (
+        "asks(string frame) =>\n    " + BEFORE.replace('""', "frame")
+        + "    var float total = 0.0\n    total += barstate.isfirst ? 100.0 : before\n    "
+        + HOURS.format("total") + 'p = asks("30")\n',
+        {"p": (100, 106, 116, 130)}),
     # The scripts from here on were refused.
     "the_past_of_a_matrix_beside_it": (
         GRID + "p = " + HOURS.format(f"{OF_GRID} + 100 * {INNER}"), {"p": TWO_WAYS}),

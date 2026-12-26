@@ -401,9 +401,10 @@ from .requested_run import RequestedRunEmitter
 # (_emit_func_def / _emit_udt_method_cpp_name) used by both regular
 # Pine functions and UDT instance methods.
 from .emit_top import (
-    ENUM_STRING_INCLUDE, LOOP_CLOCK_INCLUDE, LOOP_WATCHDOG_CPP, PINE_MATH_INCLUDE,
-    TopLevelEmitter,
+    ENUM_STRING_INCLUDE, LOOP_CLOCK_INCLUDE, LOOP_PASSES_INCLUDE, LOOP_WATCHDOG_CPP,
+    PINE_MATH_INCLUDE, TopLevelEmitter,
 )
+from .loop_passes import LOOP_PASSES_CPP
 
 # StmtVisitor owns the statement-level visitors (_visit_stmt dispatcher
 # plus the per-kind handlers for var-decl, assignment, tuple-assign,
@@ -474,6 +475,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                  loop_timeout_ms: int | None = None,
                  copied_types: frozenset[str] = frozenset(),
                  wide_stores: frozenset = frozenset(),
+                 na_lists: frozenset = frozenset(),
                  points_have_names: bool = False) -> None:
         validate_codegen_options(history_capacity, drawing_capacity, loop_timeout_ms, ctx.filename)
         self.ctx = ctx
@@ -485,6 +487,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._refused_copies: dict[str, Diagnostic] = {}
         # Where the numbers stand that an array has to hold in 64 bits.
         self._wide_stores = wide_stores
+        # The fields for which a request tells whether their array is there
+        # (request_objects.ListsCanBeNa).
+        self._na_lists = na_lists
         # During emission (declaration id, name) identifies a writer and
         # (None, name) the corresponding class member.
         self._plain_member_types: dict[tuple[int | None, str], str] = {}
@@ -510,14 +515,15 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._checked_indexes: set[int] = set()
         self._whole_headers: set[int] = set()
         # The writes that decide what a number can be, the answers so far with
-        # the values they are of, and whether the plan is made (``_can_be``).
+        # the values they are of, each place that is read as one such value
+        # (``_read_place``), and whether the plan is made (``_can_be``).
         # Until then an element can be anything.
         self._number_writes: dict = dict.fromkeys(
             (self._ELEMENT, self._FLOAT_ELEMENT), [(self._UNKNOWN_VALUE, None)])
         self._number_kinds: dict[tuple, bool] = {}
-        self._number_nodes: dict[int, object] = {}
+        self._number_nodes: dict[int | tuple, object] = {}
         self._numbers_are_planned = False
-        # What gives a zero whose minus sign a text shows, by its id
+        # What gives a zero whose minus sign counts, by its id
         # (``_plan_minus_zeros``).
         self._minus_zeros: dict[int, object] = {}
         # Whether a read is one of a number that can be missing, None where one
@@ -536,6 +542,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._drawing_capacity = drawing_capacity
         self._loop_timeout_ms = 60_000 if loop_timeout_ms is None else loop_timeout_ms
         self._loop_watchdog_count = 0
+        # The loops that go on behind the passes that they have made, and how
+        # many loops are open around the statement that is written
+        # (codegen/loop_passes.py).
+        self._kept_loop_count = 0
+        self._open_loops = 0
         self._max_bars_back_cap = None
         # How many bars the script asks for of each series, and of the one it
         # reads deepest (codegen/capacities.py).
@@ -5904,6 +5915,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "        _pf_active_ = true;",
                 "        return Snapshot{_pf_generation_};",
                 "    }",
+                "    // Nothing goes back to the checkpoint any more.",
+                "    void bar_over() {",
+                "        _pf_undo_.clear();",
+                "        _pf_active_ = false;",
+                "    }",
                 "    uint64_t generation() const { return _pf_generation_; }",
                 *([
                     "    uint64_t opening() const { return _pf_opening_; }",
@@ -6093,7 +6109,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 ),
                 "",
                 "    void capture(std::size_t index) {",
-                "        if (!_pf_checkpoint_active_) return;",
+                "        if (!_pf_coordinator_->active()) return;",
                 "        auto& slot = _PF_INVARIANT_AT(_pf_records_, index);",
                 "        if (slot.logged_generation",
                 "                == _pf_checkpoint_generation_) return;",
@@ -6658,6 +6674,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # A recorded request's missing-data flag, set where it is evaluated.
         for n in range(len(self._recorded_sites())):
             lines.append(f"    bool _pf_rec_missing_{n} = true;")
+        if any(map(self._value_numbers, self._security_calls)):
+            lines.append("    int64_t _pf_values_given_ = 0;")
         if self._security_calls:
             # Runtime instances must observe real bucket/node allocations.
             # Static-only scripts retain their existing container declaration.
@@ -7261,6 +7279,14 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             _script_state_members.append(sites)
             _kept_behind.append(sites)
             lines.insert(watchdog_reset_at, f"        this->{sites} = {{}};")
+        if self._kept_loop_count:
+            # A calculation that is taken back takes the passes along that its
+            # loops over closed trades have made.
+            kept = self._kept_passes_member()
+            _script_state_hooks.append(
+                f"    std::array<std::any, {self._kept_loop_count}> {kept}{{}};")
+            _script_state_members.append(kept)
+            lines.insert(watchdog_reset_at, f"        this->{kept} = {{}};")
         # Evaluator emission has also settled what a requested loop steps, and
         # met the last timeframe.change. The state types of requests name
         # these members, so they come first.
@@ -7357,9 +7383,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # Only the visitor knows which arguments are collections. The number
         # formatter that their text needs stands above this place already.
         if re.search(r"::_pf_tv_(?:array|matrix|item)<", class_code):
-            from .tv_number_format import TV_COLLECTION_TEXT_CPP, TV_MISSING_ARRAY_TEXT_CPP
-            lines.insert(support_at, TV_COLLECTION_TEXT_CPP + (
-                TV_MISSING_ARRAY_TEXT_CPP if self._uses_nullable_array_ids() else ""))
+            from .tv_number_format import TV_COLLECTION_TEXT_CPP
+            lines.insert(support_at, TV_COLLECTION_TEXT_CPP)
         # A float counter may first appear in a requested evaluator.
         if self._uses_tv_float_step_end:
             lines.insert(support_at, TV_FLOAT_STEP_END_CPP)
@@ -7368,8 +7393,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             support = [] if "stop" in self._endless_for_actions.values() else [
                 self._loop_timeout_constant(), ""]
             support.extend([LOOP_WATCHDOG_CPP.replace("@TYPE@", self._loop_watchdog_type()), ""])
+            if self._kept_loop_count:
+                support.extend([LOOP_PASSES_CPP.replace("@TYPE@", self._loop_passes_type()), ""])
             lines[support_at:support_at] = support
             lines.insert(0, LOOP_CLOCK_INCLUDE)
+            if self._kept_loop_count:
+                lines.insert(0, LOOP_PASSES_INCLUDE)
         elif self._random_streams:
             lines.insert(0, "#include <array>")
         # Function bodies and security evaluators can select the enum lookup.

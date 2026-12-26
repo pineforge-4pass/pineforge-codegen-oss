@@ -1,9 +1,10 @@
 """The work for a long chain of one operator grows with the chain's length.
 
 Reading the whole script, or a whole function, again for each operation of a
-chain makes a chain that is twice as long four times as slow. These rows count
-the calls of Python functions, not the seconds, so a slow machine changes
-nothing.
+chain makes a chain that is twice as long four times as slow. So does looking
+at every write of a variable again for each read of it, or at every line of a
+function for each call. These rows count the calls of Python functions, or the
+values looked at, not the seconds, so a slow machine changes nothing.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ import cProfile
 import pytest
 
 from pineforge_codegen import transpile
+from pineforge_codegen.analyzer.types import OperatorTypeQuery
 from pineforge_codegen.codegen.types import TypeInferer
 from tests.test_long_operator_chains import HEAD, NAMES, ROWS, STATEMENTS
 
@@ -54,6 +56,45 @@ def test_an_operation_asks_for_the_types_below_it_only_a_few_times(operand):
     chain = " + ".join([operand] * 1000)
     script = f"{HEAD}n = int(close)\nresult = {chain}\n"
     assert _calls(script, TypeInferer._infer_type) < 120 * 1000
+
+
+@pytest.mark.parametrize("script", [
+    pytest.param(lambda count: "r = 0\n" + "r += 1\n" * count + "plot(r)\n", id="a_variable"),
+    pytest.param(lambda count: "type Total\n    int sum = 0\ntotal = Total.new()\n"
+                 + "total.sum += 1\n" * count + "plot(total.sum)\n", id="a_field"),
+    pytest.param(lambda count: "f(int k) =>\n    int m = 0\n" + "    m += k\n" * count
+                 + "f(1)\n" * count, id="a_parameter"),
+])
+def test_twice_as_many_reads_and_writes_take_about_twice_the_work(monkeypatch, script):
+    # A question about a number goes on to the values that the number is made of.
+    def values_looked_at(count):
+        seen, parts_of = [], TypeInferer._whole_number_parts
+
+        def counted(self, value, owner, wanted):
+            itself, parts = parts_of(self, value, owner, wanted)
+            seen.append(len(parts))
+            return itself, parts
+
+        with monkeypatch.context() as patch:
+            patch.setattr(TypeInferer, "_whole_number_parts", counted)
+            transpile(HEAD + script(count))
+        return sum(seen)
+
+    assert 0 < values_looked_at(200) < 3 * values_looked_at(100)
+
+
+def test_a_variable_written_twice_as_often_takes_about_twice_the_work():
+    short, long = (_calls(HEAD + "r = 0\n" + "r += 1\n" * count + "plot(r)\n")
+                   for count in (1000, 2000))
+    assert long < 2.5 * short
+
+
+def test_a_function_is_checked_once_for_calls_with_the_same_types():
+    def lines_checked(calls):
+        return _calls(HEAD + "f(int k) =>\n    int m = 0\n" + "    m += k\n" * 100
+                      + "f(1)\n" * calls, OperatorTypeQuery._check_node)
+
+    assert 0 < lines_checked(100) < 2 * lines_checked(10)
 
 
 def test_a_script_of_many_long_chains_converts_within_the_time_limit():

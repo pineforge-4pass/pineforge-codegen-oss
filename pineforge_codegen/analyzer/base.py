@@ -525,6 +525,9 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         # unresolved declaration, never permission to recover a storage type.
         self._operator_types_by_node: dict[int, TypeSpec | None] = {}
         self._operator_definition_scopes = {}
+        # The functions whose operators passed, each with the argument types of
+        # a call: the same types again have nothing to tell.
+        self._checked_calls: set[tuple] = set()
         self._operator_condition_errors: list[tuple[TypeSpec, SourceLocation | None]] = []
         # Diagnostic provenance only; never re-visit a condition's receiver.
         self._na_return_callables: dict[int, FuncDef] = {}

@@ -55,7 +55,10 @@ you weaken one of these rules, its test will tell you.
    numbers shows the whole part of each, `1,1` for `array.from(1, 3 / 2)`, while
    the numbers keep their fractions. `array.abs()`, `array.standardize()` and
    `matrix.eigenvalues()` make such a list of whole numbers, and `matrix.inv()`
-   such a matrix, though the C++ holds floats.
+   such a matrix, though the C++ holds floats. A parameter without a type holds
+   whole numbers when every call gives it some (`loop_types._ShownListQuery`).
+   When another call gives it decimals, PineForge writes these whole numbers as
+   decimals too; TradingView goes by each call.
    A number has all the digits of its shortest round-trip decimal
    (`std::to_chars`), however wide the pattern is; a pattern rounds those digits
    half-up at its last place and pads required fraction places with zeros.
@@ -73,8 +76,10 @@ you weaken one of these rules, its test will tell you.
    end: `1.5` under `0 0` prints `02 `, `1234.5` under `# ##0.00` `1234.50 `.
    Quotes hide a sign. A `%` multiplies the number by 100, a `‰` by 1000,
    and the places behind the last comma are the size of a group. With a `%` in
-   its pattern `str.tostring` rounds by the exact value too, a half up; with a `‰`
-   it rounds before it multiplies (`0.12345` under `#.##‰` prints `120‰`).
+   its pattern `str.tostring` rounds by the exact value too, a half up, and so it
+   does without a point (`0.7` under `#E0` prints `.7E0`, `0.0678` under `#‰`
+   `68‰`); with a point and a `‰` it rounds before it multiplies (`0.12345` under
+   `#.##‰` prints `120‰`).
    A pattern that Java refuses stops the run, as on TradingView: a place that
    may stay empty on the wrong side (`0#`, `#.#0`), a comma without a place
    behind it, a second point (also behind a text: `#.## pts.`) or percent sign, an
@@ -82,7 +87,9 @@ you weaken one of these rules, its test will tell you.
    (`_pf_tv_pattern_fault`).
    `str.format` says it in Java's words, `str.tostring` in TradingView's own.
    A negative number that rounds to zero keeps its minus sign in `str.format`
-   (`-0`), in `str.tostring` only under a pattern with a `%` or without a place.
+   (`-0`), in `str.tostring` only beside a text and under a pattern with a `%`,
+   without a point or without a place: `-0.3` prints `-0 lots` under `0 lots` and
+   `000` under `000`.
    TradingView leaves an array or a matrix as it was first filled while every
    value that comes is equal to that, so a calculated minus zero can lose its
    sign there. `array.from` begins with plain zeros, here too
@@ -267,8 +274,12 @@ you weaken one of these rules, its test will tell you.
    `timestamp()` of numbers is never na: on TradingView a missing part of the
    date, as `month[1]` is on the first bar, counts as 0
    (`visit_call._date_parts_that_can_lack`). Month 0 is the December before, day
-   0 the last day of the month before. A missing year is the year 0, which
-   TradingView counts by the old calendar, two days earlier than PineForge.
+   0 the last day of the month before. A missing year is the year 0. A date
+   before 15 October 1582 counts by the old calendar, and in a zone by its
+   standard time of today, as on TradingView (`tables.OLD_DATE_BODY`).
+   `str.format_time()` writes it by the old calendar, too. `year()` and the
+   other readers of a time count by today's calendar, there too: the day of
+   `timestamp(1200, 5, 17)` is the 24th.
    The whole numbers in all arrays, matrices and maps of a script, the keys of
    maps too, are one place, with the variables of `for ... in` over them: an
    array has many names, and each can write to it. An inverse of whole numbers
@@ -710,7 +721,7 @@ you weaken one of these rules, its test will tell you.
     request follows the same order, because its lines run as lines of the
     script (`requested_lines.py`; `tests/test_requested_call_arguments.py`).
     A request that changes a list of the script and can't have lines of its
-    own, as where one line of a loop calls its function twice, is refused (PF-E3126;
+    own, as where its function gives a `var` its first value, is refused (PF-E3126;
     [#779](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/779)).
     Some lowerings bind their arguments anyway:
     `helpers.evaluate_args_once` (quirk 16) those a template reads more than

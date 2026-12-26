@@ -641,6 +641,7 @@ CPP_EMITTER_NAMES = frozenset("""
     _pf_text_repeat_room _pf_text_replace_room _pf_text_replace_all_room _pf_text_put
     _pf_collection_history_changed kLoopTimeLimitMs kTvFloatStepEnd
     _PFRequestedBar _PFRequestedRun _pf_requested_bar_ _pf_requested_value_ _pf_timeframe_
+    _pf_values_given_
     _PFOutside _pf_in_request_
     checked_settings trace is_na na nz fixnan
 """.split())
@@ -744,7 +745,7 @@ CPP_TEMPORARY_NAMES = frozenset("""
 _CPP_TEMPORARY_PATTERN = re.compile(
     r"_v\d+|_secval_\d+(?:_v\d+)?|_tuple_result_\d+(?:_elem_\d+)?|_tuple_unused_\d+|__switch_val_\d+"
     r"|__selection_value_\d+"
-    r"|_for_(?:start|end|end_eval|step|down)_\d+"
+    r"|_for_(?:start|end|end_eval|step|down|passes|next)_\d+"
     r"|_pf_(?:str|array|round)_a\d+|_pf_slot_open_\d+|_pf_period_\d+"
     r"|_pf_shared_\d+_\d+|_pf_len_\d+_*|__pf_array\w*|__pf_raw_\w+"
     r"|_pf_collection_hist_\w+"

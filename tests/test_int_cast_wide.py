@@ -462,4 +462,6 @@ def test_integer_members_fields_and_history_keep_the_32_bit_cast(body):
 def test_the_cast_of_an_earlier_integer_stays_a_double(body):
     cpp = transpile(HEAD + body)
     assert "double o0 = 0.0;" in cpp
-    assert "o0 = std::trunc((" in cpp
+    # expectation corrected: std::trunc(...) -> (std::trunc(...) + 0.0), because a zero of
+    # int() has no sign (docs/reference/support-contracts.md, "Sign of a zero").
+    assert "o0 = (std::trunc((" in cpp

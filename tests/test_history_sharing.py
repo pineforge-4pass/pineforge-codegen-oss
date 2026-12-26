@@ -633,6 +633,7 @@ def test_rollback_restores_cache_and_logical_version_without_rewinding_allocator
     close_history(strategy, 0);
     assert(pf_test_freezes == 3);
     strategy.commit_script_state();
+    strategy.snapshot_script_state();
     strategy.mutate(11);
     open_history(strategy, false, 0);
     close_history(strategy, 0);

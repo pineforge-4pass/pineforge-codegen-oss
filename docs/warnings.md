@@ -757,7 +757,7 @@ On TradingView a request inside another one runs on the bars of the outer one. P
 A request reads '<name>' on the chart's bar; TradingView works it out on the requested bar.
 ```
 
-On TradingView the lines that a requested variable has its value from run on the requested bars. PineForge can't run them there if a loop around the request changes the variable, or if one of them makes a request that a value of the function decides. The request then gets the chart's value.
+On TradingView the lines that a requested variable has its value from run on the requested bars. PineForge can't run them there if a loop around the request changes the variable. A chain of over five requests, or a method in these lines, can stop it, too. The request then gets the chart's value.
 
 **What to do:** Put the lines that work it out into a function of their own, and ask for a call of that function.
 
@@ -787,7 +787,7 @@ TradingView runs the lines above a request in its block on each of its bars, als
 This request stands in a loop and reads what '<name>' holds. It doesn't see what the script has put into '<name>' up to that pass. We haven't compared this form with TradingView, so the value can differ.
 ```
 
-We haven't compared with TradingView a request in a loop that reads a list or an object which the loop changes above it, or an object that a line below it changes. The request has what the declaration or an earlier bar has left there.
+TradingView refuses a request in a loop that reads out of a list or an object what the loop changes above it. We haven't compared one that takes the whole of it or has it under another name, nor an object that a line below changes. The request has what the declaration or an earlier bar left there.
 
 **What to do:** Write the request ahead of the loop, below the lines that change '\<name\>': there it sees every line above it. Where the passes need different values, write one request for each.
 

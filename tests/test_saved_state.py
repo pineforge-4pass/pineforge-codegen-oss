@@ -371,6 +371,15 @@ for price in array.from(close)
 asked = request.security(syminfo.tickerid, "240", held.top)
 total += nz(asked)
 '''),
+    # The script counts its own bars in the object of the last requested one.
+    "a request whose object the script changes": ("", '''type Row
+    float price
+    int bars = 0
+Row asked = request.security(syminfo.tickerid, "240", Row.new(close))
+if not na(asked)
+    asked.bars += 1
+    total += asked.price + asked.bars * 100
+'''),
     # The rest of the requests are made while the script runs. The first three run on the bars
     # of the request that they stand in, the first one on Heikin-Ashi bars.
     "a request inside one of Heikin-Ashi bars": ("", '''before() => request.security(syminfo.tickerid, "", close[1])
@@ -482,6 +491,19 @@ if bar_index % 10 == 0
 if bar_index % 10 == 4
     strategy.close_all()
 total += passes + ticks
+'''),
+    # The loop goes on behind the passes that it has made. In a loaded run it makes them all once more.
+    "sums over closed trades": (EVERY_TICK, '''if bar_index % 4 == 0
+    strategy.entry("L", strategy.long)
+if bar_index % 4 == 2
+    strategy.close("L")
+float won = 0.0
+string names = ""
+if strategy.closedtrades > 0
+    for i = 0 to strategy.closedtrades - 1
+        won += strategy.closedtrades.profit(i)
+        names := strategy.closedtrades.entry_id(i) + str.tostring(i)
+total += won + str.length(names)
 '''),
     # The first 30 bars are history. The run stops between two ticks of a bar, too.
     "a varip in a live run": (EVERY_TICK, '''varip int ticks = 0
@@ -650,9 +672,10 @@ struct Stopping : Strategy {
     }
     void on_source_bar(const Bar& bar) override {
         GeneratedStrategy::on_source_bar(bar);
-        // Where calculations are taken back, the bar is done when its state is kept.
-        // On a live bar the last one stays, and each before it is taken back at once.
-        if (!_pf_script_state_checkpoint_ || (stream_is_realtime() && is_last_tick())) calculated();
+        // Over history a bar that can be calculated more than once is done at its commit.
+        // On a live bar the last calculation stays, and each before it is taken back at once.
+        const bool commits = config_.calc_on_order_fills || config_.calc_on_every_history_tick;
+        if (stream_is_realtime() ? is_last_tick() : !commits) calculated();
     }
     void commit_script_state() override {
         GeneratedStrategy::commit_script_state();
@@ -900,6 +923,7 @@ KEEPS_NOTHING = {
     "_PFLocalArrayHistory::Slot": "gone with the call that opened it",
     "_PFCachedCollectionHistory::Writer": "gone with the statement that writes by it",
     "_pf_LoopWatchdog": "gone with the loop that it watches",
+    "_PFLoopPasses": "gone with the loop that asks it, and a loaded run makes the passes once more",
     "_PFListRoom": "gone with the value that it counts",
     "_PFText": "gone with the text that it puts together",
     "_PFTvFormatValue": "gone with the text that it stands in",

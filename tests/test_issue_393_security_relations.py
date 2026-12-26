@@ -149,26 +149,25 @@ plot(plainV + updatedV + biasedV + controlV)
 
 
 def test_requested_ema_uses_the_mutable_reads_of_each_helper_binding():
-    """Derived from the laziness rule (no TradingView reading)"""
+    """Each call of a helper reads what it is given, whatever name its parameter has."""
+    # expectation corrected: both calls in an arm of ``?:``, the one over the ``var`` worked out
+    # ahead of it on every bar -> both calls without an arm, because an arm advances its EMA only
+    # when it runs (recorded on TradingView, the test above). With the arms the request has the
+    # script's own lines by now (tests/test_requested_function_lines.py).
     body = _requested("""\
 smooth(heldV) => ta.ema(heldV, 3)
 var float heldV = 0.0
 heldV += close
 float freshV = open
 freshV += 1.0
-[firstV, secondV] = request.security(syminfo.tickerid, "60",
-     [close > open ? smooth(heldV) : -1.0,
-      close > open ? smooth(freshV) : -1.0])
+[firstV, secondV] = request.security(syminfo.tickerid, "60", [smooth(heldV), smooth(freshV)])
 plot(firstV + secondV)
 """)
     # The parameter shadows heldV. Only the first argument reads that global.
-    eager = re.findall(r"auto (_secval_\w+) = [^;]*\.compute\(_sec0_heldV\)", body)
-    assert len(eager) == 1, body
-    first = body.split("_req_sec_0_0 = ", 1)[1].split("\n", 1)[0]
-    second = body.split("_req_sec_0_1 = ", 1)[1].split("\n", 1)[0]
-    assert eager[0] in first
-    assert ".compute(_sec0_freshV)" in second
-    assert ".recompute(_sec0_freshV)" in second
+    for slot, given in enumerate(("_sec0_heldV", "_sec0_freshV")):
+        eager = re.findall(rf"auto (_secval_\w+) = [^;]*\.compute\({given}\)", body)
+        assert len(eager) == 1, body
+        assert eager[0] in body.split(f"_req_sec_0_{slot} = ", 1)[1].split("\n", 1)[0]
 
 
 def test_requested_loop_keeps_only_the_repeatable_ema_eager():
@@ -225,13 +224,14 @@ plot(priorV)
 
 def test_forwarded_parameter_history_guards_only_its_requested_ema():
     """Derived from the laziness rule (no TradingView reading)"""
+    # The EMA over the ``var`` stands in no arm: an arm advances its EMA only when it runs, and
+    # with one the request has the script's own lines (tests/test_requested_function_lines.py).
     body = _requested("""\
 history(float src) => src[1]
 outer(float src) => history(src) > open ? ta.ema(src, 3) : -1.0
 var float heldV = 0.0
 heldV += close
-[firstV, secondV] = request.security(syminfo.tickerid, "60",
-     [outer(close), close > open ? ta.ema(heldV, 3) : -1.0])
+[firstV, secondV] = request.security(syminfo.tickerid, "60", [outer(close), ta.ema(heldV, 3)])
 plot(firstV + secondV)
 """)
     # Forwarding src through two helpers still reads the completed close.

@@ -304,13 +304,16 @@ class TypeHelper:
     @classmethod
     def _is_color_constructor(cls, value: ASTNode | None) -> bool:
         """A color literal, ``color.<name>``, a ``color.new`` / ``rgb`` /
-        ``from_gradient`` call, or a conditional selecting one."""
+        ``from_gradient`` call, the cast ``color(x)``, or a conditional
+        selecting one."""
         if isinstance(value, ColorLiteral):
             return True
         if isinstance(value, MemberAccess):
             return ValueBindings.namespace_name(value.object) == "color"
         if isinstance(value, FuncCall):
             callee = value.callee
+            if isinstance(callee, Identifier):
+                return callee.name == "color"
             return (isinstance(callee, MemberAccess)
                     and ValueBindings.namespace_name(callee.object) == "color"
                     and callee.member in ("new", "rgb", "from_gradient"))

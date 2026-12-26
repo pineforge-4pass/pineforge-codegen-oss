@@ -141,12 +141,18 @@ SINGLE_ROWS = [
     pytest.param("aéb", "a[à-ÿ]b", "aéb", id="unicode-range"),
     # The class names the accent literally.
     pytest.param("aéb", "a[é]b", "aéb", id="unicode-class"),
-    # The supplementary character occupies two units, one per dot.
-    pytest.param("a\U0001f600b", "a..b", "a\U0001f600b", id="two-units-per-astral-character"),
+    # An emoji counts as two in str.length(), and in a pattern one dot takes all of it
+    # (recorded on TradingView).
+    pytest.param("x\U0001f680y", "x.y", "x\U0001f680y", id="one-dot-for-an-emoji"),
+    # expectation corrected: the whole text -> "", because on TradingView two dots need two
+    # characters. The old row had a dot for each half.
+    pytest.param("x\U0001f680y", "x..y", "", id="two-dots-for-an-emoji"),
     # expectation corrected: "éø" -> "aéøb"; neither the prefix nor z belongs to the match.
     pytest.param(LARGE_ALPHABET + "aéøbz", "a(.{2})b", "aéøb", id="large-capture"),
     # One accent is still only one unit even after a long distinct prefix.
     pytest.param(LARGE_ALPHABET + "aébz", "a..b", "", id="large-no-match"),
+    # So is an emoji.
+    pytest.param(LARGE_ALPHABET + "x\U0001f680yz", "x.y", "x\U0001f680y", id="large-emoji"),
 ]
 
 

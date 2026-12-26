@@ -113,6 +113,31 @@ def test_abs_of_whole_numbers_is_written_like_them(body, shown):
     assert _run(f"l = array.from(-r, bar_index)\n{body}") == shown
 
 
+@pytest.mark.parametrize("body, shown", [
+    pytest.param('shown(x) => array.join(x, ",")\nseen = shown(l.abs())\n', "102,3", id="joined"),
+    pytest.param('shown(x) => str.format("{0}", x)\nseen = shown(array.abs(l))\n', "[102, 3]",
+                 id="in-a-pattern"),
+    pytest.param('shown(x) =>\n    sizes = x.abs()\n    array.join(sizes, ",")\n'
+                 'seen = shown(l)\n', "102,3", id="by-a-name-in-the-function"),
+    pytest.param('inner(x) => array.join(x, ",")\nouter(x) => inner(x) + " " + inner(x.abs())\n'
+                 'seen = outer(l)\n', "-102,3 102,3", id="through-two-functions"),
+    pytest.param('sizes(x) => x.abs()\nseen = array.join(sizes(l), ",")\n', "102,3",
+                 id="out-of-the-function"),
+    pytest.param('listed(x, y) => array.from(x, y)\nseen = array.join(listed(r, n), ",")\n',
+                 "102,3", id="a-list-of-the-arguments"),
+    # A quarter of 102 is 25.5, and a list of whole numbers shows the whole part of it.
+    pytest.param('listed(x, y) => array.from(x, y)\nseen = array.join(listed(r / 4, n), ",")\n',
+                 "25,3", id="a-quotient-in-it"),
+    # Decimals stay decimals, whatever another call gives.
+    pytest.param('shown(x) => array.join(x, ",")\nother = shown(l.abs())\n'
+                 'seen = shown(array.from(close, 2.0))\n', "101.5,2.0", id="decimals"),
+])
+def test_a_function_without_types_writes_the_whole_numbers_that_it_is_given(body, shown):
+    # TradingView types such a function by each call (fixtures/silent2_tv, cgs2_untyped_params).
+    # The C++ holds l.abs() and a list of the arguments as floats.
+    assert _run(f"l = array.from(-r, bar_index)\n{body}") == shown
+
+
 # Whole numbers that each bar works out, and two matrices of them: 1 2 / 3 5 and 2 0 / 0 3.
 ONES = """int one = bar_index - bar_index + 1
 square = matrix.new<int>(2, 2, one)

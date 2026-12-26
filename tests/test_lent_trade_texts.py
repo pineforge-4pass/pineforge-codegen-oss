@@ -149,7 +149,8 @@ def test_every_place_takes_a_lent_text(opt):
 
 # All texts are longer than a std::string holds in itself, so each string that is made
 # asks for memory. The first walk brings the trades in and takes copies on its way. The
-# last bar walks over them once more and sends no order.
+# last bar walks over them once more and sends no order: a loop that can end early goes
+# through all trades each time.
 _WALK = _HEADER + '''if bar_index < 40
     if bar_index % 4 < 2
         strategy.entry(bar_index % 2 == 0 ? "a long name of the first kind" : "a long name of the second kind",
@@ -165,6 +166,8 @@ int chosen = 0
 int standing = 0
 if bar_index >= 44
     for i = 0 to strategy.closedtrades - 1
+        if i == 1000
+            break
         name = strategy.closedtrades.entry_id(i)
         if name == "a long name of the first kind"
             first += 1

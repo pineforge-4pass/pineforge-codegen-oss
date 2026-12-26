@@ -1,4 +1,4 @@
-"""A loop over the closed trades reads all of them again at each calculation.
+"""A loop over the closed trades leaves what reading all of them again would leave.
 
 Each script adds up its own closed trades. The recorded trades and totals hold
 with both settings of calc_on_order_fills. The scripts pass through the JSON

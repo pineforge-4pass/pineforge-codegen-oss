@@ -139,6 +139,11 @@ def saved_strategy_lines(cg, declarations: list[str], more: Iterable[str]) -> li
         left_out[cg._chart_tickerid_member] = "the run sets it at its start"
     if cg._opens_symbol_feeds():
         left_out["_pf_symbol_feed_names"] = "the run sets it at its start"
+    begun_anew = []
+    if cg._kept_loop_count:
+        kept = cg._kept_passes_member()
+        left_out[kept] = "a loop of a loaded run begins with its first pass"
+        begun_anew.append(f"        this->{kept} = {{}};")
     refused: dict[str, str] = {}
     if cg._bar_names_cpp is not None:
         left_out[cg._bar_names_cpp] = "a run with a name in it that still counts is refused"
@@ -179,6 +184,7 @@ def saved_strategy_lines(cg, declarations: list[str], more: Iterable[str]) -> li
         "    }",
         "    bool load_script_state(pineforge::save::Reader& in) override {",
         *copies,
+        *begun_anew,
         "        pineforge::save::read_members(in, *this);",
         f"        if (in.number<bool>()) {checkpoint}",
         "        else _pf_script_state_checkpoint_.reset();",

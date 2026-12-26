@@ -332,6 +332,19 @@ CASES = (
     ("exponent_pattern_two_digits", 'pine_str_tostring_tv(12345.0, "00.#E00")', "12.3E03"),
     ("exponent_pattern_negative", 'pine_str_format_tv("{0,number,##0.###E0}", {0.00012345})',
      "123.45E-6"),
+    # Without a point nothing is rounded first (recorded on TradingView): 0.7 keeps its digit
+    # and doesn't become 1.
+    ("exponent_pattern_without_a_point", 'pine_str_tostring_tv(0.7, "#E0")', ".7E0"),
+    # The same without an exponent: 0.0678 is 67.8 per mille before it is rounded, and a
+    # number below zero that is written as zero keeps its sign beside a text. Nothing but a
+    # zero has none.
+    ("per_mille_without_a_point", 'pine_str_tostring_tv(0.0678, "#‰")', "68‰"),
+    ("sign_beside_a_text", 'pine_str_tostring_tv(-0.3, "0 lots")', "-0 lots"),
+    ("zero_by_itself", 'pine_str_tostring_tv(-0.3, "#")', "0"),
+    ("zero_by_itself_three_places", 'pine_str_tostring_tv(-0.3, "000")', "000"),
+    ("zero_by_itself_volume", 'pine_str_tostring_tv(-0.3, "volume")', "0"),
+    # With an exponent, without a point and without any 0 a zero has no digit (recorded).
+    ("exponent_pattern_of_a_zero", 'pine_str_tostring_tv(0.0, "#E00")', "E00"),
     # With a percent sign the number times 100 is rounded, by its exact value; a half goes
     # up. A number below zero then keeps its sign when it is written as zero.
     ("percent_times_hundred", 'pine_str_tostring_tv(0.07, "#.####################%")',

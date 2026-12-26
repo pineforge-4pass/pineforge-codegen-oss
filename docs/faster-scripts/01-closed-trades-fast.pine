@@ -3,20 +3,17 @@ strategy("Closed trades (fast)", overlay = true, default_qty_type = strategy.fix
 
 barsBetween = input.int(100, "Bars from one trade to the next", minval = 2)
 
-// Money won and lost so far. Each trade is added once, when it is new.
-var float won = 0.0
-var float lost = 0.0
-var int counted = 0
-while counted < strategy.closedtrades
-    profit = strategy.closedtrades.profit(counted)
-    if profit > 0
-        won += profit
-    else
-        lost -= profit
-    counted += 1
+// Money of the trades that closed in the last 24 hours. `first` is the oldest of them.
+var int first = 0
+while first < strategy.closedtrades and strategy.closedtrades.exit_time(first) <= time - 86400000
+    first += 1
+float recent = 0.0
+if first < strategy.closedtrades
+    for i = first to strategy.closedtrades - 1
+        recent += strategy.closedtrades.profit(i)
 
-// The next trade is twice as big while the script is ahead.
+// The next trade is twice as big while the last 24 hours have brought money.
 if bar_index % barsBetween == 0
-    strategy.entry("Long", strategy.long, qty = won > lost ? 2 : 1)
+    strategy.entry("Long", strategy.long, qty = recent > 0 ? 2 : 1)
 if strategy.position_size > 0
     strategy.close("Long")

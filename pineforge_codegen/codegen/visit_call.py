@@ -160,7 +160,7 @@ from ..ast_nodes import (
     VarDecl,
     WhileStmt,
 )
-from ..collection_history import history_annotation, is_text_of_the_past, literal_offset
+from ..collection_history import history_annotation, literal_offset
 from ..array_binding import array_arguments, bind_array_constructor_arguments
 from ..binding_memo import BindingMemo
 from ..block_locals import decl_key
@@ -259,6 +259,7 @@ from .tables import (
     infinite_line_stop,
     is_place,
     NAN_ONLY_IS_NA_CPP,
+    OLD_DATE_BODY,
     TIMESTAMP_CALENDAR_BODY,
     _math_arguments,
     _math_minmax_na_expr,
@@ -421,9 +422,10 @@ _DATE_PARTS = ("_yr", "_mo", "_dy", "_hr", "_min", "_sc")
 
 
 def _timestamp_calendar_lambda(tz: str, yr: str, mo: str, dy: str,
-                               hr: str, mn: str, sc: str, lacking=()) -> str:
+                               hr: str, mn: str, sc: str, lacking=(), old=False) -> str:
     """Inline C++ lambda turning calendar fields in timezone ``tz`` into Unix ms.
     One of the parts ``lacking``, those that can be missing, counts as 0 then.
+    ``old``: the year can lie before 1583 (``OLD_DATE_BODY``).
 
     Shared by both ``timestamp(...)`` overloads: the tz-first form passes the
     explicit tz expression, the numeric form passes ``syminfo_.timezone``
@@ -441,6 +443,7 @@ def _timestamp_calendar_lambda(tz: str, yr: str, mo: str, dy: str,
         f"int _yr = ({yr}); int _mo = ({mo}); int _dy = ({dy}); "
         f"int _hr = ({hr}); int _min = ({mn}); int _sc = ({sc}); "
         + "".join(f"if (is_na({part})) {part} = 0; " for part in lacking)
+        + (OLD_DATE_BODY if old else "")
         + TIMESTAMP_CALENDAR_BODY
     )
 
@@ -3090,7 +3093,7 @@ class CallVisitor:
                 note_list(self, node, cpp_type, len(node.args))
                 made = f"{cpp_type}{{{elems}}}"
                 owner = self._func_info_map.get(getattr(self, "_active_func_name", "") or "")
-                # A whole number has a minus zero only where a text shows it.
+                # A whole number has a minus zero only where its sign counts.
                 signed = elem_spec == TypeSpec.primitive("float") or (
                     self._element_is_double(elem_spec)
                     and any(self._can_be(self._MINUS_ZERO, a, owner) for a in node.args))
@@ -3445,7 +3448,8 @@ class CallVisitor:
                 mn = fields[5] if len(fields) > 5 and fields[5] is not None else "0"
                 sc = fields[6] if len(fields) > 6 and fields[6] is not None else "0"
                 return _timestamp_calendar_lambda(
-                    tz, yr, mo, dy, hr, mn, sc, self._date_parts_that_can_lack(bound[1:]))
+                    tz, yr, mo, dy, hr, mn, sc, self._date_parts_that_can_lack(bound[1:]),
+                    self._year_can_be_old(bound[1]))
             else:
                 # Numeric form requires year, month, and day (hour/minute/
                 # second default to 0). Anything shorter used to emit "0".
@@ -3482,7 +3486,7 @@ class CallVisitor:
                 # dateString as GMT+0, which _parse_pine_datestring_ms does.)
                 return _timestamp_calendar_lambda(
                     "syminfo_.timezone", yr, mo, dy, hr, mn, sc,
-                    self._date_parts_that_can_lack(merged))
+                    self._date_parts_that_can_lack(merged), self._year_can_be_old(merged[0]))
 
         # A bare barssince(...): the support checker refuses it with this
         # code and its ta.barssince(...) hint, but only warns in a switch
@@ -4990,13 +4994,10 @@ class CallVisitor:
             "parameter_type": expected, "name": "value",
         }))
 
-    def _text_array(self, node, array: str) -> str:
-        """The C++ ``array`` of ``node`` for a text. A past that isn't there yet has the text
-        ``NaN``. Any other array that is na stops the run, as every other call on one does:
-        TradingView's answer isn't recorded."""
-        if self._uses_nullable_array_ids() and not is_text_of_the_past(node):
-            return f"_pf_array_id({array})"
-        return array
+    def _text_array(self, array: str) -> str:
+        """The C++ ``array`` for a text. An array that is na has none: the run stops, as at
+        every other call on one."""
+        return f"_pf_array_id({array})" if self._uses_nullable_array_ids() else array
 
     def _str_format_expr(self, fmt_node, arg_nodes, function="str.format") -> str:
         """Shared TradingView MessageFormat lowering for str.format and log.*."""
@@ -5017,7 +5018,7 @@ class CallVisitor:
                 element = self._collection_text_element(arg, spec, function)
                 if element == "double" and self._shows_whole_numbers(arg):
                     element = "const int"
-                text = f"::_pf_tv_array<{element}>({self._text_array(arg, text)})"
+                text = f"::_pf_tv_array<{element}>({self._text_array(text)})"
             rest.append(f"_PFTvFormatValue({text})")
         vec = "{" + ", ".join(rest) + "}"
         return f'pine_str_format_tv({fmt_arg}, {vec})'
@@ -5052,6 +5053,16 @@ class CallVisitor:
         owner = self._func_info_map.get(getattr(self, "_active_func_name", "") or "")
         return [name for name, part in zip(_DATE_PARTS, parts)
                 if self._can_be(self._MISSING | self._INFINITE, part, owner)]
+
+    def _year_can_be_old(self, part) -> bool:
+        """Whether ``part``, the year of a ``timestamp()``, can lie before 1583. A
+        number written out tells, and the year of the bar never does."""
+        number = constant_number(self, self.ctx.ast, part)
+        if number is not None:
+            return number < 1583
+        return not (isinstance(part, Identifier) and part.name == "year"
+                    and ValueBindings.declaration_of(part) is None
+                    and self.ctx.identifier_decl_bindings.get(id(part)) is None)
 
     def _visit_format_time_call(self, node) -> str:
         """``str.format_time(time, format, timezone)``, each argument at its own slot.
@@ -5148,17 +5159,11 @@ class CallVisitor:
                 pattern = args[1] if len(args) >= 2 else "std::string()"
                 more = (self._tostring_format_args(arg_nodes[1]) if len(args) >= 2
                         else ["syminfo_mintick_"])
-                value = self._text_array(val_arg, args[0]) if spec.kind == "array" else args[0]
-                past_matrix = spec.kind == "matrix" and is_text_of_the_past(val_arg)
-
-                def collection_text(a):
-                    text = (f"::_pf_tv_{spec.kind}<{element}>("
-                            f"{a[0]}, {a[1]}, {', '.join(more)})")
-                    return f'(is_na({a[0]}) ? std::string("NaN") : {text})' if past_matrix else text
-
+                value = self._text_array(args[0]) if spec.kind == "array" else args[0]
                 return evaluate_args_once(
-                    [value, pattern], (0, 1) if past_matrix else (1,),
-                    collection_text, "_pf_text_arg")
+                    [value, pattern], (1,),
+                    lambda a: (f"::_pf_tv_{spec.kind}<{element}>("
+                               f"{a[0]}, {a[1]}, {', '.join(more)})"), "_pf_text_arg")
             # A member of an enum gives its title (an IANA name for example), not its place.
             enum = ValueBindings.text_enum(node)
             titles = self._enum_member_strings.get(enum)

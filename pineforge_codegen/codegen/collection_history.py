@@ -49,6 +49,7 @@ from ..ast_nodes import (
 )
 from ..cpp_names import cpp_identifier_fragment
 from ..limits import iter_ast_nodes
+from ..requested_arrays import ARRAY_NOT_GIVEN_ANNOTATION
 from ..symbols import TypeSpec, method_receiver_type_name
 from .capacities import MAX_HISTORY_OFFSET
 from .history_sharing import (
@@ -113,6 +114,20 @@ _ARRAY_ID_MEMBERS = r"""
         if (!value_) return {};
         return _PFCollectionTraits<T>::copy(*value_);
     }
+"""
+
+# In a script that asks whether an array is ``na`` (requested_arrays.py). One that a request
+# has not given yet is, and it reads as an empty one all the same.
+_NOT_GIVEN_MEMBERS = r"""
+private:
+    bool not_given_ = false;
+public:
+    static _PFArrayHistoryValue not_given() {
+        _PFArrayHistoryValue value(T{});
+        value.not_given_ = true;
+        return value;
+    }
+    bool is_not_given() const { return not_given_; }
 """
 
 
@@ -323,6 +338,19 @@ class CollectionHistoryEmitter:
 
     def _uses_nullable_array_ids(self) -> bool:
         return bool(self._array_ids or self._array_ids.references)
+
+    @cached_property
+    def _requests_wait(self) -> bool:
+        """Whether the script has an array that a request has not given yet
+        (``requested_arrays``)."""
+        return any(ARRAY_NOT_GIVEN_ANNOTATION in (node.annotations or {})
+                   for node, _depth in iter_ast_nodes(self.ctx.ast))
+
+    @staticmethod
+    def _missing_array(cpp_type: str, node) -> str:
+        """``na``, the expression ``node``, as a value of the collection type ``cpp_type``."""
+        waits = ARRAY_NOT_GIVEN_ANNOTATION in (getattr(node, "annotations", None) or {})
+        return f"{cpp_type}::not_given()" if waits else f"{cpp_type}{{}}"
 
     def _array_history_value_cpp_type(self, name: str, own: TypeSpec | None = None) -> str | None:
         """The type of the member ``name``, an array that can be na; None for any
@@ -765,8 +793,24 @@ class CollectionHistoryEmitter:
                               .replace("@HISTORY_STOP@", message(CONCAT_HISTORY_PREFIX, CONCAT_HISTORY_SUFFIX)))
         if self._array_ids:
             origin = "_pf_from_history(other._pf_from_history), " if concat_history else ""
-            concat_members += _ARRAY_ID_MEMBERS.replace("@ORIGIN@", origin)
+            members = _ARRAY_ID_MEMBERS
+            if self._requests_wait:
+                origin += "not_given_(other.not_given_), "
+                members = members.replace(
+                    "if (!value_) return {};",
+                    "if (!value_) return {};\n        if (not_given_) return not_given();")
+                concat_members += _NOT_GIVEN_MEMBERS
+                array_value = array_value.replace(
+                    "bool is_na() const { return !value_; }",
+                    "bool is_na() const { return !value_ || not_given_; }").replace(
+                    "        if (value.is_na()) return nullptr;",
+                    "        if (value.is_not_given())\n"
+                    "            return std::make_shared<const _PFArrayHistoryValue<T>>(value);\n"
+                    "        if (value.is_na()) return nullptr;")
+            concat_members += members.replace("@ORIGIN@", origin)
         concat_saved = "        visit(self._pf_from_history);\n" if concat_history else ""
+        if self._requests_wait:
+            concat_saved += "        visit(self.not_given_);\n"
         lines.append(array_value.replace("@CONCAT_MEMBERS@", concat_members)
                      .replace("@CONCAT_SAVED@", concat_saved)
                      .replace("@FROZEN_ARRAY_CONTENTS@", frozen_contents).strip("\n"))
@@ -779,6 +823,12 @@ class CollectionHistoryEmitter:
         history_class = COLLECTION_HISTORY_CLASS_CPP.strip("\n")
         if self._arrays_have_names:
             history_class = history_class.replace(_COPY_OF_NOW, _NAME_OF_NOW)
+        if self._requests_wait:
+            # The past of an array that was not given yet is na, too, and can be read.
+            history_class = history_class.replace(
+                "return offset <= 0 || !slots_[offset]; }",
+                "return offset <= 0 || !slots_[offset]\n"
+                "            || _PFCollectionTraits<T>::is_na(*slots_[offset]); }")
         if self._udt_defs:
             history_class = history_class.replace("\nprivate:\n", _KEPT_COPIES_CPP)
         local_class = _LOCAL_ARRAY_HISTORY_CPP.strip("\n")

@@ -36,13 +36,14 @@ from .method_binding import validate_call_argument_order
 from .pragmas import extract_pf_trace_pragmas
 from .request_discovery import discover_requests, request_sites
 from .request_feed_inventory import build_request_feed_inventory
-from .request_objects import lower_requested_objects
+from .request_objects import ListsCanBeNa, lower_requested_objects
+from .requested_arrays import tell_missing_arrays
 from .requested_lines import (
     give_charts_values, loop_names_in_requests, requests_without_lines, write_chart_turns,
     write_requested_lines,
 )
 from .security_contexts import (
-    PayloadNames, specialize_method_security_payloads, specialize_security_contexts,
+    PayloadNames, request_key, specialize_method_security_payloads, specialize_security_contexts,
 )
 from .block_locals import rename_block_locals
 from .support_checker import check_support as _support_diagnostics
@@ -80,15 +81,18 @@ def _generate(pine_source: str, check_support: bool, filename: str,
     """Translate the script (``_generate_named``). A request it opens while it
     runs, and whose expression no pass can lower for bars chosen then, is no
     reason to refuse it: the translation starts over with that request given
-    up (``OpenedRequests``)."""
+    up (``OpenedRequests``). It also starts over where an object of a request
+    can have ``na`` in place of an array (``ListsCanBeNa``)."""
     opened = OpenedRequests()
     script = (pine_source, check_support, filename, libraries,
               TimeBudget(filename, expansion_limit), opened)
     options = {"history_capacity": history_capacity, "drawing_capacity": drawing_capacity,
-               "loop_timeout_ms": loop_timeout_ms}
+               "loop_timeout_ms": loop_timeout_ms, "na_lists": frozenset()}
     while True:
         try:
             return _generate_named(script, options)
+        except ListsCanBeNa as found:
+            options["na_lists"] |= found.fields
         except CompileError as error:
             if not opened.refused(error):
                 raise
@@ -109,7 +113,9 @@ def _generate_named(script: tuple, options: dict):
     (``PayloadNames.nested``).
     The translation that stands says what its requests change without the chart
     (``settle_chart_turns``), and which of them give an object that the chart
-    can't get (``settle_requested_objects``)."""
+    can't get (``settle_requested_objects``). Where the script would be refused and a
+    request changes a list or an object, a last one follows the whole way to each request
+    (``_generate_whole_way``)."""
     payloads = PayloadNames()
     result = refusal = None
     try:
@@ -120,8 +126,7 @@ def _generate_named(script: tuple, options: dict):
         refusal = error
     wanted = (result[0].requests_to_run if refusal is None
               else getattr(refusal, "requests_to_run", payloads.requests))
-    answer = _generate_requested_lines(
-        script, options, wanted | payloads.hiding, made=payloads.left)
+    answer = _generate_requested_lines(script, options, wanted | payloads.hiding, payloads)
     if answer is None and (payloads.wrong or refusal is not None and payloads.left):
         try:
             answer = _generate_tree(*script, payloads=PayloadNames(made=True), **options)
@@ -131,41 +136,75 @@ def _generate_named(script: tuple, options: dict):
     first = answer or result
     if payloads.asks_inside and (first is None or first[0].requests_to_run):
         nested = _generate_requested_lines(
-            script, options, payloads.requests, made=payloads.left, nested=True)
+            script, options, payloads.requests, payloads, nested=True)
         # No line of the chart changes what an inner request changes (``turnless``).
         if nested is not None and not nested[0].turnless and (
                 first is None or not nested[0].requests_to_run):
             answer = nested
-    if answer is None:
-        if refusal is not None:
-            raise refusal
-        answer = result
-    answer[0].settle_chart_turns()
-    answer[0].settle_requested_objects()
+    try:
+        if answer is None:
+            if refusal is not None:
+                raise refusal
+            answer = result
+        answer[0].settle_chart_turns()
+        answer[0].settle_requested_objects()
+    except CompileError:
+        answer = _generate_whole_way(script, options, payloads, wanted)
+        if answer is None:
+            raise
     return answer
 
 
-def _generate_requested_lines(script: tuple, options: dict, wanted, *, made: bool,
-                              nested: bool = False):
+def _generate_whole_way(script: tuple, options: dict, payloads: PayloadNames, wanted):
+    """The translation in which each request runs the lines above every step of the way to
+    it (the docstring of ``requested_lines``), for a script that is refused without it.
+    ``payloads`` of the first translation knows the requests that change a list or an object
+    (``turnless``). A request inside another one gets lines, too, if none of the two changes
+    anything without the chart. None where there is no such request or no such translation, or
+    where the chart or a request would still miss a change."""
+    changing = {request_key(request) for request, *_change in payloads.turnless}
+    for nested in (False, True) if changing else ():
+        answer = _generate_requested_lines(
+            script, options, wanted | payloads.hiding | changing, payloads,
+            nested=nested, whole_way=True) if payloads.asks_inside or not nested else None
+        if answer is None or nested and any(
+                anew is not None for _request, _name, anew, _place in answer[0].turnless):
+            continue
+        try:
+            answer[0].settle_chart_turns()
+            answer[0].settle_requested_objects()
+        except CompileError:
+            continue
+        return answer
+    return None
+
+
+def _generate_requested_lines(script: tuple, options: dict, wanted, found: PayloadNames, *,
+                              nested: bool = False, whole_way: bool = False):
     """The translation in which lines of the script work out what the requests
     ``wanted`` ask for (``requested_lines``), None where there is none. A
     request whose lines can't run on the requested bars is left out, and the
-    others are tried again. ``made``: a payload can need a function made for it;
-    ``nested``: a request inside another one gets lines, too.
+    others are tried again. ``found`` says whether a payload can need a function made
+    for it, and is told whether such a function makes a request itself.
+    ``nested``: a request inside another one gets lines, too. ``whole_way``: as in
+    ``PayloadNames``; each request that a change reaches gets lines, and any can need
+    such a function.
 
     What the chart works out in a line that a bar can pass by can take the lines
     from a request below it. Then the chart leaves that out, and a warning says so
     (``settle_chart_turns``)."""
     runs, left_out, every_bar_alone = set(wanted), set(), False
     while runs:
-        payloads = PayloadNames(made=made, runs=frozenset(runs), nested=nested,
-                                every_bar_alone=every_bar_alone)
+        payloads = PayloadNames(made=found.left or whole_way, runs=frozenset(runs), nested=nested,
+                                every_bar_alone=every_bar_alone, whole_way=whole_way)
         try:
             answer = _generate_tree(*script, payloads=payloads, **options)
+        except ListsCanBeNa:
+            raise
         except NoRequestedRun as error:
             stopped = runs & error.requests
         except Exception as error:  # noqa: BLE001 -- the first answer stands
-            if getattr(error, "grown", False) and not nested:
+            if getattr(error, "grown", False) and not nested and not whole_way:
                 raise
             if getattr(error, "limit", False):
                 return None
@@ -175,11 +214,16 @@ def _generate_requested_lines(script: tuple, options: dict, wanted, *, made: boo
             place = getattr(error, "request_place", None)
             stopped = {request for request in runs if request[:2] in lines or request == place}
         else:
-            if more := answer[0].requests_to_run - runs - left_out:
+            more = set(answer[0].requests_to_run)
+            if whole_way:
+                more.update(request_key(request) for request, *_change in answer[0].turnless)
+            if more := more - runs - left_out:
                 runs |= more
                 continue
             if not payloads.turns_passed_by or runs.isdisjoint(answer[0].requests_to_run):
                 return answer
+        finally:
+            found.asks_inside = found.asks_inside or payloads.asks_inside
         if payloads.turns_passed_by:
             every_bar_alone = True
             continue
@@ -217,7 +261,7 @@ def _run_pipeline(pine_source: str, check_support: bool, filename: str,
                   opened: OpenedRequests, *, places: ConstantPlaces | None,
                   present: frozenset, payloads: PayloadNames,
                   history_capacity: int | None, drawing_capacity: int | None,
-                  loop_timeout_ms: int | None):
+                  loop_timeout_ms: int | None, na_lists: frozenset = frozenset()):
     """The pipeline, first without the per-call clones of functions that read
     a ``session.<flag>[k]``, as scripts compiled before such reads were
     supported; then again with the functions whose reads that C++ holds
@@ -291,11 +335,11 @@ def _run_pipeline(pine_source: str, check_support: bool, filename: str,
         # lose the original input call's identity.
         assign_input_keys(ast, budget)
         sites = request_sites(ast, payloads.traced)
+        give_charts_values(ast)
         # No later pass has another way for them.
         if refused := loop_names_in_requests(ast, payloads.traced):
             _restore_authored_names(ast, refused)
             raise CompileError(refused)
-        give_charts_values(ast)
         # Name a script-scope declaration apart from the built-in variable it
         # is spelled like while every read is still where the script wrote
         # it: the lowerings below copy reads into other scopes.
@@ -305,7 +349,8 @@ def _run_pipeline(pine_source: str, check_support: bool, filename: str,
         bind_table_methods(ast, budget)
         try:
             ast = lower_no_data_requests(ast, bindings)
-            lower_requested_objects(ast, payloads)
+            tell_missing_arrays(ast)
+            lower_requested_objects(ast, payloads, na_lists)
             write_chart_turns(ast, payloads)
             del bindings
             ast = specialize_security_contexts(
@@ -366,6 +411,8 @@ def _run_pipeline(pine_source: str, check_support: bool, filename: str,
                 options["copied_types"] = copied_types
             if wide_stores:
                 options["wide_stores"] = wide_stores
+            if na_lists:
+                options["na_lists"] = na_lists
             if points_have_names:
                 options["points_have_names"] = True
             if not timeframes_move:

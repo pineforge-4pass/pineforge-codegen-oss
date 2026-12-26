@@ -126,6 +126,26 @@ first = shelf.first()
 sums = first.copy().sums
 sums.put("a", nz(sums.get("a")) + close)
 """, 'byName.get("a")', sum),
+    # Every other bar copies the object. Until that bar ends both hold one list, so the copy has
+    # its close too; the close of the next bar is only in the list of the original.
+    "a_copy_of_an_object_with_a_list": ("""type Book
+    array<float> closes
+var one = Book.new(array.new<float>())
+var Book two = na
+if bar_index % 2 == 0
+    two := one.copy()
+one.closes.push(close)
+""", "one.closes.sum() + 100 * two.closes.sum()",
+        lambda closes: sum(closes) + 100 * sum(closes[:(len(closes) - 1) // 2 * 2 + 1])),
+    # One list under four names: two variables, and the field of an object and of its copy.
+    "a_list_of_a_copied_object_under_another_name": ("""type Book
+    array<float> prices
+held = array.new<float>()
+book = Book.new(held)
+other = book.copy()
+taken = other.prices
+taken.push(close)
+""", "held.last() + 100 * book.prices.size()", lambda closes: closes[-1] + 100),
     # The close and 100 times the one before it, which another object holds.
     "a_chain_of_objects": ("""type Link
     float price
@@ -190,6 +210,21 @@ def test_a_chart_bar_that_is_calculated_again_adds_nothing(name):
     assert last == {place: pytest.approx([
         value(HOURS[:(place + 1) // 4]) if place > 2 else NA,
         twice * value(HOURS[:place // 4 + 1])], nan_ok=True) for place in range(20)}
+
+
+@pytest.mark.parametrize("timeframe", ['"60"', 'str.tostring(60 + 0 * bar_index)'],
+                         ids=["an hour", "an hour that only the run knows"])
+def test_a_bar_that_is_calculated_again_changes_a_requested_object_once(timeframe):
+    # The chart adds 1 to the object of the last hour on each of its four bars. What a
+    # calculation has added goes back before the next one.
+    calculations = _shown(
+        "type Row\n    float price\n    int bars = 0\n"
+        f"Row last = request.security(syminfo.tickerid, {timeframe}, Row.new(close))\n"
+        "if not na(last)\n    last.bars += 1\nseen = na(last) ? -1 : last.bars\n",
+        ["place", "seen"], HOURS, parts=4, chart="15", head=CALCULATED_AGAIN)
+    last = {int(place): seen for place, seen in calculations}
+    assert len(calculations) > len(last) == 20
+    assert last == {place: (place + 1) % 4 + 1 if place > 2 else -1 for place in range(20)}
 
 
 # The scripts that were recorded: each function adds 1 to something that the
@@ -716,14 +751,197 @@ TOGETHER = {
 }
 
 
+def _counts(lines: str, names: list[str]) -> list[list[float]]:
+    """What ``names`` and the chart's own count hold on each bar."""
+    for mark, request in USES.items():
+        lines = lines.replace(mark, request)
+    return _shown(BOX + lines + "chart = own.count\n", [*names, "chart"], HOURS, parts=4,
+                  chart="15")
+
+
 @pytest.mark.parametrize("name", list(TOGETHER))
 def test_requests_that_use_one_object_run_in_their_order(name):
     lines, names, values = TOGETHER[name]
-    for mark, request in USES.items():
-        lines = lines.replace(mark, request)
-    bars = _shown(BOX + lines + "chart = own.count\n", [*names, "chart"], HOURS, parts=4,
-                  chart="15")
-    assert bars == [values((bar + 3) // 4, (bar + 1) // 2, bar) for bar in range(1, 21)]
+    assert _counts(lines, names) == [
+        values((bar + 3) // 4, (bar + 1) // 2, bar) for bar in range(1, 21)]
+
+
+def _every_third(bar: int, *values) -> list:
+    """``values`` on a bar that comes to the block, and nothing on any other one."""
+    return [value if bar % 3 == 1 else 0 for value in values]
+
+
+# The same rule on each step of the way to a request: its bars run the lines above that step, in a
+# block, in a loop and in a function, with what the requests in them ask for, and nothing else of
+# the step. So each row has the values of the same requests on lines of their own. These ways to a
+# request aren't recorded one by one. Such scripts were refused (PF-E3016, PF-E3126).
+CALLS = "asks() => @COUNT\n"
+CALLS_ON = "asks(simple string on) => " + AHEAD.format("add(own)").replace('"60"', "on") + "\n"
+A_AND_B = "a = 0\nb = 0\n"
+REACHED = A_AND_B + "if bar_index % 3 == 0\n"
+IN_PASSES = A_AND_B + "for turn = 1 to 2\n"
+OUTER = "outer() =>\n"
+ON_THE_WAY = {
+    # A line above calls a function that makes a request, or holds one in a block of its own.
+    "a_call_below_a_call_in_a_block": (
+        CALLS + REACHED + "    a := asks()\n    b := asks()\n", ["a", "b"],
+        lambda hour, half, bar: [*_every_third(bar, hour, 2 * hour), 2 * ((bar + 2) // 3)]),
+    "a_request_below_a_call_in_a_block": (
+        CALLS + REACHED + "    a := asks()\n    b := @COUNT\n", ["a", "b"],
+        lambda hour, half, bar: [*_every_third(bar, hour, 2 * hour), 2 * ((bar + 2) // 3)]),
+    "a_call_below_a_request_in_a_block": (
+        CALLS + REACHED + "    a := @COUNT\n    b := asks()\n", ["a", "b"],
+        lambda hour, half, bar: [*_every_third(bar, hour, 2 * hour), 2 * ((bar + 2) // 3)]),
+    "below_a_call_in_a_sum": (
+        CALLS + REACHED + "    int one = nz(asks(), -1) + 5\n    a := one\n    b := asks()\n",
+        ["a", "b"],
+        lambda hour, half, bar: [*_every_third(bar, hour + 5, 2 * hour), 2 * ((bar + 2) // 3)]),
+    "below_a_call_for_another_timeframe": (
+        CALLS_ON + REACHED + '    a := asks("60")\n    b := asks("30")\n', ["a", "b"],
+        lambda hour, half, bar: [*_every_third(bar, hour, 2 * half), 2 * ((bar + 2) // 3)]),
+    "a_call_below_a_call_in_a_loop": (
+        CALLS + IN_PASSES + "    a := asks()\n    b := asks()\n", ["a", "b"],
+        lambda hour, half, bar: [hour, 2 * hour, 4 * bar]),
+    "a_call_below_a_call_in_a_function": (
+        CALLS + OUTER + "    one = asks()\n    two = asks()\n    [one, two]\n[a, b] = outer()\n",
+        ["a", "b"], lambda hour, half, bar: [hour, 2 * hour, 2 * bar]),
+    "a_request_below_a_call_in_a_function": (
+        CALLS + OUTER + "    one = asks()\n    two = @HALF\n    [one, two]\n[a, b] = outer()\n",
+        ["a", "b"], lambda hour, half, bar: [hour, 2 * half, 2 * bar]),
+    # An hour runs such a block as any line above, where its condition holds on the hour's bar.
+    "below_a_block_with_a_request_in_a_function": (
+        OUTER + "    one = 0\n    if bar_index % 2 == 0\n        one := @COUNT\n    two = @COUNT\n"
+        "    [one, two]\n[a, b] = outer()\n", ["a", "b"],
+        lambda hour, half, bar: [
+            hour if bar % 2 else 0, hour + (hour + 1) // 2, bar + (bar + 1) // 2]),
+    # A function around the call changes the object itself.
+    "in_a_function_that_counts": (
+        CALLS + OUTER + "    own.count += 10\n    asks()\na = outer()\n", ["a"],
+        lambda hour, half, bar: [11 * hour, 11 * bar]),
+    "in_a_function_that_counts_on_some_bars": (
+        CALLS + OUTER + "    if bar_index % 2 == 0\n        own.count += 10\n    asks()\n"
+        "a = outer()\n", ["a"], lambda hour, half, bar: [
+            hour + 10 * ((hour + 1) // 2), bar + 10 * ((bar + 1) // 2)]),
+    "in_a_function_that_counts_what_it_is_given": (
+        CALLS + "outer(int more) =>\n    own.count += more\n    asks()\n"
+        "a = outer(10)\nb = outer(20)\n", ["a", "b"],
+        lambda hour, half, bar: [11 * hour, 32 * hour, 32 * bar]),
+    "in_two_functions_that_count": (
+        CALLS + "inner() =>\n    own.count += 100\n    asks()\n" + OUTER
+        + "    own.count += 10\n    inner()\na = outer()\n", ["a"],
+        lambda hour, half, bar: [111 * hour, 111 * bar]),
+    # One line of a loop makes two calls. They don't see each other, and every pass has the one
+    # value of the requested bar.
+    "twice_in_a_line_of_a_loop": (
+        CALLS + IN_PASSES + "    a := asks() + asks()\n", ["a"],
+        lambda hour, half, bar: [2 * hour, 4 * bar]),
+    "twice_in_a_line_of_a_loop_with_a_condition": (
+        CALLS + A_AND_B + "while b < 2\n    b += 1\n    a := asks() + asks()\n", ["a"],
+        lambda hour, half, bar: [2 * hour, 4 * bar]),
+    "two_timeframes_in_a_line_of_a_loop": (
+        CALLS_ON + IN_PASSES + '    a := asks("60") * 100 + asks("30")\n', ["a"],
+        lambda hour, half, bar: [100 * hour + half, 4 * bar]),
+    "twice_in_a_line_of_a_loop_in_a_function": (
+        CALLS + OUTER + "    got = 0\n    for turn = 1 to 2\n        got := asks() + asks()\n"
+        "    got\na = outer()\n", ["a"], lambda hour, half, bar: [2 * hour, 4 * bar]),
+}
+
+
+@pytest.mark.parametrize("name", list(ON_THE_WAY))
+def test_a_request_has_what_the_lines_on_the_way_to_it_change(name):
+    lines, names, values = ON_THE_WAY[name]
+    assert _counts(lines, names) == [
+        values((bar + 3) // 4, (bar + 1) // 2, bar) for bar in range(1, 21)]
+
+
+# The same for a list. For each row the lines, what they show, and its values with the number of the
+# hour and of the chart's bar.
+POPS = "fresh = array.from(1, 2, 3, 4)\npops() => " + AHEAD.format("fresh.pop()") + "\n"
+ON_THE_WAY_TO_A_LIST = {
+    "a_call_below_a_call_in_a_block": (
+        POPS + REACHED + "    a := pops()\n    b := pops()\nleft = fresh.size()\n",
+        ["a", "b", "left"],
+        lambda hour, bar: [*_every_third(bar, 4, 3), 2 if bar % 3 == 1 else 4]),
+    "twice_in_a_line_of_a_loop": (
+        POPS + IN_PASSES + "    a := pops() + pops()\nleft = fresh.size()\n", ["a", "left"],
+        lambda hour, bar: [8, 0]),
+    "in_a_function_that_fills_it": (
+        "var kept = array.new<int>()\nfills() =>\n    kept.push(1)\n    kept.size()\n"
+        "asks() => " + AHEAD.format("fills()") + "\n" + OUTER
+        + "    kept.push(0)\n    asks()\na = outer()\nleft = kept.size()\n", ["a", "left"],
+        lambda hour, bar: [2 * hour, 2 * bar]),
+}
+
+
+@pytest.mark.parametrize("name", list(ON_THE_WAY_TO_A_LIST))
+def test_a_request_has_the_list_as_the_lines_on_the_way_to_it_leave_it(name):
+    lines, names, values = ON_THE_WAY_TO_A_LIST[name]
+    assert _shown(lines, names, HOURS, parts=4, chart="15") == [
+        values((bar + 3) // 4, bar) for bar in range(1, 21)]
+
+
+# The expression that changes the object makes a request itself. That one has the value of the same
+# request on a line of its own ahead. For each row the lines with it in the expression and with it
+# ahead, and how often an hour and the chart count.
+INNER = AHEAD.format("bar_index").replace('"60"', '"30"')
+WITH_ANOTHER = AHEAD.format("add(own) * 100 + @INNER")
+BESIDE_ANOTHER = f"inner = {INNER}\na = {WITH_ANOTHER.replace('@INNER', 'inner')}\n"
+ANOTHER_INSIDE = {
+    "on_a_line": (
+        f"a = {WITH_ANOTHER}\n", BESIDE_ANOTHER, lambda hour, bar: [hour, bar]),
+    "in_a_function": (
+        f"asks() => {WITH_ANOTHER}\na = asks()\n", BESIDE_ANOTHER,
+        lambda hour, bar: [hour, bar]),
+    "in_a_function_that_the_expression_calls": (
+        "both() =>\n    own.count += 1\n    own.count * 100 + @INNER\n"
+        f"a = {AHEAD.format('both()')}\n", BESIDE_ANOTHER, lambda hour, bar: [hour, bar]),
+    "in_a_block": (
+        f"a = 0\nif bar_index % 3 == 0\n    a := {WITH_ANOTHER}\n",
+        f"inner = {INNER}\na = 0\nif bar_index % 3 == 0\n"
+        f"    a := {WITH_ANOTHER.replace('@INNER', 'inner')}\n",
+        lambda hour, bar: [*_every_third(bar, hour), (bar + 2) // 3]),
+    "in_a_tuple": (
+        f"[c, d] = {AHEAD.format('[add(own) * 100, @INNER]')}\na = c + d\n",
+        f"inner = {INNER}\n[c, d] = {AHEAD.format('[add(own) * 100, inner]')}\na = c + d\n",
+        lambda hour, bar: [hour, bar]),
+    # The call decides what the other request asks for, and a function around that call counts.
+    "in_a_line_above_that_the_call_decides": (
+        "half(simple string on) => " + INNER.replace('"30"', "on") + "\n"
+        "asks(simple string on) =>\n    more = half(on)\n    "
+        + AHEAD.format("add(own) * 100 + more") + "\n" + OUTER
+        + '    own.count += 10\n    asks("30")\na = outer()\n',
+        "own.count += 10\n" + BESIDE_ANOTHER, lambda hour, bar: [11 * hour, 11 * bar]),
+}
+
+
+@pytest.mark.parametrize("name", list(ANOTHER_INSIDE))
+def test_another_request_in_the_expression_has_the_value_of_one_on_a_line_ahead(name):
+    inside, ahead, values = ANOTHER_INSIDE[name]
+    bars = _counts(inside.replace("@INNER", INNER), ["a"])
+    assert bars == _counts(ahead, ["a"])
+    # The hundreds are the count.
+    assert [[a // 100, chart] for a, chart in bars] == [
+        values((bar + 3) // 4, bar) for bar in range(1, 21)]
+
+
+# Here the request would miss a change, or the change would miss what a request gave.
+MISSES_A_CHANGE = {
+    "a_bar_can_pass_the_function_that_counts_by": (
+        CALLS + OUTER + "    own.count += 10\n    asks()\n" + REACHED + "    a := outer()\n"),
+    "a_line_counts_what_a_request_gave": (
+        CALLS + REACHED + "    a := asks()\n    own.count += a\n    b := asks()\n"),
+    "the_request_in_the_expression_counts_too": (
+        f"a = {WITH_ANOTHER.replace('@INNER', '@HALF')}\n"),
+    "the_request_in_the_expression_reads_the_count": (
+        f"a = {WITH_ANOTHER.replace('@INNER', '@READ')}\n"),
+}
+
+
+@pytest.mark.parametrize("name", list(MISSES_A_CHANGE))
+def test_a_request_that_would_miss_a_change_is_refused(name):
+    with pytest.raises(CompileError) as refused:
+        _counts(MISSES_A_CHANGE[name], ["a"])
+    assert refused.value.diagnostics[0].code == "PF-E3016"
 
 
 def test_two_requests_take_from_one_list_one_after_the_other():
@@ -989,6 +1207,69 @@ if reached
                     for bar in range(1, 21) for hour in [(bar + 3) // 4]]
 
 
+# A line above the block works something out of ``w``, and an arm of the block writes ``w``. A
+# request ``@`` in another arm never has this write, nor in the hours behind it: none of its bars
+# runs that arm. Each of them runs the lines above the block, and those above the request in its own
+# arm. For each row the lines and what the request gives in the hour n. The other arm would write
+# in the second, the third and the fifth hour.
+OTHER_ARM = "if not reached\n    w := 50\nelse\n    asked := @\n"
+COPIED_ABOVE_A_BLOCK = {
+    "a_copy": ("var int w = 7\nint copied = w\n" + OTHER_ARM, lambda n: 7),
+    "worked_out_of_it": ("var int w = 7\nint copied = w * 2\n" + OTHER_ARM, lambda n: 14),
+    "worked_out_of_one_without_var": (
+        "int w = 7\nint copied = w * 2\n" + OTHER_ARM, lambda n: 14),
+    "through_two_lines": (
+        "var int w = 7\nint first = w\nint copied = first + 1\n" + OTHER_ARM, lambda n: 8),
+    # There is no sum of two in the first hour.
+    "under_an_indicator": (
+        "var int w = 7\nfloat copied = nz(math.sum(w, 2), -2)\n" + OTHER_ARM,
+        lambda n: 14 if n > 1 else -2),
+    "as_it_was_on_the_bar_before": (
+        "int w = 7\nint copied = nz(w[1], 7)\n" + OTHER_ARM, lambda n: 7),
+    "through_a_function": (
+        "var int w = 7\nreads() => w\nint copied = reads()\n" + OTHER_ARM, lambda n: 7),
+    "in_a_sum_that_stays": (
+        "var int w = 0\nvar int copied = 0\ncopied += w\n" + OTHER_ARM, lambda n: 0),
+    "in_a_switch": (
+        "var int w = 7\nint copied = w\nswitch\n    not reached => w := 50\n    => asked := @\n",
+        lambda n: 7),
+    "in_an_inner_block": (
+        "var int w = 7\nint copied = w\nif not reached\n    w := 50\nelse\n    if bar_index >= 0\n"
+        "        asked := @\n", lambda n: 7),
+    "both_arms_in_an_inner_block": (
+        "var int w = 7\nint copied = w\nif bar_index >= 0\n    if not reached\n        w := 50\n"
+        "    else\n        asked := @\n", lambda n: 7),
+    "a_function_makes_the_request": (
+        "var int w = 7\nint copied = w\nasks() => @\nif not reached\n    w := 50\nelse\n"
+        "    asked := asks()\n", lambda n: 7),
+    "a_function_makes_it_ahead_of_the_arm_that_writes": (
+        "var int w = 7\nint copied = w\nasks() => @\nif reached\n    asked := asks()\nelse\n"
+        "    w := 50\n", lambda n: 7),
+    # The arm of the request writes it above the request: every hour runs that line, so each has
+    # the number of the hour before.
+    "its_own_arm_writes_it": (
+        "var int w = 7\nint copied = w\nif reached\n    w := bar_index + 1\n    asked := @\n",
+        lambda n: n - 1 if n > 1 else 7),
+    # Nothing changes for these.
+    "a_later_arm_writes_it": (
+        "var int w = 7\nint copied = w\nif reached\n    asked := @\nelse\n    w := 50\n",
+        lambda n: 7),
+    "a_copy_of_one_without_var": ("int w = 7\nint copied = w\n" + OTHER_ARM, lambda n: 7),
+    # A block that doesn't hold the request runs where its condition holds on the hour's own bar.
+    "another_block_writes_it": (
+        "var int w = 7\nint copied = w\nif not reached\n    w := 50\nif reached\n    asked := @\n",
+        lambda n: 50 if n > 2 else 7),
+}
+
+
+@pytest.mark.parametrize("name", list(COPIED_ABOVE_A_BLOCK))
+def test_a_request_has_what_a_line_above_its_block_worked_out_without_the_other_arm(name):
+    lines, value = COPIED_ABOVE_A_BLOCK[name]
+    bars = _shown(WRITES + lines.replace("@", AHEAD.format("copied")), ["asked"], HOURS, parts=4,
+                  chart="15")
+    assert bars == [[value((bar + 3) // 4) if bar % 3 == 1 else -1] for bar in range(1, 21)]
+
+
 # The request asks for a call of a function that only reads a variable without ``var`` which a
 # block of the script has written above it. No requested bar works that out: it is the chart's own
 # value, on every bar of the chart. Recorded on TradingView with lookahead and without it, in the
@@ -1136,9 +1417,8 @@ THROUGH_A_FUNCTION = {
         "reads() => v\nasks() => " + AHEAD.format("reads()")
         + "\nfor turn = 1 to 2\n    v += 1\n    asked := asks()\n", "asks()", "v"),
     "a_list_that_a_loop_fills": (
-        HELD + "asks(int x) => " + AHEAD.format("x")
-        + "\nfor turn = 1 to 2\n    held.push(close)\n    asked := asks(held.size())\n",
-        "asks(held", "held"),
+        HELD + "asks() => " + AHEAD.format("held.size()")
+        + "\nfor turn = 1 to 2\n    held.push(close)\n    asked := asks()\n", "asks()", "held"),
     "a_list_that_a_loop_fills_below": (
         HELD + "asks() => " + AHEAD.format("held.size()")
         + "\nfor turn = 1 to 2\n    asked := asks()\n    held.push(close)\n", "asks()", "held"),
@@ -1155,18 +1435,20 @@ def test_a_warning_names_a_variable_that_a_request_reads_through_a_function(name
 
 
 # For each row the lines, the code and the name of the one warning at the request in the loop.
-# Nothing of this is recorded.
+# Nothing of this is recorded. What the loop changes above the request in the list or the field
+# that it reads is refused, by the name that the loop has for it
+# (tests/test_request_reads_function_locals.py).
 NAMED_IN_A_LOOP = {
-    "a_list_that_a_line_above_it_fills": (
-        HELD + "for turn = 1 to 2\n    held.push(close)\n    asked := "
+    "a_list_that_a_line_above_it_fills_under_another_name": (
+        HELD + "also = held\nfor turn = 1 to 2\n    also.push(close)\n    asked := "
         + AHEAD.format("held.size()") + "\n", "PF-W3021", "held"),
     "an_object_that_a_line_behind_the_loop_changes": (
         BOX + "for turn = 1 to 2\n    asked := " + AHEAD.format("own.count")
         + "\nown.count += 1\n", "PF-W3021", "own"),
     # The words for the function stand for both.
     "one_list_itself_and_one_through_a_function": (
-        HELD + "other = array.new<float>()\nreads() => other.size()\nfor turn = 1 to 2\n"
-        "    held.push(close)\n    other.push(close)\n    asked := "
+        HELD + "also = held\nother = array.new<float>()\nreads() => other.size()\n"
+        "for turn = 1 to 2\n    also.push(close)\n    other.push(close)\n    asked := "
         + AHEAD.format("held.size() + reads()") + "\n", "PF-W3020", "other"),
 }
 
@@ -1179,6 +1461,18 @@ def test_a_warning_names_a_list_or_an_object_that_a_request_in_a_loop_reads(name
     assert [(found.code, found.location.line, found.args)
             for found in transpile_full(script)["diagnostics"]
             if found.code in ("PF-W3020", "PF-W3021")] == [(code, line, {"name": variable})]
+
+
+def test_another_field_than_the_one_that_a_loop_changes_is_refused_in_other_words():
+    # Nobody has recorded what TradingView does with it, so the refusal doesn't say that
+    # TradingView refuses it, too. A line ahead of the loop can't stand for this request yet: the
+    # loop changes the object.
+    with pytest.raises(CompileError) as refused:
+        transpile(HEAD + WRITES + "type Pair\n    int one = 0\n    int two = 0\n"
+                  "var Pair own = Pair.new()\nfor turn = 1 to 2\n    own.two += 1\n"
+                  "    asked := " + AHEAD.format("own.one") + "\n")
+    [found] = refused.value.diagnostics
+    assert found.message == "the payload reads 'own' on the chart's bar"
 
 
 @pytest.mark.parametrize("lines", [
@@ -1604,10 +1898,12 @@ def test_a_call_is_taken_where_nobody_misses_a_change(name):
         values(bar) for bar in range(1, 21)]
 
 
-# In each pass the first of two calls changes the list or the object ahead of the second one's
-# request, so no line of the script can stand for that one.
-TWICE_IN_A_PASS = (
-    "asks() => @\nfloat asked = na\nfor turn = 1 to 2\n    asked := asks() + asks()\n")
+# The condition of a block calls the function and so changes the list or the object ahead of the
+# call in the block. It isn't recorded whether the second request sees that, so no line of the
+# script can stand for it. One line of a loop with two calls stood here: that runs now (in the rows
+# above).
+CALLED_IN_THE_CONDITION = (
+    "asks() => @\nfloat asked = na\nif asks() > 0\n    asked := asks()\n")
 
 
 # What the script keeps can't be changed there. What the function makes itself can, as the
@@ -1619,7 +1915,7 @@ TWICE_IN_A_PASS = (
                  "    kept.total += close\n    kept.total\n", id="an_object"),
 ])
 def test_a_refused_change_names_the_way_out(code, made, change):
-    asks = TWICE_IN_A_PASS.replace("@", HOUR.format("changed()")) + "plot(asked)\n"
+    asks = CALLED_IN_THE_CONDITION.replace("@", HOUR.format("changed()")) + "plot(asked)\n"
     with pytest.raises(CompileError) as refused:
         transpile(HEAD + SUM + made + "changed() =>\n" + change + asks)
     found, = refused.value.diagnostics
@@ -1636,19 +1932,17 @@ OPEN_AND_CLOSE = """both() =>
 """
 
 
-def test_a_request_beside_a_copied_object_names_the_way_out():
-    script = OPEN_AND_CLOSE + """type Level
+@pytest.mark.parametrize("second", ["one.copy()", "Level.copy(one)", "Level.new(one.closes)"])
+def test_a_request_runs_a_loop_beside_a_second_object_with_the_same_list(second):
+    # expectation corrected: a refusal (PF-E3026) -> the values, because a copy holds the list of
+    # its original until its bar ends, on the requested bars as on the chart.
+    script = OPEN_AND_CLOSE + f"""type Level
     array<float> closes
 var one = Level.new(array.new<float>())
-two = @
+two = {second}
 two.closes.push(close)
 p = """ + HOUR.format("nz(both()) + two.closes.size()") + "\n"
-    with pytest.raises(CompileError) as refused:
-        transpile(HEAD + script.replace("@", "one.copy()") + "plot(p)\n")
-    found, = refused.value.diagnostics
-    assert found.code == "PF-E3026"
-    assert "two = T.new(one.a) instead of two = one.copy()" in found.hint
-    bars = _shown(script.replace("@", "Level.new(one.closes)"), ["p"], HOURS, parts=4, chart="15")
+    bars = _shown(script, ["p"], HOURS, parts=4, chart="15")
     # Each hour has one price only and puts one number more into the list.
     assert [p for p, in bars[3::4]] == [2 * close + hour for hour, close in enumerate(HOURS, 1)]
 
@@ -1745,7 +2039,7 @@ def test_a_loop_keeps_the_warning_where_a_block_in_it_takes_from_the_list():
 def test_a_request_without_lines_can_not_change_what_a_bar_makes(name):
     # It would take from the chart's list, as the bar before left it.
     lines, expression, *_chart = MADE_ANEW[name]
-    script = (HEAD + lines + TWICE_IN_A_PASS.replace("@", HOUR.format(expression))
+    script = (HEAD + lines + CALLED_IN_THE_CONDITION.replace("@", HOUR.format(expression))
               + "plot(asked)\n")
     with pytest.raises(CompileError) as refused:
         transpile(script)

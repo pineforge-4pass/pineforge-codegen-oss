@@ -123,6 +123,7 @@ from .helpers import (
     NA_PRESERVING_INT_TYPES, compared_text, limit_int_cast, na_preserving_int_cast,
 )
 from .lent_texts import kept_text, lends_text
+from .loop_passes import KeptPasses, kept_passes
 from .memory_sites import note_list, note_list_variable, note_tuple_lists
 from .tables import (
     ARRAY_NEW_CTORS,
@@ -2047,6 +2048,12 @@ class StmtVisitor:
     def _loop_watchdog_sites(self) -> str:
         return self._generated_helper_name(("loop-watchdog-sites",), "_pf_loop_watchdog_sites")
 
+    def _loop_passes_type(self) -> str:
+        return self._generated_helper_name(("loop-passes-type",), "_PFLoopPasses")
+
+    def _kept_passes_member(self) -> str:
+        return self._generated_helper_name(("kept-passes",), "_pf_kept_passes")
+
     def _start_loop_watchdog(self, node, lines: list[str], indent: int) -> _LoopWatchdog:
         """Start an entry's timer and load its site's countdown into a local."""
         index = self._loop_watchdog_count
@@ -2117,23 +2124,28 @@ class StmtVisitor:
                 or step_cpp not in (f"({step})", f"({counter_cpp_type})({step})")
             )
         timer = self._start_loop_watchdog(node, lines, indent)
+        # The value of a loop is that of its last pass, which has to be made then.
+        passes = kept_passes(self, node, fid) if value_target is None else None
         self._emit_plain_for_header(
             node, lines, indent, var, names, start_cpp, end_cpp, step_cpp, na_capable,
-            (counter_cpp_type, end_cpp_type),
+            (counter_cpp_type, end_cpp_type), passes,
         )
         timer.tick(lines, indent + 1)
         self._emit_counted_loop_body(node, lines, indent + 1, value_target)
         lines.append(f"{pad}}}")
+        if passes is not None:
+            lines.append(passes.end(pad))
         timer.finish(lines, indent)
 
     def _emit_plain_for_header(
         self, node: ForStmt, lines, indent, var, names,
-        start_cpp, end_cpp, step_cpp, na_capable, types,
+        start_cpp, end_cpp, step_cpp, na_capable, types, passes: KeptPasses | None = None,
     ) -> None:
         """A counter whose declaration can stay inside the for statement.
-        ``types`` are that of the counter and that of the end."""
+        ``types`` are that of the counter and that of the end. With ``passes``
+        the loop goes on behind those that it has made (codegen/loop_passes.py)."""
         operation = self._counted_loop(node)
-        start, end, step, _down = names
+        start, end, step, down = names
         pad = "    " * indent
         counter_type, end_type = types
         lines.append(f"{pad}{counter_type} {start} = {start_cpp};")
@@ -2144,7 +2156,12 @@ class StmtVisitor:
             lines.append(f"{pad}{end} = {end_cpp};")
         tail = self._for_test_and_advance(
             operation, end_type, var, names, end_cpp, step_cpp, na_capable)
-        lines.append(f"{pad}for ({counter_type} {var} = {start}; {tail}) {{")
+        first = start
+        if passes is not None:
+            test = tail.partition("; ")[0]
+            lines.extend(passes.begin(pad, counter_type, var, (start, step, down), test))
+            first, tail = passes.next, f"{tail}, {passes.next} = {var}"
+        lines.append(f"{pad}for ({counter_type} {var} = {first}; {tail}) {{")
 
     def _for_test_and_advance(
         self, operation: CountedLoop, end_type, var, names, end_cpp, step_cpp, na_capable,
@@ -2640,6 +2657,14 @@ class StmtVisitor:
                         value_target: tuple[str, str | None] | None) -> None:
         """A loop body; a loop used as a value assigns its last statement's
         value to ``value_target`` (``(target, target_cpp_type)``)."""
+        self._open_loops += 1
+        try:
+            self._emit_open_loop_body(body, lines, indent, value_target)
+        finally:
+            self._open_loops -= 1
+
+    def _emit_open_loop_body(self, body: list, lines: list[str], indent: int,
+                             value_target: tuple[str, str | None] | None) -> None:
         if value_target is None:
             for s, written in self._statements(body, lines, indent):
                 self._visit_stmt(s, written, indent)

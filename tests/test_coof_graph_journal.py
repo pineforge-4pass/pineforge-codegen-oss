@@ -403,6 +403,8 @@ def test_full_preimage_latch_expires_at_each_checkpoint_boundary(
         'm.remove(key)\nm.put(key, value)\nm.put("tail", value + 1)\nm.size()', '"b", 9',
     ))
     _enrolled(cpp)
+    # A bar that is over makes no copy. The next bar does, ahead of what can be taken back.
+    copy = "strategy.snapshot_script_state();" if boundary == "commit" else ""
     driver = f'''
 #include <cassert>
 #include <iostream>
@@ -427,6 +429,7 @@ int main() {{
     }};
     baseline();
     assert(strategy._pf_graph_journal.entry_count() == 0);
+    {copy}
     assert(strategy.mutate("a", 11) == 4);
     assert((strategy.m.keys() == {_vector(keys, "std::string")}));
     assert((strategy.m.values() == {_vector(values)}));
@@ -552,10 +555,11 @@ int main() {
     assert(strategy._pf_graph_journal.entry_count() == 8);
     strategy.restore_script_state();
     baseline();
-    // A commit after three deltas adopts a=11 and grid[0,0]=12, then starts a fresh delta budget.
+    // A commit after three deltas adopts a=11 and grid[0,0]=12. The next copy starts a fresh delta budget.
     assert(strategy.mutate(3, 9) == 11);
     strategy.commit_script_state();
     assert(strategy._pf_graph_journal.entry_count() == 0);
+    strategy.snapshot_script_state();
     assert(strategy.mutate(3, 7) == 9);
     assert((held.values() == std::vector<int64_t>{9, 5, 7}));
     assert((grid.row(0) == std::vector<int64_t>{10, 2, 2}));
@@ -571,7 +575,7 @@ int main() {
     std::cout << "ok\n";
 }
 '''
-    # Earlier deltas survive each full preimage and recover the baseline selected by restore or commit.
+    # Earlier deltas survive each full preimage and recover the baseline selected by restore or the next copy.
     assert run_emitted_tu(_with_entry_count(cpp), driver, opt="-O2", label="dense graph writes") == "ok\n"
 
 
@@ -711,6 +715,13 @@ int main() {
     strategy.mutate("a", 7);
     strategy.commit_script_state();
     assert(strategy._pf_graph_journal.empty());
+    // A bar that is over has nothing to go back to: no change is written down, and none is lost.
+    strategy.mutate("a", 8);
+    assert(strategy._pf_graph_journal.empty());
+    strategy.restore_script_state();
+    assert(strategy.m.get("a") == 8 && strategy.grid.get(0, 0) == 8);
+    strategy.mutate("a", 7);
+    strategy.snapshot_script_state();
     strategy.mutate("b", 9);
     strategy.restore_script_state();
     assert((strategy.m.keys() == std::vector<std::string>{"a"}));
@@ -719,6 +730,7 @@ int main() {
     strategy.snapshot_script_state();
     strategy.mutate("c", 11);
     strategy.commit_script_state();
+    strategy.snapshot_script_state();
     strategy.mutate("d", 13);
     strategy.restore_script_state();
     strategy.restore_script_state();
@@ -887,6 +899,7 @@ int main() {
     baseline();
     strategy.step_cs0("a", 2);
     strategy.commit_script_state();
+    strategy.snapshot_script_state();
     strategy.step_cs0("a", 2);
     // Commit retains count 1 and a=3; the next call uses count 2 and temporarily writes a=4.
     assert((held.keys() == std::vector<std::string>{"b", "c", "a"}));

@@ -193,6 +193,70 @@ int main() {
                  '    request.security(syminfo.tickerid, "60", before)\n'
                  'v = again()\n',
                  "na na na 1 1 1 1 4 4 4 4 8", id="in a variable written again"),
+    # The call decides what the request above asks for. The last half of each hour opens at 3, 7
+    # and 11, its last quarter at 4, 8 and 12: a hundred times the sum of the first ones and the
+    # sum of the others.
+    pytest.param('kept(string frame) =>\n'
+                 '    opened = request.security(syminfo.tickerid, frame, open)\n'
+                 '    var float total = 0.0\n'
+                 '    total += nz(opened)\n'
+                 '    request.security(syminfo.tickerid, "60", total)\n'
+                 'v = kept("30") * 100 + kept("15")\n',
+                 "na na na 304 304 304 304 1012 1012 1012 1012 2124",
+                 id="in what a function keeps, with the timeframe from its call"),
+    pytest.param('kept(float price) =>\n'
+                 '    opened = request.security(syminfo.tickerid, "30", price)\n'
+                 '    var float total = 0.0\n'
+                 '    total += nz(opened)\n'
+                 '    request.security(syminfo.tickerid, "60", total)\n'
+                 'v = kept(open)\n',
+                 "na na na 3 3 3 3 10 10 10 10 21",
+                 id="in what a function keeps, with the price from its call"),
+    pytest.param('first(string frame) => request.security(syminfo.tickerid, frame, open)\n'
+                 'kept(string frame) =>\n'
+                 '    opened = first(frame)\n'
+                 '    var float total = 0.0\n'
+                 '    total += nz(opened)\n'
+                 '    request.security(syminfo.tickerid, "60", total)\n'
+                 'v = kept("30")\n',
+                 "na na na 3 3 3 3 10 10 10 10 21",
+                 id="in what a function keeps, from a second function"),
+    pytest.param('method kept(string frame) =>\n'
+                 '    opened = request.security(syminfo.tickerid, frame, open)\n'
+                 '    var float total = 0.0\n'
+                 '    total += nz(opened)\n'
+                 '    request.security(syminfo.tickerid, "60", total)\n'
+                 'half = "30"\n'
+                 'v = half.kept()\n',
+                 "na na na 3 3 3 3 10 10 10 10 21", id="in what a method keeps"),
+    pytest.param('first(string frame) => request.security(syminfo.tickerid, frame, open)\n'
+                 'float v = na\n'
+                 'if close > 0\n'
+                 '    opened = first("30")\n'
+                 '    var float total = 0.0\n'
+                 '    total += nz(opened)\n'
+                 '    v := request.security(syminfo.tickerid, "60", total)\n',
+                 "na na na 3 3 3 3 10 10 10 10 21", id="in what a block keeps"),
+    # One more than the same open, an hour later.
+    pytest.param('later(string frame) =>\n'
+                 '    level = nz(request.security(syminfo.tickerid, frame, open))\n'
+                 '    level := level + 1\n'
+                 '    request.security(syminfo.tickerid, "60", level[1])\n'
+                 'v = later("30")\n',
+                 "na na na na na na na 4 4 4 4 8",
+                 id="in the past of a variable, with the timeframe from the call"),
+    # Each asks for what the one above it has added up. The last quarter of each half hour opens at
+    # 2, 4, 6, 8, 10 and 12, which gives 2, 6, 12, 20, 30 and 42. The hours end with 6, 20 and 42.
+    pytest.param('sums() =>\n'
+                 '    opened = request.security(syminfo.tickerid, "15", open)\n'
+                 '    var float halves = 0.0\n'
+                 '    halves += nz(opened)\n'
+                 '    summed = request.security(syminfo.tickerid, "30", halves)\n'
+                 '    var float hours = 0.0\n'
+                 '    hours += nz(summed)\n'
+                 '    request.security(syminfo.tickerid, "60", hours)\n'
+                 'v = sums()\n',
+                 "na na na 6 6 6 6 26 26 26 26 68", id="in what a function keeps, twice"),
     pytest.param('b = request.security(syminfo.tickerid, timeframe.period, close[1])\n'
                  'frame = str.tostring(60 * math.ceil(close / 100))\n'
                  'v = request.security(syminfo.tickerid, frame, b) * 100 + b\n',
@@ -333,6 +397,15 @@ int main() {
                  'v = request.security(syminfo.tickerid, frame, b)\n',
                  "na na na na na na na 201 201 201 201 202",
                  id="another symbol in a timeframe that only the run knows"),
+    # The quarters that end the hours close at 104, 108 and 112, which add up to 104, 212 and 324.
+    pytest.param('kept(string symbol) =>\n'
+                 '    other = request.security(symbol, "15", close)\n'
+                 '    var float total = 0.0\n'
+                 '    total += nz(other)\n'
+                 '    request.security(syminfo.tickerid, "60", total)\n'
+                 'v = kept("PF:A")\n',
+                 "na na na 104 104 104 104 212 212 212 212 324",
+                 id="another symbol from the call, in what a function keeps"),
     # The last hour of the first two, and the hour before it.
     pytest.param(BEFORE + 'last() => request.security(syminfo.tickerid, "60", before())\n'
                  'v = request.security("PF:A", "120", last())\n',
@@ -472,6 +545,29 @@ def test_without_dynamic_requests_an_inner_request_asks_for_the_charts_symbol(bo
     assert run_emitted_tu(result["cpp"], OTHERS_DRIVER, opt="-O0",
                           label="request on the chart inside another symbol's").split() \
         == reads.split()
+
+
+# The chart of 15 minutes is made of bars of five minutes here, and the k-th one closes at k.
+SHORT_BARS = DRIVER.replace("k <= 12", "k <= 36").replace("900000LL", "300000LL").replace(
+    '12, "15", "15"', '36, "5", "15"')
+
+
+@pytest.mark.parametrize("lookahead, reads", [
+    pytest.param("", "na na na 112 112 112 112 1312 1312 1312 1312 2512", id="as usual"),
+    pytest.param(", lookahead = barmerge.lookahead_on",
+                 "112 112 112 112 1312 1312 1312 1312 2512 2512 2512 2512", id="with lookahead"),
+])
+def test_without_dynamic_requests_an_inner_array_has_the_bars_of_the_outer_one(lookahead, reads):
+    # A hundred times the first close in the array, and how many it has, as on TradingView: all
+    # twelve bars of the hour, as with dynamic requests, and with lookahead from the hour's first
+    # bar on.
+    cpp = transpile_full(
+        FIXED + "inside() =>\n"
+        '    closes = request.security_lower_tf(syminfo.tickerid, "5", close)\n'
+        "    closes.size() == 0 ? 0 : closes.first() * 100 + closes.size()\n"
+        f'v = request.security(syminfo.tickerid, "60", inside(){lookahead})\n' + TAPE)["cpp"]
+    assert run_emitted_tu(cpp, SHORT_BARS, opt="-O0",
+                          label="shorter bars inside a request").split() == reads.split()
 
 
 def test_a_copied_read_belongs_to_the_nearest_request():
@@ -619,13 +715,19 @@ for turn = 1 to 2
 
 
 def test_a_variable_out_of_a_request_that_a_parameter_decides_is_the_charts_with_a_warning():
-    result = transpile_full(HEADER + """asked(string frame) =>
+    # expectation corrected: a function -> a method whose line calls another method, because a
+    # request has the value of its own bar in both now ("in what a function keeps, with the
+    # timeframe from its call" and "in what a method keeps" above). A copy of such a line doesn't
+    # say which method it calls.
+    result = transpile_full(HEADER + """method plus(float sum, float more) => sum + more
+method asked(string frame) =>
     before = request.security(syminfo.tickerid, frame, close)
     var float total = 0.0
-    total += nz(before)
+    total := total.plus(nz(before))
     request.security(syminfo.tickerid, "60", total)
-v = asked("30")
+half = "30"
+v = half.asked()
 """ + TAPE)
     assert [(d.location.line, d.args) for d in result["diagnostics"] if d.code == "PF-W3017"] == [
-        (7, {"name": "total"})]
+        (8, {"name": "total"})]
     compile_cpp(result["cpp"], label="a variable out of another request of its function")

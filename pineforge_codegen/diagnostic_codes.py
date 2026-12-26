@@ -66,7 +66,9 @@ def diagnostics_catalog() -> dict:
     ``None``, a one-line ``explanation`` and ``args``: per argument name its
     ``kind`` (``identifier``, ``type``, ``keyword``, ``number``, ``vocab`` or
     ``text``) and, for ``vocab``, its closed set of ``values``. ``user_message``
-    is a short ICU template over those same arguments, not rendered English.
+    is a short ICU template over those same arguments, not rendered English. A
+    warning or a note has ``visual_only``, too: ``True`` if the call that it names
+    only draws or alerts and so moves no value and no trade.
     A fresh copy is returned on every call.
     """
     return json.loads(json.dumps(_load()))

@@ -42,12 +42,13 @@ from ..errors import CompileError, Diagnostic, Phase
 from ..external_requests import request_place
 from ..limits import iter_ast_nodes
 from ..pine_spelling import _matching_paren, expr_start, member_path, name_span
-from ..request_objects import field_left, hands_over
+from ..request_objects import LISTS_OBJECTS_ANNOTATION, ListsCanBeNa, field_left
 from ..requested_lines import authored_payload, request_places, requests_for_lines
 from ..security_contexts import (
-    REQUESTED_LINE_ANNOTATION, _request_name, _request_payload, _walk, mark_of_steps, request_key,
-    step_of,
+    OBJECT_PARTS_ANNOTATION, REQUESTED_LINE_ANNOTATION, _request_name, _request_payload, _walk,
+    mark_of_steps, request_key, step_of,
 )
+from ..written_types import element_type
 from .drawing import DRAWING_COLLECTED
 from .graph_journal import (
     MAP_DELTA, MAP_FULL, MAP_READ, MATRIX_DELTA, MATRIX_EAGER, MATRIX_FULL, MATRIX_MIXED,
@@ -423,14 +424,23 @@ class RequestedRunEmitter:
                           *map(self._udt_arena_member_name, self._udt_defs)))
 
     @cached_property
+    def _requested_sharers(self) -> frozenset:
+        """What lets an object and its copy hold one list until the bar of the copy
+        ends (``retained_alias``). Each bar begins with nothing in them."""
+        return frozenset(self._retained_alias_plan.copies.values())
+
+    @cached_property
     def _requested_kinds(self) -> dict[str, set[str]]:
         """The kinds of collections that several names can hold, for each member
         that holds one, or an object, which can lead to one in a field."""
         fields = getattr(self, "_udt_record_fields", {})
+        # The list of an object that the script copies can have other names, too.
+        copied = f"{self._retained_alias_plan.cpp_name}<"
         inside = set(_SHARED.findall(" ".join(
-            cpp for name in self._udt_defs for _field, cpp in fields.get(name, ()))))
-        types = {name: cpp for name, cpp in self._requested_members.items()
-                 if name not in self._requested_stores}
+            cpp.replace(copied, "_PFArrayField<")
+            for name in self._udt_defs for _field, cpp in fields.get(name, ()))))
+        apart = self._requested_stores | self._requested_sharers
+        types = {name: cpp for name, cpp in self._requested_members.items() if name not in apart}
         kinds = {name: set(_SHARED.findall(cpp)) | (inside if _OBJECT in cpp else set())
                  for name, cpp in types.items()}
         if "_PFArrayField" in inside.union(*kinds.values()):
@@ -532,6 +542,9 @@ class RequestedRunEmitter:
                     if name in members and _PLAIN.fullmatch(members[name]) is None}
         # Each place that draws a number has a sequence of its own.
         changed.discard(self._requested_streams)
+        if piece.stmt is not None or piece.block is not None:
+            # No copy depends on another one: only the end of the bar parts their lists.
+            changed -= self._requested_sharers
         return changed | piece.locals
 
     @cached_property
@@ -773,21 +786,33 @@ class RequestedRunEmitter:
         return [self._request_part_cpp_types.get((sec_id, 0))
                 or requested_value(item["result_type"]).cpp]
 
+    @staticmethod
+    def _spread_places(item: dict) -> set[int]:
+        """The parts of a request of finer bars that are an array on each of these bars, with
+        the values of a collection in an object (``request_objects``). The chart gets the
+        values of all of them in one list."""
+        if not item.get("is_lower_tf_array"):
+            return set()
+        own = (item["expr_node"].annotations or {}).get(OBJECT_PARTS_ANNOTATION, {})
+        return {place for place, kind in own.items() if element_type(kind) is not None}
+
     def _requested_run(self, item: dict) -> _Run | None:
         """How the lines of ``item`` run on the requested bars. None where
         they can't: they read a request that can't be asked there
         (``_results_fit``, ``_reads_refused_past``), or what they give can't be
-        held, or holds an object, which the chart can't look into: it stands in
-        the request's own store."""
+        held (``_lists_a_missing_array``), or holds an object, which the chart
+        can't look into: it stands in the request's own store."""
         payload = item["expr_node"]
         parts = payload.elements if isinstance(payload, TupleLiteral) else [payload]
         types = self._requested_types(item)
         members = self._requested_members
         lines: dict[int, _Piece] = {}
         values = []
+        fields = (payload.annotations or {}).get(OBJECT_PARTS_ANNOTATION, ())
+        spread = self._spread_places(item)
         if len(parts) != len(types):
             return None
-        for part, cpp_type in zip(parts, types):
+        for place, (part, cpp_type) in enumerate(zip(parts, types)):
             if not isinstance(part, Identifier):
                 value = self._visit_expr(part)
             else:
@@ -799,17 +824,19 @@ class RequestedRunEmitter:
                 lines[line.place] = line
                 if held.startswith("Series<"):
                     value, held = f"{value}[0]", held[len("Series<"):-1]
+                if place in spread and held.startswith("std::vector<"):
+                    types[place] = cpp_type = held
                 if held != cpp_type and not (held in _NUMBERS and cpp_type in _NUMBERS):
+                    if place in fields and held.startswith("_PFArrayHistoryValue<"):
+                        self._ask_for_na_lists()
                     return None
             values.append(f"_pf_requested_value_<{cpp_type}>({value})")
-        if not lines:
+        if not lines or self._lists_a_missing_array(item):
             return None
         own = [lines[place] for place in sorted(lines)]
         pieces, named, functions = self._requested_choice(own, self._own_mark(item))
-        plan = self._retained_alias_plan
         if (not self._results_fit(item, named) or self._reads_refused_past(item, named)
                 or not named.isdisjoint(getattr(self, "_array_journal_members", {}))
-                or not named.isdisjoint((*plan.sources.values(), *plan.copies.values()))
                 or any("::pfudt::" in cpp_type for cpp_type in types)):
             return None
         objects = not named.isdisjoint(self._requested_stores)
@@ -924,8 +951,15 @@ class RequestedRunEmitter:
         # Only the bars that belong to this interval of the chart are kept.
         lines = [f"        if (security_lower_tf_sub_bar_index({sec_id}) == 0) "
                  f"{{ {self._lower_tf_clear_cpp(item)} }}"]
-        lines += [f"        {target}.push_back({list_room(f'{target}.size()')}{value});"
-                  for target, value in zip(targets, values)]
+        spread = self._spread_places(item)
+        types = self._requested_types(item) if spread else []
+        for index, (target, value) in enumerate(zip(targets, values)):
+            if index in spread:
+                # No array of the script holds all of them, so none can be too large here.
+                lines.append(f"        for (const auto& _pf_v : {value}) "
+                             f"{target}.push_back(_pf_requested_value_<{types[index]}>(_pf_v));")
+                continue
+            lines.append(f"        {target}.push_back({list_room(f'{target}.size()')}{value});")
         if self._security_foreign(sec_id):
             return ["        if (is_complete) {", *("    " + line for line in lines), "        }"]
         return lines
@@ -1039,11 +1073,18 @@ class RequestedRunEmitter:
         doesn't compile. A part of a tuple can be held as the object that it is.
         Only the translation that stands is asked, as in ``settle_chart_turns``:
         one before it can still wait for lines. ``for_good`` asks any other one
-        for the objects that no translation hands over."""
+        for the objects that no translation hands over. A script with an object
+        whose array can be ``na`` on the requested bars is translated once more
+        (``_ask_for_na_lists``)."""
         refusals: dict[tuple, Diagnostic] = {}
         for item in self._security_calls:
             if item.get("dead"):
                 continue
+            payload = item["expr_node"]
+            if not for_good and isinstance(payload, TupleLiteral) and any(
+                    id(payload.elements[place]) in self._array_ids.expressions
+                    for place in (payload.annotations or {}).get(OBJECT_PARTS_ANNOTATION, ())):
+                self._ask_for_na_lists()
             for index, spec in enumerate(item.get("given", ())):
                 kind = None if spec is None or spec.kind != "udt" else spec.name
                 if (kind not in self._udt_defs
@@ -1068,16 +1109,47 @@ class RequestedRunEmitter:
     def _object_kept_back(self, item: dict, kind: str) -> str | None:
         """Why no translation hands over an object of the type ``kind`` that the
         request ``item`` gives. None where one could."""
-        listed = bool(item.get("is_lower_tf_array"))
-        left = field_left(self._udt_defs, kind, lambda owner, field: (
-            hands_over(field.type_name, listed)
-            and (owner, field.name) not in self._array_ids.fields))
+        finer = bool(item.get("is_lower_tf_array"))
+        left = field_left(
+            self._udt_defs, self._enum_defs, kind,
+            lambda owner, field: (owner, field.name) in self._array_ids.fields - self._na_lists,
+            finer=finer)
         if left is None:
             return None
-        path, field = left
-        # An array that can be na has another storage than one that a request gives.
-        missing = " and can be na" if hands_over(field.type_name, listed) else ""
-        return f"its field '{path}' has the type {field.type_name}{missing}"
+        path, field, can_be_na = left
+        if can_be_na:
+            self._ask_for_na_lists()
+        return f"its field '{path}' has the type {field.type_name}"
+
+    def _ask_for_na_lists(self) -> None:
+        """Ask for the translation that knows the fields with an array that can be ``na``, if
+        this one doesn't yet. There one part more of the request tells whether it is there."""
+        if fields := frozenset(self._array_ids.fields) - self._na_lists:
+            raise ListsCanBeNa(fields)
+
+    def _lists_a_missing_array(self, item: dict) -> bool:
+        """Whether an array of objects that ``item`` gives by itself can be ``na`` on its bars.
+        The functions that list the fields of its objects (``request_objects``) would give the
+        chart an empty one. For an array in a field another translation tells the two apart."""
+        listers = {
+            info.name: info.node for info in self.ctx.func_infos if info.node is not None
+            and LISTS_OBJECTS_ANNOTATION in (info.node.annotations or {})}
+        if not listers:
+            return False
+        index = self._security_tf_inventory().index
+        called = listers.keys() & {
+            index.call_target(node) for node in self._nodes_behind([item["own_lines"]])
+            if id(node) in index.call_ids}
+        in_a_field = {name: listers[name].annotations[LISTS_OBJECTS_ANNOTATION]
+                      for name in called}
+        missing = {name for name in called if in_a_field[name] is not None
+                   and (name, 0) in self._array_ids.parameters}
+        # An object in the array can have ``na`` in place of its own array, too.
+        if any(in_a_field[name] for name in missing) or any(
+                isinstance(node, ForInStmt) and id(node.iterable) in self._array_ids.expressions
+                for name in called for node in _walk(listers[name])):
+            self._ask_for_na_lists()
+        return bool(missing)
 
     def _needs_requested_lines(self, item: dict, text: list[str]) -> bool:
         """Whether the evaluator of ``item`` works something out from the

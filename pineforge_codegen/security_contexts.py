@@ -122,8 +122,10 @@ Any other name that the function, or a block of the script, declares has its
 value from lines above the request. In the second translation they stand in the
 function made for the request, which runs them on the requested bars. The
 codegen refuses the read of a name that no function can take so
-(``SecurityEmitter._security_refuse_local_read``): the counter of a loop, or a
-value that holds a request which a parameter or a name of the function decides.
+(``SecurityEmitter._security_refuse_local_read``): the counter of a loop. Such a
+line can make a request as well. Where a parameter or a name of the function decides
+what that one asks for, the pass goes over the made function once more
+(``_RequestFunctions.unsettled``).
 A ``var`` and a variable with a past are declared for every method of the class;
 where no function can take such a one, the request reads the chart's, with a
 warning. A variable of the script or of Pine with the same name doesn't stand
@@ -199,8 +201,8 @@ ARRAY_WRITE_ANNOTATION = "pf_security_array_write"
 # with the enclosing call path's parameters substituted. These are inventory
 # sources only; the authored cell still executes in its callable.
 TIMEFRAME_SOURCES_ANNOTATION = "pf_security_timeframe_sources"
-# On the tuple that a request of an object evaluates: the places of the values
-# that are an object's (``request_objects``).
+# On the tuple that a request of an object evaluates: the types of the values
+# that are an object's, by their places (``request_objects``).
 OBJECT_PARTS_ANNOTATION = "pf_object_parts"
 # On a request whose value is worked out by lines of the script
 # (``requested_lines``): its expression as the script wrote it. And on each of
@@ -225,6 +227,9 @@ _REQUEST_FUNCS = ("security", "security_lower_tf")
 # Nodes a payload parameter's value may hold: a value doubling through nested
 # helpers (``h(x) => g(x + x)``) keeps the earlier lowering. A local's value too.
 _MAX_PAYLOAD_NODES = 256
+# The requests that read a name of their function and that a function made for another
+# request takes along: with each of them what is copied can double.
+_MAX_LINKED_REQUESTS = 3
 # The types of a value that can be written a second time. An object, a
 # collection or a drawing is one thing, which a copy would make again.
 _PLAIN_TYPES = frozenset({"int", "float", "number", "bool", "string", "color", "plain"})
@@ -286,7 +291,8 @@ class PayloadNames:
     and which payloads become lines of the script."""
 
     def __init__(self, *, made: bool = False, runs: frozenset = frozenset(),
-                 nested: bool = False, every_bar_alone: bool = False) -> None:
+                 nested: bool = False, every_bar_alone: bool = False,
+                 whole_way: bool = False) -> None:
         # Such a payload calls a function made for it (``_RequestFunctions``).
         self.made = made
         # The requests whose payload becomes a line (``requested_lines``), by
@@ -297,6 +303,8 @@ class PayloadNames:
         # The chart works out what a request changes only where every bar makes
         # the request (``requested_lines.write_chart_turns``).
         self.every_bar_alone = every_bar_alone
+        # ``ScriptIndex.whole_way``: in the translation for a script that is refused without.
+        self.whole_way = whole_way
         self.clear()
 
     def clear(self, traces=()) -> None:
@@ -1018,6 +1026,9 @@ class ScriptIndex:
         self.budget: TimeBudget | None = None
         # The functions written for requests, in the translation that has them.
         self.made: _RequestFunctions | None = None
+        # Whether each request runs the lines above every step of the way to it, with what
+        # the requests in them ask for (the docstring of ``requested_lines``).
+        self.whole_way = False
         self.method_bindings = method_bindings or {}
         targets: dict[int, set[str]] = {}
         for node_id, key in self.method_bindings:
@@ -2103,6 +2114,7 @@ def specialize_method_security_payloads(
         return False
     payloads = payloads or PayloadNames()
     prog = ScriptIndex(program, method_bindings)
+    prog.whole_way = payloads.whole_way
     payloads.asks_inside = payloads.asks_inside or _makes_inner_requests(prog)
     prog.made = _RequestFunctions(prog, payloads.runs) if payloads.made else None
     # Now it is known which method a call means.
@@ -2138,8 +2150,12 @@ def specialize_security_contexts(program: Program, filename: str = "<input>", *,
     opened: set[int] = set()
     while True:
         try:
-            return _specialize(
-                program, filename, method_bindings, offsets_by_value, budget, payloads, opened)
+            if not _specialize(program, filename, method_bindings, offsets_by_value, budget,
+                               payloads, opened):
+                return program
+            # A function made for a request makes another one: that is worked out there
+            # as in any function of the script.
+            opened = set()
         except _Opened as exc:
             # No context is rewritten before the plan holds, and a local's value
             # is right under every plan: the pass starts over with these
@@ -2149,10 +2165,17 @@ def specialize_security_contexts(program: Program, filename: str = "<input>", *,
 
 def _specialize(program: Program, filename: str, method_bindings: dict | None,
                 offsets_by_value: bool, budget: TimeBudget | None,
-                payloads: PayloadNames, opened: set[int]) -> Program:
-    prog = ScriptIndex(program, method_bindings)
+                payloads: PayloadNames, opened: set[int]) -> bool:
+    """One round of ``specialize_security_contexts``. Whether it needs another one
+    (``_RequestFunctions.unsettled``)."""
+    def index() -> ScriptIndex:
+        found = ScriptIndex(program, method_bindings)
+        found.whole_way = payloads.whole_way
+        return found
+
+    prog = index()
     if _write_local_values(prog, budget, lengths=payloads.made):
-        prog = ScriptIndex(program, method_bindings)
+        prog = index()
     written = [request for held in prog.requests.values() for request in held]
     payloads.requests.update(map(request_key, written))
     payloads.left = payloads.left or any(
@@ -2162,7 +2185,7 @@ def _specialize(program: Program, filename: str, method_bindings: dict | None,
     if payloads.made:
         prog.made = _RequestFunctions(prog, payloads.runs)
         if _write_block_functions(prog):
-            prog = ScriptIndex(program, method_bindings)
+            prog = index()
             prog.made = _RequestFunctions(prog, payloads.runs)
     prog.offsets_by_value = offsets_by_value
     prog.budget = budget
@@ -2203,7 +2226,7 @@ def _specialize(program: Program, filename: str, method_bindings: dict | None,
                 owned.setdefault(owner, []).append(request)
     while True:
         if not owned:
-            return program
+            return False
         try:
             leads, instances, detail, top = _plan(
                 prog, reached, owned, context_owned, payload_reads, placed, filename)
@@ -2291,7 +2314,10 @@ def _specialize(program: Program, filename: str, method_bindings: dict | None,
             if (call := dict(payload).get(None)) is not None:
                 here.extend(prog.made.definitions(call))
         here.append(defs[signature][0])
-    idle = _idle_originals(prog, instances, homes, reached, payloads.traced)
+    unsettled = [] if prog.made is None else [
+        called for name, called in prog.made.unsettled.items() if name in prog.made.written]
+    idle = _idle_originals(prog, instances, homes, reached, payloads.traced,
+                           set().union(*unsettled))
     body = []
     for index, stmt in enumerate(program.body):
         body.extend(ahead.get(index, ()))
@@ -2303,7 +2329,12 @@ def _specialize(program: Program, filename: str, method_bindings: dict | None,
         if isinstance(stmt, (FuncDef, MethodDef)):
             body.extend(new_defs.get(prog.definition_key(stmt), ()))
     program.body = body
-    return program
+    if unsettled and prog.method_bindings:
+        # A node of the next round can have the id of a method's call that is gone.
+        here = {id(node) for node in _walk(program)}
+        for key in [key for key in prog.method_bindings if key[0] not in here]:
+            del prog.method_bindings[key]
+    return bool(unsettled)
 
 
 def _made_homes(prog: ScriptIndex, detail: dict, top: list) -> dict[tuple, int]:
@@ -2330,12 +2361,14 @@ def _made_homes(prog: ScriptIndex, detail: dict, top: list) -> dict[tuple, int]:
 
 
 def _idle_originals(prog: ScriptIndex, instances: dict, homes: dict,
-                    reached: set[str], traced: set[str]) -> set[int]:
+                    reached: set[str], traced: set[str], called: set[str]) -> set[int]:
     """The ids of the definitions every call of which now names a copy. One
     that a trace or a helper nothing reaches still names stays, and its
-    requests never run."""
+    requests never run. One of ``called`` stays for the next round, which gives
+    the functions made in this one their own copies."""
     unused = {func for func, sigs in instances.items() if all(sig in homes for sig in sigs)}
     copied = set(instances) - unused
+    unused -= called
     idle = {func for func in unused if func.rsplit(".", 1)[-1] not in traced}
     while still := {func for func in idle for call in prog.calls[func]
                     if (owner := prog.owner.get(id(call))) is not None
@@ -2509,6 +2542,7 @@ def _plan(prog: ScriptIndex, reached: set[str], owned: dict, context_owned: set[
     if prog.made is not None:
         prog.made.copied, prog.made.placed = leads, placed
     ways = prog.ways()
+    below = set().union(*ways.called_below.values()) if prog.whole_way else ()
 
     errors: dict[int, Diagnostic] = {}
 
@@ -2648,7 +2682,11 @@ def _plan(prog: ScriptIndex, reached: set[str], owned: dict, context_owned: set[
             key = callee, tuple(prog.argument_key(arg) if prog.made is None
                                 else prog.made.argument_key(func, arg)
                                 for arg, _ in callee_env.values())
+            if id(call) in below:
+                key = (*key, id(call))  # The request behind it runs the lines above this call.
             if key not in children:
+                if prog.made is not None:
+                    prog.made.way = [*prog.made.way[:len(here)], call]
                 children[key] = instantiate(callee, callee_env, here, place)
             kids.append((call, children[key]))
         # Child ordinals avoid hashing a nested signature once per path.
@@ -2669,7 +2707,7 @@ def _plan(prog: ScriptIndex, reached: set[str], owned: dict, context_owned: set[
                 if prog.owner.get(id(call)) is not None:
                     continue
                 if prog.made is not None:
-                    prog.made.top = call
+                    prog.made.top, prog.made.way = call, [call]
                 env = {p: (prog.param_arg(name, call, p), None)
                        for p in prog.funcs[name].params}
                 top.append((call, instantiate(name, env, (), ways.places[id(call)])))
@@ -2731,17 +2769,24 @@ def copied_function(prog: ScriptIndex, func: str,
     return name, clone, memo
 
 
-def _rename_locals(prog: ScriptIndex, body: list, memo: dict, suffix: str,
-                   taken: set[str]) -> None:
+def _rename_locals(prog: ScriptIndex, body: list, memo: dict, suffix: str, taken: set[str],
+                   stands_for: dict[int, tuple[ASTNode, ASTNode]] | None = None) -> None:
     """Give the locals and loop variables of the copy of ``body`` names of
     their own (``v`` becomes ``v__pfctx1``): the analyzer keeps a callable
     local's history in one buffer per name, which a copy's ``v[1]`` would
     share with the original's, and refuses the script. A read keeps what it
-    was found to mean: ``v`` of ``v.field`` stays a variable."""
+    was found to mean: ``v`` of ``v.field`` stays a variable. A line in ``body`` can stand for
+    one of the script (``_RequestFunctions.stands_for``): a loop for the one whose counter its
+    lines read, and a declaration that only such a line has."""
     from .analyzer.value_bindings import ValueBindings
 
+    stands_for = stands_for or {}
     # The new name of each, and the copy of the line that declares it.
     fresh: dict[tuple, tuple[str, int]] = {}
+
+    def declared(node, name: str) -> tuple | None:
+        made = ("bound", id(node), name) if id(node) in stands_for else None
+        return prog.decl_binding.get((id(node), name), made)
 
     def rename(binding: tuple, name: str) -> str:
         if name == "_" or binding is None:
@@ -2758,18 +2803,15 @@ def _rename_locals(prog: ScriptIndex, body: list, memo: dict, suffix: str,
     for node in _walk(body):
         clone = memo[id(node)]
         if isinstance(node, VarDecl) and node.name:
-            clone.name = rename(prog.decl_binding.get((id(node), node.name)), node.name)
+            clone.name = rename(declared(node, node.name), node.name)
         elif isinstance(node, TupleAssign):
-            clone.names = [rename(prog.decl_binding.get((id(node), name)), name)
-                           for name in node.names]
-        elif isinstance(node, ForStmt):
-            clone.var = rename(("bound", id(node), node.var), node.var)
-        elif isinstance(node, ForInStmt):
+            clone.names = [rename(declared(node, name), name) for name in node.names]
+        elif isinstance(node, (ForStmt, ForInStmt)):
+            loop = id(stands_for.get(id(node), (node, node))[1])
             if node.var:
-                clone.var = rename(("bound", id(node), node.var), node.var)
+                clone.var = rename(("bound", loop, node.var), node.var)
             else:
-                clone.vars = [rename(("bound", id(node), name), name)
-                              for name in node.vars or ()]
+                clone.vars = [rename(("bound", loop, name), name) for name in node.vars or ()]
     for node in _walk(body):
         binding = prog.refs.get(id(node)) if isinstance(node, Identifier) else None
         if binding in fresh:
@@ -3399,7 +3441,8 @@ class _RequestFunctions:
 
     So do the lines above a call whose arguments read such a name. One of these
     lines can make a request, too, which then runs on the bars of the outer one.
-    It has to be the same request in both functions (``_asks_the_same``).
+    Where a parameter or a name of the function decides what that one asks for, it is
+    worked out in the made function, in a round of its own (``unsettled``).
 
     And so do the lines around the request that change a list or an object which it
     names, where its bars run them (``requested_lines._Ways.shares``). They are lines of
@@ -3408,7 +3451,28 @@ class _RequestFunctions:
     line of the block writes a variable of the script, no function can hold the lines, and
     the script does (``steps``). So it does for the lines above a call in a block that change
     what the request in the called function reads (``_Ways.called_below``), for each such
-    call its own."""
+    call its own.
+
+    With ``ScriptIndex.whole_way`` that holds for each call on the way to the request, in a
+    function too. A line above that leads to a request itself is taken without it, if nobody
+    reads what the line gives: the function that it calls has a copy with the lines alone that
+    change something, the chart's lines for its requests among them (``_without_requests``)::
+
+        asks() =>
+            pf_turn1 = add(box)
+            request.security(syminfo.tickerid, "60", add(box))
+        if reached
+            a := asks()
+            b := asks()
+
+    gives, for the second call::
+
+        asks__pfreq2() =>
+            pf_turn1__pfreq2 = add(box)
+            0
+        asks__pfreq3() =>
+            pf_own1__pfreq3 = asks__pfreq2()
+            asks__pfreq1()"""
 
     def __init__(self, prog: ScriptIndex, runs: frozenset = frozenset()) -> None:
         self.prog = prog
@@ -3426,6 +3490,9 @@ class _RequestFunctions:
         # call's value in the parameter's place.
         self.made: dict[str, FuncDef] = {}
         self.written: set[str] = set()
+        # The names of those that make a request which isn't the same in them
+        # (``_asks_the_same``), each with the functions that it leads to.
+        self.unsettled: dict[str, set[str]] = {}
         # The call of the script from which ``_plan`` follows the way, and name -> the lines
         # above it that the script holds for the request there.
         self.top: FuncCall | None = None
@@ -3436,6 +3503,19 @@ class _RequestFunctions:
         # their ids the requests that have one for each place of a call.
         self.copied: set[str] = set()
         self.placed: set[int] = set()
+        # For ``ScriptIndex.whole_way``: the calls from ``top`` down that ``_plan`` follows;
+        # function -> its copy without requests, and that -> its lines; the lines made for a
+        # statement, by its id; and each of these with what it stands for, by the id of the line.
+        self.way: list[FuncCall] = []
+        self.bare: dict[str, str] = {}
+        self.bare_lines: dict[str, list] = {}
+        self.bared: dict[int, list] = {}
+        self.stands_for: dict[int, tuple[ASTNode, ASTNode]] = {}
+
+    @cached_property
+    def _turned(self) -> set[tuple | None]:
+        """The requests that the chart has a line for (``CHART_TURN_ANNOTATION``)."""
+        return {chart_turn_of(node) for node in _walk(self.prog.program)}
 
     def takes_lines(self, request: FuncCall) -> bool:
         """Whether the payload of ``request`` reads a name that the function
@@ -3454,10 +3534,12 @@ class _RequestFunctions:
         stem = func.rsplit(".", 1)[-1] if path else "request"
         name = self._make(stem, func, payload, (id(request),), request)
         made, lines = [name], self._lines_above_call(path, request)
+        # The calls in functions on the way that stand below a line which the request runs.
+        steps = (self.prog.ways().called_below.get(id(request), ()) if self.prog.whole_way else ())
         for index in reversed(range(len(path))):
             value = self._called(name, [], request)
             params, env = self.parts[name][0], path[index][1]
-            if not params:
+            if not params and not any(id(step) in steps for step in self.way[1:index + 1]):
                 break
             args = []
             for param in params:
@@ -3469,8 +3551,13 @@ class _RequestFunctions:
             if lines and not index:
                 break  # What this call reads of its block stands ahead of it.
             caller = path[index - 1][0] if index else None
-            name = self._make(stem, caller, value,
-                              (name, *(self.argument_key(caller, arg) for arg in args)))
+            key = (name, *(self.argument_key(caller, arg) for arg in args))
+            if index and id(self.way[index]) in steps:
+                name = self._make(
+                    stem, caller, value, (*key, id(self.way[index])), step=self.way[index],
+                    roots=_worked_out_from(self.prog, request, path[index:]))
+            else:
+                name = self._make(stem, caller, value, key)
             made.append(name)
         shares = id(request) in self.shares
         if lines or shares or any(self.parts[name][1] for name in made):
@@ -3482,7 +3569,7 @@ class _RequestFunctions:
         call.annotations = {WRITTEN_PAYLOAD_ANNOTATION: copy.deepcopy(payload)}
         if lines:
             call.annotations[STEPS_ANNOTATION] = (*request_key(request), name)
-        if lines or shares:
+        if lines or shares or id(request) in self.prog.ways().called_below and self.prog.whole_way:
             request.annotations = {**(request.annotations or {}), NEEDS_LINES_ANNOTATION: True}
         if (parts := (payload.annotations or {}).get(OBJECT_PARTS_ANNOTATION)) is not None:
             call.annotations[OBJECT_PARTS_ANNOTATION] = parts
@@ -3506,12 +3593,36 @@ class _RequestFunctions:
         home = ways.home(self.top)
         above = [stmt for block, line in _lines_to(home, self.top)[1:]
                  for stmt in block[:_index_of(block, line)]]
-        lines, wanted = self._leading(
-            above, _worked_out_from(self.prog, request, path), own_lines=True, turns=False)
-        if not any(map(ways.changed_by, lines)):
+        roots = _worked_out_from(self.prog, request, path)
+        if self.prog.whole_way:
+            roots = self._with_the_scripts_lines(roots, ways.places[id(self.top)])
+        lines, wanted = self._leading(above, roots, own_lines=True, turns=False, step=self.top)
+        written = [self.stands_for.get(id(line), (line, line))[1] for line in lines]
+        if not any(map(ways.changed_by, written)) and not (
+                self.prog.whole_way and any(map(ways.asked_by, written))):
             return ()
         self._refuse_passes(home, self.top, wanted, lambda: ways._asked)
         return lines
+
+    def _lines_above_step(self, owner: str, roots: list, step: FuncCall) -> tuple:
+        """The lines above the call ``step`` in the function ``owner`` that ``roots``, what
+        the request behind it reads, have their values from (``ScriptIndex.whole_way``)."""
+        from .requested_lines import _index_of, _lines_to
+
+        body, ways = self.prog.funcs[owner].body, self.prog.ways()
+        above = [stmt for block, line in _lines_to(body, step)
+                 for stmt in block[:_index_of(block, line)]]
+        lines, wanted = self._leading(
+            above, roots, own_lines=id(step) in ways._on_every_bar, turns=False)
+        self._refuse_passes(body, step, wanted, lambda: ways._asked)
+        return lines
+
+    def _with_the_scripts_lines(self, roots: list, place: int) -> list:
+        """``roots`` with the lines of the script ahead of ``place`` that they have their values
+        from. One of these can read what a line of the block has given on the bar before."""
+        body = self.prog.program.body
+        return [*roots, *(body[index] for index in sorted(
+            self.prog.ways().lines_above(place, roots)))]
 
     def _behind(self, lines: tuple, value: FuncCall, stem: str, request: FuncCall) -> str:
         """The function that gives ``value`` behind copies of ``lines``. It holds them
@@ -3567,7 +3678,10 @@ class _RequestFunctions:
         """Refuse what is made for ``request`` where the way to it from the statement
         ``place`` changes a variable of the script that ``read`` names, all that is made:
         on the requested bar it runs ahead of that way. ``steps`` are the lines of the way
-        that the script holds for this request."""
+        that the script holds for this request. With ``ScriptIndex.whole_way`` the finished
+        script tells it alone (``requested_lines._Ways._misses_a_change``)."""
+        if self.prog.whole_way:
+            return
         ways = self.prog.ways()
         on_the_way = ways.functions_to(self.prog.owner.get(id(request)))
         if on_the_way is None or ways.changes_first(
@@ -3620,18 +3734,26 @@ class _RequestFunctions:
             right = {key for key in map(request_key, _written_out(way[-1][1])) if key > own}
             beyond = [stmt for stmt in above if shares and chart_turn_of(stmt) in right]
             above = [stmt for stmt in above if chart_turn_of(stmt) not in (own, *right)]
-        ahead, wanted = self._leading(above, [value, *beyond], own_lines, turns=shares)
-        self._refuse_passes(body, place, wanted, lambda: () if request is None else ways.itself(
-            request, set(map(chart_turn_of, ahead))))
+        roots = [value, *beyond]
+        if prog.whole_way and owner is None:
+            roots = self._with_the_scripts_lines(roots, at)
+        ahead, wanted = self._leading(
+            above, roots, own_lines, turns=shares, step=request if owner is None else None)
+        self._refuse_passes(body, place, wanted, lambda: (
+            ways._asked if prog.whole_way else () if request is None else ways.itself(
+                request, set(map(chart_turn_of, ahead)))))
         self.around[key] = ahead, tuple(beyond)
         return self.around[key]
 
-    def _leading(self, above: list, roots: list, own_lines: bool,
-                 turns: bool) -> tuple[tuple, set[tuple]]:
+    def _leading(self, above: list, roots: list, own_lines: bool, turns: bool,
+                 step: FuncCall | None = None) -> tuple[tuple, set[tuple]]:
         """Those of the lines ``above`` that the names in ``roots`` have their values from,
         and every name that these and the lines read. With ``own_lines`` the script's
         variables, lists and objects are among them, also behind a call, and with ``turns``
-        all lines with which the chart works out what a request asks for are taken."""
+        all lines with which the chart works out what a request asks for are taken. Where they
+        stand in a block of the script around ``step``, a request or a call, those are among
+        them that change what a line ahead of the block reads on the next bar
+        (``requested_lines._Ways.behind_lines_above``)."""
         from .requested_lines import (
             _changed, _changed_names, nodes_asked_for, with_other_names,
         )
@@ -3640,7 +3762,10 @@ class _RequestFunctions:
 
         def names_in(parts) -> set[tuple]:
             names = {prog.refs[id(read)] for read in prog.scope_names(parts)}
-            return names | ways._names_behind(parts)[1] if own_lines else names
+            # What a request in one of the lines asks to change can be the script's.
+            if own_lines or prog.whole_way:
+                names |= ways._names_behind(parts)[1]
+            return names if step is None else names | ways.behind_lines_above(step, names)
 
         gives = {}
         for stmt in above:
@@ -3653,6 +3778,10 @@ class _RequestFunctions:
             gives[id(stmt)] = {name for name in given if name[0] != "global"} | (
                 ways.changed_by(stmt) if own_lines else set())
         wanted = names_in(roots)
+        if prog.whole_way:
+            for stmt in above:
+                gives[id(stmt)] |= ways.asked_by(stmt)
+            return self._leading_without_requests(above, gives, wanted, names_in, turns)
         taken: set[int] = set()
         while more := [stmt for stmt in above if id(stmt) not in taken and (
                 turns and chart_turn_of(stmt) is not None
@@ -3660,6 +3789,194 @@ class _RequestFunctions:
             taken.update(map(id, more))
             wanted |= names_in(more)
         return tuple(stmt for stmt in above if id(stmt) in taken), wanted
+
+    def _leading_without_requests(self, above: list, gives: dict[int, set], wanted: set[tuple],
+                                  names_in, turns: bool) -> tuple[tuple, set[tuple]]:
+        """``_leading``, but for each line that leads to a request itself what
+        ``_without_requests`` gives, unless one of the others reads what the line gives."""
+        from .requested_lines import given_names
+
+        taken: dict[int, list] = {}
+        entire: set[int] = set()
+        grown = True
+        while grown:
+            grown = False
+            for stmt in above:
+                key = id(stmt)
+                if key in entire or not (turns and chart_turn_of(stmt) is not None
+                                         or not wanted.isdisjoint(gives[key])):
+                    continue
+                if not self._asks(stmt) or not wanted.isdisjoint(given_names(self.prog, stmt)):
+                    entire.add(key)
+                    taken[key] = [stmt]
+                elif key in taken:
+                    continue
+                else:
+                    if key not in self.bared:
+                        self.bared[key] = self._without_requests(stmt)
+                    taken[key] = self.bared[key]
+                wanted |= names_in([*taken[key], *self._lines_of_copies(taken[key])])
+                grown = True
+        return tuple(line for stmt in above for line in taken.get(id(stmt), ())), wanted
+
+    def _asks(self, root) -> bool:
+        """Whether ``root`` makes a request, itself or in a function that it calls."""
+        from .requested_lines import _calls_in
+
+        return any(map(_request_name, _calls_in(self.prog, [root])))
+
+    def _without_requests(self, stmt: ASTNode) -> list:
+        """The lines that change the lists and objects that ``stmt`` changes, with no request
+        behind them: for one that leads to a request, where nobody reads what ``stmt`` gives.
+        What its requests ask to change, the chart's lines for them do, which are among these."""
+        from .requested_lines import _calls_in, _changed_names, _tuple_size, names_after
+
+        prog = self.prog
+        if not self._asks(stmt):
+            return [stmt]
+        for request in _calls_in(prog, [stmt]):
+            if (_request_name(request) and request_key(request) not in self._turned
+                    and _changed_names(prog, _request_payload(request))):
+                raise _Unresolvable("it holds a request")  # Whose change has no line on the chart.
+        if (isinstance(stmt, VarDecl) and (stmt.is_var or stmt.is_varip)
+                or isinstance(stmt, Assignment) and not isinstance(stmt.target, Identifier)):
+            # It runs on one bar alone, or what it changes takes what a request gives.
+            raise _Unresolvable("it holds a request")
+        fresh = names_after("pf_own", self.taken)
+        value = stmt.expr if isinstance(stmt, ExprStmt) else getattr(stmt, "value", None)
+        block = value if isinstance(value, _BLOCK_VALUES) else stmt
+        lines: list = []
+        if isinstance(block, _BLOCK_VALUES):
+            loop = isinstance(block, (ForStmt, ForInStmt, WhileStmt))
+            heads = _heads_of(block)
+            if any(map(self._asks, heads)) or loop and any(
+                    isinstance(node, (BreakStmt, ContinueStmt)) for node in _walk(block.body)):
+                raise _Unresolvable("it holds a request")
+            # The next pass reads what the head of a loop does.
+            read = {prog.refs[id(node)] for node in _walk(heads)
+                    if id(node) in prog.refs} if loop else set()
+
+            def arm(body: list) -> list:
+                return self._changing_lines(body, read) or [VarDecl(
+                    name=fresh(), value=NumberLiteral(value=0, loc=stmt.loc), loc=stmt.loc)]
+
+            if isinstance(block, SwitchStmt):
+                bodies = {"cases": [(case, arm(body)) for case, body in block.cases],
+                          "default_body": self._changing_lines(block.default_body, read)}
+            elif isinstance(block, IfStmt):
+                bodies = {"body": arm(block.body),
+                          "else_body": self._changing_lines(block.else_body, read)}
+            else:
+                bodies = {"body": arm(block.body)}
+            lines = [replace(block, loc=stmt.loc, **bodies)]
+            self.stands_for[id(lines[0])] = lines[0], block
+            return lines
+        for call in self._changing_calls(value):
+            made = self._copy_without_requests(call)
+            size = _tuple_size(prog, call) if made is call else 0
+            lines.append(
+                TupleAssign(names=[fresh() for _part in range(size)], value=made, loc=stmt.loc)
+                if size else VarDecl(name=fresh(), value=made, loc=stmt.loc))
+            self.stands_for[id(lines[-1])] = lines[-1], stmt
+        return lines
+
+    def _changing_lines(self, body: list, read=frozenset()) -> list:
+        """``_without_requests`` of those lines of ``body`` that change a list or an object, and
+        the lines that these, or the names ``read``, have a value from."""
+        from .requested_lines import _changed_names, given_names
+
+        prog, asked, read = self.prog, self.prog.ways()._payloads, set(read)
+        taken: dict[int, list] = {}
+        grown = True
+        while grown:
+            grown = False
+            for stmt in body:
+                needed = not read.isdisjoint(given_names(prog, stmt))
+                if needed and self._asks(stmt):
+                    raise _Unresolvable("it holds a request")  # And a change takes what it gives.
+                if id(stmt) in taken or not needed and not _changed_names(prog, stmt, asked):
+                    continue
+                taken[id(stmt)] = lines = self._without_requests(stmt)
+                read |= {prog.refs[id(node)] for node in _walk(lines) if id(node) in prog.refs}
+                grown = True
+        return [line for stmt in body for line in taken.get(id(stmt), ())]
+
+    def _changing_calls(self, value) -> list[FuncCall]:
+        """The calls in ``value`` that change a list or an object, in their order. What a
+        request there asks for has a line of its own on the chart."""
+        from .requested_lines import _changed_names, _definitions, _written_into
+
+        prog, asked = self.prog, self.prog.ways()._payloads
+
+        def changes_itself(call: FuncCall) -> bool:
+            """Whether ``call`` does, and not only what it is given."""
+            given = {id(part) for part in _walk([call.args, call.kwargs])}
+            return bool(_definitions(prog, call) or _written_into(prog, call) is not None) and bool(
+                _changed_names(prog, call, asked | given))
+
+        found, pending = [], [value]
+        while pending:
+            node = pending.pop()
+            if isinstance(node, (dict, list, tuple)):
+                parts = node.values() if isinstance(node, dict) else node
+            elif (not isinstance(node, ASTNode) or _request_name(node)
+                    or not _changed_names(prog, node, asked)):
+                continue
+            elif isinstance(node, FuncCall) and changes_itself(node):
+                found.append(node)
+                continue
+            else:
+                skipped = (node.true_val, node.false_val) if isinstance(node, Ternary) else (
+                    node.right,) if isinstance(node, BinOp) and short_circuits(node) else ()
+                if isinstance(node, _BLOCK_VALUES) or _changed_names(prog, skipped, asked):
+                    raise _Unresolvable("it holds a request")  # A bar can pass the change by.
+                parts = _children(node)
+            pending.extend(reversed(list(parts)))
+        return found
+
+    def _copy_without_requests(self, call: FuncCall) -> FuncCall:
+        """``call``, or the same call of a copy of its function that only has the lines which
+        change something (``_changing_lines``), where that leads to a request."""
+        prog = self.prog
+        if not self._asks(call):
+            return call
+        name = prog.call_target(call) if id(call) in prog.call_ids else None
+        function = prog.funcs.get(name)
+        if (not isinstance(function, FuncDef) or name in prog.overloaded
+                or any(map(self._asks, (*call.args, *call.kwargs.values())))):
+            raise _Unresolvable("it holds a request")
+        if name not in self.bare:
+            made, lines = self._fresh(name), self._changing_lines(function.body)
+            nothing = ExprStmt(
+                expr=NumberLiteral(value=0, loc=function.loc), loc=function.loc)
+            self.made[made] = FuncDef(
+                name=made, params=list(function.params), body=self._copied([*lines, nothing], made),
+                loc=function.loc, annotations={
+                    **copy.deepcopy(function.annotations or {}), REQUEST_FUNCTION_ANNOTATION: True})
+            self.bare[name], self.bare_lines[made] = made, lines
+        return replace(call, callee=replace(call.callee, name=self.bare[name]))
+
+    def _copies_in(self, parts) -> list[str]:
+        """The copies without requests that ``parts`` call, those that one of them calls ahead
+        of it."""
+        found: list[str] = []
+        for node in _walk(parts):
+            name = node.callee.name if isinstance(node, FuncCall) and isinstance(
+                node.callee, Identifier) else None
+            if name in self.bare_lines:
+                found += [other for other in (*self._copies_in(self.bare_lines[name]), name)
+                          if other not in found]
+        return found
+
+    def _lines_of_copies(self, parts) -> list:
+        """The lines of ``_copies_in``."""
+        return [line for name in self._copies_in(parts) for line in self.bare_lines[name]]
+
+    def copies_for(self, parts) -> list[FuncDef]:
+        """The definitions of ``_copies_in`` that nothing has written yet."""
+        fresh = [name for name in self._copies_in(parts) if name not in self.written]
+        self.written.update(fresh)
+        return [self.made[name] for name in fresh]
 
     def _refuse_passes(self, body: list, place: ASTNode, wanted: set[tuple], asked) -> None:
         """Refuse a value that takes one of the names ``wanted`` from the pass before of a loop
@@ -3674,7 +3991,8 @@ class _RequestFunctions:
                     node is place for node in _walk(loop)):
                 continue
             left_out = {*asked(), *_written_below(loop, {id(place)})}
-            changed = _changed(prog, [node for node in _walk(loop) if id(node) not in left_out])
+            changed = (prog.ways()._given_in([loop], left_out) if prog.whole_way else _changed(
+                prog, [node for node in _walk(loop) if id(node) not in left_out]))
             handed_on = (prog.declared(loop) | changed) - {
                 name for node in _walk(loop.body)
                 if not (isinstance(node, VarDecl) and (node.is_var or node.is_varip))
@@ -3702,16 +4020,20 @@ class _RequestFunctions:
         return True
 
     def _make(self, stem: str, owner: str | None, value: ASTNode, key: tuple,
-              request: FuncCall | None = None) -> str:
+              request: FuncCall | None = None, *, step: FuncCall | None = None, roots=()) -> str:
         """The function that gives ``value``, written in ``owner``: what
-        ``request`` asks for, or a call on the way to it."""
+        ``request`` asks for, or a call on the way to it. For the call ``step`` it runs the
+        lines above that which lead to ``roots``, too (``_lines_above_step``)."""
         if key in self.names:
             return self.names[key]
-        lines, behind = self._lines_around(owner, value, request)
-        if not self._asks_the_same([*lines, value, *behind]):
+        lines, behind = (self._lines_around(owner, value, request) if step is None
+                         else (self._lines_above_step(owner, [value, *roots], step), ()))
+        taken = [*lines, value, *behind]
+        settled = self._asks_the_same(taken)
+        if not settled and not self._can_wait(taken):
             raise _Unresolvable("it holds a request")
         reads = set()
-        for node in _walk([*lines, value, *behind]):
+        for node in _walk(taken):
             binding = self.prog.refs.get(id(node)) if isinstance(node, Identifier) else None
             if binding is None or binding[0] != "param":
                 continue
@@ -3723,7 +4045,33 @@ class _RequestFunctions:
         self.names[key] = name
         self.parts[name] = (params, lines, value, behind)
         self.made[name] = self._definition(name, owner)
+        if not settled:
+            self.unsettled[name] = self._led_to(taken)
         return name
+
+    def _can_wait(self, taken: list) -> bool:
+        """Whether the next round can work out the requests that ``taken`` makes, in the
+        function that is made of it. It doesn't know which method a call in a copy of these
+        lines means. And each request in them that reads a name of the function takes the
+        lines above it along once more (``_MAX_LINKED_REQUESTS``). With
+        ``ScriptIndex.whole_way`` none of them may change anything."""
+        from .requested_lines import _calls_in, _changed_names
+
+        prog, nodes = self.prog, list(_walk(taken))
+        linked = [node for node in nodes
+                  if _request_name(node) and prog.own_names(_request_payload(node))]
+        return len(linked) <= _MAX_LINKED_REQUESTS and not any(
+            id(node) in prog.method_targets for node in nodes) and not (prog.whole_way and any(
+                _request_name(call) and _changed_names(prog, _request_payload(call))
+                for call in _calls_in(prog, [taken])))
+
+    def _led_to(self, root) -> set[str]:
+        """The functions that ``root`` leads to."""
+        from .requested_lines import _nodes_behind
+
+        prog = self.prog
+        return {prog.call_target(node) for node in _nodes_behind(prog, [root])
+                if id(node) in prog.call_ids}
 
     def _fresh(self, stem: str) -> str:
         """A name that nothing has yet."""
@@ -3736,14 +4084,15 @@ class _RequestFunctions:
     def definitions(self, call: FuncCall) -> list[FuncDef]:
         """The functions ``call`` needs that no earlier call did, callees first, behind the
         lines that the script holds for its request."""
-        needed, ahead = [], []
+        needed, ahead, copies = [], [], []
         while (isinstance(call, FuncCall) and isinstance(call.callee, Identifier)
                and (name := call.callee.name) in self.parts and name not in self.written):
             self.written.add(name)
             needed.append(self.made[name])
             ahead += self.ahead.get(name, ())
+            copies += self.copies_for([self.parts[name][1], self.ahead.get(name, ())])
             call = self.parts[name][2]
-        return ahead + needed[::-1]
+        return copies + ahead + needed[::-1]
 
     def _body(self, lines: tuple, value: ASTNode, behind: tuple) -> list:
         """The lines that give ``value`` and run ``behind`` after it, ``value`` last."""
@@ -3759,7 +4108,8 @@ class _RequestFunctions:
         """A copy of ``body`` whose own names end as ``name`` does."""
         memo: dict = {}
         copied = copy.deepcopy(body, memo)
-        _rename_locals(self.prog, body, memo, name[name.rindex("__pfreq"):], self.taken)
+        _rename_locals(self.prog, body, memo, name[name.rindex("__pfreq"):], self.taken,
+                       self.stands_for)
         self.prog.title_inputs(body, memo)
         return copied
 
@@ -3786,6 +4136,17 @@ class _RequestFunctions:
                        is_single_expr=len(body) == 1, loc=value.loc, annotations=notes)
 
 
+def _heads_of(block) -> list:
+    """What the statement ``block`` works out outside of its blocks."""
+    if isinstance(block, SwitchStmt):
+        heads = [block.expr, *(case for case, _body in block.cases)]
+    elif isinstance(block, ForStmt):
+        heads = [block.start, block.end, block.step]
+    else:
+        heads = [block.iterable if isinstance(block, ForInStmt) else block.condition]
+    return [head for head in heads if head is not None]
+
+
 def _write_block_functions(prog: ScriptIndex) -> bool:
     """Put the call of a function made for it in the place of each payload
     that reads a name of a block of the script, or whose bars run other lines around
@@ -3805,6 +4166,7 @@ def _write_block_functions(prog: ScriptIndex) -> bool:
                 lines = prog.made.definitions(asked)
             else:
                 lines, asked = steps
+                lines = [*prog.made.copies_for(lines), *lines]
         except _Unresolvable:
             continue  # The codegen refuses this read by the name.
         ahead.setdefault(ahead_of_turns(body, place), []).extend(lines)

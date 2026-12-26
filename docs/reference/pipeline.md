@@ -106,9 +106,11 @@ retains written argument order and source locations.
   functions whose result no call reads: an object or a collection set there is
   not given out.
 5. `Analyzer.analyze()` → `AnalyzerContext` (type inference, scope
-  resolution, per-call-site TA bookkeeping, security registration). Four
+  resolution, per-call-site TA bookkeeping, security registration). Five
   AST passes run before it: `external_requests.lower_no_data_requests`
-  (requests the support checker lowered), `request_objects.
+  (requests the support checker lowered), `requested_arrays.
+  tell_missing_arrays` (the `na` of an array that a request has not given yet),
+  `request_objects.
   lower_requested_objects` (a request of an object, as one of its fields),
   `security_contexts.specialize_security_contexts` (helper request contexts)
   and `builtin_keywords`

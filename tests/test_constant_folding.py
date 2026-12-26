@@ -468,7 +468,13 @@ def test_requested_copy_through_a_global_reads_the_length_at_the_indicator_call(
     cpp = transpile('//@version=6\nstrategy("requested chart indicator")\n'
                     'int n = 5\nsample = ta.sma(close, n)\nn := 9\n'
                     'x = request.security("SYNTH:OTHER", "60", sample)\n' + _TRADE_ON_REQUEST)
-    _assert_requested_sma_size(cpp, 5)
+    # expectation corrected: an average made for the request -> the script's own line, which the
+    # request runs, because a line that was worked out before a later one changes its source needs
+    # that order. The average of that line has the length at the call, 5, as before.
+    assert set(re.findall(r"\b_ta_sma\w*\((\d+)\)", cpp)) == {"5"}
+    assert re.search(
+        r"_pf_requested_lines_0_\(\) \{\s+sample = \(history_advances_new_bar\(\) \? "
+        r"_ta_sma_1\.compute\(current_bar_\.close\)", cpp)
 
 
 def test_requested_copy_between_writes_reads_the_last_unconditional_length():

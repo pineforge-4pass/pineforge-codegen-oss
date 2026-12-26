@@ -120,6 +120,42 @@ def test_color_cast_values(
     assert color_values[name] == expected
 
 
+_CODE_DRIVER = """
+#include <iostream>
+int main() {
+    Bar bars[] = {
+        Bar{100.0, 100.0, 100.0, 100.0, 1.0, 60000},
+        Bar{100.0, 100.0, 100.0, 100.0, 1.0, 120000},
+    };
+    GeneratedStrategy strategy;
+    strategy.run(bars, 2);
+    std::cout << strategy.last_error() << strategy.code;
+}
+"""
+
+
+# No type stands in front of these variables. On TradingView the cast of a missing color is a
+# missing color there, too. The code is 1 for a missing color and 0 for any other.
+@pytest.mark.parametrize("lines, code", [
+    pytest.param("value = color(x = na)\ncode = na(value) ? 1 : 0\n", 1, id="by-name"),
+    # The same rule in other places.
+    pytest.param("value = color(na)\ncode = na(value) ? 1 : 0\n", 1, id="by-place"),
+    pytest.param("missing() =>\n    value = color(na)\n    na(value)\n"
+                 "code = missing() ? 1 : 0\n", 1, id="in-a-function"),
+    pytest.param("value = bar_index == 1 ? color(na) : color.red\n"
+                 "code = na(value) ? 1 : 0\n", 1, id="chosen"),
+    pytest.param("values = array.from(color(na), color.red)\n"
+                 "code = na(values.get(0)) and not na(values.get(1)) ? 1 : 0\n", 1,
+                 id="in-a-list"),
+    pytest.param("value = color(color.red)\ncode = na(value) ? 1 : 0\n", 0, id="a-color"),
+])
+def test_a_missing_color_needs_no_type_in_front(lines: str, code: int) -> None:
+    source = '//@version=6\nstrategy("A color without a type")\n' + lines
+    assert run_emitted_tu(
+        transpile(source), _CODE_DRIVER, opt="-O0", label="a color without a type",
+    ) == str(code)
+
+
 _PROBE_SOURCE = """//@version=6
 strategy("Color selection", pyramiding = 0, calc_on_every_tick = false, calc_on_order_fills = false, process_orders_on_close = false, default_qty_type = strategy.fixed, default_qty_value = 1, initial_capital = 1000000)
 color shade = int(bar_index / 20) % 2 == 0 ? color(na) : color.rgb(32, 64, 96)

@@ -126,7 +126,10 @@ def test_integer_source_controls_keep_their_existing_emission(tmp_path, body):
         cpp = require_numeric_hunk(cpp, "this->cached = 0;", "this->cached = 0.0;")
         cpp = require_numeric_hunk(
             cpp, f"cached = {integer_store('na<double>()')};",
-            "cached = std::trunc(na<double>());",
+            # expectation corrected: std::trunc(...) -> (std::trunc(...) + 0.0), because a
+            # zero of int() has no sign (docs/reference/support-contracts.md, "Sign of a
+            # zero").
+            "cached = (std::trunc(na<double>()) + 0.0);",
         )
     assert legacy_tickerid_cpp(cpp) == previous["cpp"]
 
@@ -189,10 +192,12 @@ def test_declared_float_preserves_storage_after_an_integer_function_result(tmp_p
 
 
 @pytest.mark.parametrize("payload,element_type,value", [
-    ("int(na)", "double", integer_to_double("std::trunc(na<double>())")),
+    # expectation corrected: std::trunc(...) -> (std::trunc(...) + 0.0) in both rows of int(na),
+    # because a zero of int() has no sign (docs/reference/support-contracts.md, "Sign of a zero").
+    ("int(na)", "double", integer_to_double("(std::trunc(na<double>()) + 0.0)")),
     ("close", "double", "bar.close"),
     ("false", "bool", "false"),
-    ("int(na) + 0", "double", "(std::trunc(na<double>()) + 0)"),
+    ("int(na) + 0", "double", "((std::trunc(na<double>()) + 0.0) + 0)"),
 ])
 def test_lower_timeframe_elements_convert_to_their_declared_type(payload, element_type, value):
     # Whole numbers that can be missing fill a vector of doubles, which receives

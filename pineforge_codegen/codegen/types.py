@@ -1858,9 +1858,8 @@ class TypeInferer:
             # Asked while the writes are still being collected.
             return self._EXACT_RANGE
         # A field nothing is written to is na.
-        return self._int_range_of_values(("field", *field), [
-            (value, owner) for written, value, owner in writes
-            if written == field] or [(NaLiteral(), None)], self._INT32_RANGE)
+        return self._int_range_of_values(
+            ("field", *field), writes.get(field) or [(NaLiteral(), None)], self._INT32_RANGE)
 
     def _int_range_of_call(self, node: FuncCall, owner_info) -> tuple[int, int] | None:
         """``_int_range`` of a call."""
@@ -2072,9 +2071,11 @@ class TypeInferer:
     def _int_operation_is_double(self, node) -> bool:
         """Whether ``node`` is a ``+ - *`` of whole numbers that is worked out
         in binary64 (``_leaves_exact_range``), or a sign or a product whose
-        zero keeps its minus sign (``_plan_minus_zeros``)."""
+        zero keeps its minus sign (``_plan_minus_zeros``). A remainder and a
+        rounded number can have that zero, too, but are doubles as they are
+        written."""
         if id(node) in self._minus_zeros:
-            return True
+            return isinstance(node, (UnaryOp, BinOp)) and node.op != "%"
         if not isinstance(node, BinOp) or node.op not in ("+", "-", "*"):
             return False
         owner = self._func_info_map.get(getattr(self, "_active_func_name", "") or "")
@@ -2499,7 +2500,10 @@ class TypeInferer:
                 continue
             for child in self._walk_ast(stmt):
                 collect(child, None)
-        self._udt_int_field_writes = writes
+        # The same by field, for each question about one (``_int_range_of_member``).
+        self._udt_int_field_writes = {}
+        for field, value, owner in writes:
+            self._udt_int_field_writes.setdefault(field, []).append((value, owner))
         self._wide_udt_int_field_scanning = True
         try:
             changed = True
@@ -2960,9 +2964,9 @@ class TypeInferer:
         """Whether ``node``, a list that we keep as floats, is written as whole
         numbers, like ``array.from(1, 3 / 2)``."""
         return shows_whole_numbers(
-            node, self._numeric_sources(), self.ctx.identifier_decl_bindings,
+            node, self._numeric_sources(), self.ctx.written_decl_bindings,
             lambda read, _names: self._written_spec(read),
-            getattr(self, "_current_func_param_specs", {}), self.ctx.identifier_binding_scopes)
+            getattr(self, "_current_func_param_specs", {}))
 
     def _value_of_own_variable(self, node):
         """What a variable of the function that is being written was declared
@@ -2981,10 +2985,10 @@ class TypeInferer:
 
     def _is_color_value(self, node, _depth: int = 0) -> bool:
         """Whether ``node`` is a color value: a literal, a ``color.*``
-        constant, a ``color.new`` / ``rgb`` / ``from_gradient`` call, a
-        conditional selecting one, or a script variable declared ``color`` or
-        bound to one (``c1 = color.new(...)``, which the analyzer types
-        float)."""
+        constant, a ``color.new`` / ``rgb`` / ``from_gradient`` call, the cast
+        ``color(x)``, a conditional selecting one, or a script variable
+        declared ``color`` or bound to one (``c1 = color.new(...)``, which the
+        analyzer types float)."""
         if _depth > 16 or node is None:
             return False
         if isinstance(node, ColorLiteral):
@@ -2993,6 +2997,8 @@ class TypeInferer:
             return (ValueBindings.namespace_name(node.object) == "color"
                     and node.member in COLOR_CONST_MAP)
         if isinstance(node, FuncCall):
+            if isinstance(node.callee, Identifier):
+                return node.callee.name == "color" and "color" not in self._func_names
             func_name, namespace = self._resolve_callee(node.callee)
             return namespace == "color" and func_name in (
                 "new", "rgb", "from_gradient")
@@ -4571,9 +4577,7 @@ class TypeInferer:
         if self._numeric_na_member(name):
             return True
         value = getattr(self.ctx, "global_expr_map", {}).get(name)
-        if (any(isinstance(stmt, VarDecl) and stmt.name == name
-                and stmt.type_hint == "int" for stmt in self.ctx.ast.body)
-                and self._numeric_na_value(value)):
+        if self._global_hint_names().get(name) == "int" and self._numeric_na_value(value):
             return True
         return self._numeric_na_global_value(value, seen)
 
@@ -6649,7 +6653,8 @@ class TypeInferer:
             value = render(node.args[0])
             if self._int_cast_cpp_type(node) == "int64_t":
                 value = self._float_within_int64(value)
-            value = f"std::trunc({value})"
+            # ``int(-0.4)`` is a plain zero (recorded), and adding 0.0 makes one.
+            value = f"(std::trunc({value}) + 0.0)"
         else:
             value = ordinary(node)
         if id(node) not in self._whole_headers:
@@ -6785,7 +6790,7 @@ class TypeInferer:
         # Until the end of this walk each type is the ordinary one.
         self._index_int_widths, self._numbers_are_planned = {}, False
         self._minus_zeros = {}
-        shown = []  # what a text is given that shows the sign of a zero
+        shown = []  # where the sign of a zero counts: a text that shows it, a divisor
         self._int_binding_inventory()
         written = {}  # a place -> the values written to it and their functions
         # See ``_whole_number_parts``. A whole number can be put among floats,
@@ -6889,6 +6894,9 @@ class TypeInferer:
             *(trace.expr_node for trace in self.ctx.pf_trace_pragmas or ())]))
         for owner, body in bodies:
             for node in (part for stmt in body for part, _ in iter_ast_nodes(stmt)):
+                if getattr(node, "op", None) in ("/", "/="):
+                    # A divisor counts like a number that a text shows.
+                    shown.append((node.right if isinstance(node, BinOp) else node.value, owner))
                 if isinstance(node, VarDecl):
                     if node.type_hint in (None, "int", "float"):
                         key = (id(node), node.name)
@@ -7134,8 +7142,9 @@ class TypeInferer:
         signed = self._MINUS_ZERO if self._minus_zeros else 0
 
         def is_double(value, owner, kinds=self._NOT_WHOLE):
-            kinds = (kinds & self._counter_takes(headers[id(value)]) if id(value) in headers
-                     else kinds | signed)
+            kinds |= signed
+            if id(value) in headers:
+                kinds &= self._counter_takes(headers[id(value)], value)
             return self._can_be(kinds, value, owner) or self._leaves_exact_range(value, owner)
 
         # Every read of an element asks for one of these: their answers first.
@@ -7227,14 +7236,18 @@ class TypeInferer:
         self._index_int_widths, self._numbers_are_planned = widths, True
 
     def _plan_minus_zeros(self, shown) -> None:
-        """Find what gives a zero whose minus sign a text shows. ``shown`` are
-        the values of ``str.format`` and ``log.*()``, with their functions.
+        """Find what gives a zero whose minus sign counts. ``shown`` are the
+        values of ``str.format`` and ``log.*()``, which show it, and all divisors,
+        with their functions: one divided by a minus zero is minus infinity.
 
         A whole number of TradingView is a double: ``str.format("{0}", -n)`` is
-        -0 where ``n`` is 0 (recorded). In C++ only a double has that zero, so
-        such a sign or product is worked out as one, and each place that holds
-        it on its way to the text is a double, too (``_MINUS_ZERO``). A script
-        without such a text keeps all its whole numbers."""
+        -0 where ``n`` is 0, and so is a name for ``math.round(x - 0.4)`` where
+        ``x`` is 0 (recorded). In C++ only a double has that zero, so such a
+        sign or product is worked out as one, and each place that holds it on
+        its way there is a double, too (``_MINUS_ZERO``). All other whole numbers
+        stay what they are."""
+        from .constant_values import constant_number
+
         pending, came = list(shown), set()
         while pending:
             value, owner = pending.pop()
@@ -7244,15 +7257,20 @@ class TypeInferer:
             came.add(key)
             if self._budget is not None:
                 self._budget.check(getattr(value, "loc", None), Phase.CODEGEN)
+            if (isinstance(value, FuncCall) and self._callees_of_a_number(value)
+                    and constant_number(self, self.ctx.ast, value, "round") is not None):
+                # What a function of the script makes of constants is one, too.
+                continue
             if self._makes_minus_zero(value, owner):
                 self._minus_zeros[id(value)] = value
             _itself, parts = self._whole_number_parts(value, owner, self._MINUS_ZERO)
             pending.extend((part, holder) for part, holder, wanted in parts if wanted)
 
     def _makes_minus_zero(self, value, owner) -> bool:
-        """Whether ``value`` makes a minus zero of whole numbers that have none:
-        the sign of one that can be 0, or a product of one that can be 0 with
-        one below it. A constant has no sign (recorded)."""
+        """Whether ``value`` makes a minus zero of numbers that have none: the
+        sign of a whole one that can be 0, a product of one that can be 0 with
+        one below it, the rest of one below 0, or a rounded float that can lie
+        below 0 or bring such a zero itself. A constant has no sign (recorded)."""
         from .constant_values import constant_number
 
         owner = self._int_value_owners.get(id(value), owner)
@@ -7265,6 +7283,16 @@ class TypeInferer:
             found = None not in sides and any(
                 zero[0] <= 0 <= zero[1] and below[0] < 0
                 for zero, below in (sides, sides[::-1]))
+        elif isinstance(value, BinOp) and value.op == "%":
+            size = self._int_range(value.left, owner)
+            found = size is not None and size[0] < 0
+        elif isinstance(value, FuncCall):
+            name, namespace = self._resolve_callee(value.callee)
+            given = (*value.args, *value.kwargs.values())
+            if (namespace, name) in self._DOUBLE_EMITTING_INT_CALLS and len(given) == 1:
+                size = self._int_range(given[0], owner)
+                found = (size is None or size[0] < 0) and self._can_be(
+                    self._FRACTION, given[0], owner)
         return found and constant_number(self, self.ctx.ast, value) is None
 
     # The calls whose text shows the sign of a zero.
@@ -7272,7 +7300,7 @@ class TypeInferer:
         ("format", "str"), ("info", "log"), ("warning", "log"), ("error", "log")})
     # What a value can be beside a finite whole number (``_can_be``). The fourth
     # is no number at all: a text, a bool, a color, a member of an enum. The
-    # last is a zero with the minus sign that a text shows.
+    # last is a zero whose minus sign counts (``_plan_minus_zeros``).
     _INFINITE, _MISSING, _FRACTION, _NO_NUMBER, _MINUS_ZERO = 1, 2, 4, 8, 16
     _NOT_WHOLE = _INFINITE | _MISSING | _FRACTION
     # What no line of the script writes: na, where a block ends without a value
@@ -7347,6 +7375,8 @@ class TypeInferer:
         """
         from .constant_values import constant_number
 
+        if isinstance(value, partial):
+            return value(wanted)  # A place that is read (``_read_place``).
         # A request asks without knowing the function a name stands in.
         owner = self._int_value_owners.get(id(value), owner)
 
@@ -7375,11 +7405,13 @@ class TypeInferer:
             divisor = constant_number(self, self.ctx.ast, value.right)
             if value.op == "%":
                 # The rest of an infinity is na, never infinite.
-                return 0 if divisor else self._MISSING, handed(
+                return minus if divisor else minus | self._MISSING, handed(
                     value.left, value.right,
                     kinds=wanted if wanted & self._MISSING else wanted & ~self._INFINITE)
             if not divisor:
-                return self._NOT_WHOLE, handed(value.left, kinds=wanted & self._MINUS_ZERO)
+                # A minus zero turns the sign of the infinity that it gives.
+                return self._NOT_WHOLE, handed(
+                    value.left, value.right, kinds=wanted & self._MINUS_ZERO)
             fixed = constant_number(self, self.ctx.ast, value)
             if fixed is not None:
                 return self._FRACTION if fixed % 1 else 0, ()
@@ -7409,10 +7441,13 @@ class TypeInferer:
             if binding is not None:
                 declaration = (self.ctx.identifier_binding_nodes.get(id(value))
                                or self._numeric_sources().declarations.get(binding[0][0]))
-                return self._named_number_parts(*binding, declaration, wanted)
+                return 0, handed(self._read_place(
+                    (*binding[0], id(declaration)), self._named_number_parts,
+                    *binding, declaration))
             if owner is not None and value.name in owner.node.params:
-                return self._parameter_number_parts(
-                    owner, owner.node.params.index(value.name), wanted)
+                index = owner.node.params.index(value.name)
+                return 0, handed(self._read_place(
+                    (id(owner), index), self._parameter_number_parts, owner, index))
             return self._built_in_kinds(
                 value.name, sigs.get_variable_type_spec(None, value.name)), ()
         if isinstance(value, MemberAccess):
@@ -7421,6 +7456,12 @@ class TypeInferer:
             return self._called_number_parts(value, owner, wanted)
         return self._MISSING | self._FRACTION, ()
 
+    def _read_place(self, key, parts, *of):
+        """A variable, a parameter or a field as one value that all its reads
+        are made of: its writes are gone through once, not once for each read.
+        ``parts`` gives them, asked with ``of`` and with what is wanted."""
+        return self._number_nodes.setdefault(key, partial(parts, *of))
+
     def _named_number_parts(self, key, values, declaration, wanted):
         """``_whole_number_parts`` of a variable: ``values`` are its writes in
         the inventory of names."""
@@ -7428,20 +7469,24 @@ class TypeInferer:
         if not values and written is None:
             return self._MISSING | self._FRACTION, ()
         hint = declaration.type_hint if isinstance(declaration, VarDecl) else None
-        header, taken = (), 0
+        takes = {}
         if isinstance(declaration, ForStmt):
-            header = id(declaration.start), id(declaration.step)
-            taken = wanted & self._counter_takes(declaration)
+            takes = {id(part): self._counter_takes(declaration, part)
+                     for part in (declaration.start, declaration.step)}
         return 0 if hint in (None, "int", "float") else self._NO_NUMBER, [
-            (value, owner, taken if id(value) in header else wanted)
+            (value, owner, wanted & takes.get(id(value), wanted))
             for value, owner in (*values, *(written or ()))]
 
-    def _counter_takes(self, loop: ForStmt) -> int:
-        """What the counter of a loop can be by its start and its step. It is
-        never missing: a loop from na makes no pass, and one by na only the
-        first. In a library of version 5 it is always a whole number, so the
-        header loses its fractions."""
-        return self._INFINITE | (0 if loop.rules.counter_type == PineType.INT else self._FRACTION)
+    def _counter_takes(self, loop: ForStmt, part) -> int:
+        """What the counter of a loop can be by ``part``, its start or its
+        step. It is never missing: a loop from na makes no pass, and one by na
+        only the first. A minus zero that it starts from is its first number
+        (recorded), and no step makes one. In a library of version 5 it is
+        always a whole number, so the header loses its fractions."""
+        if loop.rules.counter_type == PineType.INT:
+            return self._INFINITE
+        signed = self._MINUS_ZERO if part is loop.start else 0
+        return self._INFINITE | self._FRACTION | signed
 
     def _parameter_number_parts(self, info, index, wanted):
         """``_whole_number_parts`` of a parameter: the arguments of all calls.
@@ -7481,9 +7526,16 @@ class TypeInferer:
             key = (self.ctx.field_receiver_types.get(id(node))
                    or self._udt_receiver_type_name(node.object, owner)), node.member
         if key in writes:
-            return 0, [(*written, wanted) for written in writes[key]]
+            values = writes[key]
+            return 0, [(self._read_place((id(values),), self._field_number_parts, values),
+                        owner, wanted)]
         return self._built_in_kinds(
             "", self._udt_field_type_specs.get(key[0], {}).get(node.member)), ()
+
+    @staticmethod
+    def _field_number_parts(values, wanted):
+        """``_whole_number_parts`` of a field: ``values`` are its writes."""
+        return 0, [(*written, wanted) for written in values]
 
     def _built_in_kinds(self, path: str, result: TypeSpec | None) -> int:
         """What a built-in can be that gives this type, None for an unknown
@@ -7560,10 +7612,13 @@ class TypeInferer:
             return itself, parts
         signed = wanted & self._MINUS_ZERO
         if namespace == "math":
+            rounded = self._MINUS_ZERO if id(call) in self._minus_zeros else 0
             if name == "round" and len(arguments) == 1:
-                return 0, handed(*arguments, kinds=lacking)
+                # A minus zero that it is given loses its sign, but not in the
+                # other two (recorded).
+                return rounded, handed(*arguments, kinds=lacking)
             if name in ("floor", "ceil"):
-                return 0, handed(*arguments, kinds=wanted & ~(self._FRACTION | self._MINUS_ZERO))
+                return rounded, handed(*arguments, kinds=wanted & ~self._FRACTION)
             if name == "abs":
                 return 0, handed(*arguments, kinds=wanted & ~self._MINUS_ZERO)
             if name in ("max", "min"):
@@ -8254,7 +8309,10 @@ class TypeInferer:
                 cpp_type = self._infer_type(node)
                 if (cpp_type not in ("bool", "int", "double", "std::string")
                         and not cpp_type.startswith("std::vector")):
-                    cpp_type = "double"
+                    # A choice can give a map, a matrix or a point, too.
+                    chosen = self._type_spec_from_expr(node)
+                    cpp_type = (self._type_spec_to_cpp(chosen) if requested_whole(chosen)
+                                else "double")
         if cpp_type in NA_PRESERVING_INT_TYPES and self._may_hold_fraction(node):
             cpp_type = "double"
         return self._index_int_type(cpp_type, self._index_int_place(node))
@@ -8545,6 +8603,9 @@ class TypeInferer:
                 return DRAWING_TYPE_TO_CPP["polyline"]
             if namespace == "color":
                 return "int64_t" if func_name in {"new", "rgb", "from_gradient"} else "int"
+            if func_name == "color" and self._is_color_value(node):
+                # In a double a missing color would be a number.
+                return "int64_t"
             if (namespace == "request" and func_name == "security"
                     and (held := self._security_call_cpp_type(node)) != "double"):
                 return held

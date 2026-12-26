@@ -92,10 +92,11 @@ from ..intrinsic_binding import bound_forms, number_range_refusal
 from ..matrix_overloads import is_number_type
 from ..pine_spelling import expr_start
 from ..security_contexts import (
-    CONTEXT_ANNOTATION, DEAD_ANNOTATION, OPENED_ANNOTATION, OWN_LINES_ANNOTATION,
-    request_argument, request_arguments, request_parameters,
+    CONTEXT_ANNOTATION, DEAD_ANNOTATION, OBJECT_PARTS_ANNOTATION, OPENED_ANNOTATION,
+    OWN_LINES_ANNOTATION, request_argument, request_arguments, request_parameters,
 )
 from ..symbols import PineType, TypeSpec, public_type_name, unify_pine_types
+from ..written_types import element_type
 from .. import signatures as sigs
 from .. import tv_input_choices as tv_in
 from .contracts import (
@@ -542,6 +543,9 @@ class CallHandlers:
             )
             for index, name in enumerate(func_def.params)
         }
+        checked = (id(func_def), *local_types.values())
+        if checked in self._checked_calls:
+            return
         previous_owner = self._current_top_level_stmt
         previous_scope = self._symbols.current_scope
         # Arguments were queried in the caller. Free names in the body
@@ -556,6 +560,19 @@ class CallHandlers:
         finally:
             self._current_top_level_stmt = previous_owner
             self._symbols.current_scope = previous_scope
+        if not self._calls_the_script(func_def):
+            self._checked_calls.add(checked)
+
+    def _calls_the_script(self, func_def) -> bool:
+        """Whether the body calls a function or a method of the script. What
+        that one gives can be known better at a later call. A method is
+        written behind a value, a built-in function behind a namespace."""
+        return any(
+            isinstance(node, FuncCall) and (
+                node.callee.name in self._func_defs if isinstance(node.callee, Identifier)
+                else self._value_bindings.namespace_name(
+                    getattr(node.callee, "object", None)) is None)
+            for node, _depth in iter_ast_nodes(func_def))
 
     def _merge_ta_args(self, func_name: str, node: FuncCall) -> list:
         """Merge positional args and kwargs into a unified positional list."""
@@ -1226,7 +1243,12 @@ class CallHandlers:
                 expr_pine_type = told if told != PineType.UNKNOWN else expr_pine_type
             [expr_pine_type] = self._listed_kinds(expr_node, (expr_pine_type,))
         else:
-            tuple_types = self._listed_kinds(expr_node, shape.types)
+            # The values of an array in an object go into one list (``request_objects``).
+            own = (expr_node.annotations or {}).get(OBJECT_PARTS_ANNOTATION, {})
+            tuple_types = tuple(
+                kind if (item := element_type(own.get(place))) is None
+                else _HINT_TYPES.get(item, PineType.UNKNOWN)
+                for place, kind in enumerate(self._listed_kinds(expr_node, shape.types)))
 
         # Cache the resolved element type on the call node so the
         # ``_type_spec_from_expr`` pass can map ``request.security_lower_tf``

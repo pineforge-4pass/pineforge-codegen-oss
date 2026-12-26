@@ -1972,9 +1972,9 @@ A multi-statement request.security helper must end with an expression, declarati
 request.security does not support multi-statement helpers with control flow
 ```
 
-Most requests run such a function with the lines of the script on their own bars. This one can't, because of an object that copy() makes. Make that object from its fields. If there is none, write the function without for ... in, break, continue and a switch on a line of its own.
+Most requests run such a function with the lines of the script on their own bars. This one can't. Write the function without for ... in, break, continue and a switch on a line of its own.
 
-**What to do:** Make a copied object from its fields, two = T.new(one.a) instead of two = one.copy(). If there is none, write the function without for ... in, break, continue and a switch on a line of its own.
+**What to do:** Write the function without for ... in, break, continue and a switch on a line of its own.
 
 ### PF-E3027
 
@@ -2224,7 +2224,7 @@ A multi-statement helper is used inside a request.security expression at a spot 
 the payload reads '<func_name>' on the chart's bar
 ```
 
-The request.security expression reads something that PineForge knows on the chart's bar alone. An object that copy() makes is one: make it from its fields, two = T.new(one.a) instead of two = one.copy(). In a block, a loop or a function, write the request on a line of its own ahead of it.
+The request.security expression reads something that PineForge knows on the chart's bar alone. In a block, a loop or a function, write the request on a line of its own ahead of it.
 
 ### PF-E3055
 
@@ -2886,7 +2886,7 @@ TradingView runs a script whose request reads both the value of an if, declared 
 the expression of a request reads '<name>', which the loop around it gives or changes; TradingView refuses this as well (CE10052)
 ```
 
-The expression of a request is worked out on the requested bars, and the loop around the request does not run there. TradingView refuses what that loop gives, such as its counter, what it changes above the request and what it works out from one of these, with CE10052.
+The expression of a request is worked out on the requested bars, and the loop around the request does not run there. TradingView refuses what that loop gives, such as its counter, what it changes above the request, in a list or an object too, and what it works out from one of these, with CE10052.
 
 **What to do:** Work the value out in a function that has the loop inside it, and ask the request for that function. Or write one request for each value ahead of the loop, keep the results in an array and read that in the loop.
 
@@ -2896,7 +2896,7 @@ The expression of a request is worked out on the requested bars, and the loop ar
 request.<request_name>() gives an object of the type '<type_name>', which PineForge can't hand to the chart: <reason>
 ```
 
-A request hands over numbers, bools, texts and colors, arrays, matrices and maps of these, and objects with such fields. It can't hand over an object with a field of another type, such as an enum, a drawing, a point or a list of objects, nor one that can't be worked out on the requested bars.
+A request hands over numbers, bools, texts, colors and points, arrays, matrices and maps of these, members of an enum, and objects with such fields or arrays of such objects. It can't hand over an object with another field, such as a drawing, nor one that can't be worked out on the requested bars.
 
 **What to do:** Ask for the values that it is made of as a tuple, as in \[a, b\] = request.security(symbol, timeframe, \[high, low\]), and make the object from them on the chart.
 
@@ -2906,7 +2906,7 @@ A request hands over numbers, bools, texts and colors, arrays, matrices and maps
 the expression of a request calls a function that reads '<name>', which a loop around the request changes; PineForge does not support this
 ```
 
-TradingView runs this and gives the function the value that the variable has on the chart in that pass of the loop. PineForge works the expression of a request out on the requested bars, and a loop around the request does not run there.
+TradingView gives the function the chart's value in that pass, if the variable has no var and the request asks for nothing else. PineForge does so where the function is one expression of such variables, constants and inputs. Any other one runs on the requested bars, and there the loop does not run.
 
 **What to do:** Call the function in the loop itself, without a request: the variable has the value of the chart on TradingView, too. Ask a request only for what has to come from the requested bars.
 

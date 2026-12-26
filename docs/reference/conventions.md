@@ -52,7 +52,9 @@ original until the bar of the copy ends; from the next bar on each object
 keeps its own. A copied type that is not bar-local therefore stores its
 array fields as `_PFRetainedArrayField<T>` (`codegen/retained_alias.py`):
 `share` gives the field of the copy a binding to the original's array, and
-`close`, after the bar's last statement, gives it an array of its own.
+`close`, after the bar's last statement, gives it an array of its own. The
+lines of a request do both on the request's own bars
+(`codegen/requested_run.py`; `tests/test_requested_objects.py`).
 `_reject_unsupported_udt_copy` notes a copy of a type without that storage,
 and `_generate` generates the script again with these types
 (`copied_types`). The copy of an `na` object of a type with array fields is

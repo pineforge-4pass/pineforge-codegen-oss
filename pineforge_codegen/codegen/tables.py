@@ -128,7 +128,30 @@ TIMESTAMP_CALENDAR_BODY = (
     "}()"
 )
 
-TIMEZONE_LAMBDA_BODIES = (TIMESTAMP_CALENDAR_BODY,)
+# Ahead of that body where the year can lie before 1583. A date before 15 October 1582
+# counts by the old calendar, in which every hundredth year is a leap year too, and in a
+# zone by its standard time of today (recorded on TradingView). A year begins with March
+# here, so its leap day comes last. ``_tz`` is the zone as the C library takes it, where
+# GMT+5 is UTC-5. Made ready once more it is UTC+5, as the script means it.
+OLD_DATE_BODY = (
+    "if (_yr < 1583 && pineforge::native_calendar::timezone_accepted(_tz)) { "
+    "struct tm _day = {}; "
+    "_day.tm_year = _yr - 1900; _day.tm_mon = _mo - 1; "
+    "_day.tm_mday = _dy; _day.tm_hour = _hr; _day.tm_min = _min; _day.tm_sec = _sc; "
+    "int64_t _secs = (int64_t)timegm(&_day); "
+    "if (_secs < -12219292800) { "
+    "const double _from_march = std::floor((_yr * 12.0 + _mo - 3) / 12.0); "
+    "_secs += (int64_t)(std::floor(_from_march / 100) - std::floor(_from_march / 400) - 2) * 86400; "
+    "const auto _east = [&](int64_t _on) { "
+    "return std::stoi(pine_str_format_time(_on, \"Z\", pineforge::normalize_timezone_for_posix(_tz))); "
+    "}; "
+    # On the first of January and of July 2026. Summer time lies further east.
+    "const int _hhmm = std::min(_east(1767225600000), _east(1782864000000)); "
+    "return (_secs - (_hhmm / 100 * 60 + _hhmm % 100) * 60) * 1000; "
+    "} } "
+)
+
+TIMEZONE_LAMBDA_BODIES = (TIMESTAMP_CALENDAR_BODY, OLD_DATE_BODY)
 
 
 # time_tradingday's call of its class-scope helper (TIME_TRADINGDAY_HELPER_CPP).
