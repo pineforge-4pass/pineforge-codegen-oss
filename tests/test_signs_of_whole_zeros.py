@@ -1,0 +1,109 @@
+"""The sign of a whole number's zero in the text of ``str.format`` and ``log.*``.
+
+All numbers are made up. Which zero has a sign follows from the row "Sign of a
+zero" in ``docs/reference/support-contracts.md``.
+"""
+
+import re
+
+import pytest
+
+from pineforge_codegen import transpile
+from tests._compile import run_emitted_tu
+
+
+# On the only bar ``nothing`` is 0, ``under`` is -6, ``small`` and ``maybe`` are -0.25.
+SCRIPT = '''//@version=6
+strategy("Signs of whole zeros")
+type Crate
+    int count
+up(float x) => math.ceil(x)
+same(int n) => n
+int nothing = bar_index - bar_index
+int under = nothing - 6
+float small = nothing - 0.25
+float maybe = bar_index < 0 ? na : small
+int cut = int(maybe)
+int nearest = math.round(small)
+int above = math.ceil(small)
+int below = math.floor(-nothing)
+int rest = under % 3
+int copied = 0
+copied := nearest
+var int kept = 8
+kept := math.ceil(small)
+var int divided = 0
+divided := under
+divided %= 3
+crate = Crate.new(math.round(small))
+behind = array.from(4, under % 2)
+front = array.from(under % 2, 4)
+named = map.new<string, int>()
+named.put("rest", under % 3)
+'''
+SIGNS = {
+    # A rounded number below zero and a remainder, out of what holds them.
+    "nearest": "-0",
+    "above": "-0",
+    "rest": "-0",
+    "copied": "-0",
+    "kept": "-0",
+    "divided": "-0",
+    "up(small)": "-0",
+    "same(nearest)": "-0",
+    "crate.count": "-0",
+    "behind.get(1)": "-0",
+    'named.get("rest")': "-0",
+    "close > 0 ? rest : 7": "-0",
+    "request.security(syminfo.tickerid, timeframe.period, math.round(small))": "-0",
+    # math.floor and math.ceil hand a minus zero on, and dividing by one gives minus infinity.
+    "below": "-0",
+    "math.ceil(-nothing)": "-0",
+    "1 / -nothing": "-∞",
+    "1 / rest": "-∞",
+    # A zero of int() is plain, so turning its sign makes a minus zero.
+    "int(-nothing)": "0",
+    "int(small)": "0",
+    "int(maybe)": "0",
+    "cut": "0",
+    "-cut": "-0",
+    # These make a plain zero, and str.tostring and array.join write no sign.
+    "math.round(-nothing)": "0",
+    "math.abs(rest)": "0",
+    "math.max(rest, 0)": "0",
+    "rest + 0": "0",
+    "str.tostring(rest)": "0",
+    'array.join(behind, "|")': "4|0",
+    # array.from begins with plain zeros: one in front of the first other number leaves them.
+    "front.get(0)": "0",
+}
+
+
+def test_a_text_shows_the_sign_whatever_holds_the_number():
+    cpp = transpile(SCRIPT + "".join(
+        f'row{n} = str.format("{{0}}", {value})\n' for n, value in enumerate(SIGNS)))
+    driver = r'''
+#include <iostream>
+int main() {
+    Bar bars[] = {Bar{10, 12, 9, 11, 1, 1743465600000LL}};
+    GeneratedStrategy strategy;
+    strategy.run(bars, 1, "1", "1");
+''' + "".join(f"    std::cout << strategy.row{n} << '\\n';\n" for n in range(len(SIGNS))) + "}\n"
+    rows = run_emitted_tu(cpp, driver, opt="-O0", label="signs of whole zeros")
+    assert dict(zip(SIGNS, rows.splitlines())) == SIGNS
+
+
+@pytest.mark.parametrize("value, text, is_double", [
+    ("math.round(bar_index / 4 - 1)", 'log.info("{0}", held)', True),
+    ("(bar_index - 3) % 3", 'log.info("{0}", held)', True),
+    # No minus zero can come of these two ...
+    ("math.round(bar_index / 4)", 'log.info("{0}", held)', False),
+    ("bar_index % 3", 'log.info("{0}", held)', False),
+    # ... and these texts never show one.
+    ("math.round(bar_index / 4 - 1)", 'log.info("{0}", math.round(held))', False),
+    ("(bar_index - 3) % 3", "log.info(str.tostring(held))", False),
+])
+def test_only_a_number_whose_sign_a_text_shows_is_a_double(value, text, is_double):
+    cpp = transpile('//@version=6\nstrategy("Whole numbers")\n'
+                    f"int held = 0\nheld := {value}\n{text}\n")
+    assert (re.search(r"^ *(\w+) held\b", cpp, re.M)[1] == "double") is is_double

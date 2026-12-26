@@ -2071,9 +2071,11 @@ class TypeInferer:
     def _int_operation_is_double(self, node) -> bool:
         """Whether ``node`` is a ``+ - *`` of whole numbers that is worked out
         in binary64 (``_leaves_exact_range``), or a sign or a product whose
-        zero keeps its minus sign (``_plan_minus_zeros``)."""
+        zero keeps its minus sign (``_plan_minus_zeros``). A remainder and a
+        rounded number can have that zero, too, but are doubles as they are
+        written."""
         if id(node) in self._minus_zeros:
-            return True
+            return isinstance(node, (UnaryOp, BinOp)) and node.op != "%"
         if not isinstance(node, BinOp) or node.op not in ("+", "-", "*"):
             return False
         owner = self._func_info_map.get(getattr(self, "_active_func_name", "") or "")
@@ -6652,6 +6654,9 @@ class TypeInferer:
             if self._int_cast_cpp_type(node) == "int64_t":
                 value = self._float_within_int64(value)
             value = f"std::trunc({value})"
+            if id(node) in self._minus_zeros:
+                # ``int(-0.4)`` is a plain zero (recorded), and adding 0.0 makes one.
+                value = f"({value} + 0.0)"
         else:
             value = ordinary(node)
         if id(node) not in self._whole_headers:
@@ -7233,10 +7238,13 @@ class TypeInferer:
         the values of ``str.format`` and ``log.*()``, with their functions.
 
         A whole number of TradingView is a double: ``str.format("{0}", -n)`` is
-        -0 where ``n`` is 0 (recorded). In C++ only a double has that zero, so
-        such a sign or product is worked out as one, and each place that holds
-        it on its way to the text is a double, too (``_MINUS_ZERO``). A script
-        without such a text keeps all its whole numbers."""
+        -0 where ``n`` is 0, and so is a name for ``math.round(x - 0.4)`` where
+        ``x`` is 0 (recorded). In C++ only a double has that zero, so such a
+        sign or product is worked out as one, and each place that holds it on
+        its way to the text is a double, too (``_MINUS_ZERO``). A script without
+        such a text keeps all its whole numbers."""
+        from .constant_values import constant_number
+
         pending, came = list(shown), set()
         while pending:
             value, owner = pending.pop()
@@ -7246,15 +7254,21 @@ class TypeInferer:
             came.add(key)
             if self._budget is not None:
                 self._budget.check(getattr(value, "loc", None), Phase.CODEGEN)
+            if (isinstance(value, FuncCall) and self._callees_of_a_number(value)
+                    and constant_number(self, self.ctx.ast, value, "round") is not None):
+                # What a function of the script makes of constants is one, too.
+                continue
             if self._makes_minus_zero(value, owner):
                 self._minus_zeros[id(value)] = value
             _itself, parts = self._whole_number_parts(value, owner, self._MINUS_ZERO)
             pending.extend((part, holder) for part, holder, wanted in parts if wanted)
 
     def _makes_minus_zero(self, value, owner) -> bool:
-        """Whether ``value`` makes a minus zero of whole numbers that have none:
-        the sign of one that can be 0, or a product of one that can be 0 with
-        one below it. A constant has no sign (recorded)."""
+        """Whether ``value`` makes a minus zero of numbers that have none: the
+        sign of a whole one that can be 0, a product of one that can be 0 with
+        one below it, the rest of one below 0, or a rounded float that can lie
+        below 0 or bring such a zero itself. A constant has no sign (recorded).
+        ``int()`` makes one in C++ alone (``_index_int_expr``)."""
         from .constant_values import constant_number
 
         owner = self._int_value_owners.get(id(value), owner)
@@ -7267,6 +7281,18 @@ class TypeInferer:
             found = None not in sides and any(
                 zero[0] <= 0 <= zero[1] and below[0] < 0
                 for zero, below in (sides, sides[::-1]))
+        elif isinstance(value, BinOp) and value.op == "%":
+            size = self._int_range(value.left, owner)
+            found = size is not None and size[0] < 0
+        elif isinstance(value, FuncCall):
+            name, namespace = self._resolve_callee(value.callee)
+            if (name, namespace) == ("int", None):
+                return True
+            given = (*value.args, *value.kwargs.values())
+            if (namespace, name) in self._DOUBLE_EMITTING_INT_CALLS and len(given) == 1:
+                size = self._int_range(given[0], owner)
+                found = (size is None or size[0] < 0) and self._can_be(
+                    self._FRACTION, given[0], owner)
         return found and constant_number(self, self.ctx.ast, value) is None
 
     # The calls whose text shows the sign of a zero.
@@ -7379,11 +7405,13 @@ class TypeInferer:
             divisor = constant_number(self, self.ctx.ast, value.right)
             if value.op == "%":
                 # The rest of an infinity is na, never infinite.
-                return 0 if divisor else self._MISSING, handed(
+                return minus if divisor else minus | self._MISSING, handed(
                     value.left, value.right,
                     kinds=wanted if wanted & self._MISSING else wanted & ~self._INFINITE)
             if not divisor:
-                return self._NOT_WHOLE, handed(value.left, kinds=wanted & self._MINUS_ZERO)
+                # A minus zero turns the sign of the infinity that it gives.
+                return self._NOT_WHOLE, handed(
+                    value.left, value.right, kinds=wanted & self._MINUS_ZERO)
             fixed = constant_number(self, self.ctx.ast, value)
             if fixed is not None:
                 return self._FRACTION if fixed % 1 else 0, ()
@@ -7580,10 +7608,13 @@ class TypeInferer:
             return itself, parts
         signed = wanted & self._MINUS_ZERO
         if namespace == "math":
+            rounded = self._MINUS_ZERO if id(call) in self._minus_zeros else 0
             if name == "round" and len(arguments) == 1:
-                return 0, handed(*arguments, kinds=lacking)
+                # A minus zero that it is given loses its sign, but not in the
+                # other two (recorded).
+                return rounded, handed(*arguments, kinds=lacking)
             if name in ("floor", "ceil"):
-                return 0, handed(*arguments, kinds=wanted & ~(self._FRACTION | self._MINUS_ZERO))
+                return rounded, handed(*arguments, kinds=wanted & ~self._FRACTION)
             if name == "abs":
                 return 0, handed(*arguments, kinds=wanted & ~self._MINUS_ZERO)
             if name in ("max", "min"):
