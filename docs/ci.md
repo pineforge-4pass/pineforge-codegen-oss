@@ -45,6 +45,11 @@ unavailable comparison, runs `native-checks.yml` on the admitted head.
 three `native-check` shards. `reference-engine` requires the shards to pass
 and checks their merged JUnit against both reference lists.
 
+The shards replay one-minute bars that `scripts/make_minute_bars.py` makes up
+from a fixed seed; the workflow holds the file's SHA-256. After a change of the
+script, write the file once and put its new sum there. No check downloads
+prices.
+
 The separate `engine-main` activation target calls the exact
 base-owned `engine-main-touched.yml` route. Its trusted `changes` job reads the
 admitted base/head diff and inventories; only a successful, identity-bound

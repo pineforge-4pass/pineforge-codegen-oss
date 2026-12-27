@@ -187,22 +187,20 @@ jobs:
           sudo apt-get install -y clang
           cd candidate
           python -m pip install -e ".[dev]"
-      # The battery replays one-minute prices. A public script builds their file from the
-      # exchange's archive, the same to the byte everywhere. Both sums are held here.
-      - name: "Load the one-minute prices"
+      # The replays need one-minute bars, not a market's prices. The script makes them up,
+      # the same to the byte everywhere; their sum is held here. Nothing is downloaded.
+      - name: "Make up the one-minute prices"
         shell: "bash"
         env:
-          PRICES_COMMIT: 44fe7f21ac75f8d74539927143b304403d7dcae7
-          SCRIPT_SHA256: 89715580c7b7e74d80bdf0a5e54f81fd68e1930de31ed19cfc5caf85f0a8c6cd
-          PRICES_SHA256: 451b10bb378b65d993a6b523434930aae0f1eb677713b078da0e52f63288a8ed
+          PRICES_SHA256: 69e5409a5e5a930d90772ee34bca6e3e44a27c77251c70ed3bf0531f36ff7187
         run: |
           set -euo pipefail
-          mkdir -p prices engine/corpus/data
-          curl --fail --silent --show-error --location --retry 3 --output prices/fetch_prices.py \
-            "https://raw.githubusercontent.com/pineforge-4pass/pineforge-data/$PRICES_COMMIT/scripts/fetch_prices.py"
-          echo "$SCRIPT_SHA256  prices/fetch_prices.py" | sha256sum --check -
-          python3 -I prices/fetch_prices.py prices/data ohlcv_ETH-USDT-USDT_1m.csv
-          mv prices/data/ohlcv_ETH-USDT-USDT_1m.csv engine/corpus/data/
+          if [[ ! -f candidate/scripts/make_minute_bars.py ]]; then
+            echo "::error::scripts/make_minute_bars.py is missing: bring this branch up to date with main"
+            exit 1
+          fi
+          mkdir -p engine/corpus/data
+          python3 -I candidate/scripts/make_minute_bars.py engine/corpus/data/ohlcv_ETH-USDT-USDT_1m.csv
           echo "$PRICES_SHA256  engine/corpus/data/ohlcv_ETH-USDT-USDT_1m.csv" | sha256sum --check -
       - name: "Run native host, daily request and historical generator checks"
         shell: "bash"
