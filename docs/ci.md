@@ -48,7 +48,8 @@ and checks their merged JUnit against both reference lists.
 The shards replay one-minute bars that `scripts/make_minute_bars.py` makes up
 from a fixed seed; the workflow holds the file's SHA-256. After a change of the
 script, write the file once and put its new sum there. No check downloads
-prices.
+prices; `tests/test_checks_download_no_prices.py` holds the workflows, the
+scripts that they start and the tests to that.
 
 The separate `engine-main` activation target calls the exact
 base-owned `engine-main-touched.yml` route. Its trusted `changes` job reads the
