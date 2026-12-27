@@ -1,6 +1,9 @@
+import os
 import shlex
+import shutil
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -177,3 +180,66 @@ def test_release_commit_dates_come_from_the_changelog_step():
     timestamp = "${{ steps." + step_id + ".outputs.timestamp }}"
     assert commit.get("GIT_AUTHOR_DATE") == timestamp
     assert commit.get("GIT_COMMITTER_DATE") == timestamp
+
+
+def _dated(tmp_path, moment, asked):
+    """Run the shipped step at `moment` (UTC): its exit, the heading and the timestamp it hands on."""
+    step = _release_steps()[_step_index(_release_steps(), DATE_STEP)]
+    assert step_env(step).get("RELEASE_DATE") == "${{ inputs.date }}"
+    commands, = runs(step)
+    epoch = int(datetime.fromisoformat(moment).replace(tzinfo=timezone.utc).timestamp())
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    # Only the reading of the clock is replaced; every other call is the machine's own date.
+    (tools / "date").write_text(
+        f'#!/bin/sh\nif [ "$*" = "+%s" ]; then echo {epoch}; else exec {shutil.which("date")} "$@"; fi\n',
+        encoding="utf-8",
+    )
+    (tools / "date").chmod(0o755)
+    (tools / "python3").symlink_to(sys.executable)
+    (tmp_path / "scripts").symlink_to(SCRIPT.parent)
+    (tmp_path / "CHANGELOG.md").write_text("# Changelog\n\n## Unreleased\n\n- New notes.\n", encoding="utf-8")
+    (tmp_path / "output").touch()
+    done = subprocess.run(
+        ["bash", "-c", commands], cwd=tmp_path, capture_output=True, text=True, check=False,
+        env={**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "NEW_VERSION": "1.16.0",
+             "RELEASE_DATE": asked, "GITHUB_OUTPUT": str(tmp_path / "output")},
+    )
+    heading = [line for line in (tmp_path / "CHANGELOG.md").read_text(encoding="utf-8").splitlines()
+               if line.startswith("## 1.16.0")]
+    return done, heading, (tmp_path / "output").read_text(encoding="utf-8").strip(), epoch
+
+
+# Without a day the heading and the commit go by UTC, as before.
+def test_a_release_without_a_day_is_dated_by_utc(tmp_path):
+    done, heading, handed_on, _epoch = _dated(tmp_path, "2030-12-31T23:30:00", "")
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert heading == ["## 1.16.0 — 2030-12-31"]
+    assert handed_on == "timestamp=2030-12-31T23:30:00+0000"
+
+
+# The given day stands in the heading, and the commit's date shows the same day without moving the moment.
+@pytest.mark.parametrize(("moment", "asked", "timestamp"), [
+    pytest.param("2030-12-31T23:30:00", "2031-01-01", "2031-01-01T07:30:00+0800", id="morning-in-the-east"),
+    pytest.param("2030-12-31T23:30:00", "2030-12-31", "2030-12-31T23:30:00+0000", id="the-day-by-utc"),
+    pytest.param("2030-12-31T11:00:00", "2031-01-01", "2031-01-01T01:00:00+1400", id="first-place-with-the-day"),
+    pytest.param("2031-01-01T03:00:00", "2030-12-31", "2030-12-31T15:00:00-1200", id="last-place-with-the-day"),
+])
+def test_a_given_day_dates_the_heading_and_the_commit(tmp_path, moment, asked, timestamp):
+    done, heading, handed_on, epoch = _dated(tmp_path, moment, asked)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert heading == [f"## 1.16.0 — {asked}"]
+    assert handed_on == f"timestamp={timestamp}"
+    assert datetime.strptime(timestamp, "%Y-%m-%dT%H:%M:%S%z").timestamp() == epoch, "the commit must keep the true moment"
+
+
+# A day that is over, or hasn't come, or isn't one, stops the release before anything is written.
+@pytest.mark.parametrize("asked", ["2030-12-30", "2031-01-02", "2030-01-01", "01.01.2031", "tomorrow"])
+def test_a_day_that_is_not_today_anywhere_is_refused(tmp_path, asked):
+    done, heading, handed_on, _epoch = _dated(tmp_path, "2030-12-31T23:30:00", asked)
+
+    assert done.returncode == 1
+    assert f"::error::'{asked}' isn't today anywhere on earth; by UTC it is 2030-12-31" in done.stdout
+    assert heading == [] and handed_on == ""

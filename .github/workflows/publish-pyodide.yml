@@ -6,6 +6,7 @@ name: Publish codegen-pyodide
 # after release.yml is green (see CONTRIBUTING.md). A tag push publishes nothing.
 # Every run first verifies a release tag on main.
 # Publish checks out its verified commit; manual dispatch defaults to a DRY RUN.
+# restore_latest=true publishes nothing: it sets npm's latest back to the tag's version.
 on:
   workflow_dispatch:
     inputs:
@@ -14,9 +15,14 @@ on:
         required: true
         type: string
       dry_run:
-        description: "npm publish --dry-run (default true). Set false to actually publish."
+        description: "Only look (default true). Set false to actually publish, or to move latest."
         type: boolean
         default: true
+      restore_latest:
+        description: "The way back: publish nothing, set npm's latest to the version of this tag."
+        required: false
+        type: boolean
+        default: false
       claim_version:
         description: "placeholder version for the claim job (e.g. 0.0.2 for the OIDC proof)"
         required: false
@@ -32,8 +38,11 @@ permissions:
   contents: read
   id-token: write   # npm OIDC Trusted Publishing
 
+# One lock for every run, whatever its tag: a way back that ran beside a
+# publication would say that it worked, and the publication, ending later, would
+# move latest on again.
 concurrency:
-  group: publish-pyodide-${{ inputs.tag }}
+  group: publish-pyodide
   cancel-in-progress: false
 
 jobs:
@@ -84,7 +93,7 @@ jobs:
 
   publish:
     needs: tag-guard
-    if: ${{ github.ref == 'refs/heads/main' && !inputs.claim_placeholder }}
+    if: ${{ github.ref == 'refs/heads/main' && !inputs.claim_placeholder && !inputs.restore_latest }}
     runs-on: ubuntu-latest
     # GitHub environment with a main-only deployment-branch policy: the server-side bound on npm publishing.
     environment: npm-publish
@@ -158,9 +167,86 @@ jobs:
             npm publish --dry-run --access=public ${tag[@]+"${tag[@]}"}
           fi
 
+  # The way back: latest goes to a version that npm has already. By hand alone;
+  # no publication runs it. It stands in this file because npm gives the right to
+  # change the package to this workflow and this environment.
+  restore-latest:
+    needs: tag-guard
+    if: ${{ github.ref == 'refs/heads/main' && inputs.restore_latest }}
+    runs-on: ubuntu-24.04
+    environment: npm-publish
+    permissions: { contents: read, id-token: write }
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+
+      # Moving a dist-tag without a stored token needs npm >= 11.21.0. The publish
+      # job keeps the npm that it publishes with.
+      - run: npm install -g npm@11.21.0
+
+      - name: Set latest back
+        env:
+          NPM_CONFIG_REGISTRY: https://registry.npmjs.org
+          PACKAGE: "@pineforge/codegen-pyodide"
+          TAG: ${{ inputs.tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          SCRATCH: restore-${{ github.run_id }}-${{ github.run_attempt }}
+          PAUSE: "5"
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          if [[ "$version" == *-* ]]; then
+            echo "::error::latest never goes to a prerelease, and $version is one"
+            exit 1
+          fi
+          if ! before=$(npm view "$PACKAGE" dist-tags.latest --prefer-online) || [ -z "$before" ]; then
+            echo "::error::npm doesn't say where latest stands; nothing was changed"
+            exit 1
+          fi
+          if ! published=$(npm view "$PACKAGE@$version" version --prefer-online 2> npm-said.txt) \
+              && ! grep -q E404 npm-said.txt; then
+            cat npm-said.txt >&2
+            echo "::error::npm doesn't say whether $version is published, its own words stand above; latest is still $before"
+            exit 1
+          fi
+          if [ "$published" != "$version" ]; then
+            echo "::error::$PACKAGE $version isn't published at npm; latest is still $before"
+            exit 1
+          fi
+          if [ "$DRY_RUN" != false ]; then
+            echo "DRY RUN: latest is $before and would go to $version (dispatch with dry_run=false moves it)"
+            exit 0
+          fi
+          point() {  # point <dist-tag>: let it name this version, or stop with the reason
+            if npm dist-tag add "$PACKAGE@$version" "$1" 2> npm-said.txt; then return 0; fi
+            cat npm-said.txt >&2
+            if grep -q -E 'E401|E403|E404|ENEEDAUTH' npm-said.txt; then
+              echo "::error::npm doesn't let this workflow move a dist-tag. The owner of $PACKAGE has to tick \"Allow npm dist-tag\" for its trusted publisher on npmjs.com. latest is still $before"
+            else
+              echo "::error::npm didn't move $1, its own words stand above; latest is still $before"
+            fi
+            exit 1
+          }
+          # Try the right on a name that nobody installs, before latest moves.
+          point "$SCRATCH"
+          npm dist-tag rm "$PACKAGE" "$SCRATCH" || echo "::warning::npm keeps the dist-tag $SCRATCH; it does no harm"
+          point latest
+          for _ in {1..24}; do
+            now=$(npm view "$PACKAGE" dist-tags.latest --prefer-online || true)
+            if [ "$now" = "$version" ]; then
+              echo "::notice::latest: $before -> $version"
+              exit 0
+            fi
+            sleep "$PAUSE"
+          done
+          echo "::error::npm took the change to $version, but still answers latest = ${now:-nothing}; look at npmjs.com"
+          exit 1
+
   claim-npm:
     needs: tag-guard
-    if: ${{ github.ref == 'refs/heads/main' && inputs.claim_placeholder }}
+    if: ${{ github.ref == 'refs/heads/main' && inputs.claim_placeholder && !inputs.restore_latest }}
     runs-on: ubuntu-24.04
     # Same environment as `publish`: the placeholder claim is gated by the main-only policy too.
     environment: npm-publish
