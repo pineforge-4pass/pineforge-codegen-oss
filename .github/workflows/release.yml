@@ -22,6 +22,11 @@ on:
         required: false
         type: string
         default: ""
+      date:
+        description: "Day in the changelog heading, YYYY-MM-DD: any day that it is somewhere on earth when the run starts. Leave blank for today by UTC."
+        required: false
+        type: string
+        default: ""
       dry_run:
         description: "Skip PyPI publish + tag; only build + show the new version."
         required: false
@@ -89,9 +94,24 @@ jobs:
         id: changelog
         env:
           NEW_VERSION: ${{ steps.ver.outputs.new }}
+          RELEASE_DATE: ${{ inputs.date }}
         run: |
           set -euo pipefail
-          timestamp=$(date -u '+%Y-%m-%dT%H:%M:%S%z')
+          now=$(date +%s)
+          zone=UTC
+          if [ -n "$RELEASE_DATE" ]; then
+            # The release commit takes this timestamp. It keeps the true moment and
+            # writes it by a clock on which it is that day: UTC, +08:00, or an edge.
+            zone=
+            for clock in UTC UTC-8 UTC-14 UTC+12; do
+              if [ "$(TZ=$clock date -d "@$now" '+%Y-%m-%d')" = "$RELEASE_DATE" ]; then zone=$clock; break; fi
+            done
+            if [ -z "$zone" ]; then
+              echo "::error::'$RELEASE_DATE' isn't today anywhere on earth; by UTC it is $(date -u -d "@$now" '+%Y-%m-%d')"
+              exit 1
+            fi
+          fi
+          timestamp=$(TZ=$zone date -d "@$now" '+%Y-%m-%dT%H:%M:%S%z')
           python3 scripts/release_version.py changelog write CHANGELOG.md "$NEW_VERSION" --date="${timestamp%%T*}"
           printf 'timestamp=%s\n' "$timestamp" >> "$GITHUB_OUTPUT"
 

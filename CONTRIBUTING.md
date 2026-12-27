@@ -148,6 +148,11 @@ GitHub account with write access, publishes npm with this separate dispatch:
 gh workflow run publish-pyodide.yml --repo pineforge-4pass/pineforge-codegen-oss --ref main -f tag=<tag> -f dry_run=false
 ```
 
+`release.yml` dates the changelog heading by UTC. Give `-f date=YYYY-MM-DD` for
+another day, for example when it is already tomorrow where you are. It takes any
+day that it is somewhere on earth when the run starts, and the release commit
+shows the same day.
+
 Use the existing release tag in place of `<tag>`. Set `dry_run=true` to
 validate first. A tag push alone publishes nothing. A green `release.yml`
 run does not mean npm published; watch the `publish-pyodide.yml` run.
@@ -159,7 +164,7 @@ checks the dispatch ref is `refs/heads/main`, validates the release pattern
 fetches tags and full main history, peels the tag to a 40-hex commit and
 checks that commit is an ancestor of `refs/remotes/origin/main`.
 A missing tag, a tag that cannot peel to a commit, an invalid name or a tag
-outside main fails the run before either npm job can start. Publish checks
+outside main fails the run before any npm job can start. Publish checks
 out the verified commit SHA with credentials persistence disabled, verifies
 its `VERSION`, and runs the gate before publishing. The workflow run stays
 at `refs/heads/main` while its checkout uses the pinned commit; moving the tag
@@ -170,13 +175,29 @@ For a manual npm dry run, dispatch `publish-pyodide.yml` on `main` with
 after a successful tag push, dispatch on `main` with the existing release
 `tag` and `dry_run=false`. A placeholder claim uses `claim_placeholder=true`
 and the same required tag guard. The guard fails a dispatch at another ref;
-both npm jobs also retain their main-ref job conditions and require the
+all three npm jobs also retain their main-ref job conditions and require the
 guard to succeed.
+
+**The way back.** To give people an earlier version again, set npm's `latest` to
+it. This publishes nothing and removes nothing:
+
+```sh
+gh workflow run publish-pyodide.yml --repo pineforge-4pass/pineforge-codegen-oss --ref main -f tag=<earlier tag> -f restore_latest=true -f dry_run=false
+```
+
+With `dry_run=true` the run only says where `latest` stands and where it would
+go. It refuses a version that npm doesn't have, and a prerelease. Before it moves
+`latest`, it tries its right on a dist-tag of its own name; giving the tag that
+`latest` names already tries the right and changes nothing. The package's owner
+has to allow this once on npmjs.com ("Allow npm dist-tag" for the trusted
+publisher); without that the run stops and says so. The next stable publication
+moves `latest` again.
+
 The guard and job conditions live in the workflow file on `main`, but GitHub
 executes the file from the dispatched ref, so they alone cannot stop a user
 with write access who pushes and dispatches a modified workflow on another
-branch. The server-side bound is the GitHub environment `npm-publish`: both npm
-jobs (`publish` and `claim-npm`) run in it, and it carries a `main`-only
+branch. The server-side bound is the GitHub environment `npm-publish`: all npm
+jobs (`publish`, `claim-npm` and `restore-latest`) run in it, and it carries a `main`-only
 deployment-branch policy, so a run from any other ref is refused by GitHub. The
 npm trusted publisher for the package is set by the repository owner to require
 that environment (owner decision NPM-TP; that setting lives on npmjs.com and

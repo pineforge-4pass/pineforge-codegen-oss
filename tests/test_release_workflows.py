@@ -347,16 +347,21 @@ def assert_tagged_npm_dispatch(text):
         "  group: publish-pyodide-${{ inputs.tag }}\n"
         "  cancel-in-progress: false\n"
     ) in text, "serialize by release tag without cancelling an active publish"
-    for job_id, claim in (("publish", "!inputs.claim_placeholder"), ("claim-npm", "inputs.claim_placeholder")):
+    # Any inputs start just one of the three jobs.
+    for job_id, asked in (
+        ("publish", "!inputs.claim_placeholder && !inputs.restore_latest"),
+        ("claim-npm", "inputs.claim_placeholder && !inputs.restore_latest"),
+        ("restore-latest", "inputs.restore_latest"),
+    ):
         assert (
-            f"    if: ${{{{ github.ref == 'refs/heads/main' && {claim} }}}}\n"
+            f"    if: ${{{{ github.ref == 'refs/heads/main' && {asked} }}}}\n"
         ) in workflow_jobs(text).get(job_id, ""), f"{job_id} must refuse dispatches outside main"
-        # The server-side bound: both npm jobs run in the `npm-publish` environment (main-only policy).
+        # The server-side bound: every npm job runs in the `npm-publish` environment (main-only policy).
         env_lines = re.findall(r"^    environment:[^\n]*$", workflow_jobs(text).get(job_id, ""), re.M)
         assert env_lines == ["    environment: npm-publish"], (
             f"{job_id} must declare exactly `environment: npm-publish`"
         )
-    assert text.count("environment:") == 2, "only the two npm jobs may declare an environment"
+    assert text.count("environment:") == 3, "only the three npm jobs may declare an environment"
     scripts = re.findall(
         r"^(?:        run:|      - run:)[^\n]*(?:\n(?: {10}[^\n]*|))*", text, re.M
     )
@@ -401,6 +406,8 @@ def test_npm_dispatch_uses_main_and_a_verified_tag_commit():
     ("  cancel-in-progress: false\n", "  cancel-in-progress: true\n"),
     ("github.ref == 'refs/heads/main' && !inputs.claim_placeholder", "!inputs.claim_placeholder"),
     ("github.ref == 'refs/heads/main' && inputs.claim_placeholder", "inputs.claim_placeholder"),
+    ("github.ref == 'refs/heads/main' && inputs.restore_latest", "inputs.restore_latest"),
+    ("!inputs.claim_placeholder && !inputs.restore_latest", "!inputs.claim_placeholder"),
     ("  tag-guard:\n", "  removed-tag-guard:\n"),
     ("  tag-guard:\n", "  tag-guard:\n    if: false\n"),
     ("  tag-guard:\n", "  tag-guard:\n    needs: publish\n"),
@@ -437,7 +444,7 @@ def test_npm_dispatch_pin_rejects_real_workflow_mutations(original, replacement)
         assert_tagged_npm_dispatch(mutant)
 
 
-@pytest.mark.parametrize("job_id", ["publish", "claim-npm"])
+@pytest.mark.parametrize("job_id", ["publish", "claim-npm", "restore-latest"])
 @pytest.mark.parametrize("original,replacement", [
     ("    needs: tag-guard\n", ""),
     ("    needs: tag-guard\n", "    needs: tag-guard\n    continue-on-error: true\n"),
@@ -451,7 +458,7 @@ def test_npm_jobs_cannot_bypass_a_failed_or_skipped_guard(job_id, original, repl
         assert_tagged_npm_dispatch(mutant)
 
 
-@pytest.mark.parametrize("job_id", ["publish", "claim-npm"])
+@pytest.mark.parametrize("job_id", ["publish", "claim-npm", "restore-latest"])
 @pytest.mark.parametrize("original,replacement", [
     ("    environment: npm-publish\n", ""),
     ("    environment: npm-publish\n", "    environment: production\n"),
