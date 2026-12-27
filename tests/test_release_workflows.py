@@ -342,11 +342,12 @@ def assert_tagged_npm_dispatch(text):
     assert "        default:" not in tag_input[1], "tag must be supplied explicitly"
     assert "github.ref_name" not in text, "npm tag must come from the input"
     assert "startsWith(github.ref" not in text, "npm must not test for a tag-ref run"
+    # A publication moves latest when it ends, so a way back must not run beside one.
     assert (
-        "concurrency:\n"
-        "  group: publish-pyodide-${{ inputs.tag }}\n"
+        "\nconcurrency:\n"
+        "  group: publish-pyodide\n"
         "  cancel-in-progress: false\n"
-    ) in text, "serialize by release tag without cancelling an active publish"
+    ) in text, "one lock for every run, whatever its tag, without cancelling an active publish"
     # Any inputs start just one of the three jobs.
     for job_id, asked in (
         ("publish", "!inputs.claim_placeholder && !inputs.restore_latest"),
@@ -402,7 +403,7 @@ def test_npm_dispatch_uses_main_and_a_verified_tag_commit():
     ("        required: true\n        type: string\n", "        required: false\n        type: string\n"),
     ("        required: true\n        type: string\n", "        required: true\n        type: boolean\n"),
     ("        required: true\n        type: string\n", '        required: true\n        type: string\n        default: ""\n'),
-    ("group: publish-pyodide-${{ inputs.tag }}", "group: publish-pyodide-${{ github.ref }}"),
+    ("group: publish-pyodide\n", "group: publish-pyodide-${{ inputs.tag }}\n"),
     ("  cancel-in-progress: false\n", "  cancel-in-progress: true\n"),
     ("github.ref == 'refs/heads/main' && !inputs.claim_placeholder", "!inputs.claim_placeholder"),
     ("github.ref == 'refs/heads/main' && inputs.claim_placeholder", "inputs.claim_placeholder"),

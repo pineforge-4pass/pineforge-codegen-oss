@@ -38,8 +38,11 @@ permissions:
   contents: read
   id-token: write   # npm OIDC Trusted Publishing
 
+# One lock for every run, whatever its tag: a way back that ran beside a
+# publication would say that it worked, and the publication, ending later, would
+# move latest on again.
 concurrency:
-  group: publish-pyodide-${{ inputs.tag }}
+  group: publish-pyodide
   cancel-in-progress: false
 
 jobs:
@@ -202,7 +205,13 @@ jobs:
             echo "::error::npm doesn't say where latest stands; nothing was changed"
             exit 1
           fi
-          if [ "$(npm view "$PACKAGE@$version" version --prefer-online || true)" != "$version" ]; then
+          if ! published=$(npm view "$PACKAGE@$version" version --prefer-online 2> npm-said.txt) \
+              && ! grep -q E404 npm-said.txt; then
+            cat npm-said.txt >&2
+            echo "::error::npm doesn't say whether $version is published, its own words stand above; latest is still $before"
+            exit 1
+          fi
+          if [ "$published" != "$version" ]; then
             echo "::error::$PACKAGE $version isn't published at npm; latest is still $before"
             exit 1
           fi

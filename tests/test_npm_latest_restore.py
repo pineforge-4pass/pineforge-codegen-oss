@@ -35,6 +35,8 @@ NPM = dedent('''\
         fail("npm error code ENOTFOUND")
     if args[0] == "view" and args[2] == "version":
         wanted = args[1].rsplit("@", 1)[1]
+        if wanted == state.get("no_answer_about"):
+            fail("npm error code ETIMEDOUT")
         if wanted not in state["versions"]:
             fail("npm error code E404\\nnpm error 404 No match found for version " + wanted)
         print(wanted)
@@ -126,6 +128,9 @@ def test_an_answer_that_never_comes_is_told(tmp_path):
 @pytest.mark.parametrize(("tag", "state", "reason"), [
     pytest.param("v1.0.9", {}, "1.0.9 isn't published at npm; latest is still 1.1.0", id="not-published"),
     pytest.param("v1.2.0-rc.1", {}, "latest never goes to a prerelease, and 1.2.0-rc.1 is one", id="prerelease"),
+    pytest.param("v1.0.0", {"no_answer_about": "1.0.0"},
+                 "npm doesn't say whether 1.0.0 is published, its own words stand above; latest is still 1.1.0",
+                 id="no-answer-about-the-version"),
     pytest.param("v1.0.0", {"down": True}, "npm doesn't say where latest stands; nothing was changed", id="no-answer"),
     pytest.param("v1.0.0", {"tags": {}}, "npm doesn't say where latest stands; nothing was changed", id="no-latest"),
 ])
