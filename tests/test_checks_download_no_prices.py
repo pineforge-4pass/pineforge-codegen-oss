@@ -1,11 +1,12 @@
 """No check of this repository downloads prices.
 
 Read are the files below ``.github``, every file of code that one of them names and every one that
-such a file names in turn. Each web address and each other repository in them has to stand in
-KNOWN, with what it is: this test can't read what lies there, such as a script that a step fetches
-from another repository and starts. None of these files, and no test, may hold the address of a
-source of prices or a program that loads from one. A symbol such as BINANCE:ETHUSDT.P is no
-address. Pages aren't read: they may tell people what to load on their own computers.
+such a file names in turn. Each web address and each other repository in them, also one whose
+action or workflow is used, has to stand in KNOWN, with what it is: this test can't read what lies
+there, such as a script that a step fetches and starts. None of these files, and no test, may hold
+the address of a source of prices or a program that loads from one. A symbol such as
+BINANCE:ETHUSDT.P is no address. Pages aren't read: they may tell people what to load on their own
+computers.
 
 The file needs nothing else of the repository. Another one can take it with a list of its own.
 """
@@ -32,6 +33,9 @@ KNOWN = {
     "pineforge-4pass/pineforge-engine": "the engine that the checks build and run on made-up bars",
     "${{ github.repository ": "this repository",
     "${{ vars.WORKFLOW_REPO": "our own baseline, for its promotion",
+    "actions/": "GitHub's own steps",
+    "google-github-actions/": "Google's steps for its cloud",
+    "pypa/gh-action-pypi-publish@": "the step that publishes the package",
 }
 
 ADDRESS = re.compile(
@@ -47,11 +51,12 @@ LOADER = re.compile(
     r"|python-okx|coinbase-advanced-py|krakenex|python-kucoin"
     r"|fetch_prices(?:\.py)?"  # the script of pineforge-data for people's own computers
     r")(?![\w-])")
-PLACE = re.compile(r"(?i)\b(?:https?|wss?|ftp)://[^\s\"'`<>()\\]+")
+PLACE = re.compile(r"(?i)\b(?:(?:https?|wss?|ftp|ssh|git)://|git@)[^\s\"'`<>()\\]+"
+                   r"|(?<=gh repo clone )[\w.$-]+/[\w.$-]+")
 REPOSITORY = re.compile(  # in a workflow or an action, on a line of its own or in {braces}
-    r"""(?i)(?:^|[{,])\s*(?:-\s+)?["']?repository["']?\s*:\s*["']?([^\s"'#,{}][^"'#,}\n]*)""")
+    r"""(?i)(?:^|[{,])\s*(?:-\s+)?["']?(?:repository|uses)["']?\s*:\s*["']?([^\s"'#,{}][^"'#,}\n]*)""")
 SCRIPT = re.compile(r"(?i)https?://(?:raw|gist)\.github[\w.]*/[^\s\"'`<>()\\]+")  # all that a test may not name
-HERE = re.compile(r"(?i)\w+://(?:localhost|127\.0\.0\.1|\[::1\])\b")
+HERE = re.compile(r"(?i)\./|\w+://(?:localhost|127\.0\.0\.1|\[::1\])\b")  # an action or a server of our own
 
 CODE = {".yml", ".yaml", ".py", ".sh", ".bash", ".js", ".cjs", ".mjs", ".ts", ".mts", ".tsx",
         ".toml", ".cmake", ".mk", ".ps1", ".rs", ".go"}
@@ -147,6 +152,14 @@ START = "jobs:\n  check:\n    steps:\n      - run: "
     pytest.param({CHECK: "jobs:\n  check:\n    steps:\n      - uses: actions/checkout@v7\n"
                          "        with: {path: engine, repository: some/where}\n"},
                  f"{CHECK}:5", id="another repository in braces"),
+    pytest.param({CHECK: "jobs:\n  check:\n    steps:\n      - uses: some/where@v1\n"},
+                 f"{CHECK}:4", id="an action of another repository"),
+    pytest.param({CHECK: "jobs:\n  check:\n    uses: 'some/where/.github/workflows/bars.yml@main'\n"},
+                 f"{CHECK}:3", id="a workflow of another repository"),
+    pytest.param({CHECK: START + "git clone git@github.com:some/where.git\n"},
+                 f"{CHECK}:4", id="another repository by ssh"),
+    pytest.param({CHECK: START + "gh repo clone some/where bars\n"},
+                 f"{CHECK}:4", id="another repository by gh"),
     pytest.param({CHECK: START + "curl https://data.binance.vision/data/futures/klines.zip\n"},
                  f"{CHECK}:4", id="an address in a step"),
     pytest.param({CHECK: START + "pip install 'ccxt>=4'\n"},
@@ -175,7 +188,10 @@ def test_a_planted_line_is_found(tmp_path, files, place):
 
 def test_what_loads_no_prices_stays_quiet(tmp_path):
     assert ways_out(_repository(tmp_path, {
-        CHECK: START + "python3 scripts/made.py https://github.com/$REPO/pull/1  # docs/prices.md\n",
+        CHECK: "permissions: {contents: read, statuses: write}\n" + START
+               + "python3 scripts/made.py https://github.com/$REPO/pull/1  # docs/prices.md\n"
+                 "      - uses: actions/checkout@v7\n"
+                 "  native:\n    uses: ./.github/workflows/native.yml\n",
         "scripts/made.py": 'SYMBOLS = ["BINANCE:ETHUSDT.P", "BYBIT:SOLUSDT.P", "okx", "gate.compare"]\n'
                            'URL = "http://127.0.0.1:8080/"\n',
         "docs/prices.md": "On your own computer: https://data.binance.vision\n",
