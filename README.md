@@ -798,7 +798,7 @@ organization's own use, Fund for managers of others' capital and for
 institutional investment capital such as endowments and pension or public
 funds (by assets under management), and OEM / Embedded for products and
 hosted services. Email **enterprise@pineforge.dev** with questions or for a
-quote. The commercial-license store (coming soon) will take orders online.
+quote. You can also order online at [license.pineforge.dev](https://license.pineforge.dev).
 
 ## Explicit Pine execution attachment
 
