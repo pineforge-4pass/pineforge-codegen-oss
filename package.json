@@ -11,6 +11,6 @@
   },
   "devDependencies": {
     "pyodide": "314.0.8",
-    "tar": "^8.1.10"
+    "tar": "^8.2.2"
   }
 }
