@@ -1,0 +1,53 @@
+//@version=6
+strategy("Loops in requests", overlay = true)
+// A request for days runs functions with a loop, one of them writes to its own object. It also
+// names a sum that a loop of the script makes, and it stands in a loop itself.
+type Tally
+    int up = 0
+    int down = 0
+counted(int bars) =>
+    Tally seen = Tally.new()
+    for i = 0 to bars - 1
+        if close[i] == open[i]
+            continue
+        if close[i] > open[i]
+            seen.up += 1
+        else
+            seen.down += 1
+        if seen.up > 8
+            break
+    seen.up - seen.down
+method above(float this, int bars) =>
+    Tally seen = Tally.new()
+    for i = 1 to bars
+        seen.up += this > this[i] ? 1 : 0
+    seen.up
+farthest(float source, int bars) =>
+    float best = source
+    int i = 0
+    while i < bars
+        i += 1
+        if na(source[i])
+            break
+        best := math.max(best, source[i])
+    best
+int length = input.int(10, "Days", minval = 1, maxval = 50)
+int days = request.security(syminfo.tickerid, "D", counted(length))
+int risen = request.security(syminfo.tickerid, "D", close.above(5))
+float peak = request.security(syminfo.tickerid, "D", farthest(high, 20))
+float total = 0.0
+for i = 0 to 4
+    if close[i] > open[i]
+        total += close[i] - open[i]
+    else if volume[i] == 0
+        continue
+    if total > 1000
+        break
+float ofDay = request.security(syminfo.tickerid, "D", total)
+float highest = 0.0
+for i = 1 to 2
+    highest := math.max(highest, nz(request.security(syminfo.tickerid, "D", high), 0.0))
+if days > 0 and risen > 2 and total > ofDay and close > 0.9 * peak
+    strategy.entry("Long", strategy.long)
+if days < 0 or close < 0.8 * highest
+    strategy.close("Long")

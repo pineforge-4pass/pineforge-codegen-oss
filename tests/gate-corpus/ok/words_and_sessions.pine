@@ -1,0 +1,23 @@
+//@version=6
+strategy("Words and sessions", overlay = true)
+// Patterns in a text, words for trading hours, and what a bar and a session say of themselves.
+string hours = input.session("24x7", "Hours")
+string usual = input.session("regular", "Usual hours")
+string morning = input.session("0930-1200:23456", "Morning")
+string pattern = input.string("[A-Z]+", "Pattern")
+string letters = str.match(syminfo.ticker, pattern)
+string digits = str.match("bar 12", "[0-9]+")
+bool active = not na(time(timeframe.period, hours))
+bool early = not na(time(timeframe.period, morning, syminfo.timezone))
+bool plain = usual == session.regular and str.length(letters) > 0 and digits == "12"
+fresh() => session.isfirstbar[1] or session.isfirstbar_regular[1]
+bool ready = timeframe.main_period == timeframe.period and (session.ismarket or barstate.isnew) and barstate.isconfirmed
+float settled = barstate.isrealtime ? open : close
+max_bars_back(settled, 60)
+float day = request.security(syminfo.tickerid, "D", settled[1], lookahead = barmerge.lookahead_on)
+float still = request.security(syminfo.tickerid, "D", close[barstate.isrealtime ? 1 : 0])[barstate.isrealtime ? 0 : 1]
+float score = close + (open + (session.ispremarket ? 1.0 : 0.0) + (barstate.isfirst ? 1.0 : 0.0))
+if ready and active and plain and close > day and score > close + open - 1
+    strategy.entry("Long", strategy.long, comment = early ? "early" : letters)
+if close < still or fresh() and session.ispostmarket
+    strategy.close("Long")

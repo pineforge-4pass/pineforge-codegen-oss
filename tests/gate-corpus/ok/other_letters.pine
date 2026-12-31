@@ -1,0 +1,20 @@
+//@version=6
+// 一个小例子：名称、说明和注释都是中文，也有表情符号 🐧。
+strategy("两条均线 🐧", overlay = true)
+// Größe und Länge der beiden Linien: auch Umlaute stehen in einem Kommentar.
+int fast = input.int(9, "快线长度", minval = 1, tooltip = "越短越灵敏")
+int slow = input.int(21, "慢线长度", minval = 2, group = "设置")
+string side = input.string("做多", "方向", options = ["做多", "做空", "两边都做"])
+bool mark = input.bool(true, "Länge zeigen")
+float quick = ta.ema(close, fast) // 快线
+float calm = ta.ema(close, slow) // 慢线
+bool up = ta.crossover(quick, calm)
+bool down = ta.crossunder(quick, calm)
+if up and side != "做空"
+    strategy.entry("多", strategy.long, comment = "金叉 🚀")
+if down and side != "做多"
+    strategy.entry("空", strategy.short, comment = "死叉")
+if down and side == "做多"
+    strategy.close("多", comment = "übrig: " + str.tostring(str.length("é😀")))
+if mark and up
+    log.info("长度 {0}", fast)

@@ -434,8 +434,7 @@ def test_step_evidence_only_promotes_an_unknown_start(
 ):
     # Derive the family from authored evidence, never a signature's FLOAT
     # default or the analyzer's guessed storage for an untyped parameter.
-    # The literal int start with float end and step is measured in
-    # tradingview_quantities.json: int_start_float_end_float_step.
+    # TradingView refuses the literal int start with a float end and step.
     # Other start expressions and requested/bound compositions are derived.
     end = "(walkIndex >= 0 ? 1.0 : 1.0)" if counter_bound else "1.0"
     body = (

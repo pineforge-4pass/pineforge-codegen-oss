@@ -1,0 +1,33 @@
+//@version=6
+strategy("Long lines", overlay = true, // The first line of a call ends with a comment
+     default_qty_type = strategy.fixed, // and so does the next one.
+     default_qty_value = 1)
+// Lines that go on: behind a comma, behind an operator, and with an operator at their start.
+int length = input.int(8, "Length", minval = 1, // the quick one
+     maxval = 50)
+float quick = ta.ema(close, length) // a comment behind a line
+float slow = ta.ema(close,
+     length * 3)
+bool up = quick > slow and
+     close > open and
+     volume > 0
+bool down = quick < slow
+     and close < open
+     or close < slow
+     and open < slow
+string word = up ? "rising" :
+     down ? "falling" :
+     "at rest"
+float away = up
+     ? close - slow
+     : slow - close
+float whole = quick +
+     float(high - low) +
+     1.0 * float(close * 2)
+android = away > whole // begins like "and", but is a name
+if up and
+     nz(ta.barssince(down), 5) > 2 // in the head of a block
+    strategy.entry("Long", strategy.long,
+         comment = word) // behind the last line of a call
+if down or android
+    strategy.close("Long")

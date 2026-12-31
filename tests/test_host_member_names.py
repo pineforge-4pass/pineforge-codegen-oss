@@ -41,7 +41,7 @@ from tests._e2e import (
     REPO_ROOT, Build, assert_same_runs, chart_feed_head, execute_all, ok,
     reference_codegen, reference_engine, skip_unless_e2e_env, transpile_json,
 )
-from tests._private_fixtures import private_fixture
+from tests._private_fixtures import private_fixture, private_scripts
 from tests.test_e2e_session_history import LEGACY, QUARTER, _replay, _utc_ms
 from tests.test_e2e_session_ismarket import next_chart_bar
 
@@ -195,15 +195,16 @@ def _scan_battery_chunk(sources: list[Path], names: set[str]) -> tuple[dict[str,
     return _battery_members(sources, _generator(), names)
 
 
-def test_generated_code_reads_no_unreserved_host_member() -> None:
-    """Every host member a transpiled battery names unqualified (the public
-    test fixtures, the gate corpus and the engine's public corpus) is in the
-    reserved set: a new lowering that reads a host member the derivation
-    cannot see fails here."""
+@cache
+def _battery_host():
+    """Derive the host once, when a battery case first needs it."""
     gen, cxx, includes = _clang_env()
+    return gen, gen.derive(REPO_ROOT, cxx, includes).host
+
+
+def _assert_battery_is_reserved(sources: list[Path], least: int) -> None:
+    gen, host = _battery_host()
     from pineforge_codegen.codegen.host_members import HOST_MEMBER_NAMES
-    host = gen.derive(REPO_ROOT, cxx, includes).host
-    sources = _battery()
     chunks = [sources[i:i + 16] for i in range(0, len(sources), 16)]
     named: dict[str, str] = {}
     transpiled = 0
@@ -219,10 +220,22 @@ def test_generated_code_reads_no_unreserved_host_member() -> None:
                 for name, where in found.items():
                     named.setdefault(name, where)
     print(f"Scanned {len(sources)} Pine inputs.")
-    assert transpiled > 100
+    assert transpiled > least
     unreserved = {name: where for name, where in named.items() if name not in HOST_MEMBER_NAMES}
     assert not unreserved, f"host members read but not reserved: {unreserved}"
     print(f"{transpiled} TUs name {len(named)} host members, all reserved")
+
+
+def test_generated_code_reads_no_unreserved_host_member() -> None:
+    """Every host member a transpiled battery names unqualified (the public
+    test fixtures, the gate corpus and the engine's public corpus) is in the
+    reserved set: a new lowering that reads a host member the derivation
+    cannot see fails here."""
+    _assert_battery_is_reserved(_battery(), 100)
+
+
+def test_private_scripts_read_no_unreserved_host_member() -> None:
+    _assert_battery_is_reserved(private_scripts(), 200)
 
 
 def test_daily_request_reserves_engine_members_of_its_strategy_base():
@@ -253,18 +266,11 @@ def test_daily_request_reserves_engine_members_of_its_strategy_base():
         assert not missing, (base, sorted(missing))
 
 
-@cache
-def _private_battery_host():
-    """Derive the host once, when a private battery case first needs it."""
-    gen, cxx, includes = _clang_env()
-    return gen, gen.derive(REPO_ROOT, cxx, includes).host
-
-
 @pytest.mark.parametrize("rel", PRIVATE_STRATEGIES)
 def test_private_fixture_code_reads_no_unreserved_host_member(rel: str) -> None:
     """Keep the moved probes' battery coverage independent of public files."""
     path = private_fixture(rel)
-    gen, host = _private_battery_host()
+    gen, host = _battery_host()
     from pineforge_codegen.codegen.host_members import HOST_MEMBER_NAMES
     named, transpiled = _battery_members([path], gen, host)
     assert transpiled == 1, f"private fixture did not transpile: {rel}"

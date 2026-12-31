@@ -14,6 +14,7 @@ import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
 from tests._compile import compile_cpp, run_emitted_tu
+from tests._private_fixtures import private_scripts
 
 
 # Twice the number in use before the first look.
@@ -489,10 +490,15 @@ x = _pf_free_objects_.top
 '''), label="names of a script")
 
 
-def test_every_script_of_the_test_data_frees_its_objects():
+def _test_data() -> list[Path]:
+    return sorted(Path(__file__).parent.rglob("*.pine"))
+
+
+@pytest.mark.parametrize("scripts", [_test_data, private_scripts], ids=["public", "private"])
+def test_every_script_of_the_test_data_frees_its_objects(scripts):
     own_type = re.compile(r"^(?:export )?type [A-Za-z_]", re.MULTILINE)
     programs = {}
-    for path in sorted(Path(__file__).parent.rglob("*.pine")):
+    for path in scripts():
         source = path.read_text(encoding="utf-8")
         if own_type.search(source):
             try:

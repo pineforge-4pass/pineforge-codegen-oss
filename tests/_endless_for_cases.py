@@ -1,6 +1,5 @@
-"""Measured loop outcomes and finite/scope controls."""
+"""What becomes of loops that never end, and finite/scope controls."""
 
-import json
 import re
 from pathlib import Path
 from textwrap import dedent
@@ -8,16 +7,24 @@ from textwrap import dedent
 
 FIXTURES = Path(__file__).parent / "fixtures" / "endless_for"
 BASELINE = FIXTURES / "prior_cpp_baseline.json"
-TV = json.loads((FIXTURES / "tradingview.json").read_text(encoding="utf-8"))
-OMITTED_RUNS = [
-    name for name, row in TV["runs"].items() if row.get("loop_action", "omit") == "omit"
-]
-FUNCTION_RUNS = [
-    name for name, row in TV["runs"].items() if row.get("loop_action") == "unchanged"
-]
-# ``for i = 0 to n`` with ``n += 1`` in its body, on another chart.
-MOVING_END = TV["moving_end"]
-MEASURED = {**TV["runs"], **TV["stops"], **MOVING_END["runs"], **MOVING_END["stops"]}
+# Nobody reads what these loops make. They are left out, and the script trades as if it had none.
+OMITTED_RUNS = (
+    "dead_counter_with_break", "dead_counter", "dead_counter_plus_one", "dead_nonzero_start", "dead_chain",
+)
+# The loop stands in a function that the chart never runs.
+FUNCTION_RUNS = ("uncalled_function_loop", "function_called_in_dead_branch")
+RUNS = (*OMITTED_RUNS, *FUNCTION_RUNS)
+# Something reads the result, if only on one bar or in a branch never taken: the first bar stops the script.
+STOPS = (
+    "live_counter", "live_counter_plus_one", "live_nonzero_start", "live_single_bar_read",
+    "live_untaken_branch_read",
+)
+# ``for i = 0 to n`` with ``n += 1`` in its body, first unread, then read.
+MOVING_END_RUNS = (
+    "moving_end_unread", "moving_end_one_variable", "moving_end_chain", "moving_end_dropped_call",
+    "moving_end_call_in_update", "moving_end_array",
+)
+MOVING_END_STOPS = ("moving_end_hidden_plot", "moving_end_order_comment")
 
 
 def source(body, tail="plot(acc)\n"):

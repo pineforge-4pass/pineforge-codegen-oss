@@ -6,15 +6,15 @@ last element, and an insertion at ``-k`` lands before the k-th element from
 the end. ``array.slice``, ``array.fill`` and ``array.percentrank`` take no
 negative index, and an index outside ``[-size, size)`` stops the script.
 TradingView's tape of ``fixtures/krunerr_tv/array_negative_index.pine`` pins the
-values (int, string and float arrays; function and method forms), and its
-verdicts file pins every refusal: "In 'array.<fn>()' function. Index <i> is
-out of bounds, array size is <n>." The emitted checked-index lowering
-(``tables._checked_array_index_prelude``) already agreed; these tests hold it
-to TradingView's own record.
+values (int, string and float arrays; function and method forms), and
+``array_negative_index_cases.json`` beside it says how each index outside of that
+range stops its script: "In 'array.<fn>()' function. Index <i> is
+out of bounds, array size is <n>." TradingView stops with the same words; its own
+answers are kept privately, and one row here compares them.
 
 TradingView drops a call whose result is never used (``array.get(a, -4)`` as a
 bare statement does not stop its script), where PineForge evaluates it; the
-verdicts file records only probes that use the result.
+cases all use the result.
 """
 
 from __future__ import annotations
@@ -25,14 +25,14 @@ from pathlib import Path
 import pytest
 
 from tests._e2e import Build, closed_trades, derive_chart_feed, execute_all, ok, skip_unless_e2e_env
-from tests._private_fixtures import fixture_path
+from tests._private_fixtures import fixture_path, private_fixture
 from tests._tape_trades import assert_same_trades, tape_trades
 from tests.test_e2e_made_chart import ENTRY_NAMES
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "krunerr_tv"
 RANGE_MS = (1743465600000, 1743638400000)  # TradingView's 2025-04-01..04-03
-VERDICTS = json.loads((FIXTURES / "array_negative_index_verdicts.json").read_text())["probes"]
+CASES = json.loads((FIXTURES / "array_negative_index_cases.json").read_text())
 
 
 @pytest.fixture(scope="module")
@@ -47,8 +47,8 @@ def runs(tmp_path_factory):
             if RANGE_MS[0] <= int(line.split(",", 1)[0]) < RANGE_MS[1]:
                 out.write(line)
     builds = {"values": Build((FIXTURES / "array_negative_index.pine").read_text())}
-    for probe in VERDICTS:
-        builds[probe["probe"]] = Build(probe["source"])
+    for case in CASES:
+        builds[case["probe"]] = Build(case["source"])
     return engine, feed, base, execute_all(engine, feed, base, builds)
 
 
@@ -65,18 +65,27 @@ def test_negative_indices_read_like_the_tape(runs):
     assert_same_trades(recording, trades)
 
 
-@pytest.mark.parametrize("probe", [p["probe"] for p in VERDICTS])
-def test_each_verdict_is_tradingviews(runs, probe):
+@pytest.mark.parametrize("case", CASES, ids=lambda case: case["probe"])
+def test_an_index_out_of_the_range_stops_the_script_with_its_words(runs, case):
     engine, feed, base, outcomes = runs
-    record = next(p for p in VERDICTS if p["probe"] == probe)["tradingview"]
-    outcome = outcomes[probe]
-    if record["verdict"] == "ran":
+    probe = case["probe"]
+    if "stop" in case:
+        error = outcomes[probe].error
+        assert error is not None, f"{probe} ran"
+        assert case["stop"] in error, error
+    else:
         ok(outcomes, probe)
         engine_ids = sorted(t["entry_id"] for t in closed_trades(engine, base / probe, feed))
-        assert engine_ids == record["entry_signals"]
-    else:
-        ctx = record["ctx"]
-        assert outcome.error is not None, f"{probe} ran; TradingView stopped it"
-        # The sentence of the verdicts file, without its "Error on bar" start.
-        words = record["error"].split(": ", 1)[1].format(**ctx)
-        assert words in outcome.error, outcome.error
+        assert engine_ids == case["entries"]
+
+
+def test_tradingview_stops_with_the_same_words():
+    def answer(record):
+        if record["verdict"] == "ran":
+            return {"entries": record["entry_signals"]}
+        # Its sentence without the "Error on bar" in front.
+        return {"stop": record["error"].split(": ", 1)[1].format(**record["ctx"])}
+
+    recorded = private_fixture("krunerr_tv/array_negative_index_verdicts.json").read_text(encoding="utf-8")
+    assert CASES == [{"probe": probe["probe"], "source": probe["source"], **answer(probe["tradingview"])}
+                     for probe in json.loads(recorded)["probes"]]

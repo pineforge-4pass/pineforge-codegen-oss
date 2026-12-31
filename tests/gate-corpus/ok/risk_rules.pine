@@ -1,0 +1,20 @@
+//@version=6
+strategy("Risk rules", overlay = true, initial_capital = 50000)
+// Each rule of strategy.risk once: with a number, with an input, with a percentage and with a
+// text for an alert.
+int maxOrders = input.int(6, "Filled orders in a day", minval = 1)
+int losingDays = input.int(3, "Losing days in a row", minval = 1)
+float dayLoss = input.float(4.5, "Loss of a day in percent", minval = 0.1)
+bool bothSides = input.bool(true, "Both sides")
+string sides = bothSides ? strategy.direction.all : strategy.direction.long
+strategy.risk.allow_entry_in(sides)
+strategy.risk.max_intraday_filled_orders(maxOrders, alert_message = "No more orders today")
+strategy.risk.max_cons_loss_days(losingDays, "Too many losing days")
+strategy.risk.max_intraday_loss(dayLoss, strategy.percent_of_equity)
+strategy.risk.max_drawdown(2500, strategy.cash, "The drawdown is too deep")
+strategy.risk.max_position_size(contracts = 3)
+float mean = ta.sma(close, 10)
+if ta.crossover(close, mean)
+    strategy.entry("Up", strategy.long)
+if ta.crossunder(close, mean)
+    strategy.entry("Down", strategy.short)

@@ -1,0 +1,46 @@
+//@version=6
+strategy("Chains of methods", overlay = true)
+// Methods that give a tuple, an object or what another method gives, called one behind another.
+type Range
+    float top
+    float bottom
+    int bars = 1
+type Pair
+    Range quick
+    Range slow
+    string name = "pair"
+method middle(Range this) => (this.top + this.bottom) / 2
+method centre(Range this) => this.middle()
+method edges(Range this, float more) =>
+    [this.top + more, this.bottom - more]
+method outside(Range this) => this.edges(syminfo.mintick)
+method wider(Range this, Range other) =>
+    this.top - this.bottom >= other.top - other.bottom ? this : other
+method grown(Range this, Range other) => this.wider(other)
+method size(Pair this) => this.quick.bars + this.slow.bars
+method spelled(Pair this, bool long) =>
+    long ? this.name + " up" : this.name + " down"
+method passed(Range this, float price, bool above) =>
+    above ? price > this.top : price < this.bottom
+lately(int bars) =>
+    Range.new(ta.highest(high, bars)[1], ta.lowest(low, bars)[1], bars)
+last_of(Pair pair) => pair.quick.centre()
+Pair pair = Pair.new(lately(5), lately(20))
+[top, bottom] = pair.slow.edges(0.0)
+[upper, lower] = pair.quick.outside()
+float centre = last_of(pair)
+Range wide = pair.quick.grown(pair.slow)
+float level = switch pair.name
+    "pair" => wide.centre()
+    "single" => pair.quick.middle()
+    => close
+int longest = math.max(pair.quick.bars, pair.slow.bars)
+bool rising = close > open[longest - 19]
+string word = pair.spelled(rising)
+if pair.slow.passed(close, true) and pair.size() == 25
+    Range now = Range.new(high, low)
+    float half = now.middle()
+    if half > level and upper > bottom
+        strategy.entry("Long", strategy.long, comment = word)
+if pair.slow.passed(close, not rising) and (rising ? pair.quick : pair.slow).middle() < centre or lower > top
+    strategy.close("Long")

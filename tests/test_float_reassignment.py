@@ -21,13 +21,14 @@ from pineforge_codegen.parser import Parser
 from pineforge_codegen.symbols import TypeSpec
 from tests import _compile as compile_env
 from tests._e2e import reference_codegen, transpile_json
-from tests._for_float_step import assert_float_step_refused
+from tests._for_counter_quantities import QUANTITIES
+from tests._for_float_step import assert_float_step_refused, step_place
 from tests._legacy_cpp import legacy_tickerid_cpp, without_loop_watchdog
 from tests._numeric_expected import prior_float_loop_header
+from tests._private_fixtures import private_fixture
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "for_counter_headers"
-TV = json.loads((FIXTURES / "tradingview_quantities.json").read_text(encoding="utf-8"))
 CPP_REFERENCE = "daa5102558b9b4c1ca764f3a770cbd206003e91a"
 # The explicit-int quantity row is first, independently of loop lowering.
 MEASURED_FORMS = (
@@ -62,47 +63,34 @@ def test_measured_reassignment_forms_use_double_storage(name):
     )
 
 
-@pytest.mark.parametrize("name", (
-    "widened_float_step", "widened_int_hint_float_step",
-))
-def test_float_step_loop_from_a_widened_variable_is_refused_like_int(name):
-    source = (FIXTURES / f"{name}.pine").read_bytes()
-    pine = source.decode("utf-8")
-    refusal = TV["compile_refusals"][name]
-    assert refusal["verdict"] == "REFUSED"
-    assert refusal["code"] == "CE10106"
-    assert hashlib.sha256(source).hexdigest() == refusal["source_sha256"]
-    # TradingView's recorded span "line:first-last" (last inclusive) is the
-    # step literal; the engine's location is the same columns, end exclusive.
-    start, end = refusal["span"].split("-")
-    line, first = (int(part) for part in start.split(":"))
-    _, last = (int(part) for part in end.split(":"))
-    assert_float_step_refused(pine, location=(line, first, last + 1))
-
-
-@pytest.mark.parametrize("name", (
+WIDENED_STEPS = ("widened_float_step", "widened_int_hint_float_step")
+CALLABLE_STEPS = (
     "callable_direct_float_step", "callable_bound_float_step",
     "callable_input_float_step", "plain_callable_direct_literal",
     "plain_callable_direct_input", "plain_callable_bound_input",
-))
+)
+
+
+@pytest.mark.parametrize("name", WIDENED_STEPS)
+def test_float_step_loop_from_a_widened_variable_is_refused_like_int(name):
+    assert_float_step_refused((FIXTURES / f"{name}.pine").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("name", CALLABLE_STEPS)
 def test_float_step_loop_from_a_measured_callable_is_refused_like_int(name):
-    source = (FIXTURES / f"{name}.pine").read_bytes()
-    pine = source.decode("utf-8")
-    refusal = TV["compile_refusals"][name]
-    assert refusal["verdict"] == "REFUSED"
-    assert refusal["code"] == "CE10106"
-    assert hashlib.sha256(source).hexdigest() == refusal["source_sha256"]
-    start, end = refusal["span"].split("-")
-    line, first = (int(part) for part in start.split(":"))
-    end_line, last = (int(part) for part in end.split(":"))
-    assert end_line == line
-    # The recorded span must select the step on the loop-header line.
-    header = re.fullmatch(
-        r"\s*for i = .* by (?P<step>.+)", pine.splitlines()[line - 1],
-    )
-    assert header is not None
-    assert (header.start("step") + 1, header.end("step")) == (first, last)
-    assert_float_step_refused(pine, location=(line, first, last + 1))
+    assert_float_step_refused((FIXTURES / f"{name}.pine").read_text(encoding="utf-8"))
+
+
+def test_tradingview_refuses_the_same_steps():
+    # What it said is kept privately. It names the step, too: "line:first-line:last", last inclusive.
+    recorded = private_fixture("for_counter_headers/tradingview_quantities.json").read_text(encoding="utf-8")
+    refusals = json.loads(recorded)["compile_refusals"]
+    for name in (*WIDENED_STEPS, *CALLABLE_STEPS):
+        source = (FIXTURES / f"{name}.pine").read_bytes()
+        assert refusals[name]["verdict"] == "REFUSED", name
+        assert hashlib.sha256(source).hexdigest() == refusals[name]["source_sha256"], name
+        line, first, end = step_place(source.decode("utf-8"))
+        assert refusals[name]["span"] == f"{line}:{first}-{line}:{end - 1}", name
 
 
 CALLABLE_LOOP_START_REFUSALS = {
@@ -412,14 +400,14 @@ int main() {
 def test_scope_storage_keeps_the_same_quotient_in_every_scope(name):
     """Engine-consistency control, not TradingView evidence for each scope.
 
-    The expected quantity is the plain-global shape's recorded TradingView
-    value; TradingView was not run on these storage-scope sources.
+    The expected quantity is that of the plain-global shape; TradingView
+    was not run on these storage-scope sources.
     """
     # The existing helper owns the native-prerequisite skip.
     actual = compile_env.run_emitted_tu(
         transpile(SCOPE_SOURCES[name]), VALUE_DRIVER, opt="-O2", label=name,
     )
-    assert float(actual) == TV["entry_quantities"]["reassign_int_hint"]
+    assert float(actual) == QUANTITIES["reassign_int_hint"]
 
 
 def test_explicit_int_loop_is_consistent_with_the_untyped_loop_measurement():
@@ -438,7 +426,7 @@ def test_explicit_int_loop_is_consistent_with_the_untyped_loop_measurement():
     _assert_fractional_storage(cpp)
     assert re.search(r"\bfor \(double i = ", cpp), cpp
     actual = compile_env.run_emitted_tu(cpp, VALUE_DRIVER, opt="-O2")
-    assert float(actual) == TV["entry_quantities"]["reassign_untyped"]
+    assert float(actual) == QUANTITIES["reassign_untyped"]
 
 
 @pytest.mark.parametrize("hint", ("", "int "))
@@ -561,8 +549,7 @@ def test_declaration_bound_parameter_check_uses_its_own_hint(parameter, expected
     pytest.param("float p", True, True, id="float_parameter"),
     # expectation corrected: a double counter -> refused at the step, because
     # TradingView types a function without types for each of its calls and refuses
-    # this one (helper_int_argument_float_step in
-    # tests/fixtures/for_counter_headers/tradingview_quantities.json, CE10106).
+    # this one at the step.
     pytest.param("p", True, False, id="untyped_parameter"),
 ])
 def test_parameter_loop_start_is_unchanged_by_the_storage_fix(

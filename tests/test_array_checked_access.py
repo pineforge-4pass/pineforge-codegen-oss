@@ -747,7 +747,7 @@ int main() {
         check_missing(@NAME@, {1}, {1, 3});
         check_missing(@CALL@, {1, 2}, {1, 2, 3});
         check_missing(@CAST@, {1, 2}, {1, 2, 3});
-        // TradingView's words, fixtures/krunerr_tv/array_negative_index_verdicts.json.
+        // TradingView's words, the private fixture krunerr_tv/array_negative_index_verdicts.json.
         const auto bounds = [](const std::string& call, const std::string& index) {
             return "In 'array." + call + "()' function. Index " + index
                 + " is out of bounds, array size is 3.";
@@ -934,7 +934,7 @@ int main() {
 """
     output = _compile_and_run(transpile(_PERCENTRANK_BOUNDS_ERROR_SOURCE) + driver)
     assert output.splitlines() == [
-        # TradingView's words, fixtures/krunerr_tv/array_negative_index_verdicts.json.
+        # TradingView's words, the private fixture krunerr_tv/array_negative_index_verdicts.json.
         "1\tIn 'array.percentrank()' function. Index -1 is out of bounds, array size is 3.",
         "2\tIn 'array.percentrank()' function. Index 3 is out of bounds, array size is 3.",
         # Recorded on TradingView (2026-12-23): a missing index reads the first element, an infinite one is
@@ -961,7 +961,7 @@ int main() {
     output = _compile_and_run(
         transpile(_PERCENTRANK_ERROR_ORDER_SOURCE) + driver
     ).splitlines()
-    # TradingView's words, fixtures/krunerr_tv/array_negative_index_verdicts.json.
+    # TradingView's words, the private fixture krunerr_tv/array_negative_index_verdicts.json.
     assert output == [
         "In 'array.percentrank()' function. Index -1 is out of bounds, array size is 3.",
         "12 0",
@@ -1118,7 +1118,7 @@ int main() {
 }
 """
     lines = _compile_and_run(transpile(_ERROR_ORDER_SOURCE) + driver).splitlines()
-    # TradingView's words, fixtures/krunerr_tv/array_negative_index_verdicts.json.
+    # TradingView's words, the private fixture krunerr_tv/array_negative_index_verdicts.json.
     assert lines == [
         "In 'array.set()' function. Index 3 is out of bounds, array size is 3.",
         "123 0",
@@ -1169,7 +1169,7 @@ int main() {
             line.split("\t", 1) for line in output.splitlines()
         )
     }
-    # TradingView's words, fixtures/krunerr_tv/array_negative_index_verdicts.json.
+    # TradingView's words, the private fixture krunerr_tv/array_negative_index_verdicts.json.
     words = "In 'array.{}()' function. Index {} is out of bounds, array size is 3."
     assert observed == {
         1: words.format("get", 3),

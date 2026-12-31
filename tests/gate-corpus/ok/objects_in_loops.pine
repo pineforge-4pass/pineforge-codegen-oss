@@ -1,0 +1,57 @@
+//@version=6
+strategy("Objects in loops", overlay = true)
+// Objects of the script's own types that come and go in loops: in an array, out of methods and
+// functions, in a loop inside another one, with if, else and switch.
+type Zone
+    float top
+    float bottom
+    int bar = 0
+    bool used = false
+type Shelf
+    array<Zone> zones
+    int seen = 0
+method height(Zone this) => this.top - this.bottom
+method holds(Zone this, float price) => price <= this.top and price >= this.bottom
+method widened(Zone this, float more) =>
+    Zone.new(this.top + more, this.bottom - more, this.bar)
+around(float price, float reach) =>
+    Zone.new(price + reach, price - reach, bar_index)
+int most = input.int(8, "Zones to keep", minval = 1)
+int parts = input.int(3, "Parts of a zone", minval = 1)
+float reach = nz(ta.atr(10), syminfo.mintick)
+var Shelf shelf = Shelf.new(array.new<Zone>())
+if high == ta.highest(high, 5)
+    shelf.zones.push(around(high, reach))
+if low == ta.lowest(low, 5)
+    shelf.zones.push(around(low, reach).widened(reach / 4))
+if shelf.zones.size() > most
+    shelf.zones.shift()
+int inside = 0
+float widest = 0.0
+for [place, zone] in shelf.zones
+    Zone tried = zone.copy()
+    for step = 1 to parts
+        Zone part = Zone.new(tried.top - step * syminfo.mintick, tried.bottom + step * syminfo.mintick)
+        if part.holds(close)
+            inside += 1
+        else if part.height() <= 0
+            break
+        else
+            tried := part
+        widest := switch
+            zone.used => widest
+            part.height() > widest => part.height()
+            => widest + place
+    zone.used := zone.used or not zone.holds(close)
+int left = shelf.zones.size()
+while left > 0
+    left -= 1
+    Zone last = shelf.zones.get(left)
+    Zone wide = last.widened(reach)
+    if last.used and not wide.holds(close)
+        shelf.zones.remove(left)
+        shelf.seen += 1
+if inside > 0 and widest > 0 and close > open
+    strategy.entry("Long", strategy.long)
+if inside == 0 and shelf.seen % 2 == 1
+    strategy.close("Long")

@@ -1,0 +1,16 @@
+//@version=6
+strategy("Bars back", overlay = true, max_bars_back = 300)
+// A past that is deeper than the text of the script shows. Its depth is said by hand.
+const int DEPTH = 250
+float middle = (high + low) / 2
+max_bars_back(middle, 400)
+max_bars_back(close, DEPTH)
+max_bars_back(low, num = 120)
+int distance = input.int(120, "Bars between the two", minval = 1, maxval = 380)
+float before = middle[distance]
+int since = nz(ta.barssince(close < close[1]), 0)
+float opened = close[math.min(since, 240)]
+if middle > before and close > opened
+    strategy.entry("Long", strategy.long)
+if middle < before and low < low[math.min(since + 1, 100)]
+    strategy.close("Long")

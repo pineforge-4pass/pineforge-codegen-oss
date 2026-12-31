@@ -17,7 +17,7 @@ DIVISION_STARTS = {
 
 # prefix, start, end, value twin, twin end, counter family. Twins share all
 # declarations and the end expression, differing only in the start expression.
-# Measured quantities live in fixtures/for_counter_headers/tradingview_quantities.json.
+# The quantities live in tests/_for_counter_quantities.py.
 DIVISION_VALUE_STARTS = {
     "fractional-input": (
         "n = input.int(5)\n", "n / 2", "n / 2 + 2", "n * 0.5", "n / 2 + 2", "double",
@@ -44,20 +44,25 @@ def loop_step_source(
     )
 
 
+def step_place(source: str, counter: str = "i") -> tuple[int, int, int]:
+    """The line of the one loop with this counter, the first column of its step and the one behind it."""
+    headers = [
+        (line_number, match)
+        for line_number, line in enumerate(source.splitlines(), 1)
+        if (match := re.match(
+            rf"^\s*for {re.escape(counter)} = .* by (?P<step>.+)$", line,
+        ))
+    ]
+    assert len(headers) == 1
+    line_number, header = headers[0]
+    return line_number, header.start("step") + 1, header.end("step") + 1
+
+
 def assert_float_step_refused(
     source: str, *, counter: str = "i", location: tuple[int, int, int] | None = None,
 ) -> None:
     if location is None:
-        headers = [
-            (line_number, match)
-            for line_number, line in enumerate(source.splitlines(), 1)
-            if (match := re.match(
-                rf"^\s*for {re.escape(counter)} = .* by (?P<step>.+)$", line,
-            ))
-        ]
-        assert len(headers) == 1
-        line_number, header = headers[0]
-        location = (line_number, header.start("step") + 1, header.end("step") + 1)
+        location = step_place(source, counter)
     with pytest.raises(CompileError) as caught:
         transpile(source, filename="loop.pine")
     diagnostic, = caught.value.diagnostics

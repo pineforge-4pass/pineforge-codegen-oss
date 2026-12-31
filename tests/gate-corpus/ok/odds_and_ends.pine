@@ -1,0 +1,60 @@
+//@version=6
+strategy("Odds and ends", overlay = true)
+// Small forms that no other script here has.
+int offset = input.int(2, "Offset", minval = 0, maxval = 20)
+bool fromHighs = input.bool(false, "From the highs")
+string unused = input.string("nothing", "Nobody reads this one")
+float ticks = ta.sma(close / syminfo.mintick, 10)
+float turned = -ta.sma(-close, 5)
+float chosen = ta.ema(fromHighs ? high : close, 9)
+float earlier = ta.sma(close[1], 5)
+float shifted = ta.sma(close[offset], 5)
+float bodies = ta.sma(math.abs(close - open), 5)
+bool above = close > ta.sma(close * 2, 10) / 2
+float below = -math.abs(nz(close[3] - close))
+[_, upper, _] = ta.bb(close, 20, 2.0)
+array<float> levels = ta.pivot_point_levels("Classic", true)
+int power = int(math.pow(2, 3)) + int(math.log(close) * 10)
+twice(value) => value * 2
+float doubled = twice(float(bar_index % 7))
+step = if above
+    1
+else
+    0.5
+array<bool> signs = array.from(close > open, true, not above)
+array<float> highs = array.from(high, high[1], high[2])
+array<float> lows = array.from(low, low[1], low[2])
+array<float> prices = above ? highs : lows
+var map<string, float> peaks = map.new<string, float>()
+string key = dayofweek == dayofweek.monday ? "first" : "other"
+peaks.put(key, peaks.contains(key) ? math.max(peaks.get(key), high) : high)
+grid = matrix.new<float>(2, 2, close)
+cell(matrix<float> cells, int row) => cells.get(row, 1)
+int streak = 0
+streak := nz(streak[1])
+streak += above ? 1 : -streak
+int count = 0
+count += above ? 1 : 0
+bool steady = count == count[1]
+var float begun = below
+float sum = 0.0
+for [_, value] in prices
+    sum += value
+nothing() =>
+    float missing = na
+float gap = nothing()
+empty = box(na)
+label mark = label(na)
+line edge = line(na)
+if ta.crossover(close, chosen)
+    float local = ta.sma(high, 3)
+    mark := label.new(bar_index, high, text = str.tostring(local), style = label.style_label_down)
+    edge := line.new(x1 = bar_index - 1, y1 = low[1], x2 = bar_index, y2 = low, width = 2)
+bool calm = bodies < upper - close and ticks > 0 and turned > 0 and doubled >= 0
+bool high_ = array.max(prices) >= earlier and signs.get(1) and peaks.get(key) >= high
+if calm and high_ and streak * step > 2 and cell(grid, 1) >= shifted and below <= 0 and power > 0
+    strategy.entry("Long", strategy.long)
+if steady and begun <= 0 and sum / 3 > close and na(gap) and na(empty)
+    strategy.close("Long", comment = "steady")
+if not above and close < nz(levels.get(0), close) and (na(mark) or na(edge))
+    strategy.close("Long")

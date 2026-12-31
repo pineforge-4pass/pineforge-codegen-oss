@@ -33,20 +33,13 @@ were exported beside them and match the same way.
 `all|once_per_bar|once_per_bar_close`, its exit Signals the selected constant
 and whether it equals `alert.freq_all`.
 
-`version_directive_spellings.json` holds 46 synthetic probes, one strategy
+`directive_spellings.json` holds 46 synthetic probes, one strategy
 using v6-only syntax (an enum and a method; the t* and u* probes also read
 `timeframe.main_period`, which v5 lacks) under a different directive spelling,
-each exported from TradingView on `BINANCE:ETHUSDT.P`, 15-minute chart
-(`2025-04-01` through `2025-04-03`) on 2026-09-26, with TradingView's verdict:
-`v6`, `v5`, `not a directive` (TradingView's
-compile error "Script could not be translated": without a directive the v6
-syntax does not compile; for `//\r@version=6` a syntax error at the `@` on
-line 2), or `invalid version` (the directive's value refused: "given value is
-not a version" or "Version number must be an integer value from range
-[1, 2]"). Each refused probe keeps TradingView's reason. The u* probes (blanks
+each with the version that is read: 6, 5, or null where the line is no directive
+or holds no version. The u* probes write blanks
 other than spaces, carriage returns, a comment prefix, `6.0`, `6;` and a
-non-ASCII digit) were exported after the first 28. The file's sha256 is recorded
-in the lane report.
+non-ASCII digit. TradingView's own answers are kept privately, as its tapes are.
 
 `tf_switch_no_arm.pine` (sha256 `c832cf08801cbab9bd956647aaf916625f34e650944bbec0510fdc8b3994ea00`)
 selects a `request.security` timeframe with a `switch` that has no default arm

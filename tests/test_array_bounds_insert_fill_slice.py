@@ -287,7 +287,7 @@ int main() {
 }
 """
     output = _compile_and_run(transpile(_ERROR_SOURCE) + driver)
-    # TradingView's words, fixtures/krunerr_tv/array_negative_index_verdicts.json. The starts
+    # TradingView's words, the private fixture krunerr_tv/array_negative_index_verdicts.json. The starts
     # behind the last element (9 to 13) were recorded on 2026-12-24.
     assert output.splitlines() == [
         "1\tIn 'array.insert()' function. Index 4 is out of bounds, array size is 3.",

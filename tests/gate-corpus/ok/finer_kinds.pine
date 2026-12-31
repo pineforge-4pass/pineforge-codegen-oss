@@ -1,0 +1,22 @@
+//@version=6
+strategy("Kinds of a finer timeframe", overlay = true)
+// What the bars of a finer timeframe give for a bool, whole numbers, a color and a text.
+array<bool> rises = request.security_lower_tf(syminfo.tickerid, "1", close > open)
+array<int> minutes = request.security_lower_tf(syminfo.tickerid, "1", minute)
+array<int> stamps = request.security_lower_tf(syminfo.tickerid, "1", time)
+array<color> paints = request.security_lower_tf(syminfo.tickerid, "1", close > open ? color.green : color.red)
+array<string> words = request.security_lower_tf(syminfo.tickerid, "1", close > open ? "up" : "down")
+[peaks, busy, counts] = request.security_lower_tf(syminfo.tickerid, "1", [high, volume > volume[1], bar_index])
+int up = 0
+for rise in rises
+    if rise
+        up += 1
+int spread = stamps.size() > 1 ? stamps.last() - stamps.first() : 0
+string newest = words.size() > 0 ? words.last() : "none"
+color paint = paints.size() > 0 ? paints.last() : na
+bool strong = up * 2 > rises.size() and newest == "up" and not na(paint)
+if strong and spread > 0 and peaks.size() > 0 and peaks.max() == high
+    strategy.entry("Long", strategy.long, comment = newest + str.tostring(minutes.size()))
+if not strong and busy.size() > 0 and busy.first() and counts.size() > 0
+    strategy.close("Long")
+bgcolor(paint)

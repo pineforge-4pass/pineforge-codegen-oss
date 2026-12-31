@@ -3,7 +3,7 @@ strategy("Float loop end short by a hundred thousandth", initial_capital = 10000
 float acc = 0.0
 for x = 0.0 to 0.29999 by 0.1
     acc += 1
-// TradingView measurement: quantity 3.
+// By the rule: quantity 3.
 if bar_index > 6 and bar_index % 7 == 3
     strategy.entry("L", strategy.long, qty = acc)
 if bar_index > 6 and bar_index % 7 == 5

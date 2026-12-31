@@ -3,7 +3,7 @@ strategy("Float loop end between steps", initial_capital = 1000000, currency = c
 float acc = 0.0
 for x = 0.0 to 0.29 by 0.1
     acc += 1
-// TradingView measurement: quantity 3; the iteration count is not rounded up.
+// By the rule: quantity 3; the iteration count is not rounded up.
 if bar_index > 6 and bar_index % 7 == 3
     strategy.entry("L", strategy.long, qty = acc)
 if bar_index > 6 and bar_index % 7 == 5

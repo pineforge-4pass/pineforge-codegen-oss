@@ -26,7 +26,7 @@ import pytest
 from pineforge_codegen import transpile
 from tests._e2e import Build, execute_all, ok, skip_unless_e2e_env
 from tests._made_chart import BARS, bar_of, close, engine_or_skip, made_trades, write_chart
-from tests._private_fixtures import fixture_path, private_fixture
+from tests._private_fixtures import fixture_path, private_fixture, private_scripts
 from tests._security_tapes import (
     TAPE_TZ, engine_exits, mismatches, source, tape_exits, tape_feed,
 )
@@ -287,6 +287,10 @@ def _assert_no_source_narrows_a_security_epoch(sources, *, allow_refused: bool =
 @pytest.mark.parametrize("rel", PRIVATE_STRATEGIES)
 def test_no_private_source_narrows_a_security_epoch_to_int(rel: str):
     _assert_no_source_narrows_a_security_epoch([private_fixture(rel)], allow_refused=False)
+
+
+def test_none_of_the_private_scripts_narrows_a_security_epoch_to_int():
+    _assert_no_source_narrows_a_security_epoch(private_scripts(), allow_refused=False)
 
 
 def test_a_float_or_bool_an_epoch_reaches_keeps_its_type():

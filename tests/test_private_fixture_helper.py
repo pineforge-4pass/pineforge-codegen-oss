@@ -7,6 +7,8 @@ this repository. A test names the file relative to that folder. Three worlds:
 * the file is not there and no overlay was asked for: the test SKIPS with ``private fixtures not present: <path>``;
 * the file is not there but the job says the overlay is present (``PINEFORGE_PRIVATE_FIXTURES`` is nonempty): that is
   a failure, never a skip, so a broken overlay cannot turn a private test into a silent pass.
+
+``private_folder`` finds a whole folder in the same three ways.
 """
 
 from __future__ import annotations
@@ -24,11 +26,11 @@ def _engine(tmp_path: Path) -> Path:
     return engine
 
 
-def _must_not_skip(rel: str) -> Path:
+def _must_not_skip(rel: str, find=pf.private_fixture) -> Path:
     try:
-        return pf.private_fixture(rel)
+        return find(rel)
     except pytest.skip.Exception as exc:
-        pytest.fail(f"private_fixture unexpectedly skipped: {exc}")
+        pytest.fail(f"{find.__name__} unexpectedly skipped: {exc}")
 
 
 def test_present_file_is_returned(tmp_path, monkeypatch):
@@ -138,6 +140,40 @@ def test_a_directory_at_the_path_is_not_a_fixture(tmp_path, monkeypatch):
     monkeypatch.setenv("PINEFORGE_PRIVATE_FIXTURES", "0" * 40)
     with pytest.raises(AssertionError):
         _must_not_skip("group/tape")
+
+
+@pytest.mark.parametrize("overlaid", [False, True])
+def test_a_folder_is_found_in_the_same_three_ways(tmp_path, monkeypatch, overlaid):
+    engine = _engine(tmp_path)
+    folder = engine / "tests" / "codegen-fixtures" / "group" / "scripts"
+    folder.mkdir(parents=True)
+    (folder.parent / "one.pine").write_text("x\n")
+    monkeypatch.setenv("PINEFORGE_ENGINE_INCLUDE", str(engine / "include"))
+    monkeypatch.setenv("PINEFORGE_PRIVATE_FIXTURES", "0" * 40 if overlaid else "")
+    assert _must_not_skip("group/scripts", pf.private_folder) == folder
+    for absent in ("group/others", "group/one.pine"):
+        if overlaid:
+            with pytest.raises(AssertionError) as info:
+                _must_not_skip(absent, pf.private_folder)
+            assert absent in str(info.value)
+        else:
+            with pytest.raises(pytest.skip.Exception) as info:
+                pf.private_folder(absent)
+            assert str(info.value) == f"private fixtures not present: {absent}"
+
+
+def test_a_store_with_only_a_few_of_the_scripts_is_broken(tmp_path, monkeypatch):
+    engine = _engine(tmp_path)
+    folder = engine / "tests" / "codegen-fixtures" / "gate-corpus" / "ok"
+    folder.mkdir(parents=True)
+    monkeypatch.setenv("PINEFORGE_ENGINE_INCLUDE", str(engine / "include"))
+    scripts = [folder / f"{number:03}.pine" for number in range(201)]
+    for script in scripts[:-1]:
+        script.write_text("x\n")
+    with pytest.raises(AssertionError, match="only 200 private scripts"):
+        pf.private_scripts()
+    scripts[-1].write_text("x\n")
+    assert pf.private_scripts() == scripts
 
 
 def test_no_recorded_list_stands_in_this_tree():

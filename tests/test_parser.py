@@ -1,6 +1,5 @@
 """Tests for the rewritten PineScript v6 parser (Tasks 5 & 6)."""
 
-import functools
 import re
 
 import pytest
@@ -351,9 +350,9 @@ def test_parse_series_float_param_single_name():
 # directory holding a `pineforge-engine` checkout, and pytest reported the empty
 # parameter set as one silent skip. The public corpus keeps its verified
 # strategies under `corpus/validation/` (the `corpus/basic/` this test is named
-# for went with the private-era layout). No engine checkout is the one skip; an
-# engine checkout with no strategy there (corpus submodule not initialised, a
-# renamed bucket) is one failing case, naming the path.
+# for went with the private-era layout). No engine checkout is one skip. An engine
+# checkout with no strategy there is another, and names the path: the corpus is
+# the maintainers' private test data, or its submodule is not initialised.
 # The bucket is `validation` because it holds the corpus's 312 verified strategies (corpus README); `draft-probes/` are staged probes, not verified strategies, so they are not parsed here (the compile sweep covers them).
 _CORPUS_BUCKET = "validation"
 _ENGINE_ROOT = engine_root()
@@ -366,28 +365,15 @@ if _CORPUS_DIR is None:
                "and no sibling pineforge-engine was found; point it at "
                "pineforge-engine/include to parse the engine corpus"))]
 elif not BASIC_STRATEGIES:
-    _BASIC_PARAMS = [pytest.param(None, id="corpus-missing")]
+    _BASIC_PARAMS = [pytest.param(None, id="corpus-missing", marks=pytest.mark.skip(
+        reason=f"private fixtures not present: no strategy.pine under {_CORPUS_DIR}/*/; "
+               "with access to the engine's corpus run `git submodule update --init "
+               f"--checkout corpus` in {_ENGINE_ROOT}"))]
 else:
     _BASIC_PARAMS = [pytest.param(str(p), id=p.parent.name) for p in BASIC_STRATEGIES]
 
 
-def _fails_without_corpus(test):
-    """Run ``test``, but fail the case that stands for a corpus holding no strategy."""
-    @functools.wraps(test)
-    def run(pine_file):
-        if pine_file is None:
-            pytest.fail(
-                f"no strategy.pine under {_CORPUS_DIR}/*/: the engine checkout at "
-                f"{_ENGINE_ROOT} has no corpus to parse (the engine's test corpus is "
-                "private; with access to it run `git submodule update --init "
-                "--checkout corpus` there)",
-                pytrace=False)
-        return test(pine_file)
-    return run
-
-
 @pytest.mark.parametrize("pine_file", _BASIC_PARAMS)
-@_fails_without_corpus
 def test_parse_basic_strategy(pine_file):
     """Parse each basic strategy without errors."""
     src = open(pine_file).read()

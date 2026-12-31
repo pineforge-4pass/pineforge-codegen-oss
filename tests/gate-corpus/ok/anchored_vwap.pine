@@ -1,0 +1,26 @@
+//@version=6
+strategy("Anchored prices", overlay = true)
+// ta.vwap from a day, a week and a peak on, alone and with bands around it, and the sums of
+// volume that are read without a call.
+float width = input.float(2.0, "Width of the bands", minval = 0.1)
+bool newDay = timeframe.change("1D")
+bool newWeek = timeframe.change("1W")
+bool peak = high == ta.highest(high, 50)
+float usual = ta.vwap(hlc3)
+float ofWeek = ta.vwap(hlc3, newWeek)
+[ofDay, dayUpper, dayLower] = ta.vwap(hlc3, newDay, 1.0)
+[ofPeak, peakUpper, peakLower] = ta.vwap(source = close, anchor = peak, stdev_mult = width)
+float balance = ta.obv
+float trend = ta.sma(ta.pvt, 10)
+gathered(int bars) =>
+    float flow = ta.accdist
+    float spread = ta.wad
+    flow > flow[bars] and spread > spread[bars]
+float quiet = na
+if ta.crossover(close, ofWeek) and close > ta.vwap
+    quiet := ta.nvi
+    strategy.entry("Long", strategy.long, comment = quiet > 1 ? "quiet" : "loud")
+bool full = close > dayUpper or close > peakUpper and close > usual
+bool weak = balance < balance[5] and trend < trend[5] and not gathered(3)
+if full or weak and close < math.min(ofDay, ofPeak) and dayLower > peakLower
+    strategy.close("Long")

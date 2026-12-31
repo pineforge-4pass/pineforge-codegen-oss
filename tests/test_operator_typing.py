@@ -18,6 +18,7 @@ from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from pineforge_codegen.symbols import TypeSpec
 from tests._compile import compile_cpp
+from tests._private_fixtures import private_fixture
 
 
 @pytest.mark.parametrize("operator", ("<", "<=", ">", ">="))
@@ -38,16 +39,17 @@ def test_string_ordering_is_refused_at_the_operator(operator):
 
 
 FIXTURES = Path(__file__).parent / "fixtures"
-TAPES = json.loads((FIXTURES / "operator_typing_tv.json").read_text())
-FOLLOWUPS = json.loads((FIXTURES / "operator_typing_followups.json").read_text())
-TAPES += FOLLOWUPS
+# Scripts of our own with what the converter says to each: it takes the script, or it refuses it
+# at a place. TradingView's answers are kept privately (test_tradingview_takes_the_same_scripts).
+ROWS = [row for name in ("operator_typing.json", "operator_typing_more.json")
+        for row in json.loads((FIXTURES / name).read_text())]
 STRATEGIES = json.loads(
     (FIXTURES / "operator_typing_strategies.json").read_text()
 )
-ACCEPTED = [row for row in TAPES if row["tv"].get("accepted")]
+ACCEPTED = [row for row in ROWS if row.get("accepted")]
 EMITTABLE = [row for row in ACCEPTED if row.get("validation", "compile") == "compile"]
 ANALYZER_ACCEPTED = [row for row in ACCEPTED if row.get("validation") == "analyzer"]
-REFUSED = [row for row in TAPES if "expected" in row]
+REFUSED = [row for row in ROWS if "expected" in row]
 
 
 @pytest.fixture
@@ -105,6 +107,13 @@ def test_accepted_operator_tape_compiles(row):
     compile_cpp(cpp, label=row["probe"])
 
 
+def test_tradingview_takes_the_same_scripts():
+    theirs = [row for name in ("operator_typing_tv.json", "operator_typing_followups.json")
+              for row in json.loads(private_fixture(name).read_text(encoding="utf-8"))]
+    assert {row["probe"]: (row["source"], "expected" not in row) for row in ROWS} == {
+        row["probe"]: (row["source"], row["tv"].get("accepted", False)) for row in theirs}
+
+
 def _result(text, **types):
     """What a built-in call gives, by the types of the variables it names."""
     source = f'//@version=6\nstrategy("One call")\nvalue = {text}\n'
@@ -143,8 +152,8 @@ def test_source_dependent_overloads_require_proven_sources(text, types):
     ("math.min(first, other)", {}),
     ("math.abs(source)", {}),
     ("math.round(source)", {"source": "float"}),
-    # The type check calls these ints where the source is one (receipt
-    # tacarriers-2302 in for_counter_headers/tradingview_quantities.json).
+    # TradingView's type check calls these ints where the source is one: it
+    # refuses a loop from one of them by a step with a fraction.
     ("ta.mode(source, 5)", {}), ("ta.range(source, 5)", {}),
     # The median too, but between 2 and 3 it is 2.5: open for an int as well.
     ("ta.median(source, 5)", {}), ("ta.median(source, 4)", {"source": "int"}),
@@ -154,7 +163,7 @@ def test_a_result_with_an_unproven_source_is_a_number_of_open_width(text, types)
 
 
 @pytest.mark.parametrize("text", [
-    # TradingView gives a float for an int source too (the same receipt), so
+    # TradingView gives a float for an int source too (it takes that loop), so
     # an unproven source leaves nothing open.
     "ta.highest(source, 5)", "ta.lowest(source, 5)", "ta.max(source)", "ta.min(source)",
     "ta.percentile_nearest_rank(source, 5, 50)",
