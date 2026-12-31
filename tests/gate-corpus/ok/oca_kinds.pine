@@ -1,0 +1,19 @@
+//@version=6
+strategy("Groups of orders", overlay = true, pyramiding = 3)
+// strategy.order with each kind of group: written out, chosen by an input and kept in a name.
+bool reduce = input.bool(true, "Reduce the others")
+int ticks = input.int(120, "Distance in ticks", minval = 1)
+string alone = strategy.oca.none
+string chosen = reduce ? strategy.oca.reduce : strategy.oca.cancel
+float step = ticks * syminfo.mintick
+float mean = ta.ema(close, 20)
+if ta.cross(close, mean) and strategy.position_size == 0
+    strategy.cancel_all()
+    strategy.order("Buy low", strategy.long, 1, limit = low - step, oca_name = "Pair", oca_type = strategy.oca.cancel)
+    strategy.order("Buy high", strategy.long, 1, stop = high + step, oca_name = "Pair", oca_type = strategy.oca.cancel)
+    strategy.order("Buy deep", strategy.long, 1, limit = low * 0.99, oca_name = "Deep", oca_type = strategy.oca.none)
+if strategy.position_size > 0
+    strategy.order("Sell high", strategy.short, strategy.position_size, limit = close + 2 * step, oca_name = "Way out", oca_type = chosen)
+    strategy.order("Sell low", strategy.short, strategy.position_size, stop = close - 2 * step, oca_name = "Way out", oca_type = reduce ? strategy.oca.reduce : strategy.oca.cancel)
+if strategy.position_size < 0
+    strategy.order("Cover", strategy.long, -strategy.position_size, oca_name = "Last", oca_type = alone)

@@ -1,0 +1,36 @@
+//@version=6
+strategy("Ends of an array", overlay = true)
+// Values go in at one end of an array and leave it at the other one.
+int kept = input.int(30, "Kept values", minval = 5)
+int place = input.int(0, "Place to rank", minval = 0, maxval = 4)
+var array<float> highs = array.new<float>()
+var array<bool> rises = array.new<bool>()
+half(float value) => value / 2
+array.unshift(highs, high)
+rises.unshift(close > open)
+if array.size(highs) > kept
+    array.pop(highs)
+    rises.pop()
+float rank = highs.size() > place ? array.percentrank(highs, place) : na
+bool newest = rises.size() > 0 and rises.first()
+bool oldest = rises.size() > 0 and rises.last()
+bool inside = rises.size() > 4 and array.get(rises, 2)
+bool repeated = highs.size() > 1 and array.includes(highs, high[1])
+var array<float> halves = array.new<float>()
+halves.unshift(half(close))
+if halves.size() > 3
+    halves.pop()
+// The same in a function that a request runs on the bars of a day.
+placed(float source) =>
+    float base = source[4]
+    array<float> last = array.from(source[1], source[2], source[3])
+    last.unshift(source)
+    array<bool> above = array.new<bool>()
+    for value in last
+        above.unshift(value > base)
+    above.last() and array.percentrank(last, 0) > 50
+bool dayRises = request.security(syminfo.tickerid, "D", placed(close))
+if newest and not oldest and rank > 60 and halves.max() > high / 4
+    strategy.entry("Long", strategy.long)
+if not dayRises and not inside or repeated and rank < 20
+    strategy.close("Long")

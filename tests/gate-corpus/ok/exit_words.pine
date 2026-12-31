@@ -1,0 +1,14 @@
+//@version=6
+strategy("Words of an exit", overlay = true)
+// strategy.exit with a comment and a text for an alert on each of its legs, and a trail that
+// begins at a distance or at a price.
+int target = input.int(300, "Target in ticks", minval = 1)
+int away = input.int(150, "Stop in ticks", minval = 1)
+float mean = ta.sma(close, 15)
+if ta.crossover(close, mean)
+    strategy.entry("First", strategy.long, comment = "in at " + str.tostring(close, format.mintick))
+if ta.crossunder(close, mean)
+    strategy.entry("Second", strategy.short)
+strategy.exit("Way out", "First", profit = target, loss = away, comment = "out", comment_profit = "target", comment_loss = "stop", alert_profit = "The target is there", alert_loss = "The stop is there")
+strategy.exit("Trail", "Second", qty_percent = 50, trail_points = target, trail_offset = away, comment_trailing = "trail", alert_trailing = "The trail is there", alert_message = "An order is there")
+strategy.exit("Rest", from_entry = "Second", stop = high + away * syminfo.mintick, trail_price = close - target * syminfo.mintick, trail_offset = away, comment_loss = na, comment_trailing = "rest")

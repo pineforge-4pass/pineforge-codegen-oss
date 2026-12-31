@@ -1,7 +1,8 @@
-"""Counter-dependent headers run with TradingView's measured quantities.
+"""Counter-dependent headers trade the quantities that the rule for a loop gives.
 
-The fixture value probes have TradingView measurements.
-Renamings and compositions below are derived semantic controls, not additional
+``tests/_for_counter_quantities.py`` works out what each script trades. TradingView
+trades the same; its own quantities are kept privately and compared below.
+Renamings and compositions are derived semantic controls, not additional
 TradingView tapes. Every assertion reads the compiled strategy's trade output.
 """
 
@@ -24,13 +25,14 @@ from tests._e2e import (
     skip_unless_e2e_env,
 )
 from tests._for_counter_header_cases import STOP_SOURCES
+from tests._for_counter_quantities import (
+    BAR_QUANTITIES, COUNTER_NAMES, EVERY_EIGHT_BARS, NO_ENTRIES, QUANTITIES, STEP_STOPS, entry_bars,
+)
 from tests._for_fractional_carriers import CARRIER_SOURCES
+from tests._private_fixtures import private_fixture
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "for_counter_headers"
-TV = json.loads((FIXTURES / "tradingview_quantities.json").read_text(encoding="utf-8"))
-MEASURED = tuple(TV["entry_quantities"])
-PATTERN_MEASURED = tuple(TV["entry_quantity_patterns"])
 FRACTIONAL_COUNTER_TAPES = (
     "fractional_descending", "fractional_array_index", "counter_string",
 )
@@ -64,21 +66,20 @@ DIVISION_TAPE_TWINS = {
     "fractional_array_index": ("for i = n / 2 to", "for i = n * 0.5 to"),
     "counter_string": ("for i = n / 2 to", "for i = n * 0.5 to"),
 }
-# These measured rows distinguish accumulated rounding near 0.3 from an
-# end shortfall at a larger scale. Both use TradingView's recorded quantities.
+# These rows distinguish accumulated rounding near 0.3 from an
+# end shortfall at a larger scale.
 END_DIFFERENCE_PROBES = (
     "float_counter_tenth_step_to_three_tenths",
     "float_counter_mid_step_short_end",
 )
 FEED_BARS = 1443
-ZERO_ENTRY_PROBES = tuple(TV["zero_entry_probes"])
 FIRST_END_READ_PROBES = (
     "first_end_read_start_two_down",
     "first_end_read_start_two_up",
-    *ZERO_ENTRY_PROBES,
+    NO_ENTRIES,
 )
 REAL_SCRIPTS = ("open_counter_header_end", "open_counter_header_step")
-# Derived compositions of measured chart counts, without new TradingView tapes.
+# Derived compositions of the chart's counts, without new TradingView tapes.
 FLOAT_CONTINUATION_PROBES = (
     "float_counter_tenth_step_to_three_tenths",
     "float_counter_fifth_step_to_three_fifths",
@@ -104,7 +105,7 @@ def _source(body: str) -> str:
 
 
 # Controls exercise the same operation with different expression/scope shapes.
-# Expected values here follow the measured end/step evaluation rules.
+# Expected values here follow the same end/step evaluation rules.
 CONTROLS = {
     "helper_end": (_source("""
         endBound(int counterValue) => counterValue == 0 ? 3 : 1
@@ -208,8 +209,6 @@ CONTROLS = {
 def run_environment(tmp_path_factory):
     engine = skip_unless_e2e_env()
     base = tmp_path_factory.mktemp("for_counter_headers")
-    # The seven-bar schedule closes all 205 entries by bar 1441. The eight-bar
-    # schedule closes its final entry at bar 1442, so include that bar too.
     feed = chart_feed_head(engine, base, FEED_BARS)
     return engine, base, feed
 
@@ -218,9 +217,7 @@ def run_environment(tmp_path_factory):
 def runs(run_environment):
     engine, base, feed = run_environment
     builds = {}
-    for name in (*MEASURED, *PATTERN_MEASURED, *ZERO_ENTRY_PROBES):
-        # Includes the float-start probes with TradingView's measured
-        # quantities and export hashes in tradingview_quantities.json.
+    for name in (*QUANTITIES, *BAR_QUANTITIES, NO_ENTRIES):
         pine = (FIXTURES / f"{name}.pine").read_text(encoding="utf-8")
         builds[name] = Build(pine)
         counters = re.findall(r"(?m)^\s*for (\w+) =", pine)
@@ -236,7 +233,7 @@ def runs(run_environment):
             assert pine.count(before) == 1, name
             builds[f"{name}_twin"] = Build(pine.replace(before, after))
         if name in FIRST_END_READ_PROBES:
-            # A requested-context composition of the measured chart source;
+            # A requested-context composition of the chart's source;
             # this is derived coverage, not an additional TradingView tape.
             builds[f"{name}_in_security"] = Build(_in_security(pine))
         if name in FLOAT_CONTINUATION_PROBES:
@@ -269,15 +266,9 @@ def _assert_quantities(
 ) -> None:
     rows = csv.DictReader(outcome.trades[tag].decode("utf-8-sig").splitlines())
     entries = [row for row in rows if row["Type"].startswith("Entry")]
-    expected_entries = TV["entry_counts"].get(probe, TV["entries_per_probe"])
-    schedule = TV["trade_schedules"].get(probe)
-    if schedule is not None:
-        # Orders fill on the next bar. Only entries whose close can fill
-        # within this feed contribute closed trades, irrespective of tape length.
-        expected_entries = len(range(
-            schedule["first_entry_bar"], FEED_BARS - schedule["close_delay"] - 1,
-            schedule["period"],
-        ))
+    bars = (entry_bars(FEED_BARS, first=0, every=8, held=1) if probe in EVERY_EIGHT_BARS
+            else entry_bars(FEED_BARS))
+    expected_entries = len(bars) * (len(COUNTER_NAMES) if probe == "counter_string" else 1)
     assert len(entries) == expected_entries, (
         f"{tag}: expected {expected_entries} closed entries, got {len(entries)}"
     )
@@ -288,30 +279,59 @@ def _assert_quantities(
     assert not wrong, f"{tag}: expected every entry quantity to be {expected}; got {wrong[:10]}"
 
 
+def _recorded() -> dict:
+    """What TradingView traded, refused and stopped, which is kept privately."""
+    return json.loads(private_fixture("for_counter_headers/tradingview_quantities.json").read_text(encoding="utf-8"))
+
+
 def test_tradingview_evidence_has_complete_sha256():
-    for name in (*MEASURED, *PATTERN_MEASURED, *ZERO_ENTRY_PROBES, *TV["runtime_errors"]):
+    theirs = _recorded()
+    for name in (*QUANTITIES, *BAR_QUANTITIES, NO_ENTRIES, *STEP_STOPS):
         for field in ("sha256", "source_sha256"):
             assert re.fullmatch(
-                r"[0-9a-fA-F]{64}", TV["evidence"][name][field] or ""
+                r"[0-9a-fA-F]{64}", theirs["evidence"][name][field] or ""
             ), (name, field)
-    for name, refusal in TV["compile_refusals"].items():
+    for name, refusal in theirs["compile_refusals"].items():
         for field in ("error_json_sha256", "source_sha256"):
             assert re.fullmatch(
                 r"[0-9a-fA-F]{64}", refusal[field] or ""
             ), (name, field)
-    assert re.fullmatch(r"[0-9a-fA-F]{64}", TV["ta_counter_type_receipt"]["sha256"])
+    assert re.fullmatch(r"[0-9a-fA-F]{64}", theirs["ta_counter_type_receipt"]["sha256"])
+    # These fixtures are the sources that TradingView ran, byte for byte.
+    copies = {name: evidence for name, evidence in theirs["evidence"].items() if "source" in evidence}
+    assert copies.keys() == {
+        *REASSIGNMENT_TAPES, *CALLABLE_QUANTITY_TAPES, "helper_param", *DIVISION_TAPE_TWINS}
+    for name, evidence in copies.items():
+        assert evidence["source"] == f"{name}.pine"
+        assert hashlib.sha256((FIXTURES / evidence["source"]).read_bytes()).hexdigest() == (
+            evidence["source_sha256"]), name
 
 
-@pytest.mark.parametrize("name", (
-    *REASSIGNMENT_TAPES, *CALLABLE_QUANTITY_TAPES,
-    "helper_param", *DIVISION_TAPE_TWINS,
-))
-def test_division_fixture_is_the_measured_source(name):
-    evidence = TV["evidence"][name]
-    assert evidence["source"] == f"{name}.pine"
-    assert hashlib.sha256((FIXTURES / evidence["source"]).read_bytes()).hexdigest() == (
-        evidence["source_sha256"]
-    )
+def test_tradingview_trades_the_same_quantities():
+    theirs = _recorded()
+    assert QUANTITIES == theirs["entry_quantities"]
+    bars = entry_bars(FEED_BARS)
+    assert len(bars) == theirs["entries_per_probe"]
+    assert theirs["entry_counts"]["counter_string"] == len(bars) * len(COUNTER_NAMES)
+    assert theirs["entry_id_patterns"]["counter_string"] == {
+        "ids": COUNTER_NAMES, "counts": [len(bars)] * len(COUNTER_NAMES)}
+    assert theirs["zero_entry_probes"] == {NO_ENTRIES: {"acc": 0, "entries": 0}}
+    assert theirs["trade_schedules"] == dict.fromkeys(
+        EVERY_EIGHT_BARS, {"period": 8, "first_entry_bar": 0, "close_delay": 1})
+    patterns = theirs["entry_quantity_patterns"]
+    assert patterns.keys() == BAR_QUANTITIES.keys()
+    for name, quantity in BAR_QUANTITIES.items():
+        ours = [quantity(bar) for bar in bars]
+        assert ours[:2] == patterns[name]["quantities"], name
+        assert [ours.count(value) for value in ours[:2]] == patterns[name]["counts"], name
+
+
+def test_tradingview_stops_the_same_steps():
+    theirs = _recorded()
+    assert theirs["runtime_errors"].keys() == set(STEP_STOPS)
+    assert all("'step' in loop must be greater than zero" in words for words in theirs["runtime_errors"].values())
+    # On the first bar and without a trade, as in test_nonpositive_step_stops_without_trades.
+    assert (theirs["runtime_error_bar"], theirs["runtime_error_trade_count"]) == (0, 0)
 
 
 @pytest.mark.parametrize("name", FRACTIONAL_COUNTER_TAPES)
@@ -325,26 +345,21 @@ def test_fractional_counter_tape_translates_with_a_double_counter(name):
 
 
 @pytest.mark.parametrize("name", tuple(
-    name for name in MEASURED
+    name for name in QUANTITIES
     if name not in END_DIFFERENCE_PROBES
 ))
 def test_tradingview_entry_quantities(runs, name):
-    _assert_quantities(
-        ok(runs, name), "default", TV["entry_quantities"][name], probe=name,
-    )
+    _assert_quantities(ok(runs, name), "default", QUANTITIES[name], probe=name)
 
 
 @pytest.mark.parametrize("name", END_DIFFERENCE_PROBES)
 def test_tradingview_end_differences(runs, name):
-    _assert_quantities(
-        ok(runs, name), "default", TV["entry_quantities"][name], probe=name,
-    )
+    _assert_quantities(ok(runs, name), "default", QUANTITIES[name], probe=name)
 
 
-@pytest.mark.parametrize("name", MEASURED)
+@pytest.mark.parametrize("name", QUANTITIES)
 def test_counter_spelling_does_not_change_values(runs, name):
-    _assert_quantities(ok(runs, f"{name}_renamed"), "default",
-                       TV["entry_quantities"][name], probe=name)
+    _assert_quantities(ok(runs, f"{name}_renamed"), "default", QUANTITIES[name], probe=name)
 
 
 @pytest.mark.parametrize("name", FLOAT_CONTINUATION_PROBES)
@@ -353,27 +368,24 @@ def test_counter_spelling_does_not_change_values(runs, name):
     "_omitted_before", "_omitted_after",
 ])
 def test_float_continuation_routes_follow_measured_counts(runs, name, suffix):
-    _assert_quantities(ok(runs, f"{name}{suffix}"), "default",
-                       TV["entry_quantities"][name])
+    _assert_quantities(ok(runs, f"{name}{suffix}"), "default", QUANTITIES[name])
 
 
 @pytest.mark.parametrize("name", FIRST_END_READ_PROBES[:2])
 def test_first_end_read_in_security_follows_measured_chart_rule(runs, name):
-    # DERIVED request.security composition of the measured 1.1 chart rows.
-    _assert_quantities(ok(runs, f"{name}_in_security"), "default",
-                       TV["entry_quantities"][name])
+    # DERIVED request.security composition of the 1.1 chart rows.
+    _assert_quantities(ok(runs, f"{name}_in_security"), "default", QUANTITIES[name])
 
 
-@pytest.mark.parametrize("name", ZERO_ENTRY_PROBES)
+@pytest.mark.parametrize("name", [NO_ENTRIES])
 @pytest.mark.parametrize("suffix", ["", "_renamed", "_in_security"])
 def test_tradingview_zero_entry_probes(runs, name, suffix):
     outcome = ok(runs, f"{name}{suffix}")
     rows = csv.DictReader(outcome.trades["default"].decode("utf-8-sig").splitlines())
-    entries = [row for row in rows if row["Type"].startswith("Entry")]
-    assert len(entries) == TV["zero_entry_probes"][name]["entries"]
+    assert not [row for row in rows if row["Type"].startswith("Entry")]
 
 
-@pytest.mark.parametrize("name", ZERO_ENTRY_PROBES)
+@pytest.mark.parametrize("name", [NO_ENTRIES])
 def test_zero_entry_probe_accumulator_stays_zero(name):
     # Check the value as well as the header-only trade output: na or an
     # unevaluated trade carrier must not stand in for zero loop iterations.
@@ -392,7 +404,7 @@ int main() {
 '''
     assert compile_env.run_emitted_tu(
         transpile(pine), driver, opt="-O2", label=name,
-    ) == str(TV["zero_entry_probes"][name]["acc"])
+    ) == "0"
 
 
 @pytest.mark.parametrize("name", REAL_SCRIPTS)
@@ -431,51 +443,38 @@ def test_reassignment_tape_matches_its_fraction_preserving_twin(runs, name):
     assert_same_runs(ok(runs, name), ok(runs, name + "_twin"))
 
 
-@pytest.mark.parametrize("name", PATTERN_MEASURED)
+@pytest.mark.parametrize("name", BAR_QUANTITIES)
 @pytest.mark.parametrize("suffix", ["", "_renamed", "_twin"])
 def test_tradingview_alternating_entry_quantities(runs, name, suffix):
     # The _twin suffix is an engine-vs-engine control, not TradingView evidence.
     outcome = ok(runs, name + suffix)
     rows = csv.DictReader(outcome.trades["default"].decode("utf-8-sig").splitlines())
-    entries = [row for row in rows if row["Type"].startswith("Entry")]
-    pattern = TV["entry_quantity_patterns"][name]
-    quantities = [float(row["Qty"]) for row in entries]
-    assert len(quantities) == TV["entries_per_probe"]
-    assert quantities == [
-        pattern["quantities"][index % len(pattern["quantities"])]
-        for index in range(TV["entries_per_probe"])
-    ], TV["evidence"][name]["sha256"]
-    assert [quantities.count(qty) for qty in pattern["quantities"]] == pattern["counts"]
+    quantities = [float(row["Qty"]) for row in rows if row["Type"].startswith("Entry")]
+    assert quantities == [BAR_QUANTITIES[name](bar) for bar in entry_bars(FEED_BARS)]
 
 
 @pytest.mark.parametrize("suffix", ["", "_twin"])
 def test_tradingview_counter_tostring_ids(runs, run_environment, suffix):
     # The _twin suffix is an engine-vs-engine control, not TradingView evidence.
     name = "counter_string"
-    pattern = TV["entry_id_patterns"][name]
-    evidence = TV["evidence"][name]["sha256"]
     outcome = ok(runs, name + suffix)
-    _assert_quantities(outcome, "default", TV["entry_quantities"][name], probe=name)
+    _assert_quantities(outcome, "default", QUANTITIES[name], probe=name)
     engine, base, feed = run_environment
     # engine_trades.csv has no ids. Read the same built strategy through the
     # existing native report helper, which exposes each closed trade's id.
     entries = closed_trades(engine, base / (name + suffix), feed)
-    assert len(entries) == TV["entry_counts"][name], evidence
-    assert all(
-        entry["qty"] == TV["entry_quantities"][name] for entry in entries
-    ), evidence
-    # measured on TradingView with owned scripts (2026-11-02)
-    recorded = Counter(dict(zip(pattern["ids"], pattern["counts"])))
-    actual = Counter(entry["entry_id"] for entry in entries)
-    assert actual == recorded, (evidence, actual, recorded)
+    assert all(entry["qty"] == QUANTITIES[name] for entry in entries)
+    # Each entry bar buys under the counter's value in every pass.
+    assert Counter(entry["entry_id"] for entry in entries) == Counter(
+        COUNTER_NAMES * len(entry_bars(FEED_BARS)))
 
 
 @pytest.mark.parametrize("name", sorted(CARRIER_SOURCES))
 def test_fractional_start_carrier_matches_the_measured_loop_shape(runs, name):
-    """Derived from fractional_input's tape for the same default-step sum."""
+    """The same default-step sum as in fractional_input."""
     _assert_quantities(
         ok(runs, f"carrier_{name}"), "default",
-        TV["entry_quantities"]["fractional_input"], probe="fractional_input",
+        QUANTITIES["fractional_input"], probe="fractional_input",
     )
 
 
@@ -655,7 +654,7 @@ int main() {
 '''
     finite_count = ""
     if finite_loop_at is not None and not tail:
-        expected = TV["entry_quantities"]["float_counter_tenth_step_to_three_tenths"]
+        expected = QUANTITIES["float_counter_tenth_step_to_three_tenths"]
         finite_count = f"assert(strategy.count == {expected});"
     driver = driver.replace("@STOPPED@", "true" if tail else "false")
     driver = driver.replace("@FINITE_COUNT@", finite_count)
@@ -666,7 +665,7 @@ int main() {
 
 
 @pytest.mark.parametrize("context", ["chart", "security"])
-@pytest.mark.parametrize("name", tuple(TV["runtime_errors"]))
+@pytest.mark.parametrize("name", STEP_STOPS)
 def test_nonpositive_step_stops_without_trades(name, context):
     compile_env.skip_if_no_engine_lib()
     pine = (FIXTURES / f"{name}.pine").read_text(encoding="utf-8")

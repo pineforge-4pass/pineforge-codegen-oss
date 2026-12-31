@@ -1,0 +1,27 @@
+//@version=6
+strategy("A matrix given anew", overlay = true)
+// A variable that holds a matrix gets another one: out of a call, out of ?: and out of an if.
+var matrix<float> kept = matrix.new<float>(2, 3, 0.0)
+matrix<float> prices = matrix.new<float>(2, 3, close)
+float share = input.float(1.7, "Column", minval = 0, maxval = 2)
+int column = int(share)
+matrix.set(prices, 0, column, high)
+matrix.set(prices, 1, bar_index % 3, low)
+bool turned = close > open
+prices := turned ? matrix.transpose(prices) : prices
+matrix<float> square = matrix.new<float>(2, 2, 1.0)
+square := matrix.rows(prices) == 3 ? kept.mult(prices) : prices.submatrix(0, 2, 0, 2)
+matrix<float> chosen = na
+chosen := if turned
+    square.copy()
+else
+    matrix.new<float>(2, 2, 0.0)
+kept := matrix.columns(prices) == 3 ? prices.copy() : kept
+matrix<float> before = kept[1]
+matrix<float> same = before
+float moved = na(same) ? 0.0 : matrix.get(kept, 0, column) - same.get(0, column)
+float corner = na(chosen) ? 0.0 : chosen.get(int(share / 2), 1)
+if moved > 0 and corner >= 0
+    strategy.entry("Long", strategy.long)
+if moved < 0
+    strategy.close("Long")

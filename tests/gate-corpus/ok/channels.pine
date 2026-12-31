@@ -1,0 +1,17 @@
+//@version=6
+strategy("Channels", overlay = true)
+// Keltner channels and Bollinger bands side by side, each with its width.
+int length = input.int(20, "Length", minval = 2)
+float mult = input.float(1.5, "Width", minval = 0.1, step = 0.1)
+[kcMiddle, kcUpper, kcLower] = ta.kc(close, length, mult)
+[thinMiddle, thinUpper, thinLower] = ta.kc(close, length, 1.0, false)
+[bbMiddle, bbUpper, bbLower] = ta.bb(close, length, 2.0)
+float kcWidth = ta.kcw(close, length, mult)
+float thinWidth = ta.kcw(close, length, 1.0, false)
+float bbWidth = ta.bbw(close, length, 2.0)
+bool squeeze = bbUpper < kcUpper and bbLower > kcLower
+bool wide = bbWidth > kcWidth and kcWidth > thinWidth
+if squeeze[1] and not squeeze and close > bbMiddle
+    strategy.entry("Breakout", strategy.long)
+if wide and close < thinMiddle or close < kcMiddle - (thinUpper - thinLower)
+    strategy.close("Breakout")

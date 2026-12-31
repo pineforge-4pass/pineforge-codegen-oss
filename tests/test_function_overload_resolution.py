@@ -341,8 +341,8 @@ found = probe(inferred)
 exact = probe(declared)
 """
     cpp = transpile(source)
-    # A write does not change the type that TradingView checks
-    # (fixtures/for_counter_headers/tradingview_quantities.json, widened_step_provenance).
+    # A write does not change the type that TradingView checks: from an int that got a
+    # half, it still refuses a loop with a float step (fixtures/for_counter_headers/widened_float_step.pine).
     assert "found = pf_overload_probe_1(" in cpp
     assert "exact = pf_overload_probe_1(" in cpp
 

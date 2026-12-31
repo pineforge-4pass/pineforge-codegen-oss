@@ -537,26 +537,12 @@ publishes.
 A positive infinite step leaves the counter beyond the finite bound after
 one iteration; the difference comparison needs no non-finite-step guard.
 
-The measured entry-quantity probes in `tests/fixtures/for_counter_headers` include
-`end_reads_counter` = 1, `end_reads_counter_other` = 3,
-`step_reads_counter` = 15, `end_reads_outer_value` = 2,
-`step_reads_outer_int` = 7, `a1_shadow_end_outer_int` = 3,
-`a2_shadow_step_outer_int` = 15, `a3_shadow_step_parameter` = 15,
-`b1_end_counter_later_global` = 3, `sec1_end_counter_in_security` = 3,
-`z1_step_nonzero_start` = 15, `float_counter_float_step` = 5,
-`float_counter_no_step` = 3, `float_counter_unit_step` = 15,
-`int_counter_float_end` = 15, `first_end_read_start_two_down` = 1.1,
-`first_end_read_start_two_up` = 1.1, `float_counter_value` = 2.5,
-`float_counter_tenth_step_to_one` = 11, `fstep_a_param_start` = 1.05,
-`fstep_b_body_local_start` = 1.07 and `fstep_c_array_bounds` = 1.03. The measured
-`first_end_read_start_two_zero_entries` starts its accumulator at 0 and has
-zero entries. Non-positive-step probes also measure no-trade stops.
-The additional inexact-step probes and export hashes are recorded in
-`tradingview_quantities.json`: `0.0 to 0.3 by 0.1` counts four iterations,
-while `0.0 to 2999.9999999999 by 1000.0` counts three. These rows reject
-end comparisons that lose the accumulated last iteration or round the end
-up before comparing it. Additional recorded counts exercise the measured
-end difference in both directions and at the measured counter magnitudes.
+What the scripts in `tests/fixtures/for_counter_headers` trade follows from these
+rules, and `tests/_for_counter_quantities.py` works it out for each of them.
+`0.0 to 0.3 by 0.1` makes four passes, although three tenths add up to a little
+more than 0.3, while `0.0 to 2999.9999999999 by 1000.0` makes three: the end is not
+rounded up before the comparison. TradingView trades the same quantities, and it
+stops the scripts whose step is zero or less on their first bar.
 The counter has the type of its start wherever it is handed on: to a function
 without types, `twice(x)`, which gives 5 as on TradingView, into an `array.from(x)`,
 and in the header itself (`tests/test_float_counter_handed_on.py`). One that starts

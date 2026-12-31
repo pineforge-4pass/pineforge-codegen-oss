@@ -22,7 +22,7 @@ def _compile_library(version, body, journal=False):
 def _checked_slot(cpp, method, version, index):
     # Follow the operands of the emitted bounds check, independent of the
     # generator's spelling of its temporaries. Report the original index.
-    # TradingView's words, fixtures/krunerr_tv/array_negative_index_verdicts.json.
+    # TradingView's words, the private fixture krunerr_tv/array_negative_index_verdicts.json.
     stop = (f'"index_out_of_bounds", "{method}", '
             f'std::string("In \'array.{method}()\' function. Index ")')
     [line] = [line for line in cpp.splitlines() if stop in line]

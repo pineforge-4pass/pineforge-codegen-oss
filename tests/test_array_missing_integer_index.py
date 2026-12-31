@@ -310,7 +310,7 @@ int main() {
             }
             assert(false && "expected the existing checked-array error");
         };
-        // TradingView's words, fixtures/krunerr_tv/array_negative_index_verdicts.json.
+        // TradingView's words, the private fixture krunerr_tv/array_negative_index_verdicts.json.
         const auto words = [](const char* method, int index, int size) {
             return std::string("In 'array.") + method + "()' function. Index "
                 + std::to_string(index) + " is out of bounds, array size is "

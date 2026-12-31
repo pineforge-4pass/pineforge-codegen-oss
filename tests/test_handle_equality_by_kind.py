@@ -103,8 +103,8 @@ def test_box_and_linefill_handles_stay_refused(kind, operator, shape):
 
 @pytest.mark.parametrize("operator", ["==", "!="])
 def test_a_table_in_a_field_is_refused_like_a_table(operator):
-    # TradingView refuses == of two tables (CE10123, recorded in
-    # fixtures/operator_typing_followups.json). A field holds the same kind.
+    # TradingView refuses == of two tables (table_eq_table in
+    # fixtures/operator_typing_more.json). A field holds the same kind.
     source = HEADER + (
         "type Board\n"
         "    table grid\n"

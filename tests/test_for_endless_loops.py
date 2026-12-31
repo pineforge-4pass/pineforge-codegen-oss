@@ -21,7 +21,7 @@ from tests._legacy_cpp import (
 from tests._endless_for_cases import (
     BASELINE, BASELINE_SOURCES, CONTROLS, COUNTED_IN_64_BITS, FIXTURES, FUNCTION_RUNS,
     LATER_FINITE_LOOP, LATER_LOOP_SOURCES, LATER_LOOP_TARGETS,
-    LIVE_REACHABILITY_CONTROLS, MEASURED, MOVING_END, OMITTED_RUNS, TV, source,
+    LIVE_REACHABILITY_CONTROLS, MOVING_END_RUNS, MOVING_END_STOPS, OMITTED_RUNS, STOPS, source,
 )
 from tests._for_counter_header_cases import with_loop_in_32_bits
 
@@ -42,19 +42,9 @@ def _assert_left_out(cpp):
     assert "Loop takes too long" not in cpp
 
 
-@pytest.mark.parametrize("name", MEASURED)
-def test_fixtures_are_the_measured_sources(name):
-    evidence = MEASURED[name]
-    assert hashlib.sha256((FIXTURES / f"{name}.pine").read_bytes()).hexdigest() == (
-        evidence["source_sha256"]
-    )
-    digest = evidence.get("tape_sha256", evidence.get("error_sha256"))
-    assert re.fullmatch(r"[0-9a-f]{64}", digest)
-
-
 @pytest.mark.parametrize("name", OMITTED_RUNS)
 def test_tradingview_omits_the_unused_loop(name):
-    # TradingView runs these, and every entry has the quantity 1.
+    # TradingView runs these and trades what they order.
     cpp = transpile((FIXTURES / f"{name}.pine").read_text(encoding="utf-8"))
     # A receiving declaration can remain, but the loop's update cannot.
     assert not re.search(r"\bacc\s*=\s*\(acc \+ 1\)", cpp)
@@ -63,23 +53,23 @@ def test_tradingview_omits_the_unused_loop(name):
     assert re.search(r"\bacc\b.*0\.0", cpp)
 
 
-@pytest.mark.parametrize("name", TV["stops"])
+@pytest.mark.parametrize("name", STOPS)
 def test_tradingview_stops_the_used_loop_even_for_late_or_untaken_reads(name):
-    # TradingView stops on bar 0 with RE10022, maxTimeMs=2000.
+    # TradingView stops these on the first bar, for the time that the loop takes.
     cpp = transpile((FIXTURES / f"{name}.pine").read_text(encoding="utf-8"))
     _assert_stop(cpp)
     assert "acc + 1" not in cpp
 
 
-@pytest.mark.parametrize("name", MOVING_END["runs"])
+@pytest.mark.parametrize("name", MOVING_END_RUNS)
 def test_tradingview_omits_an_unread_loop_whatever_its_body_does(name):
     # TradingView runs these to their end and fills their entries.
     _assert_left_out(transpile((FIXTURES / f"{name}.pine").read_text(encoding="utf-8")))
 
 
-@pytest.mark.parametrize("name", MOVING_END["stops"])
+@pytest.mark.parametrize("name", MOVING_END_STOPS)
 def test_a_read_loop_that_moves_its_end_keeps_its_time_limit(name):
-    # TradingView stops on bar 0 with RE10022, maxTimeMs=500.
+    # TradingView stops these on the first bar, too.
     cpp = transpile((FIXTURES / f"{name}.pine").read_text(encoding="utf-8"))
     assert "int _for_start_0 = " in cpp
     assert "_pf_loop_watchdog_0{bar_index_, 5};" in cpp

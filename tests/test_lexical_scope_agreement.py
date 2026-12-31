@@ -27,12 +27,13 @@ from tests._legacy_cpp import (
     without_map_key_checks, without_udt_namespace,
 )
 from tests._numeric_expected import prior_array_index_checks, without_missing_questions
+from tests._private_fixtures import private_fixture
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "lexical_scope"
-VERDICTS = json.loads((FIXTURES / "verdicts.json").read_text())
-REFUSED = VERDICTS["refused"]
-ACCEPTED = VERDICTS["accepted"]
+CASES = json.loads((FIXTURES / "cases.json").read_text())
+REFUSED = CASES["refused"]
+ACCEPTED = CASES["accepted"]
 HEADER = '//@version=6\nstrategy("lexical scope", currency=currency.NONE)\n'
 
 
@@ -167,6 +168,14 @@ def test_measured_refusal_points_to_first_inaccessible_use(case, action):
     )
 
 
+def test_tradingview_refuses_the_same_scripts():
+    # Its own answers are kept privately: a code for each script that it refuses.
+    theirs = json.loads(private_fixture("lexical_scope/verdicts.json").read_text(encoding="utf-8"))
+    assert [case["probe"] for case in theirs["refused"] if case["tv_code"]] == [
+        case["probe"] for case in REFUSED]
+    assert theirs["accepted"] == ACCEPTED
+
+
 @pytest.fixture(scope="module")
 def accepted_cpp_baseline():
     path = FIXTURES / "accepted_cpp.json"
@@ -177,7 +186,7 @@ def accepted_cpp_baseline():
     )
     baseline = json.loads(path.read_text())
     assert baseline["schema"] == "pineforge-scope-cpp-baseline/v1"
-    assert baseline["base_commit"] == VERDICTS["base_commit"]
+    assert baseline["base_commit"] == CASES["base_commit"]
     assert set(baseline["probes"]) == set(ACCEPTED)
     return baseline["probes"]
 

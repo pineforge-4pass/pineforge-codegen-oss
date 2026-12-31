@@ -103,6 +103,10 @@ npm run gate:selftest
 GATE_FULL=1 node gate/run-gate.mjs
 ```
 
+The gate converts the scripts of `tests/gate-corpus/` and those that
+`gate/public-scripts.txt` lists. `GATE_EXTRA=<folder>` adds the `*.pine` files of
+a folder of your own, which all have to convert.
+
 The full gate writes `release.json` and the validated archive consumed by
 `node scripts/build-npm-package.mjs`. For release packaging checks, install
 the Python `build` frontend, run `python -m build`, assemble the npm payload,

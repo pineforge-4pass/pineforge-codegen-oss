@@ -139,8 +139,7 @@ def test_timeframe_from_seconds_helper_compiles_and_runs(optimization):
         ("measured-int-na", "timeframe.from_seconds(int(na))", "0D"),
         # Same supported missing argument without the cast; only int(na) was taped.
         ("bare-na", "timeframe.from_seconds(na)", "0D"),
-        # An int to TradingView's type check (receipt tacarriers-2302 in
-        # for_counter_headers/tradingview_quantities.json); 60 seconds are a minute.
+        # An int to TradingView's type check, as in test_operator_typing.py; 60 seconds are a minute.
         ("median-of-ints", "timeframe.from_seconds(ta.median(60, 1))", "1"),
         ("measured-zero-of-two", "timeframe.from_seconds(bar_index / 2)", "1S"),
     ])

@@ -20,7 +20,6 @@ Export ranges on `BINANCE:ETHUSDT.P` (15-minute chart):
 | `int64_cast_tv_trades.csv` | `e124a2ec381196546e2c87f0195cd04c8c3ebdf0135ce62b5fab0c4aacbcacbe` |
 | `array_negative_index.pine` | `e933c70282c0f1de83e9357a357f62246b871dad18d110c5f37089c29b0f7821` |
 | `array_negative_index_tv_trades.csv` | `37381433214bd5be03a12116dd6e200de44ef61fe1b398c912cf4a146a6d58e7` |
-| `array_negative_index_verdicts.json` | `15663bab25b819fb3750720b1c9864d02553951e4bb60ac27cf004ba24d519c2` |
 | `env_facts.pine` | `5e40491653a205dcb81b1840852930232314d35028fb531e1bceb7dcf435fa2c` |
 | `env_facts_tv_trades.csv` | `2ca208c664a828979ceadfb7a42264affde15886c293cbdb390069997fc76939` |
 
@@ -44,14 +43,15 @@ the results into its entry ids: `array.get` at -1 and -5, `array.set` at -2,
 `array.insert` at -1 and -5, `array.remove` at -3 on an int array, `get` at -2
 and -3 on a string array, `get` at -1 and `.get(-3)` on a float array, and the
 method forms `.get(-1)`, `.set(-1, ...)`, `.remove(-1)`.
-`array_negative_index_verdicts.json` holds nine one-case probes on
-`array.from(1.0, 2.0, 3.0)`, each exported the same way on 2026-09-26 with its
-TradingView verdict: eight stop the script ("In 'array.<fn>()' function. Index
-<i> is out of bounds, array size is 3.", with TradingView's `ctx`): `get`,
+`array_negative_index_cases.json` holds nine one-case probes on
+`array.from(1.0, 2.0, 3.0)`, each with what the script does: eight stop
+("In 'array.<fn>()' function. Index
+<i> is out of bounds, array size is 3."): `get`,
 `set`, `insert` and `remove` at -4, `slice` from -2 and to -1, `fill` from -2
 and `percentrank` at -1; `get` at -3 runs (`ok:1`). Each probe uses its call's
 result: TradingView drops an unused call, so a bare `array.get(a, -4)` does not
-stop its script (PineForge evaluates it).
+stop its script (PineForge evaluates it). TradingView's own answers are kept
+privately, as its tapes are.
 
 `env_facts` spells the chart facts the environment-gated oracle probes read.
 Its entry ids carry the timezone and the tickerid, the timeframe and the kind

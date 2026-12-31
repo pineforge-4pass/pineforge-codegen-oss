@@ -24,9 +24,9 @@ from pineforge_codegen import (
     limits, transpile, transpile_full, transpile_with_request_inventory,
 )
 from pineforge_codegen.errors import CompileError
+from tests._private_fixtures import private_scripts
 
 ROOT = Path(__file__).resolve().parent.parent
-GATE_CORPUS = ROOT / "tests" / "gate-corpus" / "ok"
 FUNCTION_GROWS = "PF-E0048"
 VALUE_GROWS = "PF-E0049"
 
@@ -295,10 +295,53 @@ def test_every_door_takes_the_limit(door):
             "Codegen option expansion_limit must be an integer of at least 1, or None.")
 
 
-@pytest.mark.parametrize("name", [
-    "validation__composite-ies-integration-01",  # the longest text
-    "validation__mtf-triple-tf-macd-hist-confluence-01",  # one function in three requests
+def long_script() -> str:
+    """Fifty averages of the chart, each with its input, and a function with indicators for some of them."""
+    lines = ["//@version=6", 'strategy("A long text")',
+             "strength(float source, int length) =>",
+             "    change = ta.change(source)",
+             "    rise = ta.rma(math.max(change, 0.0), length)",
+             "    fall = ta.rma(-math.min(change, 0.0), length)",
+             "    fall == 0.0 ? 100.0 : 100.0 - 100.0 / (1.0 + rise / fall)"]
+    for k in range(1, 51):
+        lines += [f'length{k} = input.int({k + 2}, "Length of the average {k}", minval=1, maxval=200, step=1)',
+                  f"average{k} = ta.ema(close, length{k})",
+                  f"strength{k} = " + (f"strength(average{k}, length{k})" if k % 5 == 0 else "50.0"),
+                  f"above{k} = close > average{k} and strength{k} >= 50.0"]
+    lines += ["score = " + " + ".join(f"(above{k} ? 1.0 : 0.0)" for k in range(1, 51)),
+              "if ta.crossover(score, 25.0)", '    strategy.entry("Long", strategy.long)',
+              "if ta.crossunder(score, 25.0)", '    strategy.close("Long")', "plot(score)", ""]
+    text = "\n".join(lines)
+    assert len(text) > 10_000
+    return text
+
+
+ONE_FUNCTION_IN_THREE_REQUESTS = '''//@version=6
+strategy("Three requests")
+swing(float source, int fast, int slow) =>
+    gap = ta.ema(source, fast) - ta.ema(source, slow)
+    gap - ta.sma(gap, 9)
+hour = request.security(syminfo.tickerid, "60", swing(close, 12, 26))
+fourHours = request.security(syminfo.tickerid, "240", swing(close, 12, 26))
+day = request.security(syminfo.tickerid, "D", swing(close, 12, 26))
+rising = (hour > 0 ? 1 : 0) + (fourHours > 0 ? 1 : 0) + (day > 0 ? 1 : 0)
+if rising == 3
+    strategy.entry("Long", strategy.long)
+if rising < 2
+    strategy.close("Long")
+plot(rising)
+'''
+
+
+@pytest.mark.parametrize("source", [
+    pytest.param(long_script(), id="a-long-text"),
+    pytest.param(ONE_FUNCTION_IN_THREE_REQUESTS, id="one-function-in-three-requests"),
 ])
-def test_a_large_script_needs_less_than_a_tenth_of_the_limit(name):
-    source = (GATE_CORPUS / f"{name}.pine").read_text(encoding="utf-8")
+def test_a_large_script_needs_less_than_a_tenth_of_the_limit(source):
     assert transpile(source, expansion_limit=limits.DEFAULT_EXPANSION_LIMIT // 10)
+
+
+def test_no_private_script_needs_a_tenth_of_the_limit():
+    for path in private_scripts():
+        source = path.read_text(encoding="utf-8")
+        assert transpile(source, filename=path.name, expansion_limit=limits.DEFAULT_EXPANSION_LIMIT // 10)

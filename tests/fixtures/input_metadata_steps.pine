@@ -1,0 +1,10 @@
+//@version=6
+strategy("Stepped input metadata")
+// A step for a number with a fraction: alone, above a lower bound and between two.
+stepAlone = input.float(1.5, "Step alone", step=0.25)
+stepAndLower = input.float(0.7, "Step and lower bound", minval=0.1, step=0.1)
+stepAndBounds = input.float(2.0, "Step and bounds", minval=0.5, maxval=5.0, step=0.5)
+// A session without days and one with them.
+hours = input.session("0800-1200", "Hours")
+hoursOfDays = input.session("0800-1200:246", "Hours of three days")
+plot(stepAlone + stepAndLower + stepAndBounds)

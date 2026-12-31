@@ -1,15 +1,15 @@
 """The ``//@version=N`` directive is found where TradingView finds it.
 
-TradingView's verdict on 46 spellings (``fixtures/popfix_tv/
-version_directive_spellings.json``: each probe is the same strategy using
-v6-only syntax, run on TradingView; a v6 compile trades,
-anything else fails to compile). The directive is the FIRST line that
+``fixtures/popfix_tv/directive_spellings.json`` spells it in 46 ways, each in
+the same strategy with v6-only syntax, and says which version is read: 6, 5 or
+none. (TradingView's own answers are kept privately, and one row below compares
+them.) The directive is the FIRST line that
 holds nothing but ``//``, ``@version``, ``=`` and ASCII digits, with optional
 spaces, tabs or form feeds before ``//``, between ``//`` and ``@version``,
 around ``=`` and at the end; TradingView ends a line at ``\\r\\n``, ``\\r`` or
 ``\\n``:
 
-* accepted: ``// @version=6``, ``//    @version=6``, ``//<tab>@version=6``,
+* version 6: ``// @version=6``, ``//    @version=6``, ``//<tab>@version=6``,
   ``// <tab>@version=6``, ``//@version = 6`` / ``= 6`` / `` =6``, a space,
   tab or form feed before ``//``, ``06``, trailing spaces, a form feed after
   ``//``, around ``=`` or at the end, a ``\\r\\n`` line end, ``\\r`` and a
@@ -17,25 +17,21 @@ around ``=`` and at the end; TradingView ends a line at ``\\r\\n``, ``\\r`` or
   script: after other comments, after the ``strategy()`` call, mid-script,
   last, and inside a multiline string (TradingView reads the lines, not the
   tokens);
-* not a directive (TradingView: "Script could not be translated"):
-  ``@Version`` / ``@VERSION``, ``//@ version``, ``///@version``, trailing text
-  or a trailing ``// note``, the directive after code or after other comment
-  text on the same line (so inside a one-line string literal), and
-  ``//\\r@version`` ("no viable alternative" at the ``@`` on line 2);
-* invalid version (TradingView: "given value is not a version" or "Version
-  number must be an integer value from range [1, 2]"): a no-break space after
-  ``//`` or at the end, an ideographic space after ``//``, a trailing vertical
-  tab, the Arabic-Indic digit six (U+0666), ``6.0``, ``6;`` and
-  ``//@version\\r=\\r6``;
-* ``//@version=5`` followed by ``//@version=6`` compiles as v5: the first wins.
+* no directive: ``@Version`` / ``@VERSION``, ``//@ version``, ``///@version``,
+  trailing text or a trailing ``// note``, the directive after code or after
+  other comment text on the same line (so inside a one-line string literal), and
+  ``//\\r@version``;
+* no version in it: a no-break space after ``//`` or at the end, an ideographic
+  space after ``//``, a trailing vertical tab, the Arabic-Indic digit six
+  (U+0666), ``6.0``, ``6;`` and ``//@version\\r=\\r6``;
+* ``//@version=5`` followed by ``//@version=6`` is v5: the first wins.
 
 The lexer rejects a form feed outside a comment or string. A form feed
 before ``//`` therefore selects v6 but then raises "Unexpected character".
 Code/comment CRLF and CR line endings are normalized to LF before lexing.
 
-The directive must occupy a whole line. Each spelling must match the
-recorded TradingView verdict. Accepted v6 spellings such as ``// @version=6``
-must produce the same C++ as ``//@version=6``.
+The directive must occupy a whole line. The v6 spellings such as
+``// @version=6`` must produce the same C++ as ``//@version=6``.
 """
 
 from __future__ import annotations
@@ -49,9 +45,10 @@ import pytest
 from pineforge_codegen import render_diagnostic, transpile
 from pineforge_codegen.dialects import source_version
 from pineforge_codegen.errors import CompileError, Level, SourceLocation
+from tests._private_fixtures import private_fixture
 
 
-FIXTURE = Path(__file__).parent / "fixtures" / "popfix_tv" / "version_directive_spellings.json"
+FIXTURE = Path(__file__).parent / "fixtures" / "popfix_tv" / "directive_spellings.json"
 PROBES = json.loads(FIXTURE.read_text())
 # The t* and u* probes read timeframe.main_period (v6 only) to tell v5 from v6.
 CANONICAL = {"s": "s01-canonical", "t": "t07-main-period-canonical",
@@ -140,30 +137,37 @@ def _by_name(name: str) -> dict:
     return next(probe for probe in PROBES if probe["name"] == name)
 
 
-def test_fixture_covers_every_tradingview_verdict():
-    verdicts = [probe["tradingview"]["verdict"] for probe in PROBES]
+def test_fixture_covers_every_version():
+    versions = [probe["version"] for probe in PROBES]
     assert len(PROBES) == 46
-    assert verdicts.count("v6") == 26
-    assert verdicts.count("not a directive") == 11
-    assert verdicts.count("invalid version") == 8
-    assert verdicts.count("v5") == 1
+    assert versions.count(6) == 26
+    assert versions.count(5) == 1
+    assert versions.count(None) == 19
+
+
+def test_tradingview_reads_the_same_versions():
+    theirs = json.loads(private_fixture("popfix_tv/version_directive_spellings.json").read_text(encoding="utf-8"))
+    version = {"v6": 6, "v5": 5, "not a directive": None, "invalid version": None}
+    assert PROBES == [
+        {"name": probe["name"], "source": probe["source"],
+         "version": version[probe["tradingview"]["verdict"]]} for probe in theirs]
 
 
 @pytest.mark.parametrize("probe", PROBES, ids=[probe["name"] for probe in PROBES])
 def test_pineforge_reads_the_directive_as_tradingview_does(probe):
-    verdict = probe["tradingview"]["verdict"]
+    version = probe["version"]
     if probe["name"] in LEXER_REFUSES:
-        assert verdict == "v6"
+        assert version == 6
         assert source_version(_source(probe)) == 6
         with pytest.raises(CompileError, match=LEXER_REFUSES[probe["name"]]):
             transpile(_source(probe))
-    elif verdict == "v6":
+    elif version == 6:
         canonical = _by_name(CANONICAL[probe["name"][0]])
         if _body(probe) == _body(canonical):
             assert _program(probe) == _program(canonical)
         else:  # t08 adds the multiline string holding its directive line
             assert "strategy_entry(" in transpile(_source(probe))
-    elif verdict == "v5":
+    elif version == 5:
         with pytest.raises(CompileError, match=r"found //@version=5"):
             transpile(_source(probe))
     elif "\r" in _source(probe):

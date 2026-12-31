@@ -13,7 +13,7 @@ from pineforge_codegen.codegen.helpers import NamingHelper
 from pineforge_codegen.errors import CompileError
 from pineforge_codegen.pine_spelling import pine_string_literal
 from tests._compile import run_emitted_tu
-from tests._private_fixtures import private_fixture
+from tests._private_fixtures import private_fixture, private_scripts
 from tests.test_compile_corpus import _resolve_corpus_root
 from tests.test_host_member_names import PRIVATE_STRATEGIES
 from tests.test_string_settings_constants import RECEIPT_DRIVER
@@ -119,7 +119,7 @@ def _assert_input_metadata_matches_receipt(path, is_corpus):
     try:
         full = transpile_full(source)
     except CompileError:
-        assert not is_corpus, f"public corpus source refused: {path}"
+        assert not is_corpus, f"corpus source refused: {path}"
         assert json.loads(GLUE(source))["ok"] is False
         return
     envelope = json.loads(GLUE(source))
@@ -140,13 +140,13 @@ def _assert_input_metadata_matches_receipt(path, is_corpus):
         for field, value in manifest.items():
             limit = limits.get(key, {}).get(field)
             if limit is None:
-                assert value == expected[field], f"{key}.{field}"
+                assert value == expected[field], f"{path.name}: {key}.{field}"
                 continue
             seen.add((key, field))
             documented, _reason = limit
-            assert value == documented, f"{key}.{field}"
+            assert value == documented, f"{path.name}: {key}.{field}"
             assert value != expected[field], (
-                f"{key}.{field}: the limit is closed, remove it from KNOWN_LIMITS")
+                f"{path.name}: {key}.{field}: the limit is closed, remove it from KNOWN_LIMITS")
     assert seen == {(title, field) for title, fields in limits.items() for field in fields}
 
 
@@ -158,6 +158,16 @@ def test_input_metadata_matches_receipt_for_every_source(path, is_corpus):
 @pytest.mark.parametrize("rel", PRIVATE_STRATEGIES)
 def test_private_input_metadata_matches_receipt(rel):
     _assert_input_metadata_matches_receipt(private_fixture(rel), False)
+
+
+# Each of the private scripts is compiled, so several workers share them.
+PARTS = 16
+
+
+@pytest.mark.parametrize("part", range(PARTS))
+def test_input_metadata_of_the_private_scripts_matches_receipt(part):
+    for path in private_scripts()[part::PARTS]:
+        _assert_input_metadata_matches_receipt(path, True)
 
 
 def test_known_limits_name_inputs_of_a_pinned_source():

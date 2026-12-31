@@ -88,7 +88,7 @@ int main() {
 }
 """
     missing = "1 missing"
-    # TradingView's words, fixtures/krunerr_tv/array_negative_index_verdicts.json.
+    # TradingView's words, the private fixture krunerr_tv/array_negative_index_verdicts.json.
     # expectation corrected: -9223372036854775807 and 9223372036854775807 -> a number with
     # that sign, because no recording has the words for an index so far out.
     words = r"0 In 'array\.get\(\)' function\. Index (-?)\d+ is out of bounds, array size is 2\."

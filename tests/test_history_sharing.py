@@ -952,7 +952,7 @@ def test_operand_mutation_before_a_failed_index_check_still_invalidates_history(
     try { strategy.mutate(1); }
     catch (const std::exception& error) {
         stopped = true;
-        // TradingView's words, fixtures/krunerr_tv/array_negative_index_verdicts.json.
+        // TradingView's words, the private fixture krunerr_tv/array_negative_index_verdicts.json.
         assert(std::string(error.what())
                == "In 'array.set()' function. Index 1 is out of bounds, array size is 1.");
     }

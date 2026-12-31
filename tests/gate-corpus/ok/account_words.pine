@@ -1,0 +1,29 @@
+//@version=6
+strategy("Account words", overlay = false, currency = currency.USD, initial_capital = 25000, default_qty_type = strategy.percent_of_equity, default_qty_value = 10)
+// Every number and every word of the account once, and the words of the order sizes as texts.
+bool byShare = input.bool(false, "By a share of the account")
+string sizing = byShare ? strategy.percent_of_equity : strategy.fixed
+var array<string> sizings = array.from(strategy.fixed, strategy.cash, strategy.percent_of_equity)
+float mean = ta.sma(close, 12)
+if ta.crossover(close, mean)
+    strategy.entry("Up", strategy.long, comment = sizing == strategy.fixed ? "a number" : "a share")
+if ta.crossunder(close, mean)
+    strategy.entry("Down", strategy.short, comment = sizings.get(1))
+float held = strategy.position_size
+float average = nz(strategy.position_avg_price, close)
+int decided = strategy.wintrades + strategy.losstrades + strategy.eventrades
+float worth = strategy.equity - strategy.initial_capital
+float earned = strategy.netprofit + strategy.openprofit
+float earnedShare = strategy.netprofit_percent + strategy.openprofit_percent
+float gross = strategy.grossprofit - strategy.grossloss
+float grossShare = strategy.grossprofit_percent - strategy.grossloss_percent
+float most = math.max(strategy.max_contracts_held_all, strategy.max_contracts_held_long, strategy.max_contracts_held_short)
+float farthest = strategy.max_runup - strategy.max_drawdown
+float farthestShare = strategy.max_runup_percent - strategy.max_drawdown_percent
+float usual = strategy.avg_trade + strategy.avg_winning_trade - strategy.avg_losing_trade
+float usualShare = strategy.avg_trade_percent + strategy.avg_winning_trade_percent - strategy.avg_losing_trade_percent
+bool safe = na(strategy.margin_liquidation_price) or strategy.margin_liquidation_price < low
+bool tired = decided > 5 and gross + grossShare < 0 and usual + usualShare < 0
+bool far = farthest + farthestShare < 0 or most > 100 or math.abs(close / average - 1) > 0.05
+if held != 0 and (worth < -500 or earned < -500 or earnedShare < -2 or tired or far or not safe)
+    strategy.close(strategy.position_entry_name, comment = str.tostring(strategy.closedtrades) + " done, " + str.tostring(strategy.opentrades) + " open, in " + strategy.account_currency)

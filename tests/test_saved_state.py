@@ -28,6 +28,7 @@ from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
 from tests import _compile as compile_env
 from tests._compile import run_emitted_tu
+from tests._private_fixtures import private_scripts
 
 
 HEAD = '''//@version=6
@@ -1053,15 +1054,26 @@ def test_the_lines_of_every_helper_class_name_all_its_members():
     }
 
 
-def test_the_lines_of_the_corpus_programs_name_all_members():
+def _every_program_names_all_members(sources: list[Path], least: int) -> None:
     _gate()
-    sources = sorted((Path(__file__).parent / "gate-corpus" / "ok").glob("*.pine"))
     chunks = [sources[at:at + 16] for at in range(0, len(sources), 16)]
     with ProcessPoolExecutor(max_workers=min(4, os.cpu_count() or 1), mp_context=get_context("spawn")) as pool:
         results = list(pool.map(_compare_files, chunks))
-    assert sum(read for _, read in results) > 200
+    assert sum(read for _, read in results) > least
     problems = [problem for found, _ in results for problem in found]
     assert not problems, "\n".join(problems[:60])
+
+
+def test_the_lines_of_the_corpus_programs_name_all_members():
+    # The scripts that the gate converts: its folder and its list.
+    root = Path(__file__).resolve().parents[1]
+    listed = (root / "gate" / "public-scripts.txt").read_text(encoding="utf-8").splitlines()
+    _every_program_names_all_members(
+        [*sorted((root / "tests" / "gate-corpus" / "ok").glob("*.pine")), *(root / name for name in listed)], 90)
+
+
+def test_the_lines_of_the_private_programs_name_all_members():
+    _every_program_names_all_members(private_scripts(), 200)
 
 
 @pytest.mark.parametrize("script, line, member", [

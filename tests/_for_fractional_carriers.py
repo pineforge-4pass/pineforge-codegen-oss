@@ -16,8 +16,8 @@ def _source(body: str) -> str:
     )
 
 
-# Each loop sums the start, start + 1 and start + 2 with the default step.
-# Its oracle is fractional_input in tradingview_quantities.json: 10.5.
+# Each loop sums the start, start + 1 and start + 2 with the default step,
+# as fractional_input does in tests/_for_counter_quantities.py: 10.5.
 CARRIER_SOURCES = {
     "reassignment": _source("""
         s = n

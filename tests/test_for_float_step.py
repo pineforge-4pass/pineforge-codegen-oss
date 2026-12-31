@@ -256,8 +256,7 @@ def test_integer_step_expressions_still_translate(step: str) -> None:
 def test_float_step_refusal_uses_the_same_counter_family_as_emission(
     prefix, start, double_counter,
 ):
-    # The literal int start with float end and step is measured in
-    # tradingview_quantities.json: int_start_float_end_float_step.
+    # TradingView refuses the literal int start with a float end and step.
     # The other start expressions are derived controls.
     source = _script(
         prefix + "float acc = 0.0\n"
@@ -441,8 +440,8 @@ int main() {
     std::cout << first_bar.acc << "," << second_bar.acc;
 }
 '''
-    # This is a differential control. The actual per-entry quantity oracle is
-    # the recorded TradingView export in test_e2e_for_counter_headers.
+    # This is a differential control. The quantities themselves are
+    # checked in test_e2e_for_counter_headers.
     outputs = [
         compile_env.run_emitted_tu(
             transpile(loop_step_source(first, prefix=prefix, end=last, step=None)),
@@ -481,8 +480,7 @@ def _called_loop(
 
 
 # expectation corrected: a call that gives the start an int was taken. TradingView types a
-# function without types for each of its calls and refuses this one at the step
-# (helper_int_argument_float_step in tradingview_quantities.json, CE10106).
+# function without types for each of its calls and refuses this one at the step.
 @pytest.mark.parametrize("source", [
     pytest.param(_called_loop("measure(0)"), id="int"),
     # An int divided by an int is an int to the check, as in DIVISION_STARTS.

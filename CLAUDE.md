@@ -60,12 +60,12 @@ git -C ../pineforge-engine submodule update --init --checkout corpus   # once, n
 git -C ../pineforge-engine/corpus lfs pull                  # once: the 1m feed is Git LFS
 ```
 
-With an engine resolved but its corpus not initialised, `tests/test_parser.py` fails (`corpus-missing`) instead of skipping.
+With an engine resolved but without its corpus, which is private, `tests/test_parser.py` leaves out one case (`corpus-missing`) and names the path.
 
 ## Layout
 
 - `pineforge_codegen/` — the transpiler: lexer, parser, support checker, `analyzer/`, `codegen/`.
-- `tests/` — pytest suite (`testpaths = ["tests"]`). `_compile.py` and `_e2e.py` are the harnesses that skip cleanly without native inputs; data lives in `fixtures/`, `golden/`, `gate-corpus/`.
+- `tests/` — pytest suite (`testpaths = ["tests"]`). `_compile.py` and `_e2e.py` are the harnesses that skip cleanly without native inputs; data lives in `fixtures/`, `golden/`, `gate-corpus/`; the gate also converts the scripts that `gate/public-scripts.txt` lists.
 - `gate/` — Pyodide differential gate (`run-gate.mjs`, `selftest.mjs`; `glue.py` is the canonical copy of the JSON protocol). `scripts/` — generators and release helpers. `npm/` — npm package assembly.
 - `docs/` — `PUBLIC_CONTRACT.md`, `ci.md` (CI admission and check mapping), `reference/`. `.github/workflows/` — CI. `CHANGELOG.md` — update it for user-visible changes.
 
@@ -111,7 +111,7 @@ They need the native inputs from "Build and environment". Without them they skip
 | End-to-end replays: `tests/test_e2e_*.py` and every file calling `skip_unless_e2e_env` | also the engine's `scripts/run_strategy.py` and the Git LFS 1m feed `corpus/data/ohlcv_ETH-USDT-USDT_1m.csv` (`corpus 1m feed missing or an unsmudged LFS pointer`) | the behaviour a replay pins; the topic is in the file name |
 | Against an earlier commit: files calling `reference_codegen` | git history, not a shallow clone (`is not in this checkout's history`), plus the end-to-end inputs | their end-to-end topic |
 | `tests/test_host_member_names.py` | `clang++` (`needs clang's AST dump`) | a lowering starts reading a host member, or the engine's host header changes |
-| Non-public inputs: files calling `private_fixture` or `fixture_path`, themselves or through a reader of recordings (`tests/_tape_trades.py`, `_security_tapes.py`, `_tail_e_tapes.py`, `_tv_tapes.py`), `tests/test_e2e_series_timeframe_values.py` (`PINEFORGE_BTCUSDT_1H_FEED`), the population test of `tests/test_string_settings_constants.py` (`PINEFORGE_STRING_SETTINGS_SOURCES`) | inputs outside this repository (`private fixtures not present:`) | cannot run here: they skip; say so in the PR |
+| Non-public inputs: files calling `private_fixture`, `private_folder`, `private_scripts` or `fixture_path`, themselves or through a reader of recordings (`tests/_tape_trades.py`, `_security_tapes.py`, `_tail_e_tapes.py`, `_tv_tapes.py`), `tests/test_e2e_series_timeframe_values.py` (`PINEFORGE_BTCUSDT_1H_FEED`), the population test of `tests/test_string_settings_constants.py` (`PINEFORGE_STRING_SETTINGS_SOURCES`) | inputs outside this repository (`private fixtures not present:`) | cannot run here: they skip; say so in the PR |
 
 Full-main verification is automated once per main push by the shared native job,
 using at most eight numeric build/pytest workers. For targeted iteration, use a
